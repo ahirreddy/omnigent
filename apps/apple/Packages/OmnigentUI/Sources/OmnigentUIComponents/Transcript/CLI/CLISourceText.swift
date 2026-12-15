@@ -1,5 +1,12 @@
+import Foundation
 import Markdown
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// The role a span of markdown source plays, for Plain rendering's light tinting.
 nonisolated enum SourceTint: UInt8, Hashable, Sendable {
@@ -112,7 +119,7 @@ nonisolated enum SourceTinting {
     return result
   }
 
-  private static func color(_ tint: SourceTint, palette: CLIPalette) -> Color? {
+  private static func color(_ tint: SourceTint, palette: CLIPalette) -> NativeColor? {
     switch tint {
     case .none: nil
     case .heading: palette.heading.color
@@ -230,13 +237,13 @@ nonisolated enum CLICursor {
 
   static func attributed(_ palette: CLIPalette) -> AttributedString {
     var cursor = AttributedString(glyph)
-    cursor.foregroundColor = palette.body.color.opacity(0.75)
+    cursor.foregroundColor = palette.body.color.applyingOpacity(0.75)
     return cursor
   }
 }
 
 /// Plain output: the text exactly as emitted, monospaced, whitespace kept, lightly tinted.
-struct CLISourceText: View {
+struct CLISourceText {
   let text: String
   var isStreaming = false
   var referenceSpans: [SourceTinting.Span] = []
@@ -245,79 +252,16 @@ struct CLISourceText: View {
   var color: KeyPath<CLIPalette, SRGB> = \.body
   /// A sent prompt's leading command, in characters, drawn in the composer's tint.
   var command: Range<Int>?
-  @Environment(\.cliPalette) private var palette
-  @Environment(\.controlAccent) private var accent
-  @State private var memo = SourceTintMemo()
 
-  var body: some View {
-    Text(
-      commanded(
-        memo.attributed(
-          text, palette: palette, isStreaming: isStreaming, tintsMarkdown: tintsMarkdown,
-          referenceSpans: referenceSpans))
-    )
-    .linkPointer(memo.linkSpans)
-    .foregroundStyle(palette[keyPath: color].color)
-    .cliFont()
-    .textSelection(.enabled)
-    .fixedSize(horizontal: false, vertical: true)
-    .frame(maxWidth: .infinity, alignment: .leading)
-  }
-
-  /// `attributed` with ``command`` in the composer's tint.
-  private func commanded(_ attributed: AttributedString) -> AttributedString {
-    guard let command, command.upperBound <= attributed.characters.count else {
-      return attributed
-    }
-    var marked = attributed
-    let start = marked.characters.index(marked.startIndex, offsetBy: command.lowerBound)
-    let end = marked.characters.index(start, offsetBy: command.count)
-    marked[start..<end].foregroundColor = accent
-    return marked
+  func makeView(in context: NativeViewContext) -> NativeCLIText {
+    let view = NativeCLIText(frame: .zero)
+    view.show(self, in: context)
+    return view
   }
 }
 
-extension View {
-  /// The CLI's monospaced font at the configured size (scaled with Dynamic Type on iOS).
-  func cliFont(weight: Font.Weight = .regular) -> some View {
-    modifier(CLIFontModifier(weight: weight))
+extension NativeViewContext {
+  func cliFont(weight: NativeFont.Weight = .regular) -> NativeFont {
+    .monospacedSystemFont(ofSize: CLIFontSize(self).points, weight: weight)
   }
-}
-
-private struct CLIFontModifier: ViewModifier {
-  let weight: Font.Weight
-  @Environment(\.transcriptAppearance) private var appearance
-  @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
-
-  func body(content: Content) -> some View {
-    let size = appearance.fontSize * scale
-    content
-      .font(.system(size: size, weight: weight, design: .monospaced))
-      .lineSpacing(size * CLIFontSize.lineSpacingRatio)
-  }
-}
-
-/// The CLI font size after Dynamic Type, for metrics that follow the text (marker columns).
-struct CLIFontSize: DynamicProperty {
-  @Environment(\.transcriptAppearance) private var appearance
-  @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
-
-  /// The space the CLI font adds between a text's lines, as a share of its size.
-  nonisolated static let lineSpacingRatio: CGFloat = 0.22
-  /// One monospaced character's advance, as a share of the size.
-  nonisolated static let characterRatio: CGFloat = 0.602
-  /// One line's own height, as a share of the size.
-  nonisolated static let lineHeightRatio: CGFloat = 1.22
-
-  var points: CGFloat { appearance.fontSize * scale }
-  /// One monospaced character's advance.
-  var character: CGFloat { points * Self.characterRatio }
-  /// The space between two lines of one text.
-  var lineSpacing: CGFloat { points * Self.lineSpacingRatio }
-  /// One line's own height, without the spacing.
-  var lineHeight: CGFloat { points * Self.lineHeightRatio }
-  /// One line, with the CLI line spacing.
-  var line: CGFloat { lineHeight + lineSpacing }
-  /// The gap that leaves exactly one empty line between two texts.
-  var blankLine: CGFloat { line + lineSpacing }
 }

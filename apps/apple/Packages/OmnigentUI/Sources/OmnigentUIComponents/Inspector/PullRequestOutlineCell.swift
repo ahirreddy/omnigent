@@ -1,6 +1,5 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
   /// One reusable file or folder. The outline supplies indentation and the native disclosure button.
   final class PullRequestOutlineCell: NSTableCellView {
@@ -65,9 +64,8 @@
 
     private func updateStatColors() {
       let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-      added.textColor = NSColor(dark ? StatusColors.diffAdded.dark : StatusColors.diffAdded.light)
-      removed.textColor = NSColor(
-        dark ? StatusColors.diffRemoved.dark : StatusColors.diffRemoved.light)
+      added.textColor = dark ? StatusColors.diffAdded.dark : StatusColors.diffAdded.light
+      removed.textColor = dark ? StatusColors.diffRemoved.dark : StatusColors.diffRemoved.light
     }
 
     func show(_ node: PullRequestFileTree, active: String?, viewed: Set<String>, expanded: Bool) {
@@ -95,7 +93,7 @@
         mark.alphaValue = isViewed ? 1 : 0
         glyph.image = NSImage(
           systemSymbolName: PullRequestFileGlyph.symbol(file.kind), accessibilityDescription: nil)
-        glyph.contentTintColor = NSColor(PullRequestFileGlyph.color(file.kind))
+        glyph.contentTintColor = PullRequestFileGlyph.color(file.kind)
         name.stringValue = title
         name.font = .systemFont(ofSize: NSFont.systemFontSize)
         name.textColor = isViewed ? .secondaryLabelColor : .labelColor

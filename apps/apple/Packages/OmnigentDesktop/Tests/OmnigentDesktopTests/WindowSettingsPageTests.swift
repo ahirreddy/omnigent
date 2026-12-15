@@ -1,9 +1,9 @@
 #if os(macOS)
   import AppKit
+  import OmnigentPlatform
   import Foundation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentDesktop
@@ -123,15 +123,16 @@
     }
 
     @Test("a window registers its page when it appears")
-    func modifierRegisters() throws {
+    func windowRegisters() throws {
       let fixture = try DesktopFixture()
       defer { fixture.cleanUp() }
       let id = ServerWindowID.newWindow(serverURL: try url("https://a.test"))
       let state = PageState()
-      let screen = OffscreenWindow(
-        Text(verbatim: "Window")
-          .serverWindowSettings(id.instance, desktop: fixture.desktop, page: state.page),
-        width: 200, height: 100)
+      let attachment = ServerWindowAttachment()
+      attachment.onWindow = { _ in
+        fixture.desktop.registry.setSettingsPage(for: id.instance, state.page)
+      }
+      let screen = OffscreenWindow(attachment, width: 200, height: 100)
       defer { screen.close() }
       fixture.desktop.router.requestWindow = {}
       fixture.desktop.router.showSettings(toggling: true)
@@ -144,8 +145,7 @@
       let screen = OffscreenWindow(
         MenuHost { SettingsMenuItem(showSettings: { shown += 1 }) }, width: 200, height: 80)
       defer { screen.close() }
-      let frame = try #require(screen.controlFrames.first)
-      let menu = try screen.openMenu(CGPoint(x: frame.midX, y: frame.midY))
+      let menu = try #require(try screen.contextMenu(at: CGPoint(x: 10, y: 10)))
       let item = try #require(menu.items.first { $0.title == "Settings\u{2026}" })
       #expect(item.keyEquivalent == ",")
       #expect(item.keyEquivalentModifierMask == .command)
@@ -157,11 +157,9 @@
     func commands() throws {
       let own = OmnigentDesktopCommands(
         actions: DesktopCommandActions(defaultServerURL: { nil }, showSettings: {}))
-      // The group is there or not; its item is built when the menu opens.
-      typealias SettingsGroup = CommandGroup<SettingsMenuItem>
-      #expect(firstValue(of: SettingsGroup.self, in: own.body) != nil)
+      #expect(own.mainMenu().items.first?.submenu?.item(withTitle: "Settings…") != nil)
       let scene = OmnigentDesktopCommands(actions: DesktopCommandActions(defaultServerURL: { nil }))
-      #expect(firstValue(of: SettingsGroup.self, in: scene.body) == nil)
+      #expect(scene.mainMenu().items.first?.submenu?.item(withTitle: "Settings…") == nil)
     }
 
     @Test("the menu bar's Settings shows the app's own Settings when it has one")

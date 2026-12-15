@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -19,7 +19,7 @@
       return row
     }
 
-    private func cell(_ id: String, on screen: OffscreenWindow<AnyView>) throws
+    private func cell(_ id: String, on screen: OffscreenWindow<NSView>) throws
       -> MacAnsweredDecisionCell
     {
       let controller = try tableController(of: screen)
@@ -50,11 +50,10 @@
       answer.selectText(nil)
       let editor = try #require(answer.currentEditor() as? NSTextView)
       editor.setSelectedRange(NSRange(location: 5, length: 3))
-      let hosted = TranscriptTableHostingCell.make(environment: controller.environment)
       for width in [textCellWidth, 270, 195] {
         card.show(record, version: controller.model.version(at: index), width: width)
-        hosted.show(record, version: 0, width: width)
-        #expect(abs(card.idealHeight - hosted.idealHeight) <= 2)
+        let hosted = hostedRowHeight(record, controller.environment, width: width)
+        #expect(abs(card.idealHeight - hosted) <= 2)
         #expect(editor.selectedRange() == NSRange(location: 5, length: 3))
       }
     }
@@ -67,7 +66,10 @@
       row.isStreaming = true
       let conversation = LiveConversation(.init(header: TranscriptFixture.header, rows: [row]))
       let screen = transcriptScreen(
-        TextCellTableHost(conversation: conversation), width: textCellWidth)
+        { context in
+          TableTranscriptHost(conversation: conversation, actions: ConversationActions()).makeView(
+            in: context)
+        }, width: textCellWidth)
       defer { screen.close() }
       try await letTasksRun(screen)
       let controller = try tableController(of: screen)
@@ -109,20 +111,15 @@
         detail.subviews.first {
           String(describing: type(of: $0)).contains("TranscriptTablePieceView")
         })
-      var invalidated = false
-      let resize = detail.sizeChanged
-      detail.sizeChanged = {
-        invalidated = true
-        resize?()
-      }
-      #expect(
-        await screen.waitUntil {
-          markdown.invalidateIntrinsicContentSize()
-          return invalidated
-        })
+      #expect(markdown.intrinsicContentSize.height == NSView.noIntrinsicMetric)
+      #expect(markdown.frame.height > 0)
+      markdown.invalidateIntrinsicContentSize()
+      await screen.settleTasks()
+      #expect(card.idealHeight > closed)
       #expect(control.accessibilityPerformPress())
       screen.settle()
       #expect(card.idealHeight == closed)
+      #expect(!detail.subviews.contains { $0 === markdown })
       #expect(try !screen.shows("Restore session"))
     }
 

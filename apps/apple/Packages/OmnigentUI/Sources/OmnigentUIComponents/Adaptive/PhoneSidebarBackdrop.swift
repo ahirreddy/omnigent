@@ -1,16 +1,18 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
   /// The tap target covering a chat while its temporary sidebar is open.
-  struct PhoneSidebarBackdrop: UIViewRepresentable {
+  struct PhoneSidebarBackdrop: NativeControlConfiguration {
     let layout: PhoneSidebarLayout
     let shown: Bool
     let close: () -> Void
 
-    func makeUIView(context: Context) -> Button { Button(frame: .zero) }
+    typealias Coordinator = Void
+    typealias Control = Button
+    func makeControl(context: Context) -> Button { Button(frame: .zero) }
 
-    func updateUIView(_ button: Button, context: Context) {
+    func refresh(_ button: Button, context: Context) {
       button.close = close
       button.semanticContentAttribute =
         context.environment.layoutDirection == .rightToLeft ? .forceRightToLeft : .forceLeftToRight
@@ -21,7 +23,16 @@
       button.isEnabled = shown
       button.isAccessibilityElement = shown
       let alpha: CGFloat = shown ? 1 : 0
-      if button.alpha != alpha { context.animate { button.alpha = alpha } }
+      guard button.alpha != alpha else { return }
+      if context.environment.accessibilityReduceMotion || button.window == nil {
+        button.alpha = alpha
+      } else {
+        UIView.animate(
+          withDuration: Theme.Motion.feedback, delay: 0, options: .beginFromCurrentState
+        ) {
+          button.alpha = alpha
+        }
+      }
     }
 
     final class Button: TouchPrimaryActionButton {

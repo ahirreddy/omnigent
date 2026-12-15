@@ -1,4 +1,10 @@
-public import SwiftUI
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// The side chat's words, shared by a new side chat and a started one (web `SideChatPane`).
 nonisolated public enum SideChatCopy {
@@ -14,48 +20,42 @@ nonisolated public enum SideChatCopy {
 }
 
 /// A side chat with nothing in it yet: what it is for, under the side chat icon.
-struct SideChatIntro: View {
-  var body: some View {
-    VStack(spacing: Theme.Spacing.small) {
-      Image(systemName: TabKind.sideChat.systemImage)
-        .font(.title)
-        .foregroundStyle(.secondary)
-        .accessibilityHidden(true)
-      Text(SideChatCopy.title).font(Theme.Typography.title)
-      Text(SideChatCopy.detail)
-        .font(.callout)
-        .foregroundStyle(.secondary)
-        .multilineTextAlignment(.center)
-    }
-    .frame(maxWidth: .infinity)
-    .padding(.vertical, Theme.Spacing.section * 2)
-    .accessibilityElement(children: .combine)
-    .accessibilityIdentifier("sidechat-empty")
+struct SideChatIntro {
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let stack = NativeStack(
+      .vertical, spacing: Theme.Spacing.small,
+      insets: .init(horizontal: 0, vertical: Theme.Spacing.section * 2), alignment: .center)
+    stack.append(contentIcon(TabKind.sideChat.systemImage, size: 28))
+    stack.append(contentLabel(SideChatCopy.title, font: context.font(.title2, weight: .semibold)))
+    stack.append(
+      contentLabel(SideChatCopy.detail, font: context.font(.callout), color: .secondaryText))
+    return stack.named("sidechat-empty")
   }
 }
 
-/// A side question that went to the session's own agent, which has not reported the side chat
-/// it forks for it yet: the question as sent, and that it is starting, or still waited for.
-struct SideChatAsked: View {
+struct SideChatAsked {
   let question: String
   var isLate = false
-  @Environment(\.hasDeviceHinge) private var hasHinge
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let stack = NativeStack(
+      .vertical, spacing: Theme.Spacing.medium,
+      insets: .init(
+        horizontal: context.hasDeviceHinge ? 0 : Theme.Spacing.large, vertical: Theme.Spacing.large)
+    )
+    stack.append(
       MessageRowView(
         row: Row(id: "sidechat-asked", role: .user, text: question),
-        decoration: MessageDecoration())
-      TurnStatusRow {
-        TypingIndicator()
-      } label: {
-        Text(isLate ? SideChatCopy.stillStarting : "Starting the side chat\u{2026}")
-      }
-      .frame(minHeight: Theme.Control.target)
-      .accessibilityIdentifier("sidechat-starting")
-    }
-    .padding(.horizontal, hasHinge ? 0 : Theme.Spacing.large)
-    .padding(.vertical, Theme.Spacing.large)
+        decoration: MessageDecoration()
+      ).makeView(in: context))
+    stack.append(
+      TurnStatusRow.make(
+        glyph: TypingIndicator.makeView(in: context),
+        label: contentLabel(
+          isLate ? SideChatCopy.stillStarting : "Starting the side chat\u{2026}",
+          font: context.font(.callout), color: .secondaryText)
+      ).named("sidechat-starting"))
+    return stack
   }
 }
 
@@ -86,8 +86,8 @@ public struct PendingSideChatSettings {
 
 /// A new side chat before its first message: no session exists yet, so it has only a draft. The
 /// first send creates the side chat (web pending side-chat tab).
-public struct PendingSideChatView: View {
-  @Binding private var draft: String
+public struct PendingSideChatView {
+  @NativeValue private var draft: String
   private let parent: CreatingSession
   private let isStarting: Bool
   private let failure: String?
@@ -112,7 +112,7 @@ public struct PendingSideChatView: View {
   ///   - openParent: Shows the parent's chat.
   ///   - settings: The model and effort it starts on; `nil` where the agent forks it itself.
   public init(
-    draft: Binding<String>, parent: CreatingSession, isStarting: Bool, failure: String?,
+    draft: NativeValue<String>, parent: CreatingSession, isStarting: Bool, failure: String?,
     asked: String? = nil, isLate: Bool = false,
     send: @escaping @MainActor () -> Void, dismissFailure: @escaping @MainActor () -> Void,
     openParent: @escaping @MainActor (String) -> Void, settings: PendingSideChatSettings? = nil
@@ -129,30 +129,25 @@ public struct PendingSideChatView: View {
     self.settings = settings
   }
 
-  /// The page.
-  public var body: some View {
-    ScrollView {
-      Group {
-        if let asked { SideChatAsked(question: asked, isLate: isLate) } else { SideChatIntro() }
-      }
-      .modifier(SideChatColumn())
-    }
-    .defaultScrollAnchor(asked == nil ? .center : .bottom)
-    .safeAreaBar(edge: .bottom, spacing: 0) {
-      TranscriptComposer(
-        draft: ComposerDraft($draft), state: composerState,
-        actions: ComposerActions(
-          send: send, selectModel: settings?.selectModel, selectEffort: settings?.selectEffort,
-          dismissDeliveryError: dismissFailure),
-        focusRequest: 1, hasTextChanged: { _ in })
-    }
-    .safeAreaInset(edge: .top, spacing: 0) {
-      SessionOriginBar(relation: .sideChatOf, origin: parent, open: openParent)
-    }
-    .themeCanvas()
-    .cliPalette()
-    .navigationTitle(SideChatCopy.title)
-    .accessibilityIdentifier("sidechat-pending")
+  /// Creates the first-message composer and its origin link.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let page = PendingSideChatSurface()
+    update(page, in: context)
+    return page
+  }
+
+  /// Updates delivery and model choices without replacing the editor.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    guard let page = view as? PendingSideChatSurface else { return }
+    let composer = TranscriptComposer(
+      draft: ComposerDraft($draft), state: composerState,
+      actions: ComposerActions(
+        send: send, selectModel: settings?.selectModel, selectEffort: settings?.selectEffort,
+        dismissDeliveryError: dismissFailure),
+      focusRequest: 1, hasTextChanged: { _ in })
+    page.show(
+      origin: SessionOriginBar(relation: .sideChatOf, origin: parent, open: openParent),
+      composer: composer, question: asked, late: isLate, in: context)
   }
 
   private var composerState: ComposerViewState {
@@ -162,5 +157,70 @@ public struct PendingSideChatView: View {
       delivery: delivery, acceptsAttachments: false, placeholder: SideChatCopy.placeholder)
     state.configuration = settings?.configuration
     return state
+  }
+}
+
+private final class PendingSideChatSurface: NativeLayoutView {
+  private let canvas = ThemeBackdrop(.canvas, in: .init())
+  private let header = NativeSlot()
+  private let composer = NativeSlot()
+  private let scroll = NativeScrollPane(content: NativeView())
+  private var scrollToQuestion = false
+  private var question: String?
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    identify("sidechat-pending")
+    addSubview(canvas)
+    addSubview(header)
+    addSubview(scroll)
+    addSubview(composer)
+  }
+
+  func show(
+    origin: SessionOriginBar, composer source: TranscriptComposer,
+    question: String?, late: Bool, in context: NativeViewContext
+  ) {
+    canvas.configure(.canvas, in: context)
+    header.content = origin.makeView(in: context)
+    if let current = composer.content {
+      source.update(current, in: context)
+    } else {
+      composer.content = source.makeView(in: context)
+    }
+    let column = SideChatColumn(in: context)
+    if let question {
+      let asked = SideChatAsked(question: question, isLate: late).makeView(in: context)
+      scroll.replaceContent(column.wrap(asked))
+      if self.question != question { scrollToQuestion = true }
+    } else {
+      scroll.replaceContent(column.wrap(SideChatIntro().makeView(in: context)))
+    }
+    self.question = question
+    scroll.centersShortContent = question == nil
+    requestLayout()
+  }
+
+  override func arrange(in rect: CGRect) {
+    canvas.place(in: rect)
+    let top = min(rect.height, header.contentSizeThatFits(width: rect.width).height)
+    let bottom = min(rect.height - top, composer.contentSizeThatFits(width: rect.width).height)
+    header.place(in: CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: top))
+    composer.place(
+      in: CGRect(x: rect.minX, y: rect.maxY - bottom, width: rect.width, height: bottom))
+    scroll.place(
+      in: CGRect(
+        x: rect.minX, y: rect.minY + top, width: rect.width, height: rect.height - top - bottom))
+    if scrollToQuestion, !scroll.bounds.isEmpty {
+      scrollToQuestion = false
+      scroll.arrange(in: scroll.bounds)
+      #if os(macOS)
+        scroll.content.scrollToVisible(
+          CGRect(x: 0, y: scroll.content.bounds.maxY - 1, width: 1, height: 1))
+      #else
+        let top = max(0, scroll.scrollView.contentSize.height - scroll.bounds.height)
+        scroll.scrollView.setContentOffset(CGPoint(x: 0, y: top), animated: false)
+      #endif
+    }
   }
 }

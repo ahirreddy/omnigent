@@ -6,23 +6,26 @@
     let title: CGRect
     let summary: CGRect
     let disclosure: CGRect
+    let symbol: CGRect
     let height: CGFloat
 
     init(_ header: MacInspectorResourceHeader, width: CGFloat, rtl: Bool) {
       let inset = Theme.Spacing.small
       let glyph: CGFloat = header.action.hasButton ? 13 : 0
-      let start = inset + (glyph == 0 ? 0 : glyph + Theme.Spacing.extraSmall)
+      let symbolStart = inset + (glyph == 0 ? 0 : glyph + Theme.Spacing.extraSmall)
+      let symbolWidth: CGFloat = header.activitySymbol == nil ? 0 : ceil(header.font.pointSize) + 2
+      let start = symbolStart + (symbolWidth == 0 ? 0 : symbolWidth + Theme.Spacing.extraSmall)
       let available = max(1, width - start - inset)
       let gap = Theme.Spacing.small
       let titleWidth = min(
-        ceil(header.title.size(withAttributes: [.font: Self.font]).width) + 4,
-        max(1, floor(available * 0.55)))
+        ceil(header.title.size(withAttributes: [.font: header.font]).width) + 4,
+        header.summary.isEmpty ? available : max(1, floor(available * 0.55)))
       let summaryWidth = max(1, available - titleWidth - gap)
       func measured(_ string: String, width: CGFloat) -> CGFloat {
         let rect = string.boundingRect(
           with: NSSize(width: max(1, width - 4), height: .greatestFiniteMagnitude),
-          options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: Self.font])
-        return ceil(max(rect.height, Self.font.ascender - Self.font.descender)) + 1
+          options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: header.font])
+        return ceil(max(rect.height, header.font.ascender - header.font.descender)) + 1
       }
       let titleHeight = measured(header.title, width: titleWidth)
       let summaryHeight = measured(header.summary, width: summaryWidth)
@@ -42,12 +45,14 @@
       title = frame(start, titleWidth, titleHeight)
       summary = frame(start + titleWidth + gap, summaryWidth, summaryHeight)
       disclosure = frame(inset, glyph, content)
+      symbol = frame(symbolStart, symbolWidth, content)
     }
   }
 
   final class MacInspectorResourceCell: NSView {
     private let titleField = NSTextFieldCell(textCell: "")
     private let summaryField = NSTextFieldCell(textCell: "")
+    private let activityIcon = NSImageCell(imageCell: nil)
     private let chevron = NSImageCell(imageCell: nil)
     private var header: MacInspectorResourceHeader?
     private var rtl = false
@@ -65,12 +70,12 @@
     init() {
       super.init(frame: .zero)
       for field in [titleField, summaryField] {
-        field.font = MacInspectorResourceGeometry.font
         field.wraps = true
         field.lineBreakMode = .byWordWrapping
       }
       titleField.textColor = .labelColor
       summaryField.textColor = .secondaryLabelColor
+      activityIcon.imageScaling = .scaleProportionallyDown
       chevron.imageScaling = .scaleProportionallyDown
       button.title = ""
       button.isBordered = false
@@ -88,6 +93,8 @@
       button.cancelPress()
       header = next
       self.rtl = rtl
+      titleField.font = next.font
+      summaryField.font = next.font
       titleField.stringValue = next.title
       summaryField.stringValue = next.summary
       titleField.alignment = rtl ? .right : .left
@@ -96,6 +103,13 @@
       let disabledLink = next.action.hasButton && !next.action.isEnabled
       titleField.textColor = disabledLink ? .disabledControlTextColor : .labelColor
       summaryField.textColor = disabledLink ? .disabledControlTextColor : .secondaryLabelColor
+      activityIcon.image = next.activitySymbol.flatMap { Self.image(named: $0) }
+      setAccessibilityIdentifier(next.activitySymbol == nil ? "" : "activity-\(next.id)")
+      configureButton(next, label: label, rtl: rtl)
+      needsDisplay = true
+    }
+
+    private func configureButton(_ next: MacInspectorResourceHeader, label: String, rtl: Bool) {
       var symbol: String?
       var disclosureValue: String?
       var hint: String?
@@ -116,7 +130,8 @@
         button.setAccessibilityLabel(label)
         button.setAccessibilityValue(disclosureValue)
         button.setAccessibilityHelp(hint)
-        let identifier = "inspector-section-\(next.id)"
+        let identifier =
+          next.activitySymbol == nil ? "inspector-section-\(next.id)" : "activity-toggle-\(next.id)"
         button.setAccessibilityIdentifier(identifier)
         button.cell?.setAccessibilityIdentifier(identifier)
         button.cell?.setAccessibilityLabel(label)
@@ -129,15 +144,14 @@
       setAccessibilityElement(!next.action.hasButton)
       setAccessibilityRole(next.action.hasButton ? .group : .staticText)
       setAccessibilityLabel(next.action.hasButton ? nil : label)
-      needsDisplay = true
     }
 
     private static func image(named name: String) -> NSImage? {
       if let cached = symbols[name] { return cached }
-      let isLink = name == "arrow.triangle.branch"
+      let isChevron = name.hasPrefix("chevron.")
       let config = NSImage.SymbolConfiguration(
-        pointSize: isLink ? MacInspectorResourceGeometry.font.pointSize : 9,
-        weight: isLink ? .regular : .semibold
+        pointSize: isChevron ? 9 : MacInspectorResourceGeometry.font.pointSize,
+        weight: isChevron ? .semibold : .regular
       ).applying(.init(paletteColors: [.secondaryLabelColor]))
       let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
         .withSymbolConfiguration(config)
@@ -165,6 +179,7 @@
       guard let geometry else { return }
       titleField.draw(withFrame: geometry.title, in: self)
       summaryField.draw(withFrame: geometry.summary, in: self)
+      if activityIcon.image != nil { activityIcon.draw(withFrame: geometry.symbol, in: self) }
       if chevron.image != nil { chevron.draw(withFrame: geometry.disclosure, in: self) }
       if showsSeparator {
         let line = convertFromBacking(NSSize(width: 1, height: 1)).height

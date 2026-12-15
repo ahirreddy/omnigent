@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -79,10 +79,10 @@
           // Touch's bar shows the tray open on a new session.
           state.purpose = .start
           let view = ComposerView(draft: .constant(""), state: state, actions: log.actions)
-            .environment(\.composerLayoutStyle, style)
           return try RenderSupport.render(
-            view, width: 700, height: 200, scheme: .light, layout: .regular
-          ).image.tiffRepresentation
+            width: 700, height: 200, scheme: .light, layout: .regular
+          ) { context in view.makeView(in: context.setting(\.composerLayoutStyle, style)) }.image
+            .tiffRepresentation
         }
         #expect(inks[0] != inks[2], "\(style)")
         #expect(inks[1] != inks[2], "\(style)")

@@ -4,9 +4,9 @@ import OmnigentAppUI
 import OmnigentAuthUI
 import OmnigentBrowser
 import OmnigentDesktop
+import OmnigentPlatform
 import OmnigentUIComponents
 import OmnigentWorkspaceUI
-import SwiftUI
 
 #if OMNIGENT_CHROMIUM
   import OmnigentDesktopUpdate
@@ -15,11 +15,17 @@ import SwiftUI
 /// The macOS app. Both editions (`OmnigentMac`, Developer ID; `OmnigentMacAppStore`) build these
 /// sources; `AppEdition` holds the only differences.
 @main
-struct OmnigentMacApp: App {
+enum OmnigentMacApp {
   /// Opened by Help > Omnigent Help.
   static let helpURL = URL(string: "https://github.com/omnigent-ai/omnigent")
 
-  @NSApplicationDelegateAdaptor(OmnigentMacAppDelegate.self) private var appDelegate
+  static func main() {
+    let application = NSApplication.shared
+    let delegate = OmnigentMacAppDelegate()
+    application.delegate = delegate
+    application.setActivationPolicy(OmnigentMacAppDelegate.isTestHost ? .prohibited : .regular)
+    withExtendedLifetime(delegate) { application.run() }
+  }
 
   /// The server a new window opens on: the demo's offline one, whatever the default is; then the
   /// server of a link that launched the app; then the user's default.
@@ -50,6 +56,19 @@ struct OmnigentMacApp: App {
     { newWindowServerURL(demo: OmnigentMacAppDelegate.demoServerURL, desktop: desktop) }
   }
 
+  /// Only a plain cold launch can adopt saved tabs after window restoration yielded nothing.
+  static func initialWorkspace(
+    demo: URL?, services: AppServices, coldLaunch: Bool
+  ) -> ServerWindowID {
+    let server = newWindowServerURL(demo: demo, desktop: services.desktop)
+    if server == nil, coldLaunch,
+      let saved = services.recentServers.savedWorkspace(in: services.tabPersistence)
+    {
+      return saved
+    }
+    return .newWindow(serverURL: server)
+  }
+
   /// Settings, a page of the front window: Omnigent > Settings (Command-comma) shows it or
   /// goes back from it, and the menu bar's Settings shows it.
   /// - Parameters:
@@ -65,7 +84,7 @@ struct OmnigentMacApp: App {
   ///   - id: The window's binding.
   ///   - delegate: The launch's delegate.
   /// - Returns: The root view.
-  static func windowRoot(_ id: Binding<ServerWindowID>, delegate: OmnigentMacAppDelegate)
+  static func windowRoot(_ id: NativeValue<ServerWindowID>, delegate: OmnigentMacAppDelegate)
     -> ServerWindowRoot
   {
     #if OMNIGENT_CHROMIUM
@@ -73,38 +92,6 @@ struct OmnigentMacApp: App {
     #else
       ServerWindowRoot(id: id, services: delegate.services)
     #endif
-  }
-
-  var body: some Scene {
-    let services = appDelegate.services
-    let desktop = services.desktop
-    let tabCommands = services.keyWindowTabCommands
-    let defaultServerURL = Self.newWindowServerURL(desktop: desktop)
-    ServerWindowScene(
-      defaultServerURL: defaultServerURL,
-      content: { id in Self.windowRoot(id, delegate: appDelegate) }
-    )
-    .commands {
-      DesktopMenuCommands(
-        actions: DesktopCommandActions(
-          defaultServerURL: defaultServerURL, openServerWindow: appDelegate.openPrimaryWindow,
-          helpURL: Self.helpURL, checkForUpdates: appDelegate.checkForUpdates,
-          showSettings: Self.showSettings(desktop: desktop, toggling: true),
-          localServer: desktop.localServer, showServerLogs: desktop.showServerLogs))
-      BrowserCommands()
-      // The focused browser tab's menu. Edit > Find and View > Zoom already route to the page.
-      BrowserTabCommands(includesFindAndZoom: false)
-      OmnigentTabCommands(
-        windowActions: tabCommands,
-        resolveWindowActions: { services.menuTabCommands(in: NSApp.keyWindow) },
-        closeWindow: { NSApp.keyWindow?.performClose(nil) })
-      OmnigentSessionCommands()
-      if DebugCommands.isEnabled {
-        DebugCommands()
-      }
-    }
-    // AppKit opens the first workspace. Keep this scene for windows saved by previous releases.
-    .defaultLaunchBehavior(.suppressed)
   }
 }
 
@@ -126,7 +113,8 @@ final class OmnigentMacAppDelegate: OmnigentDesktopAppDelegate {
   let testHostIsolation: TestHost.Isolation?
 
   private var tabKeyMonitor: Any?
-  private var pendingInitialWorkspace = false
+  private enum WorkspaceRequest { case launch, reopen }
+  private var pendingInitialWorkspace: WorkspaceRequest?
   private var primaryWindows: [UUID: PrimaryWorkspaceWindowController] = [:]
 
   func openPrimaryWindow(_ id: ServerWindowID) {
@@ -139,13 +127,12 @@ final class OmnigentMacAppDelegate: OmnigentDesktopAppDelegate {
     -> PrimaryWorkspaceWindowController
   {
     if let owner = primaryWindows[id.instance] { return owner }
-    let visibility = services.workspace(for: id.instance).sidebarVisibility
     if let restoredState {
-      PrimaryWorkspaceWindowController.restoreSidebar(visibility, from: restoredState)
+      PrimaryWorkspaceWindowController.restorePreferences(
+        services.workspace(for: id.instance), from: restoredState)
     }
     let owner = PrimaryWorkspaceWindowController(
-      id: id, registry: desktop.registry, restoring: restoredState != nil,
-      sidebarVisibility: visibility
+      id: id, registry: desktop.registry, restoring: restoredState != nil
     ) { id in
       OmnigentMacApp.windowRoot(id, delegate: self)
     }
@@ -243,12 +230,23 @@ final class OmnigentMacAppDelegate: OmnigentDesktopAppDelegate {
     #endif
     Self.install(Self.appKitGuards, logger: services.logger)
     PrimaryWorkspaceWindowController.restorationDelegate = self
+    desktop.router.requestWindow = { [weak self] in
+      if !Self.isTestHost { self?.openInitialWorkspaceIfNeeded() }
+    }
     desktop.router.beginRestoringWindows { [weak self] in self?.openPrimaryWindow($0) }
     NotificationCenter.default.addObserver(
       self, selector: #selector(workspaceWindowsRestored),
       name: NSApplication.didFinishRestoringWindowsNotification,
       object: NSApp)
     services.bind()
+    DesktopMenuCommands(
+      actions: DesktopCommandActions(
+        defaultServerURL: OmnigentMacApp.newWindowServerURL(desktop: desktop),
+        openServerWindow: { [weak self] id in self?.openPrimaryWindow(id) },
+        helpURL: OmnigentMacApp.helpURL, checkForUpdates: checkForUpdates,
+        showSettings: OmnigentMacApp.showSettings(desktop: desktop, toggling: true),
+        localServer: desktop.localServer, showServerLogs: desktop.showServerLogs)
+    ).install(services: services)
     if !Self.isTestHost, tabKeyMonitor == nil {
       tabKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
         guard let window = NSApp.keyWindow, event.window === window,
@@ -294,15 +292,15 @@ final class OmnigentMacAppDelegate: OmnigentDesktopAppDelegate {
         showSettings: OmnigentMacApp.showSettings(desktop: desktop, toggling: false))
     }
     if Self.opensWorkspaceOnLaunch(notification, isTestHost: Self.isTestHost) {
-      openInitialWorkspaceIfNeeded()
+      openInitialWorkspaceIfNeeded(.launch)
     }
   }
 
   @objc private func workspaceWindowsRestored(_ notification: Notification) {
     desktop.router.finishRestoringWindows()
-    if pendingInitialWorkspace {
-      pendingInitialWorkspace = false
-      openInitialWorkspaceIfNeeded()
+    if let pending = pendingInitialWorkspace {
+      pendingInitialWorkspace = nil
+      openInitialWorkspaceIfNeeded(pending)
     }
   }
 
@@ -320,14 +318,15 @@ final class OmnigentMacAppDelegate: OmnigentDesktopAppDelegate {
   }
 
   @discardableResult
-  private func openInitialWorkspaceIfNeeded() -> Bool {
+  private func openInitialWorkspaceIfNeeded(_ request: WorkspaceRequest = .reopen) -> Bool {
     guard desktop.registry.workspaceToReopen(in: NSApp.orderedWindows) == nil else { return false }
     if desktop.router.isRestoringWindows {
-      pendingInitialWorkspace = true
+      if pendingInitialWorkspace == nil || request == .launch { pendingInitialWorkspace = request }
       return true
     }
-    let server = OmnigentMacApp.newWindowServerURL(demo: Self.demoServerURL, desktop: desktop)
-    openPrimaryWindow(.newWindow(serverURL: server))
+    let id = OmnigentMacApp.initialWorkspace(
+      demo: Self.demoServerURL, services: services, coldLaunch: request == .launch)
+    openPrimaryWindow(id)
     return true
   }
 

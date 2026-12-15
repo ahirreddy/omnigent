@@ -1,318 +1,90 @@
-import AppKit
-import OmnigentPlatform
-public import SwiftUI
+public import Foundation
+public import OmnigentPlatform
 
-/// Settings: General, Notifications, the app's extra tabs, Local Server and Advanced, handed in
-/// that order to the page that lays them out. The app shows them as a page of its window, with
-/// the tabs as a sidebar's categories; without a page they are a `Settings` scene's tabs
-/// (``SettingsTabWindow``).
-///
-/// The package does not depend on the browser package, so the app supplies the General tab's
-/// browser section (typically `OmnigentBrowser.BrowserEngineSettingsView`, which lists only the
-/// engines its build offers).
-public struct OmnigentSettingsView<BrowserSettings: View, Page: View>: View {
+/// Desktop categories shared by the standalone settings window and the workspace sidebar.
+public struct OmnigentSettingsView {
   private let desktop: DesktopController
   private let recentServers: [URL]
-  private let browserSettings: @MainActor () -> BrowserSettings
+  private let browserSettings: @MainActor () -> [DesktopSettingsSection]
   private let extraTabs: [SettingsTabItem]
-  private let selection: Binding<String>?
-  private let page: ([SettingsTabItem], Binding<String>) -> Page
-  @State private var localSelection = SettingsTabID.general
+  private let selection: NativeValue<String>?
 
-  /// Creates the view.
-  /// - Parameters:
-  ///   - desktop: The shell services.
-  ///   - recentServers: The user's recent servers, offered as the default server.
-  ///   - extraTabs: Tabs after Notifications, in order.
-  ///   - selection: The shown tab's id (a ``SettingsTabID`` or an extra tab's title), so the
-  ///     app can open Settings at a tab; the view keeps its own when `nil`.
-  ///   - browserSettings: A `Section` for the General tab's browser settings.
-  ///   - page: Lays out the tabs, in order, around the shown tab's id.
+  /// Places edition-specific General groups after the built-in server and shortcut controls.
   public init(
     desktop: DesktopController, recentServers: [URL] = [],
-    extraTabs: [SettingsTabItem] = [], selection: Binding<String>? = nil,
-    @ViewBuilder browserSettings: @escaping @MainActor () -> BrowserSettings,
-    @ViewBuilder page: @escaping ([SettingsTabItem], Binding<String>) -> Page
+    extraTabs: [SettingsTabItem] = [], selection: NativeValue<String>? = nil,
+    browserSettings: @escaping @MainActor () -> [DesktopSettingsSection] = { [] }
   ) {
     self.desktop = desktop
     self.recentServers = recentServers
     self.extraTabs = extraTabs
     self.selection = selection
     self.browserSettings = browserSettings
-    self.page = page
   }
 
-  /// The page, over every tab.
-  public var body: some View {
-    page(tabs, selection ?? $localSelection)
+  /// Builds standalone Settings. The main app uses tabs directly in its own sidebar.
+  public func makeView(in context: NativeViewContext = .init()) -> SettingsTabWindow {
+    SettingsTabWindow(tabs: tabs, selection: selection, in: context)
   }
 
   /// Every tab, in order: General and Notifications, the app's, then Local Server and Advanced.
-  var tabs: [SettingsTabItem] {
+  public var tabs: [SettingsTabItem] {
     let leading = [
-      SettingsTabItem(SettingsTabID.general, systemImage: "gearshape") {
+      SettingsTabItem(SettingsTabID.general, systemImage: "gearshape") { context in
         GeneralSettingsTab(
           preferences: desktop.preferences, managed: desktop.managedPreferences,
-          recentServers: recentServers, browserSettings: browserSettings(),
-          floatingPanel: desktop.floatingPanelShortcut)
+          recentServers: recentServers, browserSettings: browserSettings,
+          floatingPanel: desktop.floatingPanelShortcut
+        ).makeView(in: context)
       },
-      SettingsTabItem(SettingsTabID.notifications, systemImage: "bell.badge") {
+      SettingsTabItem(SettingsTabID.notifications, systemImage: "bell.badge") { context in
         NotificationSettingsTab(
-          preferences: desktop.preferences, notifications: desktop.notifications)
+          preferences: desktop.preferences, notifications: desktop.notifications
+        ).makeView(in: context)
       },
     ]
     let trailing = [
-      SettingsTabItem(SettingsTabID.localServer, systemImage: "server.rack") {
+      SettingsTabItem(SettingsTabID.localServer, systemImage: "server.rack") { context in
         LocalServerSettingsTab(
           manager: desktop.localServer, preferences: desktop.localServerPreferences,
-          showLogs: desktop.showServerLogs)
+          showLogs: desktop.showServerLogs
+        ).makeView(in: context)
       },
-      SettingsTabItem(SettingsTabID.advanced, systemImage: "gearshape.2") {
-        AdvancedSettingsTab(managed: desktop.managedPreferences)
+      SettingsTabItem(SettingsTabID.advanced, systemImage: "gearshape.2") { context in
+        AdvancedSettingsTab(managed: desktop.managedPreferences).makeView(in: context)
       },
     ]
     return leading + extraTabs + trailing
   }
 }
 
-extension OmnigentSettingsView where Page == SettingsTabWindow {
-  /// Creates the view as a `Settings` scene's tabs.
-  /// - Parameters:
-  ///   - desktop: The shell services.
-  ///   - recentServers: The user's recent servers, offered as the default server.
-  ///   - extraTabs: Tabs after Notifications, in order.
-  ///   - selection: The shown tab's id; the view keeps its own when `nil`.
-  ///   - browserSettings: A `Section` for the General tab's browser settings.
-  public init(
-    desktop: DesktopController, recentServers: [URL] = [], extraTabs: [SettingsTabItem] = [],
-    selection: Binding<String>? = nil,
-    @ViewBuilder browserSettings: @escaping @MainActor () -> BrowserSettings
-  ) {
-    self.init(
-      desktop: desktop, recentServers: recentServers, extraTabs: extraTabs,
-      selection: selection, browserSettings: browserSettings
-    ) { tabs, selection in
-      SettingsTabWindow(tabs: tabs, selection: selection)
-    }
-  }
-}
-
-extension OmnigentSettingsView where BrowserSettings == EmptyView, Page == SettingsTabWindow {
-  /// Creates the view without browser settings.
-  /// - Parameters:
-  ///   - desktop: The shell services.
-  ///   - recentServers: The user's recent servers, offered as the default server.
-  public init(desktop: DesktopController, recentServers: [URL] = []) {
-    self.init(desktop: desktop, recentServers: recentServers) { EmptyView() }
-  }
-}
-
-struct GeneralSettingsTab<BrowserSettings: View>: View {
-  @Bindable var preferences: DesktopPreferences
+struct GeneralSettingsTab {
+  let preferences: DesktopPreferences
   let managed: ManagedPreferences
   let recentServers: [URL]
-  let browserSettings: BrowserSettings
-  /// The floating New Agent panel's shortcut, shown while a server offers the panel.
+  var browserSettings: @MainActor () -> [DesktopSettingsSection] = { [] }
   var floatingPanel: FloatingPanelShortcut?
-  @State private var organizationServers: [ManagedServer] = []
-  @State private var managedError: ManagedPreferencesError?
 
-  var body: some View {
-    // The form scrolls within the assigned viewport. A window's minimum-size probe
-    // would otherwise wrap each setting's description in a one-point column.
-    GeometryReader { _ in form }
-      .task { readManaged() }
-  }
-
-  private var form: some View {
-    MacGeneralSettingsForm {
-      Section {
-        serverRow.containerValue(\.appKitSettingsContent, serverRow.formContent)
-      } header: {
-        SettingsFormLabel("Servers")
+  func makeView(in context: NativeViewContext = .init()) -> MacGeneralSettingsForm {
+    let servers = Result { () throws(ManagedPreferencesError) in try managed.servers().servers }
+    let selection = NativeValue(
+      get: { preferences.defaultServerURL },
+      set: { preferences.defaultServerURL = $0 })
+    let row: DefaultServerSetting
+    switch servers {
+    case .success(let values):
+      row = DefaultServerSetting(
+        selection: selection, managed: values, recents: recentServers, error: nil)
+    case .failure(let error):
+      row = DefaultServerSetting(
+        selection: selection, managed: [], recents: recentServers, error: error)
+    }
+    return MacGeneralSettingsForm(in: context, retainsControls: true) { _ in
+      var sections = [DesktopSettingsSection("Servers", rows: [row.formContent])]
+      if let floatingPanel, floatingPanel.isAvailable {
+        sections.append(FloatingPanelShortcutSection(shortcut: floatingPanel).section)
       }
-      if let floatingPanel {
-        FloatingPanelShortcutSection(shortcut: floatingPanel)
-      }
-      browserSettings
-    }
-  }
-
-  private var serverRow: DefaultServerSetting {
-    DefaultServerSetting(
-      selection: $preferences.defaultServerURL, managed: organizationServers,
-      recents: recentServers, error: managedError)
-  }
-
-  private func readManaged() {
-    do {
-      organizationServers = try managed.servers().servers
-      managedError = nil
-    } catch {
-      organizationServers = []
-      managedError = error
-    }
-  }
-}
-
-struct NotificationSettingsTab: View {
-  @Bindable var preferences: DesktopPreferences
-  let notifications: DesktopNotificationCenter
-  var isAvailable = DesktopNotificationCenter.isAvailable
-  var listSounds: @MainActor () throws -> [String] = SystemSounds.names
-  @State private var soundNames: [String] = []
-  @State private var errorMessage: String?
-
-  var body: some View {
-    NotificationSettingsForm(
-      permission: permissionLabel, permissionAction: permissionAction,
-      turnEnded: $preferences.notifyTurnEnded, asksForInput: $preferences.notifyElicitations,
-      runnerOffline: $preferences.notifyRunnerOffline, playSound: $preferences.soundEnabled,
-      sound: $preferences.soundName, choices: soundNames, error: errorMessage
-    )
-    .onChange(of: preferences.soundName) { preview() }
-    .task {
-      loadSounds()
-      await refreshAuthorization()
-    }
-  }
-
-  private var permissionAction: NotificationSettingsForm.PermissionAction? {
-    switch notifications.authorization {
-    case .notDetermined, .unknown:
-      .init(title: "Allow Notifications\u{2026}", enabled: isAvailable) {
-        Task { await requestAuthorization() }
-      }
-    case .denied, .provisional:
-      .init(
-        title: "Open Notification Settings\u{2026}", enabled: true,
-        perform: openSystemNotificationSettings)
-    case .authorized:
-      nil
-    }
-  }
-
-  private var permissionLabel: String {
-    guard isAvailable else { return "Unavailable outside the app" }
-    return switch notifications.authorization {
-    case .unknown: "Checking\u{2026}"
-    case .notDetermined: "Not requested"
-    case .denied: "Off in System Settings"
-    case .authorized: "Allowed"
-    case .provisional: "Delivered quietly"
-    }
-  }
-
-  private func loadSounds() {
-    do {
-      soundNames = try listSounds()
-      if !soundNames.contains(preferences.soundName), let first = soundNames.first {
-        preferences.soundName =
-          soundNames.contains(SystemSounds.defaultName) ? SystemSounds.defaultName : first
-      }
-    } catch {
-      soundNames = []
-      errorMessage = "Could not list system sounds: \(error.localizedDescription)"
-    }
-  }
-
-  private func preview() {
-    do {
-      try SystemSounds.play(preferences.soundName)
-    } catch {
-      errorMessage = "Could not play \(preferences.soundName)."
-    }
-  }
-
-  private func refreshAuthorization() async {
-    guard isAvailable else { return }
-    do {
-      try await notifications.refreshAuthorization()
-    } catch {
-      errorMessage = "Could not read notification permission: \(error)"
-    }
-  }
-
-  private func requestAuthorization() async {
-    do {
-      try await notifications.requestAuthorization()
-    } catch {
-      errorMessage = "Could not request notification permission: \(error)"
-    }
-  }
-
-  private func openSystemNotificationSettings() {
-    let url = DesktopNotificationCenter.systemSettingsURL(
-      bundleIdentifier: Bundle.main.bundleIdentifier)
-    guard let url, NSWorkspace.shared.open(url) else {
-      errorMessage = "Open System Settings > Notifications to change this."
-      return
-    }
-  }
-}
-
-struct AdvancedSettingsTab: View {
-  let managed: ManagedPreferences
-  @State private var snapshot: Result<ManagedPreferencesSnapshot, ManagedPreferencesError>?
-  @State private var internalFeatures: Result<Bool, ManagedPreferencesError>?
-
-  var body: some View {
-    Form {
-      Section {
-        switch snapshot {
-        case .none:
-          ProgressView()
-        case .success(let snapshot) where snapshot.servers.isEmpty:
-          Text("No organization servers are configured.").foregroundStyle(.secondary)
-        case .success(let snapshot):
-          ForEach(snapshot.servers, id: \.url) { server in
-            LabeledContent(server.displayName, value: server.url.absoluteString)
-          }
-          if let domain = snapshot.serversDomain {
-            LabeledContent(
-              "Source", value: snapshot.serversAreForced ? "\(domain) (profile)" : domain)
-          }
-        case .failure(let error):
-          Text("Ignored: \(error.localizedSummary)").foregroundStyle(.red)
-        }
-        LabeledContent("Internal features", value: internalFeaturesLabel)
-      } header: {
-        Text("Managed by your organization")
-      } footer: {
-        Text(domainsFootnote)
-      }
-      Section {
-        Button("Reset Window Position") {
-          NSWindow.removeFrame(usingName: ServerWindowMetrics.frameAutosaveName)
-        }
-      } header: {
-        Text("Troubleshooting")
-      }
-    }
-    .formStyle(.grouped)
-    .task { read() }
-  }
-
-  private var domainsFootnote: String {
-    switch managed.domains.count {
-    case 0: "No managed preference domain is read."
-    case 1: "Read from the \(managed.domains[0]) preference domain."
-    default: "Read from the \(managed.domains.formatted(.list(type: .and))) preference domains."
-    }
-  }
-
-  private var internalFeaturesLabel: String {
-    switch internalFeatures {
-    case .none: ""
-    case .success(let enabled): enabled ? "On" : "Off"
-    case .failure(let error): "Off (\(error.localizedSummary))"
-    }
-  }
-
-  private func read() {
-    snapshot = Result { () throws(ManagedPreferencesError) in try managed.servers() }
-    internalFeatures = Result { () throws(ManagedPreferencesError) in
-      try managed.internalFeaturesEnabled()
+      return sections + browserSettings()
     }
   }
 }

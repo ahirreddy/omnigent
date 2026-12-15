@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   final class MacSidebarProjectCell: NSTableCellView {
     private static let newLabel = "New session in project"
@@ -10,24 +10,24 @@
     private let disclosure = NSButton()
     private var create: NSButton?
     private var actions: NSButton?
-    private struct Binding: Equatable {
+    private struct NativeValue: Equatable {
       let closed: MacSidebarProjectRow.Closed
       let revision: Int
       let fontSize: CGFloat
     }
 
-    private var binding: Binding?
-    private var pendingActions: (() -> MacSidebarProjectSource)?
-    private var source: MacSidebarProjectSource?
-    private var actionSource: MacSidebarProjectSource? { pendingActions?() ?? source }
-    private var environment = EnvironmentValues()
+    private var binding: NativeValue?
+    private var pendingActions: (() -> SidebarProjectSource)?
+    private var source: SidebarProjectSource?
+    private var actionSource: SidebarProjectSource? { pendingActions?() ?? source }
+    private var environment = NativeViewContext()
     private var openBoard: () -> Void = {}
     private var tracking: NSTrackingArea?
     private var hovered = false
     private var targeted = false
     private var marker: SidebarMarker?
     private var observation = MacSidebarProjectActivity()
-    private let pager = MacSidebarProjectSource.Pager()
+    private let pager = SidebarProjectSource.Pager()
 
     override var isFlipped: Bool { true }
     override var intrinsicContentSize: NSSize {
@@ -52,7 +52,7 @@
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     private func show(
-      _ source: MacSidebarProjectSource, environment: EnvironmentValues,
+      _ source: SidebarProjectSource, environment: NativeViewContext,
       fontSize: CGFloat, openBoard: @escaping () -> Void
     ) {
       binding = nil
@@ -121,7 +121,7 @@
       }
     }
 
-    /// Read live hidden sessions outside the enclosing SwiftUI table update.
+    /// Read live hidden sessions outside the enclosing table update.
     private func observeMarker() {
       observation.show(source?.marker, projectID: source?.project.id, in: self) { [weak self] in
         self?.setMarker($0)
@@ -243,10 +243,10 @@
     }
 
     func bind(
-      _ row: MacSidebarProjectRow, revision: Int, environment: EnvironmentValues, fontSize: CGFloat,
+      _ row: MacSidebarProjectRow, revision: Int, environment: NativeViewContext, fontSize: CGFloat,
       openBoard: @escaping (String) -> Void
     ) {
-      let next = row.closed.map { Binding(closed: $0, revision: revision, fontSize: fontSize) }
+      let next = row.closed.map { NativeValue(closed: $0, revision: revision, fontSize: fontSize) }
       if let next, next == binding {
         self.environment = environment
         self.openBoard = { openBoard(next.closed.id) }
@@ -303,7 +303,7 @@
       setAccessibilityIdentifier("sidebar-project-\(project.id)")
     }
 
-    private func updateAccessibility(_ source: MacSidebarProjectSource) {
+    private func updateAccessibility(_ source: SidebarProjectSource) {
       for button in [disclosure, create, actions].compactMap({ $0 }) {
         button.isEnabled = environment.isEnabled
       }

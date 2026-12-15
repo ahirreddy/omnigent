@@ -1,6 +1,6 @@
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   import UIKit
 
@@ -28,7 +28,8 @@
     func mobileList(regular: Bool) async throws {
       var opened: [String] = []
       let window = try InProcessWindow(
-        AgentTreePanel(state: state, actions: AgentTreeActions(open: { opened.append($0) })),
+        view: AgentTreePanel(state: state, actions: AgentTreeActions(open: { opened.append($0) }))
+          .makeView(),
         width: regular ? 810 : 320, height: 750, horizontalSizeClass: regular ? .regular : .compact)
       defer { window.close() }
       await window.settle()
@@ -57,7 +58,7 @@
       let window = try InProcessWindow(controller: controller, width: 320, height: 750)
       defer { window.close() }
       var folded: [String] = []
-      let style = AgentTreeCellStyle(environment: EnvironmentValues())
+      let style = AgentTreeCellStyle(environment: NativeViewContext())
       func update(_ state: AgentTreeState) {
         controller.update(
           MobileAgentTreeList(

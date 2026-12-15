@@ -1,12 +1,17 @@
 #if os(iOS)
   import OmnigentUIComponents
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
-  extension PaneHeaderControls: UIViewRepresentable {
-    func makeUIView(context: Context) -> PaneHeaderBar { PaneHeaderBar() }
+  extension PaneHeaderControls {
+    func makeView(in context: NativeViewContext) -> PaneHeaderBar {
+      let bar = PaneHeaderBar(frame: .zero)
+      update(bar, in: context)
+      return bar
+    }
 
-    func updateUIView(_ view: PaneHeaderBar, context: Context) {
+    func update(_ view: PaneHeaderBar, in context: NativeViewContext) {
+      view.isUserInteractionEnabled = context.isEnabled
       view.show(self)
     }
 

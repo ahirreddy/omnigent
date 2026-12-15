@@ -1,7 +1,8 @@
 #if os(macOS)
   import Foundation
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
+  import AppKit
   import Testing
 
   @testable import OmnigentUIComponents
@@ -24,11 +25,10 @@
         date: .now)
       item.canReply = true
       let sources = PagePaletteSources()
-      let screen = OffscreenWindow(
-        InboxView(state: InboxViewState(items: [item]), actions: bed.actions)
-          .defaultAppStorage(bed.store)
-          .onPreferenceChange(PagePalettePreference.self) { sources.visible = $0 },
-        width: 720, height: 620)
+      let context = NativeViewContext().setting(\.pagePaletteSources, sources)
+      let inbox = InboxView(
+        state: InboxViewState(items: [item]), actions: bed.actions, store: bed.store)
+      let screen = OffscreenWindow(inbox.makeView(in: context), width: 720, height: 620)
       defer { screen.close() }
       try #require(await screen.waitUntil { !sources.visible.isEmpty })
       let entries = sources.entries(for: quickPick)
@@ -46,20 +46,33 @@
     @Test("Window session commands preserve the active page’s own actions")
     func bothSources() async throws {
       let sources = PagePaletteSources()
-      let screen = OffscreenWindow(
-        Text("Inbox")
-          .pagePaletteActions {
-            [PagePaletteAction("page", "Mark all read", symbol: "envelope.open") {}]
-          }
-          .sessionPaletteSource { id in
-            [PagePaletteAction("row", "Open \(id)", symbol: "macwindow") {}]
-          }
-          .onPreferenceChange(PagePalettePreference.self) { sources.visible = $0 },
-        width: 320, height: 240)
+      let context = NativeViewContext().setting(\.pagePaletteSources, sources)
+      let page = NSTextField(labelWithString: "Inbox")
+      context.pagePaletteActions(on: page) {
+        [PagePaletteAction("page", "Mark all read", symbol: "envelope.open") {}]
+      }
+      var sessions = SessionListActions()
+      var opened: String?
+      sessions.openInNewWindow = { opened = $0.id }
+      context.sessionPaletteActions(
+        state: { SidebarViewState(list: SessionListViewState(sessions: [])) },
+        actions: SidebarActions(sessions: sessions),
+        row: { SidebarRowContent(session: SessionSummary(id: $0, title: $0)) })
+      let screen = OffscreenWindow(page, width: 320, height: 240)
       defer { screen.close() }
       try #require(await screen.waitUntil { sources.visible.count == 2 })
       #expect(sources.entries(for: quickPick).map(\.title) == ["Mark all read"])
-      #expect(sources.sessionEntries("chosen", state: quickPick).map(\.title) == ["Open chosen"])
+      let commands = sources.sessionEntries("chosen", state: quickPick)
+      let open = try #require(commands.first { $0.title == "Open in new window" })
+      guard case .sessionCommand(let source, let session, let id) = open.target else {
+        Issue.record("Missing session action")
+        return
+      }
+      sources.perform(source: source, id: id, state: quickPick, session: session)
+      #expect(opened == "chosen")
+      page.isHidden = true
+      #expect(sources.entries(for: quickPick).isEmpty)
+      #expect(!sources.sessionEntries("chosen", state: quickPick).isEmpty)
     }
 
     @Test("A changed permission, disabled flag or removed page prevents a previously listed action")

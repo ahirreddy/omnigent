@@ -1,13 +1,15 @@
 import Foundation
 import OmnigentPlatform
-import SwiftUI
 
-/// One sidebar session row, as the web's: the title on one line, an optional details line, and
-/// on the right the session's attention (Needs you > Failed > Working > Unread, with a
-/// disconnected ring before Unread), else a draft pencil, else the relative time. Hovering on Mac
-/// reveals pin, archive and more buttons; the same actions are in the context menu and are VoiceOver
-/// actions, so nothing needs hover.
-struct SessionRow: View {
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+/// The native cells on both platforms consume the same row data and actions.
+@MainActor
+struct SessionRow {
   let session: SessionSummary
   let info: SessionRowInfo
   let isUnread: Bool
@@ -35,206 +37,13 @@ struct SessionRow: View {
   var family = SessionRowFamily.standalone
   /// Its tooltip's family line: "Nested sessions: 2" or "Nested in: Lead".
   var familyDetail: String?
+  var standaloneSelection = false
 
-  #if os(macOS)
-    @Environment(\.usesAppKitSidebarRows) private var usesAppKitSidebarRows
-    @Environment(\.appKitSessionHovered) private var tableHover
-  #endif
-  private var effectiveHover: Bool {
-    #if os(macOS)
-      isHovered || tableHover
-    #else
-      isHovered
-    #endif
-  }
-
-  @State private var isHovered = false
-  @Environment(\.hingePosture) private var posture
-  @Environment(\.defaultMinListRowHeight) private var rowHeight
-  /// Hover shows Pin and Archive beside More; off, they stay in the menus.
-  @AppStorage(InterfacePreferences.sessionRowQuickActionsKey) private var quickActions = true
-
-  private var drawsMobileFace: Bool {
-    #if os(iOS)
-      usesMobileSessionFace && !(effectiveHover && menu.showsHoverActions)
-    #else
-      false
-    #endif
-  }
-
-  var body: some View {
-    let nativeBranch = family.isNested && drawsMobileFace
-    // One view of one type, whatever the family: a body that chooses between views makes the
-    // list build every row to count them, on screen or not.
-    HStack(spacing: SessionFamilyMetrics.gutterSpacing) {
-      if !nativeBranch { gutter }
-      content
-    }
-    .padding(.leading, nativeBranch ? 0 : family.indent)
-    .sessionFamilyConnector(rowHeight: rowHeight, family: nativeBranch ? .standalone : family)
-  }
-
-  /// Aligns every icon and title with its siblings.
-  @ViewBuilder private var gutter: some View {
-    if case .head(let isExpanded, let toggle) = family {
-      // Its own button, outside the row's combined element, so VoiceOver reads it apart.
-      SessionFamilyChevron(sessionID: session.id, isExpanded: isExpanded, toggle: toggle)
-    } else if posture == .unavailable || family.isNested {
-      Color.clear
-        .frame(width: SessionFamilyMetrics.gutter, height: SessionFamilyMetrics.gutter)
-        .accessibilityHidden(true)
-    }
-  }
-
-  private var content: some View {
-    let metadata = visibleDetails
-    return face(metadata)
-      // Height comes from the list's `defaultMinListRowHeight`, the same for every sidebar row.
-      .contentShape(Rectangle())
-      .countsRenders("session row")
-      .onHover { isHovered = $0 }
-      #if os(iOS)
-        .simultaneousGesture(
-          TapGesture(count: 2).onEnded { beginInlineRename?() },
-          including: beginInlineRename == nil ? .subviews : .all
-        )
-      #endif
-      .modifier(
-        SessionCreatorTooltip(
-          session: session, info: info, family: familyDetail, now: now,
-          lookup: creatorLookup, hovered: effectiveHover)
-      )
-      .contextMenu { SessionRowMenuItems(menu: menu) }
-      // One element for the row, except while its title is edited in place: a combined row
-      // would hide the field from VoiceOver and from keyboard access.
-      .accessibilityElement(children: Self.accessibilityChildren(isRenaming: inlineRename != nil))
-      .accessibilityLabel(accessibilityText(for: metadata), isEnabled: !drawsMobileFace)
-      .accessibilityAddTraits(isSelecting && isChecked ? .isSelected : [])
-      .accessibilityActions { menu.accessibilityItems }
-      .accessibilityIdentifier("session-row-\(session.id)")
-  }
-
-  @ViewBuilder private func face(_ metadata: [Detail]) -> some View {
-    #if os(iOS)
-      if drawsMobileFace {
-        MobileSessionFace(row: self, labels: nativeText(metadata))
-          .frame(maxWidth: .infinity, alignment: .leading)
-      } else {
-        standardFace(metadata)
-      }
-    #else
-      standardFace(metadata)
-    #endif
-  }
-
-  private func standardFace(_ metadata: [Detail]) -> some View {
-    HStack(alignment: .center, spacing: Theme.Spacing.small) {
-      if isSelecting {
-        Image(systemName: isChecked ? "checkmark.circle.fill" : "circle")
-          .foregroundStyle(isChecked ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-          .accessibilityHidden(true)
-      }
-      if harnessIcon != .hidden {
-        SessionHarnessMark(
-          harness: info.harness,
-          style: harnessIcon.resolved(isActive: Self.isActive(session, info: info))
-        )
-        .anchorPreference(key: SessionMarkAnchor.self, value: .bounds) { $0 }
-      }
-      labels(metadata)
-      Spacer(minLength: 4)
-      if effectiveHover, menu.showsHoverActions, !isSelecting, inlineRename == nil {
-        hoverActions
-      } else {
-        trailing
-      }
-    }
-  }
-
-  private var hoverActions: some View {
-    HStack(spacing: Theme.Spacing.tiny) {
-      if quickActions, menu.offersPin {
-        Button(
-          session.isPinned ? "Unpin" : "Pin",
-          systemImage: session.isPinned ? "pin.slash" : "pin"
-        ) {
-          menu.togglePin()
-        }
-        .help(session.isPinned ? "Unpin" : "Pin")
-      }
-      if quickActions, let setArchived = menu.actions.setArchived, session.canArchive {
-        Button(
-          session.isArchived ? "Unarchive" : "Archive",
-          systemImage: session.isArchived ? "tray.and.arrow.up" : "archivebox"
-        ) {
-          setArchived(session, !session.isArchived)
-        }
-        .help(session.isArchived ? "Unarchive" : "Archive")
-      }
-      Menu {
-        SessionRowMenuItems(menu: menu)
-      } label: {
-        Label("More", systemImage: "ellipsis")
-      }
-      .menuIndicator(.hidden)
-      .fixedSize()
-      .help("More actions")
-    }
-    .labelStyle(.iconOnly)
-    .buttonStyle(.borderless)
-    .foregroundStyle(.secondary)
-  }
-
-  @ViewBuilder private func labels(_ metadata: [Detail]) -> some View {
-    #if os(macOS)
-      if usesAppKitSidebarRows, inlineRename == nil {
-        nativeLabels(metadata)
-      } else {
-        standardLabels(metadata)
-      }
-    #else
-      standardLabels(metadata)
-    #endif
-  }
-
-  private func standardLabels(_ metadata: [Detail]) -> some View {
-    VStack(alignment: .leading, spacing: 1) {
-      if let inlineRename {
-        InlineTitleField(rename: inlineRename)
-      } else {
-        Text(session.title)
-          .lineLimit(1)
-          .fontWeight(isUnread ? .semibold : .regular)
-          .foregroundStyle(session.isMuted ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
-          .anchorPreference(key: SessionMarkAnchor.self, value: .bounds) { $0 }
-      }
-      if let goal = info.goal {
-        Label("\(goal.statusLabel) · \(goal.objective)", systemImage: goal.symbol)
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .lineLimit(1)
-          .accessibilityHidden(true)
-      }
-      if project != nil || !metadata.isEmpty {
-        HStack(spacing: Theme.Spacing.tiny) {
-          if let project {
-            if let icon = project.icon {
-              Text(icon).accessibilityHidden(true)
-            } else {
-              Image(systemName: "folder").accessibilityHidden(true)
-            }
-            Text(project.name)
-          }
-          if !metadata.isEmpty {
-            if project != nil { Text("\u{00B7}") }
-            Text(metadata.map(\.value).joined(separator: " \u{00B7} "))
-          }
-        }
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .lineLimit(1)
-      }
-    }
+  /// The component catalog renders a single row without a list or a live subscription.
+  var standaloneSource: SidebarSessionSource {
+    SidebarSessionSource(
+      selected: standaloneSelection, drag: .init(id: session.id, payload: nil, joinsNest: false),
+      snapshot: SidebarRowContent(session: session), row: { _ in self }, drop: { _, _ in false })
   }
 
   /// Whether the session is alive for its harness mark: a turn runs or waits on the user, or its
@@ -244,23 +53,6 @@ struct SessionRow: View {
     switch session.attention {
     case .needsYou, .working: return true
     case .failed, .unread, .idle: return info.hasLiveSandbox
-    }
-  }
-
-  @ViewBuilder private var trailing: some View {
-    HStack(spacing: Theme.Spacing.extraSmall) {
-      if info.isShared {
-        Image(systemName: "person.2")
-          .font(.caption2)
-          .foregroundStyle(.secondary)
-          .accessibilityLabel("Shared")
-      }
-      if let marker = activityMarker {
-        SidebarMarkerView(marker: marker)
-          .help(help(for: marker))
-      } else {
-        quietTrailing
-      }
     }
   }
 
@@ -281,59 +73,39 @@ struct SessionRow: View {
 /// A title edited in place: Return or leaving the field saves it, Escape cancels.
 struct InlineRename {
   /// The text being edited.
-  let text: Binding<String>
+  let text: NativeValue<String>
   /// Saves the trimmed title (nothing for an empty or unchanged one).
   let commit: () -> Void
   /// Abandons the edit.
   let cancel: () -> Void
 }
 
-/// A row's harness mark, crossfading as the session comes and goes between color and one color.
-private struct SessionHarnessMark: View {
-  let harness: String?
-  let style: HarnessIconStyle
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-  var body: some View {
-    ZStack {
-      HarnessIcon(harness: harness, style: style)
-        .id(style)
-        .transition(.opacity)
+#if os(macOS)
+  extension SessionRow: NativeControlConfiguration {
+    typealias Coordinator = Void
+    typealias Control = MacSidebarSessionCell
+    func makeControl(context: Context) -> MacSidebarSessionCell {
+      MacSidebarSessionCell()
     }
-    .animation(reduceMotion ? nil : Theme.Motion.feedback, value: style)
-  }
-}
 
-private struct InlineTitleField: View {
-  let rename: InlineRename
-  @FocusState private var isFocused: Bool
+    func refresh(_ cell: MacSidebarSessionCell, context: Context) {
+      cell.show(standaloneSource, id: .session(session.id), environment: context.environment)
+    }
 
-  var body: some View {
-    TextField("Title", text: rename.text)
-      .textFieldStyle(.plain)
-      .focused($isFocused)
-      .onSubmit(rename.commit)
-      #if os(macOS)
-        .onExitCommand(perform: rename.cancel)
-      #endif
-      .task {
-        // The list keeps the focus until the double-click that started this has finished.
-        do {
-          try await Task.sleep(for: Theme.Timing.pause(.milliseconds(100)))
-        } catch {
-          return
-        }
-        isFocused = true
-      }
-      .onChange(of: isFocused) { _, focused in
-        if !focused { rename.commit() }
-      }
-      .accessibilityIdentifier("session-row-rename-field")
+    func measure(
+      _ proposal: ControlSizeLimit, control cell: MacSidebarSessionCell, context: Context
+    )
+      -> CGSize?
+    {
+      let height = cell.face.intrinsicContentSize.height
+      let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? cell.fittingSize.width
+      return CGSize(width: width, height: height)
+    }
   }
-}
+#endif
 
 /// The pink "Needs you" capsule, with the request count when there is more than one.
-struct NeedsYouCapsule: View {
+struct NeedsYouCapsule {
   static let title: LocalizedStringResource = "Needs you"
   static let verticalPadding: CGFloat = 1.5
   let requests: Int
@@ -346,27 +118,9 @@ struct NeedsYouCapsule: View {
     requests > 1 ? "\(requests) requests need your response" : "Needs your response"
   }
 
-  var body: some View {
-    let capsule = HStack(spacing: Theme.Spacing.tiny) {
-      Text(Self.title)
-      if requests > 1 {
-        Text("\(requests)").monospacedDigit()
-      }
-    }
-    .font(.caption2.weight(.semibold))
-    .foregroundStyle(Theme.attention)
-    .padding(.horizontal, Theme.Spacing.small)
-    .padding(.vertical, Self.verticalPadding)
-    // An opaque base, so a selected row's tint never lowers the text's contrast.
-    .background(ThemeColor.attentionFill, in: Capsule())
-    .background(ThemeColor.surface, in: Capsule())
-    .accessibilityElement(children: .ignore)
-    .accessibilityLabel(requests > 1 ? "Needs you, \(requests) requests" : "Needs you")
-    if showsHelp {
-      capsule.help(Self.help(requests: requests))
-    } else {
-      capsule
-    }
+  func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    SidebarMarkerView(marker: .needsYou(requests: requests), isInButton: !showsHelp).makeView(
+      in: context)
   }
 }
 

@@ -1,9 +1,15 @@
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
 import OmnigentWorkspaceUI
-import SwiftUI
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Maps the open pull request's Changes tab state (``SessionPanelStore``) onto
 /// ``PullRequestChangesView``, with the web Changes tab's rules and wording.
@@ -16,25 +22,14 @@ enum PullRequestChangesAdapter {
   /// - Returns: The view.
   static func view(
     _ panel: SessionPanelStore, canEdit: Bool, openCommitInTab: (@MainActor (String) -> Void)? = nil
-  ) -> AnyView {
-    var changesActions = actions(panel, canEdit: canEdit)
-    if changesActions.openCommit != nil { changesActions.openCommitInTab = openCommitInTab }
-    return AnyView(
-      VStack(alignment: .leading, spacing: 0) {
-        if panel.changesMode == .changes, let basis = panel.stackDiffBasis {
-          PullRequestStackBaseControl(panel: panel, basis: basis)
-        }
-        PullRequestChangesView(state: state(panel, canEdit: canEdit), actions: changesActions)
+  ) -> @MainActor (NativeView?, NativeViewContext) -> NativeView {
+    let adapter = ChangesPage(panel: panel, canEdit: canEdit, openCommitInTab: openCommitInTab)
+    return { mounted, context in
+      if let current = mounted as? PageAdapterContent<ChangesPage> {
+        adapter.update(current, in: context)
+        return current
       }
-      .task(id: panel.desiredStackDiff) { await panel.loadStackDiff() }
-      .whileVisible { _ in await watch(panel) })
-  }
-
-  /// Reads the local comments, then the review threads every 10 seconds, while the tab shows.
-  private static func watch(_ panel: SessionPanelStore) async {
-    await panel.loadLocalComments()
-    if panel.detail.value?.capabilities.reviewThreads == true {
-      await panel.watchReviewThreads()
+      return adapter.makeView(in: context)
     }
   }
 
@@ -42,6 +37,7 @@ enum PullRequestChangesAdapter {
   struct Inputs {
     let panel: SessionPanelStore
     let canEdit: Bool
+    let environment: NativeViewContext
     let listing: Listing
     /// Every listed file.
     let files: [StackedDiffFile]
@@ -49,7 +45,8 @@ enum PullRequestChangesAdapter {
     let visible: [StackedDiffFile]
     let viewed: PullRequestViewedState
 
-    init(_ panel: SessionPanelStore, canEdit: Bool) {
+    init(_ panel: SessionPanelStore, canEdit: Bool, in context: NativeViewContext = .init()) {
+      environment = context
       self.panel = panel
       self.canEdit = canEdit
       listing = Listing(panel)
@@ -61,8 +58,10 @@ enum PullRequestChangesAdapter {
   }
 
   /// The tab's state.
-  static func state(_ panel: SessionPanelStore, canEdit: Bool) -> PullRequestChangesState {
-    let inputs = Inputs(panel, canEdit: canEdit)
+  static func state(
+    _ panel: SessionPanelStore, canEdit: Bool, in context: NativeViewContext = .init()
+  ) -> PullRequestChangesState {
+    let inputs = Inputs(panel, canEdit: canEdit, in: context)
     var state = PullRequestChangesState()
     toolbar(inputs, into: &state)
     notices(inputs, into: &state)
@@ -224,13 +223,16 @@ enum PullRequestChangesAdapter {
     let permissions = ReviewThreadsAdapter.permissions(panel, canEdit: inputs.canEdit)
     content.annotations =
       reviewing
-      ? ReviewThreadsAdapter.annotations(panel, files: inputs.visible, permissions: permissions)
+      ? ReviewThreadsAdapter.annotations(
+        panel, files: inputs.visible, permissions: permissions, in: inputs.environment)
       : StackedDiffAnnotations()
     for file in inputs.visible {
-      content.annotations.headers[file.path] = AnyView(
-        headerActions(panel, file: file, viewed: inputs.viewed, reviewing: reviewing))
+      content.annotations.headers[file.path] = headerActions(
+        panel, file: file, viewed: inputs.viewed, reviewing: reviewing
+      ).reviewSlot(in: inputs.environment)
     }
-    content.footer = unavailableSection(panel, files: inputs.files, permissions: permissions)
+    content.footer = unavailableSection(
+      panel, files: inputs.files, permissions: permissions, in: inputs.environment)
     return content
   }
 
@@ -273,4 +275,56 @@ enum PullRequestChangesAdapter {
     actions.diff = diff
     return actions
   }
+}
+
+private struct ChangesPage: PageAdapter {
+  let panel: SessionPanelStore
+  let canEdit: Bool
+  let openCommitInTab: (@MainActor (String) -> Void)?
+  var local = Local()
+
+  final class Local {
+    lazy var header = NativeSlot()
+    lazy var body = NativeSlot()
+    lazy var column: NativeStack = {
+      let stack = NativeStack()
+      stack.append(header)
+      stack.append(body, share: 1)
+      return stack
+    }()
+  }
+
+  var identity: AnyHashable { ObjectIdentifier(panel) }
+
+  func render(in page: PageAdapterContent<Self>) {
+    let context = page.context
+    var commands = PullRequestChangesAdapter.actions(panel, canEdit: canEdit)
+    if commands.openCommit != nil { commands.openCommitInTab = openCommitInTab }
+    if panel.changesMode == .changes, let basis = panel.stackDiffBasis {
+      local.header.content = PullRequestStackBaseControl(panel: panel, basis: basis).makeView(
+        in: context)
+    } else {
+      local.header.content = nil
+    }
+    let changes = PullRequestChangesView(
+      state: PullRequestChangesAdapter.state(panel, canEdit: canEdit, in: context),
+      actions: commands)
+    if let view = local.body.content {
+      changes.update(view, in: context)
+    } else {
+      local.body.content = changes.makeView(in: context)
+    }
+    page.show(local.column)
+    page.load("stack", key: panel.desiredStackDiff) { [panel] in await panel.loadStackDiff() }
+    page.load("threads", key: panel.openPullRequest) { [panel] in await Self.watch(panel) }
+  }
+
+  /// Reads the local comments, then the review threads every 10 seconds, while the tab shows.
+  private static func watch(_ panel: SessionPanelStore) async {
+    await panel.loadLocalComments()
+    if panel.detail.value?.capabilities.reviewThreads == true {
+      await panel.watchReviewThreads()
+    }
+  }
+
 }

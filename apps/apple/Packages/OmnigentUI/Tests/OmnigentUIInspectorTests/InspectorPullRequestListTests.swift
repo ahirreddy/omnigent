@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -14,14 +14,14 @@
     private func panel(
       _ state: PullRequestsPanelState, spy: PullRequestSpy, extras: PullRequestPanelExtras? = nil,
       hasRefresh: Bool = true
-    ) -> OffscreenWindow<AnyView> {
+    ) -> OffscreenWindow<NSView> {
       SystemSideEffects.reset()
       var refresh: (@MainActor () -> Void)?
       if hasRefresh { refresh = { spy.calls.append("refresh") } }
       return OffscreenWindow(
-        AnyView(
-          PullRequestsPanel(
-            state: state, extras: extras ?? spy.extras, open: spy.open, refresh: refresh)),
+        PullRequestsPanel(
+          state: state, extras: extras ?? spy.extras, open: spy.open, refresh: refresh
+        ).makeView(in: .init()),
         width: 500, height: 500)
     }
 
@@ -64,7 +64,8 @@
     func failedWithoutRefresh() throws {
       let spy = PullRequestSpy()
       let screen = OffscreenWindow(
-        AnyView(PullRequestsPanel(state: .failed("boom"), open: spy.open, refresh: nil)),
+        PullRequestsPanel(state: .failed("boom"), open: spy.open, refresh: nil).makeView(
+          in: .init()),
         width: 500,
         height: 500)
       defer { screen.close() }
@@ -127,15 +128,16 @@
     func opensRow() throws {
       let spy = PullRequestSpy()
       let good = OffscreenWindow(
-        AnyView(PullRequestList(pullRequests: [PullRequestFixture.summary()], open: spy.open)),
+        PullRequestList(pullRequests: [PullRequestFixture.summary()], open: spy.open).makeView(
+          in: .init()),
         width: 500, height: 300)
       defer { good.close() }
       try clickLastRow(good)
       #expect(spy.opened == [URL(string: PullRequestFixture.url)])
 
       let broken = OffscreenWindow(
-        AnyView(
-          PullRequestList(pullRequests: [PullRequestFixture.summary(url: "")], open: spy.open)),
+        PullRequestList(pullRequests: [PullRequestFixture.summary(url: "")], open: spy.open)
+          .makeView(in: .init()),
         width: 500, height: 300)
       defer { broken.close() }
       try clickLastRow(broken)
@@ -143,7 +145,7 @@
     }
 
     /// Clicks the last row's title, not the narrow actions menu beside it.
-    private func clickLastRow(_ screen: OffscreenWindow<AnyView>) throws {
+    private func clickLastRow(_ screen: OffscreenWindow<NSView>) throws {
       let row = try #require(screen.controlFrames.last { $0.width > 80 })
       try screen.click(CGPoint(x: row.midX, y: row.midY))
     }
@@ -167,7 +169,7 @@
       let list = PullRequestList(
         pullRequests: [PullRequestFixture.summary()], open: spy.open, actions: spy.actions)
       SystemSideEffects.reset()
-      let screen = OffscreenWindow(AnyView(list), width: 500, height: 300)
+      let screen = OffscreenWindow(list.makeView(in: .init()), width: 500, height: 300)
       defer { screen.close() }
       func menu() throws -> NSMenu {
         try #require(try screen.menu(ofRow: 0))
@@ -186,7 +188,7 @@
       let spy = PullRequestSpy()
       let list = PullRequestList(
         pullRequests: [PullRequestFixture.summary(url: "")], open: spy.open, actions: spy.actions)
-      let screen = OffscreenWindow(AnyView(list), width: 500, height: 300)
+      let screen = OffscreenWindow(list.makeView(in: .init()), width: 500, height: 300)
       defer { screen.close() }
       #expect(try #require(try screen.menu(ofRow: 0)).titles == ["Unlink PR"])
     }
@@ -210,18 +212,18 @@
   @MainActor
   struct InspectorPullRequestLinkTests {
     private func panel(_ spy: PullRequestSpy, extras: PullRequestPanelExtras? = nil)
-      -> OffscreenWindow<AnyView>
+      -> OffscreenWindow<NSView>
     {
       OffscreenWindow(
-        AnyView(
-          PullRequestsPanel(
-            state: .loaded(PullRequestFixture.two, synced: true),
-            extras: extras ?? spy.extras, open: spy.open, refresh: nil)),
+        PullRequestsPanel(
+          state: .loaded(PullRequestFixture.two, synced: true),
+          extras: extras ?? spy.extras, open: spy.open, refresh: nil
+        ).makeView(in: .init()),
         width: 500, height: 400)
     }
 
     /// Opens the field with the toolbar's Link a PR.
-    private func openField(_ screen: OffscreenWindow<AnyView>) throws {
+    private func openField(_ screen: OffscreenWindow<NSView>) throws {
       try screen.clickControl(at: 0)
     }
 
@@ -305,9 +307,9 @@
     func linkFromEmpty() throws {
       let spy = PullRequestSpy()
       let screen = OffscreenWindow(
-        AnyView(
-          PullRequestsPanel(
-            state: .loaded([], synced: true), extras: spy.extras, open: spy.open, refresh: nil)),
+        PullRequestsPanel(
+          state: .loaded([], synced: true), extras: spy.extras, open: spy.open, refresh: nil
+        ).makeView(in: .init()),
         width: 500, height: 400)
       defer { screen.close() }
       #expect(screen.controlFrames.count == 2)
@@ -332,7 +334,8 @@
     @Test("An error with no way to dismiss it has no X")
     func errorBarWithoutDismiss() {
       let screen = OffscreenWindow(
-        AnyView(PullRequestErrorBar(message: "Couldn't link", dismiss: nil)), width: 400,
+        PullRequestErrorBar(message: "Couldn't link", dismiss: nil).makeView(in: .init()),
+        width: 400,
         height: 100)
       defer { screen.close() }
       #expect(screen.controlFrames.isEmpty)

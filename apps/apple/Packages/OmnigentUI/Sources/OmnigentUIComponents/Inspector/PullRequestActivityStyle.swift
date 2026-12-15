@@ -1,4 +1,4 @@
-import SwiftUI
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
@@ -22,22 +22,22 @@ struct PullRequestActivityStyle: Equatable {
   let link: PlatformColor
   let rtl: Bool
 
-  init(_ environment: EnvironmentValues) {
+  init(_ environment: NativeViewContext) {
     #if os(macOS)
       caption = .preferredFont(forTextStyle: .caption1)
       let callout = PlatformFont.preferredFont(forTextStyle: .callout)
     #else
       let traits = UITraitCollection(
-        preferredContentSizeCategory: UIContentSizeCategory(environment.dynamicTypeSize))
+        preferredContentSizeCategory: environment.dynamicTypeSize.category)
       caption = .preferredFont(forTextStyle: .caption1, compatibleWith: traits)
       let callout = PlatformFont.preferredFont(forTextStyle: .callout, compatibleWith: traits)
     #endif
     author = .systemFont(ofSize: caption.pointSize, weight: .medium)
     commentAuthor = .systemFont(ofSize: callout.pointSize, weight: .semibold)
     code = .monospacedSystemFont(ofSize: caption.pointSize, weight: .regular)
-    primary = PlatformColor(ThemeColor.primary.resolve(in: environment))
-    secondary = PlatformColor(ThemeColor.secondary.resolve(in: environment))
-    link = PlatformColor(ThemeColor.link.resolve(in: environment))
+    primary = ThemeColor.primary.resolve(in: environment)
+    secondary = ThemeColor.secondary.resolve(in: environment)
+    link = ThemeColor.link.resolve(in: environment)
     rtl = environment.layoutDirection == .rightToLeft
   }
 

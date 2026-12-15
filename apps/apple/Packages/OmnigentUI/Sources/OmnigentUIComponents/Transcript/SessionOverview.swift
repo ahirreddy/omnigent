@@ -1,10 +1,25 @@
+import Foundation
+import Observation
+public import OmnigentPlatform
 import OmnigentWorkspaceUI
-public import SwiftUI
 
-extension EnvironmentValues {
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+extension NativeViewContext {
   /// The server's `session_overview` feature: the toolbar's cost chip opens the session's
   /// overview, and agents show what they cost.
-  @Entry public var offersSessionOverview = false
+  public var offersSessionOverview: Bool {
+    get { self[OffersSessionOverviewOption.self] }
+    set { self[OffersSessionOverviewOption.self] = newValue }
+  }
+
+  private enum OffersSessionOverviewOption: NativeContextKey {
+    static let defaultValue: Bool = false
+  }
 }
 
 // `nil` (no such route on the server) differs from empty (nothing priced yet), as the core's.
@@ -64,102 +79,157 @@ struct SessionOverviewReading: Equatable {
   var isWide = false
 }
 
-extension EnvironmentValues {
-  @Entry var sessionOverviewSpace: SessionOverviewSpace?
+extension NativeViewContext {
+  var sessionOverviewSpace: SessionOverviewSpace? {
+    get { self[SessionOverviewSpaceOption.self] }
+    set { self[SessionOverviewSpaceOption.self] = newValue }
+  }
+
+  private enum SessionOverviewSpaceOption: NativeContextKey {
+    static let defaultValue: SessionOverviewSpace? = nil
+  }
 }
 
 /// The overview breakpoint uses the full window, independent of the sidebar and inspector.
-struct SessionOverviewWindowWidth: ViewModifier {
-  @State private var space = SessionOverviewSpace()
-
-  func body(content: Content) -> some View {
-    content
-      .environment(\.sessionOverviewSpace, space)
-      .onGeometryChange(for: Bool.self) {
-        $0.size.width >= 1_280
-      } action: {
-        space.isWide = $0
-      }
-  }
-}
-
-/// The toolbar's cost chip (the web's `SessionCostButton`): the session's cost, or "—" until
-/// one is known; it opens the session's overview.
-struct SessionCostChip: View {
+struct SessionCostChip {
   let state: ConversationViewState
   let costs: AgentCostSource?
   var changes: ChangesModel?
-  var docked: Binding<Bool>?
-  @Environment(\.offersSessionOverview) private var offers
-  @State private var isShown = false
+  var docked: NativeValue<Bool>?
 
-  var body: some View {
-    if offers {
-      let cost = SessionOverviewReading.cost(in: state.section("usage"))
-      Button {
-        if let docked { docked.wrappedValue.toggle() } else { isShown.toggle() }
-      } label: {
-        Text(cost ?? "\u{2014}").font(.callout.monospacedDigit())
-      }
-      .help((docked?.wrappedValue ?? isShown) ? "Hide session overview" : "Show session overview")
-      .accessibilityLabel("\(cost ?? "Unknown cost"), session overview")
-      .accessibilityIdentifier("header-session-cost")
-      .onChange(of: docked != nil) { _, hasDock in if hasDock { isShown = false } }
-      .popover(isPresented: $isShown) {
-        SessionOverviewView(state: state, costs: costs, changes: changes) { isShown = false }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let cost = SessionOverviewReading.cost(in: state.section("usage"))
+    let button = ContentAction(cost ?? "—", in: context) {}
+    let popover = PullRequestPopover()
+    button.invoke = { [weak button, popover] in
+      guard let button else { return }
+      if let docked {
+        docked.value.toggle()
+        button.explain(docked.value ? "Hide session overview" : "Show session overview")
+      } else if popover.isShown {
+        popover.close()
+      } else {
+        let overview = SessionOverviewView(
+          state: state, costs: costs, changes: changes,
+          close: { [weak popover] in popover?.close() })
+        let content = OverviewRegion(overview, in: context)
+        content.popover = popover
+        popover.present(content, size: content.popoverSize, from: button, in: context)
       }
     }
+    button.explain(docked?.value == true ? "Hide session overview" : "Show session overview")
+    button.describeContent("\(cost ?? "Unknown cost"), session overview")
+    button.isHidden = !context.offersSessionOverview
+    return button.named("header-session-cost")
   }
 }
 
-/// The session's overview (the web's `SessionOverview`): its cost, each model's cost, the
-/// tokens, and its direct sub-agents with what each cost.
-struct SessionOverviewView: View {
+struct SessionOverviewView {
   let state: ConversationViewState
   let costs: AgentCostSource?
-  /// The session's uncommitted changes; `nil` where it has no workspace.
   var changes: ChangesModel?
   var docked = false
   let close: () -> Void
-  @State private var tags: [String: String] = [:]
-  /// Why the sub-agents' costs could not be read.
-  @State private var tagsFailure: String?
 
-  var body: some View {
-    let overview = SessionOverviewReading(state.section("usage"))
-    let children = state.sections.filter { $0.id.hasPrefix("child-") }
-    SessionOverviewTable(
-      rows: SessionOverviewRow.rows(
-        usage: overview, changes: changes?.state.value, children: children, tags: tags,
-        failure: tagsFailure)
-    )
-    .frame(minWidth: docked ? 256 : 280, idealWidth: docked ? 256 : 300)
-    .safeAreaInset(edge: .top, spacing: 0) { header }
-    .task(id: overview.cost) { await readTags() }
-    .task { if case .idle = changes?.state { await changes?.reload() } }
-    .accessibilityIdentifier("session-overview")
+  func makeView(in context: NativeViewContext) -> NativeView {
+    OverviewRegion(self, in: context)
   }
 
-  private var header: some View {
-    HStack {
-      Text("Session overview").font(.headline)
-      Spacer()
-      Button("Hide session overview", systemImage: "xmark", action: close)
-        .labelStyle(.iconOnly)
-        .buttonStyle(.borderless)
+  func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? OverviewRegion)?.apply(self, in: context)
+  }
+}
+
+private final class OverviewRegion: NativeSlot {
+  weak var popover: PullRequestPopover?
+  var popoverSize: CGSize {
+    let width: CGFloat = 300
+    return CGSize(width: width, height: contentSizeThatFits(width: width).height)
+  }
+
+  private let table = NativeSlot(frame: .zero)
+  private let observation = NativeObservation()
+  private var input: SessionOverviewView
+  private var context: NativeViewContext
+  private var task: Task<Void, Never>?
+  private var changesRead: Task<Void, Never>?
+  private var tags = [String: String]()
+  private var failure: String?
+
+  init(_ input: SessionOverviewView, in context: NativeViewContext) {
+    self.input = input
+    self.context = context
+    super.init(frame: .zero)
+    identify("session-overview")
+    let column = NativeStack(.vertical)
+    let header = NativeStack(.horizontal, insets: .init(Theme.Spacing.medium), alignment: .center)
+    header.append(contentLabel("Session overview", font: context.font(.headline)), share: 1)
+    let close = ContentAction(
+      "Hide session overview", symbol: "xmark", iconOnly: true, in: context
+    ) { [weak self] in self?.input.close() }
+    header.append(close)
+    column.append(header)
+    column.append(table, share: 1)
+    content = column
+    attachmentDidChange = { [weak self] attached in
+      guard let self else { return }
+      if attached { reload() } else { stop() }
     }
-    .padding([.horizontal, .top], Theme.Spacing.medium)
+    refresh()
   }
 
-  /// Reads the sub-agents' costs, again whenever the session's cost changes.
-  private func readTags() async {
-    guard let costs else { return }
-    switch await costs.read() {
-    case .success(let read):
-      tags = read ?? [:]
-      tagsFailure = nil
-    case .failure(let failure):
-      tagsFailure = failure.message
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  func apply(_ input: SessionOverviewView, in context: NativeViewContext) {
+    let changed =
+      self.input.state.header.id != input.state.header.id
+      || SessionOverviewReading.cost(in: self.input.state.section("usage"))
+        != SessionOverviewReading.cost(in: input.state.section("usage"))
+      || (self.input.costs == nil) != (input.costs == nil)
+      || self.input.changes !== input.changes
+    self.input = input
+    self.context = context
+    if changed && contentIsAttached { reload() } else { refresh() }
+  }
+
+  private func refresh() {
+    observation.observe { [weak self] in
+      guard let self else { return }
+      let state = input.state
+      let rows = SessionOverviewRow.rows(
+        usage: .init(state.section("usage")),
+        changes: input.changes?.state.value,
+        children: state.sections.filter { $0.id.hasPrefix("child-") },
+        tags: tags, failure: failure)
+      table.mount(SessionOverviewTable(rows: rows), in: context)
+      if let popover, popover.isShown { popover.resize(popoverSize) }
+    }
+  }
+
+  private func stop() {
+    observation.cancel()
+    task?.cancel()
+    changesRead?.cancel()
+  }
+
+  private func reload() {
+    stop()
+    tags = [:]
+    failure = nil
+    refresh()
+    if let changes = input.changes, case .idle = changes.state {
+      changesRead = Task { await changes.reload() }
+    }
+    guard let costs = input.costs else { return }
+    task = Task { [weak self] in
+      let read = await costs.read()
+      guard let self, !Task.isCancelled else { return }
+      switch read {
+      case .success(let values): tags = values ?? [:]
+      case .failure(let error): failure = error.message
+      }
+      refresh()
     }
   }
 }

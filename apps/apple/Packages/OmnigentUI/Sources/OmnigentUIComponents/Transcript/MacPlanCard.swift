@@ -1,21 +1,23 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
-  struct MacPlanCard: NSViewRepresentable {
+  struct MacPlanCard: NativeControlConfiguration {
     let section: EventSection
     let expanded: Bool
     let choose: (Bool) -> Void
 
-    func makeNSView(context: Context) -> MacPlanCardView {
+    typealias Coordinator = Void
+    typealias Control = MacPlanCardView
+    func makeControl(context: Context) -> MacPlanCardView {
       MacPlanCardView(frame: .zero)
     }
 
-    func updateNSView(_ view: MacPlanCardView, context: Context) {
+    func refresh(_ view: MacPlanCardView, context: Context) {
       view.update(section, expanded: expanded, environment: context.environment, choose: choose)
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: MacPlanCardView, context: Context)
+    func measure(_ proposal: ControlSizeLimit, control nsView: MacPlanCardView, context: Context)
       -> CGSize?
     {
       nsView.size(at: proposal.width)
@@ -38,10 +40,10 @@
       let locale: Locale
       let enabled: Bool
 
-      init(_ environment: EnvironmentValues) {
+      init(_ environment: NativeViewContext) {
         rows = PlanChecklistStyle(environment)
-        surface = NSColor(ThemeColor.surface.resolve(in: environment))
-        border = NSColor(ThemeColor.border.resolve(in: environment))
+        surface = ThemeColor.surface.resolve(in: environment)
+        border = ThemeColor.border.resolve(in: environment)
         borderWidth = environment.colorSchemeContrast == .increased ? 1.5 : 0.5
         locale = environment.locale
         enabled = environment.isEnabled
@@ -86,7 +88,7 @@
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     func update(
-      _ next: EventSection, expanded: Bool, environment: EnvironmentValues,
+      _ next: EventSection, expanded: Bool, environment: NativeViewContext,
       choose: @escaping (Bool) -> Void
     ) {
       self.choose = choose

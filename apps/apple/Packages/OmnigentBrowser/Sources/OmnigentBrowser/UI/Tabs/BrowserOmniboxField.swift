@@ -1,311 +1,359 @@
-public import SwiftUI
+import OmnigentPlatform
 
-/// The address and search field. Shows the page URL; while editing, suggestions from history,
-/// bookmarks and open tabs, plus go or search for what was typed. On the Mac it is a toolbar
-/// field with the favicon and bookmark star; on iPhone and iPad it is Safari's address pill.
-struct BrowserOmniboxField: View {
-  /// How the field looks.
-  enum Style {
-    /// A toolbar field with the favicon and the bookmark star (Mac).
-    case toolbar
-    /// Safari's pill: the domain centered until tapped, reload or stop at its trailing edge and
-    /// the load progress along its bottom edge (iPhone, iPad).
-    case pill
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+/// A single native editor owns focus and marked text across page, bookmark and icon updates.
+final class BrowserOmniboxField: NativeLayoutView {
+  private let model: BrowserTabModel
+  private let environment: BrowserEnvironment
+  private let field = BrowserTextField("Search or enter address", identifier: "browser.omnibox")
+  private let capsule = BrowserPlatformView()
+  private let icon = BrowserImageView()
+  private let suggestions = BrowserOmniboxSuggestionList()
+  private weak var overlayHost: BrowserPlatformView?
+  private let address = NativeObservation()
+  private let controls = NativeObservation()
+  private let requests = NativeObservation()
+  private var requested: Int
+  private var hasFocus = false
+  private var changed = false
+  var editingChanged: ((Bool) -> Void)?
+  var commandsActive = true {
+    didSet { if !commandsActive && hasFocus { resign() } }
+  }
+  #if os(macOS)
+    private let star = BrowserButton("", identifier: "browser.bookmarkStar", style: .plain)
+    private var error: NSPopover?
+  #else
+    private let display = UIButton()
+    private let reload: BrowserNavigationButton
+    private let clear = BrowserButton(
+      "Clear", icon: "xmark.circle.fill", identifier: "browser.omnibox.clear", style: .plain)
+    private let cancel = BrowserButton(
+      "Cancel", identifier: "browser.omnibox.cancel", style: .plain)
+    private let progress = BrowserLoadingProgress(identifier: "browser.progress")
+    private let loading = NativeObservation()
+  #endif
+
+  init(model: BrowserTabModel, environment: BrowserEnvironment) {
+    self.model = model
+    self.environment = environment
+    requested = model.omniboxFocusRequest
+    #if os(iOS)
+      reload = BrowserNavigationButton(model: model, action: .reload)
+    #endif
+    super.init(frame: .zero)
+    for child in [capsule, icon, field] as [BrowserPlatformView] { addSubview(child) }
+    configureControls()
+    field.edit = { [weak self] text in self?.editing(text) }
+    field.submit = { [weak self] in self?.submit() }
+    field.cancel = { [weak self] in self?.revert() }
+    field.focusChanged = { [weak self] in self?.changeFocus($0) }
+    field.moveSelection = { [weak self] in self?.suggestions.move($0) }
+    suggestions.choose = { [weak self] in self?.choose($0) }
+    attachmentDidChange = { [weak self] attached in self?.attach(attached) }
+    address.bind {
+      model.url
+    } update: { [weak self] _ in
+      self?.revert()
+    }
+    requests.bind {
+      model.omniboxFocusRequest
+    } update: { [weak self] request in
+      guard let self, requested != request else { return }
+      requested = request
+      focus()
+    }
   }
 
-  let model: BrowserTabModel
-  let environment: BrowserEnvironment
-  var style = Style.toolbar
-  /// Follows whether the address is being edited, so the row can make room for it.
-  var isEditing: Binding<Bool>?
-  @State private var text = ""
-  @State private var editing = false
-  @State private var selected = 0
-  @State private var selection: TextSelection?
-  @State private var error: BrowserError?
-  @Environment(\.browserTabCommandsActive) private var commandsActive
-  @FocusState private var focused: Bool
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
 
-  static let pillHeight: CGFloat = 44
-  private static let pillAccessory: CGFloat = 40
+  /// The suggestion list belongs to the tab, even when the field is in a toolbar.
+  func installSuggestions(in host: BrowserPlatformView) {
+    overlayHost = host
+    host.addSubview(suggestions)
+  }
 
-  var body: some View {
-    let suggestions = currentSuggestions
-    HStack(spacing: 8) {
-      chrome(suggestions)
-        .overlay(alignment: .topLeading) {
-          if focused, editing, !suggestions.isEmpty {
-            BrowserOmniboxSuggestionList(suggestions: suggestions, selected: selected) {
-              choose($0)
-            }
-            .offset(y: style == .pill ? Self.pillHeight + 4 : 34)
-          }
+  private func attach(_ attached: Bool) {
+    guard attached else {
+      suggestions.isHidden = true
+      #if os(macOS)
+        error?.close()
+      #endif
+      return
+    }
+    // AppKit can give the first field the keyboard while ordering a new window.
+    Task { [weak self, requested] in
+      guard let self, window != nil, self.requested == requested, !changed else { return }
+      if requested > 0 && model.showsEmptyPage {
+        focus()
+      }
+      #if os(macOS)
+        if let window, !model.showsEmptyPage && field.currentEditor() != nil {
+          let page = model.tab?.keyboardView
+          window.makeFirstResponder(commandsActive && page?.window === window ? page : nil)
         }
-      if style == .pill, focused {
-        Button("Cancel") { focused = false }
-          .buttonStyle(.plain)
-          .fixedSize()
-          .accessibilityIdentifier("browser.omnibox.cancel")
-      }
-    }
-    .zIndex(10)
-    .onChange(of: model.url, initial: true) { revert() }
-    .onChange(of: focused) { _, isFocused in
-      if let isEditing, isEditing.wrappedValue != isFocused { isEditing.wrappedValue = isFocused }
-      guard isFocused else {
-        revert()
-        return
-      }
-      // As in Safari, focusing selects the whole address, so typing replaces it. After the
-      // tap that focused the field places its caret.
-      Task { selection = TextSelection(range: text.startIndex..<text.endIndex) }
-    }
-    .onChange(of: model.omniboxFocusRequest, initial: true) { previous, request in
-      // The field is built again each time its tab shows. A request from before that still
-      // holds on a new tab's empty page only; a page that has loaded takes the keyboard itself.
-      guard commandsActive else { return }
-      if request != previous || (request > 0 && model.showsEmptyPage) { focused = true }
-    }
-    .popover(
-      isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })
-    ) {
-      Text(error?.localizedDescription ?? "").padding()
-        .presentationCompactAdaptation(.popover)
+      #endif
     }
   }
 
-  @ViewBuilder private func chrome(_ suggestions: [BrowserOmniboxSuggestion]) -> some View {
-    switch style {
-    case .toolbar: toolbarField(suggestions)
-    case .pill: pill(suggestions)
-    }
+  private func focus() {
+    guard commandsActive, let window else { return }
+    #if os(macOS)
+      window.makeFirstResponder(field)
+      field.selectText(nil)
+    #else
+      if !window.isHidden { field.becomeFirstResponder() }
+      field.selectAll(nil)
+    #endif
   }
 
-  private func field(_ suggestions: [BrowserOmniboxSuggestion]) -> some View {
-    TextField(
-      "Search or enter address", text: $text, selection: $selection,
-      // The pill draws its own label while it is not being edited.
-      prompt: style == .pill && !focused ? Text(verbatim: "") : nil
-    )
-    .textFieldStyle(.plain)
-    .autocorrectionDisabled()
-    .addressInput()
-    .focused($focused)
-    .onSubmit { submit(suggestions) }
-    .onKeyPress(.downArrow) {
-      selected = min(selected + 1, max(0, suggestions.count - 1))
-      return .handled
-    }
-    .onKeyPress(.upArrow) {
-      selected = max(selected - 1, 0)
-      return .handled
-    }
-    .onKeyPress(.escape) {
+  private func changeFocus(_ value: Bool) {
+    guard value != hasFocus else { return }
+    hasFocus = value
+    if value {
+      #if os(macOS)
+        if let editor = field.currentEditor() as? NSTextView {
+          editor.isAutomaticTextReplacementEnabled = false
+          editor.isAutomaticSpellingCorrectionEnabled = false
+        }
+      #endif
+      // A pointer click places the caret after focus moves, so select on the next turn.
+      Task { [weak self] in
+        guard let self, hasFocus, !changed else { return }
+        #if os(macOS)
+          field.selectText(nil)
+        #else
+          field.selectAll(nil)
+        #endif
+      }
+    } else {
       revert()
-      return .handled
     }
-    .onChange(of: text) {
-      if focused { editing = true }
-      selected = 0
-    }
-    .accessibilityIdentifier("browser.omnibox")
+    editingChanged?(value)
+    requestLayout()
   }
 
-  private func toolbarField(_ suggestions: [BrowserOmniboxSuggestion]) -> some View {
-    HStack(spacing: 6) {
+  #if os(macOS)
+    private func configureControls() {
+      capsule.wantsLayer = true
+      field.isBordered = false
+      field.drawsBackground = false
+      field.focusRingType = .none
+      field.lineBreakMode = .byTruncatingMiddle
+      icon.imageScaling = .scaleProportionallyUpOrDown
+      addSubview(star)
+      star.pressed = { [model] in model.toggleBookmark() }
+      controls.observe { [weak self] in self?.updateControls() }
+    }
+
+    private func updateControls() {
       if let image = model.favicon?.image {
-        image.resizable().frame(width: 16, height: 16)
+        icon.image = image
+        icon.contentTintColor = nil
       } else {
-        Image(systemName: model.url?.scheme == "https" ? "lock.fill" : "globe")
-          .foregroundStyle(.secondary)
-          .frame(width: 16, height: 16)
-          .accessibilityLabel(model.url?.scheme == "https" ? "Secure" : "Page")
+        let secure = model.url?.scheme == "https"
+        icon.image = NSImage(
+          systemSymbolName: secure ? "lock.fill" : "globe",
+          accessibilityDescription: secure ? "Secure" : "Page")
+        icon.contentTintColor = .secondaryLabelColor
       }
-      field(suggestions)
-      if let url = model.url, BrowserHistoryStore.isRecordable(url) {
-        Button(
-          model.isBookmarked ? "Remove Bookmark" : "Bookmark This Page",
-          systemImage: model.isBookmarked ? "star.fill" : "star"
-        ) {
-          model.toggleBookmark()
-        }
-        .foregroundStyle(
-          model.isBookmarked ? AnyShapeStyle(TintShapeStyle.tint) : AnyShapeStyle(Color.secondary)
-        )
-        .accessibilityIdentifier("browser.bookmarkStar")
+      star.isHidden = model.url.map(BrowserHistoryStore.isRecordable) != true
+      let saved = model.isBookmarked
+      star.setLabel(
+        saved ? "Remove Bookmark" : "Bookmark This Page", icon: saved ? "star.fill" : "star")
+      star.contentTintColor = saved ? .controlAccentColor : .secondaryLabelColor
+      requestLayout()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+      super.viewDidChangeEffectiveAppearance()
+      requestLayout()
+    }
+
+    override func arrange(in rect: CGRect) {
+      let rtl = isLayoutRightToLeft
+      let height = min(30, rect.height)
+      capsule.frame = CGRect(x: 0, y: 0, width: rect.width, height: height)
+      capsule.layer?.cornerRadius = height / 2
+      capsule.layer?.backgroundColor =
+        NSColor.labelColor.withAlphaComponent(hasFocus ? 0.11 : 0.07).cgColor
+      capsule.layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.6).cgColor
+      capsule.layer?.borderWidth = hasFocus ? 1.5 : 0
+      icon.frame = CGRect(x: rtl ? rect.width - 26 : 10, y: height / 2 - 8, width: 16, height: 16)
+      let trailing: CGFloat = star.isHidden ? 10 : 34
+      star.frame = CGRect(x: rtl ? 4 : rect.width - 30, y: 0, width: 26, height: height)
+      let textHeight = ceil(field.intrinsicContentSize.height)
+      field.frame = CGRect(
+        x: rtl ? trailing : 32, y: floor((height - textHeight) / 2),
+        width: max(1, rect.width - 32 - trailing), height: textHeight)
+      positionSuggestions()
+    }
+  #else
+    private func configureControls() {
+      field.borderStyle = .none
+      field.clearButtonMode = .never
+      field.autocorrectionType = .no
+      field.autocapitalizationType = .none
+      field.keyboardType = .webSearch
+      field.returnKeyType = .go
+      field.accessibilityLabel = "Search or enter address"
+      icon.image = UIImage(systemName: "magnifyingglass")
+      icon.tintColor = .secondaryLabel
+      icon.contentMode = .center
+      icon.isAccessibilityElement = false
+      display.isUserInteractionEnabled = false
+      display.isAccessibilityElement = false
+      capsule.backgroundColor = .tertiarySystemFill
+      capsule.cornerConfiguration = .capsule()
+      clear.configuration?.baseForegroundColor = .secondaryLabel
+      clear.pressed = { [weak self] in
+        self?.field.value = ""
+        self?.editing("")
+      }
+      cancel.pressed = { [weak self] in self?.resign() }
+      for view in [display, reload, clear, cancel, progress] as [UIView] { addSubview(view) }
+      controls.bind { [model] in
+        model.url
+      } update: { [weak self] url in
+        self?.display.configuration = BrowserAddressDisplay(url: url).buttonConfiguration()
+      }
+      loading.observe { [weak self] in
+        guard let self else { return }
+        progress.update(loading: model.isLoading, progress: model.estimatedProgress)
       }
     }
-    .padding(.horizontal, 10)
-    .padding(.vertical, 5)
-    .background(.quaternary.opacity(focused ? 0.9 : 0.6), in: Capsule())
-    .overlay {
-      if focused { Capsule().strokeBorder(TintShapeStyle.tint.opacity(0.6), lineWidth: 1.5) }
-    }
-  }
 
-  /// The address stays in the field (clear while not editing), so a tap on the domain focuses
-  /// it; the empty leading slot balances reload so the domain sits centered.
-  private func pill(_ suggestions: [BrowserOmniboxSuggestion]) -> some View {
-    HStack(spacing: 0) {
-      Image(systemName: "magnifyingglass")
-        .foregroundStyle(.secondary)
-        .frame(width: Self.pillAccessory)
-        .opacity(focused ? 1 : 0)
-        .accessibilityHidden(true)
-      field(suggestions)
-        .foregroundStyle(focused ? AnyShapeStyle(.primary) : AnyShapeStyle(.clear))
-        .overlay {
-          if !focused {
-            BrowserDomainLabel(url: model.url).allowsHitTesting(false)
-          }
-        }
-      pillTrailing
+    override func arrange(in rect: CGRect) {
+      let rtl = isLayoutRightToLeft
+      let extra = hasFocus ? ceil(cancel.intrinsicContentSize.width) + 8 : 0
+      let width = max(1, rect.width - extra)
+      capsule.frame = CGRect(x: rtl ? extra : 0, y: 0, width: width, height: 44)
+      cancel.isHidden = !hasFocus
+      cancel.frame = CGRect(x: rtl ? 0 : width + 8, y: 0, width: max(0, extra - 8), height: 44)
+      icon.isHidden = !hasFocus
+      icon.frame = CGRect(
+        x: rtl ? capsule.frame.maxX - 40 : capsule.frame.minX, y: 0, width: 40, height: 44)
+      display.isHidden = hasFocus
+      field.frame = CGRect(x: capsule.frame.minX + 40, y: 0, width: max(1, width - 80), height: 44)
+      field.textColor = hasFocus ? .label : .clear
+      field.placeholder = hasFocus ? "Search or enter address" : nil
+      display.frame = field.frame
+      let trailing = CGRect(
+        x: rtl ? capsule.frame.minX : capsule.frame.maxX - 40, y: 0, width: 40, height: 44)
+      reload.frame = trailing
+      reload.isHidden = hasFocus
+      clear.frame = trailing
+      clear.isHidden = !hasFocus || field.value.isEmpty
+      progress.frame = CGRect(
+        x: capsule.frame.minX + 20, y: 41.5, width: max(0, width - 40), height: 2.5)
+      positionSuggestions()
     }
-    .frame(height: Self.pillHeight)
-    .background(.fill.tertiary, in: Capsule())
-    .overlay(alignment: .bottom) { BrowserPillProgress(model: model) }
-  }
+  #endif
+}
 
-  /// Reload or stop, or Clear while editing.
-  private var pillTrailing: some View {
-    Group {
-      if !focused {
-        BrowserNavigationButton(model: model, action: .reload).foregroundStyle(.primary)
-      } else if !text.isEmpty {
-        Button("Clear", systemImage: "xmark.circle.fill") { replaceText("") }
-          .foregroundStyle(.secondary)
-          .accessibilityIdentifier("browser.omnibox.clear")
-      } else {
-        Color.clear
-      }
-    }
-    .labelStyle(.iconOnly)
-    .buttonStyle(.plain)
-    .frame(width: Self.pillAccessory, height: Self.pillHeight)
-    .contentShape(Rectangle())
-  }
-
-  private var currentSuggestions: [BrowserOmniboxSuggestion] {
-    guard editing else { return [] }
-    return BrowserOmnibox.suggestions(
-      for: text, searchEngine: environment.settings.searchEngine,
-      history: environment.history(for: model.profileID),
-      bookmarks: environment.bookmarks(for: model.profileID),
-      openTabs: environment.openTabSummaries(excluding: model.id).filter {
-        $0.profileID == model.profileID
-      })
+extension BrowserOmniboxField {
+  private func editing(_ text: String) {
+    changed = true
+    suggestions.show(
+      BrowserOmnibox.suggestions(
+        for: text, searchEngine: environment.settings.searchEngine,
+        history: environment.history(for: model.profileID),
+        bookmarks: environment.bookmarks(for: model.profileID),
+        openTabs: environment.openTabSummaries(excluding: model.id).filter {
+          $0.profileID == model.profileID
+        }))
+    requestLayout()
+    positionSuggestions()
   }
 
   private func revert() {
-    editing = false
-    selected = 0
-    let url = model.url
-    replaceText(url.map { $0.absoluteString == "about:blank" ? "" : $0.absoluteString } ?? "")
+    changed = false
+    suggestions.show([])
+    let text = model.url?.absoluteString ?? ""
+    field.value = text == "about:blank" ? "" : text
+    requestLayout()
   }
 
-  /// Sets the field's text and drops the selection, whose indices belong to the old text.
-  private func replaceText(_ newText: String) {
-    selection = nil
-    text = newText
+  private func resign() {
+    #if os(macOS)
+      if field.currentEditor() != nil { window?.makeFirstResponder(nil) }
+    #else
+      field.resignFirstResponder()
+    #endif
+    changeFocus(false)
+    revert()
   }
 
-  private func submit(_ suggestions: [BrowserOmniboxSuggestion]) {
-    if editing, suggestions.indices.contains(selected), selected > 0 {
-      choose(suggestions[selected])
+  private func submit() {
+    if let selected = suggestions.highlighted {
+      choose(selected)
       return
     }
     do {
-      try model.submitOmnibox(text)
-      editing = false
-      focused = false
-    } catch let failure {
-      error = failure
+      try model.submitOmnibox(field.value)
+      resign()
+    } catch {
+      showError(error.localizedDescription)
     }
   }
 
-  private func choose(_ suggestion: BrowserOmniboxSuggestion) {
-    editing = false
-    focused = false
-    if case .openTab(let id) = suggestion.kind, let switchTo = environment.onSwitchToTab {
+  private func choose(_ entry: BrowserOmniboxSuggestion) {
+    resign()
+    if case .openTab(let id) = entry.kind, let switchTo = environment.onSwitchToTab {
       switchTo(id)
+    } else {
+      model.load(entry.url, typed: entry.kind == .navigate)
       revert()
-      return
-    }
-    model.load(suggestion.url, typed: suggestion.kind == .navigate)
-  }
-}
-
-struct BrowserOmniboxSuggestionList: View {
-  let suggestions: [BrowserOmniboxSuggestion]
-  let selected: Int
-  let choose: (BrowserOmniboxSuggestion) -> Void
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      ForEach(Array(suggestions.enumerated()), id: \.element.id) { index, suggestion in
-        Button {
-          choose(suggestion)
-        } label: {
-          HStack(spacing: 8) {
-            Image(systemName: Self.icon(suggestion.kind))
-              .frame(width: 16)
-              .foregroundStyle(.secondary)
-              .accessibilityHidden(true)
-            Text(suggestion.title).lineLimit(1)
-            Text(suggestion.subtitle)
-              .lineLimit(1)
-              .foregroundStyle(.secondary)
-              .font(.caption)
-            Spacer(minLength: 0)
-          }
-          .padding(.horizontal, 10)
-          .padding(.vertical, 5)
-          .contentShape(Rectangle())
-          .background(
-            index == selected
-              ? AnyShapeStyle(TintShapeStyle.tint.opacity(0.18)) : AnyShapeStyle(Color.clear),
-            in: RoundedRectangle(cornerRadius: 6))
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("browser.omnibox.suggestion.\(index)")
-      }
-    }
-    .padding(4)
-    .suggestionListWidth()
-    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-    .shadow(radius: 8, y: 4)
-    .accessibilityIdentifier("browser.omnibox.suggestions")
-  }
-
-  private static func icon(_ kind: BrowserOmniboxSuggestion.Kind) -> String {
-    switch kind {
-    case .navigate: "globe"
-    case .search: "magnifyingglass"
-    case .history: "clock"
-    case .bookmark: "star"
-    case .openTab: "square.on.square"
     }
   }
-}
 
-extension View {
-  /// The address keyboard on iPhone and iPad: no capitalization, `.` and `/` keys, and Go.
-  fileprivate func addressInput() -> some View {
-    #if os(iOS)
-      textInputAutocapitalization(.never)
-        .keyboardType(.webSearch)
-        .submitLabel(.go)
+  private func showError(_ text: String) {
+    #if os(macOS)
+      let label = NSTextField(wrappingLabelWithString: text)
+      let width: CGFloat = 240
+      let size = CGSize(width: width, height: label.contentSizeThatFits(width: width).height)
+      let controller = NSViewController()
+      controller.view = NSView(
+        frame: CGRect(x: 0, y: 0, width: width + 28, height: size.height + 28))
+      label.frame = CGRect(origin: CGPoint(x: 14, y: 14), size: size)
+      controller.view.addSubview(label)
+      let panel = NSPopover()
+      panel.contentViewController = controller
+      panel.behavior = .transient
+      error = panel
+      panel.show(relativeTo: field.bounds, of: field, preferredEdge: .maxY)
     #else
-      self
+      let alert = UIAlertController(title: nil, message: text, preferredStyle: .alert)
+      alert.addAction(UIAlertAction(title: "OK", style: .default))
+      BrowserSheets.presenter(of: self)?.present(alert, animated: true)
     #endif
   }
 
-  /// Suggestions as wide as the field on iPhone and iPad, a wider panel on the Mac.
-  fileprivate func suggestionListWidth() -> some View {
-    #if os(iOS)
-      frame(maxWidth: .infinity, alignment: .leading)
+  func positionSuggestions() {
+    guard let overlayHost, !suggestions.isHidden else { return }
+    let anchor = convert(capsule.frame, to: overlayHost)
+    let available = max(1, overlayHost.bounds.width - 8)
+    #if os(macOS)
+      let width = min(available, min(640, max(420, anchor.width)))
     #else
-      frame(minWidth: 420, maxWidth: 640, alignment: .leading)
+      let width = min(available, anchor.width)
     #endif
+    let xOrigin = isLayoutRightToLeft ? anchor.maxX - width : anchor.minX
+    let left = min(max(4, xOrigin), overlayHost.bounds.width - width - 4)
+    let top = anchor.maxY + 4
+    var bottom = overlayHost.bounds.height
+    #if os(iOS)
+      let keyboard = overlayHost.keyboardLayoutGuide.layoutFrame
+      if keyboard.height > 0 { bottom = min(bottom, keyboard.minY) }
+    #endif
+    let size = suggestions.contentSizeThatFits(width: width, height: max(0, bottom - top))
+    suggestions.place(in: CGRect(origin: CGPoint(x: left, y: top), size: size))
   }
+
 }

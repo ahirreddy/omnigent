@@ -1,5 +1,5 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
   /// The action button is a separate hit target and accessibility element from the row's menu.
@@ -75,7 +75,7 @@
     }
 
     func show(
-      row: AutomationRow, actions: AutomationRowView.Actions, layoutDirection: LayoutDirection
+      row: AutomationRow, actions: AutomationRowView.Actions, layoutDirection: InterfaceDirection
     ) {
       let previous = self.row
       self.row = row

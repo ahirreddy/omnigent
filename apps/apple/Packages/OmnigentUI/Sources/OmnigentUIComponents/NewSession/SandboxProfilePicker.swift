@@ -1,12 +1,16 @@
-public import SwiftUI
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// The web's sandbox profile chip: the chosen profile's name, opening a searchable list of the
 /// provider's profiles with their descriptions.
-public struct SandboxProfilePicker: View {
+public struct SandboxProfilePicker {
   let state: SandboxProfilesState
   let actions: SandboxProfilesActions
-
-  @State private var isOpen = false
 
   /// Creates the picker.
   public init(state: SandboxProfilesState, actions: SandboxProfilesActions) {
@@ -15,113 +19,126 @@ public struct SandboxProfilePicker: View {
   }
 
   /// The chip.
-  public var body: some View {
-    Button {
-      isOpen = true
-    } label: {
-      Label(state.label, systemImage: "shippingbox")
+  public func makeView(in context: NativeViewContext) -> NativeView {
+    button(in: context) { _, _ in }
+  }
+
+  func button(
+    in context: NativeViewContext,
+    onOpen: @escaping @MainActor (NativeView, NativeViewContext) -> Void
+  ) -> NativeView {
+    let button = ContentAction(state.label, symbol: "shippingbox", in: context) {
+      context.presentSheet("Sandbox Profile", size: CGSize(width: 380, height: 390)) { sheet in
+        let view = SandboxProfileList(state: state, actions: actions, close: sheet.dismiss)
+          .makeView(in: sheet)
+        onOpen(view, sheet)
+        return view
+      }
     }
-    .fixedSize()
-    .help("Sandbox profile")
-    .accessibilityLabel("Sandbox profile, \(state.label)")
-    .accessibilityIdentifier("sandbox-profile")
-    .popover(isPresented: $isOpen) {
-      SandboxProfileList(
-        state: state, actions: actions, close: { isOpen = false }
-      )
-      .frame(width: 320, height: 320)
-    }
+    button.explain("Sandbox profile")
+    button.describeContent("Sandbox profile, \(state.label)")
+    return button.named("sandbox-profile")
   }
 }
 
-/// The profile list with its search field.
-struct SandboxProfileList: View {
+struct SandboxProfileList {
   let state: SandboxProfilesState
   let actions: SandboxProfilesActions
   let close: () -> Void
 
-  @State private var search = ""
-  @State private var results: Result<[SandboxProfileOption], FolderBrowseError>?
-  @State private var isSearching = false
+  func makeView(in context: NativeViewContext) -> NativeView {
+    ProfileResults(self, in: context)
+  }
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      if actions.search != nil {
-        TextField("Search profiles", text: $search)
-          .textFieldStyle(.roundedBorder)
-          .padding(Theme.Spacing.small)
-          .accessibilityIdentifier("sandbox-profile-search")
-      }
-      List {
-        ForEach(rows) { profile in
-          Button {
-            actions.select(profile)
-            close()
-          } label: {
-            VStack(alignment: .leading, spacing: 2) {
-              Text(profile.name)
-              if !profile.description.isEmpty {
-                Text(profile.description).font(.caption).foregroundStyle(.secondary)
-                  .lineLimit(2)
-              }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
+  func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? ProfileResults)?.refresh(self, in: context)
+  }
+}
+
+private final class ProfileResults: NativeSlot {
+  private let search = NativeValue.local("")
+  private let area = NativeSlot(frame: .zero)
+  private var model: SandboxProfileList
+  private var actions: SandboxProfilesActions { model.actions }
+  private var state: SandboxProfilesState { model.state }
+
+  init(_ model: SandboxProfileList, in context: NativeViewContext) {
+    self.model = model
+    super.init(frame: .zero)
+    let stack = NativeStack(
+      .vertical, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium))
+    if actions.search != nil {
+      let field = ContentField("Search profiles", text: search, in: context)
+      field.field.identify("sandbox-profile-search")
+      stack.append(field)
+    }
+    stack.append(area, share: 1)
+    content = stack
+    refresh(model, in: context)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  func refresh(_ next: SandboxProfileList, in context: NativeViewContext) {
+    let previous = state
+    model = next
+    if area.content != nil && (previous == state || !search.value.isEmpty) { return }
+    area.content = ObservedContent(
+      reading: { [search] in
+        search.value.trimmingCharacters(in: .whitespaces)
+      },
+      render: { [weak self] text in
+        guard let self else { return nil }
+        guard !text.isEmpty, let find = actions.search else {
+          return results(state.profiles, error: state.error, searching: false, in: context)
+        }
+        return ContentLoad(LoadingCaptionView(title: "Loading profiles…")) { [weak self] present in
+          do { try await Task.sleep(for: Theme.Timing.pause(.milliseconds(200))) } catch { return }
+          let found = await find(text)
+          guard let self, !Task.isCancelled else { return }
+          switch found {
+          case .success(let values):
+            present(results(values, error: nil, searching: true, in: context))
+          case .failure(let issue):
+            present(results([], error: issue.message, searching: true, in: context))
           }
-          .buttonStyle(.plain)
         }
-        if let status {
-          Text(status).font(.caption).foregroundStyle(.secondary)
-        }
+      })
+  }
+
+  private func results(
+    _ rows: [SandboxProfileOption], error: String?, searching: Bool, in context: NativeViewContext
+  ) -> NativeView {
+    let stack = NativeStack(.vertical, spacing: Theme.Spacing.medium)
+    for profile in rows {
+      let item = NativeStack(.vertical, spacing: 2)
+      item.append(contentLabel(profile.name, font: context.font(.body)))
+      if !profile.description.isEmpty {
+        item.append(
+          contentLabel(
+            profile.description, font: context.font(.caption1), color: .secondaryText, lines: 2))
       }
-      if let error = currentError {
-        HStack {
-          Text(error).font(.caption).foregroundStyle(Theme.failure)
-          if let retry = actions.retry, results == nil {
-            Button("Try Again", action: retry).controlSize(.small)
-          }
-        }
-        .padding(Theme.Spacing.small)
+      let choice = PressableContent(item, label: profile.name, in: context) { [weak self] in
+        self?.actions.select(profile)
+        self?.model.close()
       }
+      stack.append(choice)
     }
-    .task(id: search) { await runSearch() }
-  }
-
-  private var rows: [SandboxProfileOption] {
-    if search.trimmingCharacters(in: .whitespaces).isEmpty { return state.profiles }
-    if case .success(let found) = results { return found }
-    return []
-  }
-
-  private var currentError: String? {
-    if case .failure(let error) = results { return error.message }
-    return search.isEmpty ? state.error : nil
-  }
-
-  private var status: String? {
-    if isSearching || (search.isEmpty && state.isLoading) { return "Loading profiles\u{2026}" }
-    if rows.isEmpty, currentError == nil {
-      return search.isEmpty
-        ? "No sandbox profiles available for this provider." : "No matching profiles."
+    if let error {
+      stack.append(context.formDetail(error, color: Theme.failure.resolve(in: context)))
+      if let retry = actions.retry, !searching {
+        stack.append(ContentAction("Try Again", in: context, action: retry))
+      }
+    } else if !searching && state.isLoading {
+      stack.append(LoadingCaptionView(title: "Loading profiles…"))
+    } else if rows.isEmpty {
+      stack.append(
+        context.formDetail(
+          searching ? "No matching profiles." : "No sandbox profiles available for this provider."))
+    } else if !searching && state.hasMore {
+      stack.append(context.formDetail("Showing the first profiles. Search to find others."))
     }
-    if search.isEmpty, state.hasMore { return "Showing the first profiles. Search to find others." }
-    return nil
-  }
-
-  private func runSearch() async {
-    let text = search.trimmingCharacters(in: .whitespaces)
-    guard !text.isEmpty, let find = actions.search else {
-      results = nil
-      isSearching = false
-      return
-    }
-    // Waits for typing to pause, as the web's 200 ms debounce.
-    do { try await Task.sleep(for: Theme.Timing.pause(.milliseconds(200))) } catch { return }
-    isSearching = true
-    let found = await find(text)
-    // The text changed while this one was out, so its answer is out of date.
-    guard !Task.isCancelled else { return }
-    results = found
-    isSearching = false
+    return NativeScrollPane(content: stack)
   }
 }

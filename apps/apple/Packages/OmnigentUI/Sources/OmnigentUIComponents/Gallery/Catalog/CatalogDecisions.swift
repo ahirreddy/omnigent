@@ -1,4 +1,10 @@
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Decisions: every card kind, every phase, the dock, the iPhone sheet and summary rows.
 enum DecisionCatalog {
@@ -10,9 +16,11 @@ enum DecisionCatalog {
         systemImage: "hand.raised", canvas: .column(width: 640),
         keywords: ["approval", "permission", "question", "form", "plan", "command"],
         states: kinds.map { kind in
-          CatalogState(kind.id, kind.title) { DecisionSample(card: kind.value) }
+          CatalogState(kind.id, kind.title) {
+            DecisionSample(card: kind.value).makeView(in: $0.environment)
+          }
         },
-        live: { _ in AnyView(DecisionPlayground()) }),
+        live: { DecisionPlayground().makeView(in: $0.environment) }),
       .component(
         .decisions, "card-phases", "Decision Card Phases",
         summary:
@@ -20,30 +28,38 @@ enum DecisionCatalog {
         systemImage: "checklist", canvas: .column(width: 640),
         keywords: ["sending", "failed", "answered", "read only", "disabled"],
         states: [
-          CatalogState("pending", "Pending") { DecisionSample(card: PreviewData.approval) },
+          CatalogState("pending", "Pending") {
+            DecisionSample(card: PreviewData.approval).makeView(in: $0.environment)
+          },
           CatalogState("feedback", "Tell the agent instead", note: "The reply field is open.") {
             DecisionSample(card: PreviewData.claudeBash, draft: DecisionSamples.feedbackDraft)
+              .makeView(in: $0.environment)
           },
           CatalogState("resolving", "Sending") {
-            DecisionSample(card: PreviewData.approval, phase: .resolving)
+            DecisionSample(card: PreviewData.approval, phase: .resolving).makeView(
+              in: $0.environment)
           },
           CatalogState("failed", "Send failed") {
             DecisionSample(
               card: PreviewData.approval,
-              phase: .failed(message: "Could not send your response: the server returned 503."))
+              phase: .failed(message: "Could not send your response: the server returned 503.")
+            ).makeView(in: $0.environment)
           },
           CatalogState("answered", "Answered") {
             DecisionSample(card: PreviewData.approval, phase: .answered(summary: "Approved"))
+              .makeView(in: $0.environment)
           },
           CatalogState("read-only", "Read only", note: "A viewer of a shared session.") {
-            DecisionSample(card: PreviewData.codexCommand, isReadOnly: true)
+            DecisionSample(card: PreviewData.codexCommand, isReadOnly: true).makeView(
+              in: $0.environment)
           },
-          CatalogState("compact", "Compact rows") {
-            CatalogStack(spacing: Theme.Spacing.medium) {
-              ForEach([PreviewData.claudeBash, PreviewData.codexCommand, PreviewData.choice]) {
-                DecisionCardView(card: $0, style: .compact, context: "Codex", respond: { _ in })
-              }
-            }
+          CatalogState("compact", "Compact rows") { context in
+            let rows = [PreviewData.claudeBash, PreviewData.codexCommand, PreviewData.choice]
+            return catalogStack(
+              rows.map { card in
+                DecisionCardView(card: card, style: .compact, context: "Codex", respond: { _ in })
+                  .makeView(in: context.environment)
+              }, spacing: Theme.Spacing.medium)
           },
         ]),
       .component(
@@ -70,7 +86,7 @@ enum DecisionCatalog {
           CatalogState(
             "review", "Full-screen review",
             note: "A large payload on a phone: basename first, 13 pt code, Wrap lines."
-          ) { DecisionReviewSample() },
+          ) { DecisionReviewSample().makeView(in: $0.environment) },
         ]),
       .component(
         .decisions, "summary-row", "Summary Row",
@@ -78,8 +94,12 @@ enum DecisionCatalog {
         systemImage: "text.line.first.and.arrowtriangle.forward", canvas: .column(width: 640),
         keywords: ["row", "review"],
         states: [
-          CatalogState("answerable", "Answerable") { SummaryRowSample(showsActions: true) },
-          CatalogState("review", "Review only") { SummaryRowSample(showsActions: false) },
+          CatalogState("answerable", "Answerable") {
+            SummaryRowSample(showsActions: true).makeView(in: $0.environment)
+          },
+          CatalogState("review", "Review only") {
+            SummaryRowSample(showsActions: false).makeView(in: $0.environment)
+          },
         ]),
     ]
   }
@@ -105,7 +125,8 @@ enum DecisionCatalog {
     _ id: String, _ title: String, decisions: [DecisionCard], expanded: Bool
   ) -> CatalogState {
     CatalogState(id, title) {
-      DockSample(decisions: decisions).environment(\.decisionDockStartsExpanded, expanded)
+      DockSample(decisions: decisions).makeView(
+        in: $0.environment.setting(\.decisionDockStartsExpanded, expanded))
     }
   }
 
@@ -113,7 +134,8 @@ enum DecisionCatalog {
     CatalogState(id, title) {
       DecisionSheet(
         state: DecisionSamples.conversation(PreviewData.dockDecisions),
-        actions: GalleryActions.conversation, path: .constant(path), close: {})
+        actions: GalleryActions.conversation, path: .local(path), close: {}
+      ).makeView(in: $0.environment)
     }
   }
 }
@@ -142,71 +164,58 @@ enum DecisionSamples {
 }
 
 /// A card with its own draft, so the reply field and form fields can be typed into.
-private struct DecisionSample: View {
+private struct DecisionSample {
   let card: DecisionCard
   var phase: DecisionPhase = .pending
   var isReadOnly = false
-  @State private var draft: FormDraft
+  var draft = FormDraft()
 
-  init(
-    card: DecisionCard, phase: DecisionPhase = .pending, isReadOnly: Bool = false,
-    draft: FormDraft = FormDraft()
-  ) {
-    self.card = card
-    self.phase = phase
-    self.isReadOnly = isReadOnly
-    _draft = State(initialValue: draft)
-  }
-
-  var body: some View {
-    CatalogStack {
-      DecisionCardView(
-        card: card, phase: phase, isReadOnly: isReadOnly,
-        context: card.permissions.command == nil ? "Claude Code" : "Codex",
-        respond: isReadOnly ? nil : { _ in }, validate: { PreviewData.validate(card, $0) },
-        draft: $draft)
-    }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let view = DecisionCardView(
+      card: card, phase: phase, isReadOnly: isReadOnly,
+      context: card.permissions.command == nil ? "Claude Code" : "Codex",
+      respond: isReadOnly ? nil : { _ in }, validate: { PreviewData.validate(card, $0) },
+      draft: .local(draft))
+    return catalogStack([view.makeView(in: context)])
   }
 }
 
-private struct DockSample: View {
+private struct DockSample {
   let decisions: [DecisionCard]
-  @State private var draft = ""
 
-  var body: some View {
-    VStack(spacing: 0) {
-      Spacer(minLength: 0)
-      DecisionDock(
-        state: DecisionSamples.conversation(decisions), actions: GalleryActions.conversation)
-      ComposerView(draft: $draft, state: DecisionSamples.composer, actions: GalleryActions.composer)
-    }
-    .themeCanvas()
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let column = NativeStack()
+    column.appendSpace()
+    let dock = DecisionDock(
+      state: DecisionSamples.conversation(decisions), actions: GalleryActions.conversation)
+    column.append(dock.makeView(in: context))
+    let composer = ComposerView(
+      draft: .local(""), state: DecisionSamples.composer, actions: GalleryActions.composer)
+    column.append(composer.makeView(in: context))
+    return column
   }
 }
 
-/// The phone's full-screen review of a long edit, with its own draft.
-private struct DecisionReviewSample: View {
-  @State private var draft = FormDraft()
-
-  var body: some View {
+private struct DecisionReviewSample {
+  func makeView(in context: NativeViewContext) -> NativeView {
     DecisionReviewScreen(
       card: PreviewData.longEdit, phase: .pending, isReadOnly: false, context: "Claude Code",
-      respond: { _ in }, validate: nil, draft: $draft, close: {}
+      respond: { _ in }, validate: nil, draft: .local(FormDraft()), close: {}
     )
-    .layoutWidth(.compact)
+    .makeView(in: context.setting(\.layoutWidth, .compact))
   }
 }
 
-private struct SummaryRowSample: View {
+private struct SummaryRowSample {
   let showsActions: Bool
 
-  var body: some View {
-    CatalogStack(spacing: Theme.Spacing.small) {
-      ForEach(PreviewData.dockDecisions) { card in
+  func makeView(in context: NativeViewContext) -> NativeView {
+    catalogStack(
+      PreviewData.dockDecisions.map { card in
         DecisionSummaryRow(
           card: card, phase: .pending, context: "Codex · Auth refresh", canRespond: true,
-          showsActions: showsActions, act: { _ in }, open: {})
-      }
-    }
+          showsActions: showsActions, act: { _ in }, open: {}
+        ).makeView(in: context)
+      }, spacing: Theme.Spacing.small)
   }
 }

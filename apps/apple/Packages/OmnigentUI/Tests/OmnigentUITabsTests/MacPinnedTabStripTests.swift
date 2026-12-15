@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -36,13 +36,31 @@
           == CGPoint(x: step + 9, y: 62))
     }
 
+    @Test("Pinned tabs and a one-pixel divider mirror without reducing the available space")
+    func railFrames() {
+      let rect = CGRect(x: 6, y: 3, width: 360, height: 38)
+      func frames(_ count: Int, rtl: Bool = false) -> TabStripSectionLayout.Frames {
+        TabStripSectionLayout(
+          pinnedCount: count, rightToLeft: rtl, dividerWidth: 0.5
+        ).frames(in: rect)
+      }
+      let normal = frames(2)
+      let mirrored = frames(2, rtl: true)
+      #expect(normal.pinned.minX == rect.minX && mirrored.pinned.maxX == rect.maxX)
+      #expect(normal.divider.width == 0.5 && normal.divider.minX > normal.pinned.maxX)
+      #expect(mirrored.divider.maxX < mirrored.pinned.minX)
+      #expect(mirrored.scrolling.width == normal.scrolling.width)
+      #expect(frames(0).scrolling.minX == rect.minX)
+      #expect(frames(16).scrolling.width == 0)
+    }
+
     @Test("The window strip selects a pinned tab by clicking its native button")
     func selectPinnedTab() throws {
       let state = TabsState(
         tabs: [TabFixture.tab("pinned", isPinned: true), TabFixture.tab("ordinary")],
         selectedID: "ordinary")
       let spy = TabSpy()
-      let strip = TabStrip(state: state, actions: spy.actions).frame(width: 700, height: 38)
+      let strip = TabStrip(state: state, actions: spy.actions).makeView()
       let screen = OffscreenWindow(strip, width: 700, height: 38)
       defer { screen.close() }
       let button = try #require(screen.allViews.compactMap { $0 as? MacTabStripButton }.first)
@@ -56,7 +74,7 @@
       let view = MacTabStripSectionView(frame: NSRect(x: 0, y: 0, width: 360, height: 38))
       let tab = TabFixture.tab("main")
       var other = TabFixture.tab("notes")
-      var values = EnvironmentValues()
+      var values = NativeViewContext()
       let origin = CGPoint(x: 80, y: 12)
       func update() {
         view.update(
@@ -78,7 +96,7 @@
       #expect(pinned.frame.maxX < scrolling.frame.minX)
       #expect(scrolling.frame.width < width)
 
-      let screen = OffscreenWindow(Color.clear, width: 500, height: 100)
+      let screen = OffscreenWindow(NSView(), width: 500, height: 100)
       defer { screen.close() }
       view.frame.origin = CGPoint(x: 17, y: 9)
       screen.host.addSubview(view)
@@ -114,7 +132,7 @@
             tabs: tabs, activeID: focused, isFocused: true, isSplit: true, isInTitlebar: false,
             numberedPanes: [], actions: spy.actions, drag: nil, origin: .zero,
             dragChanged: { _, _, _, _ in },
-            dragEnded: { _, _ in }), environment: EnvironmentValues())
+            dragEnded: { _, _ in }), environment: NativeViewContext())
       }
       update([first, second], focused: "b", spy: old)
       let original = try #require(rail.buttons.first)

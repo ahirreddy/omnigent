@@ -1,4 +1,11 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 nonisolated extension UserPrompt {
   /// A run of a prompt: plain text, or a Markdown block quote without its `>` markers.
@@ -73,54 +80,48 @@ nonisolated extension UserPrompt {
 
 /// A user prompt in CLI style: the text as typed, with quoted transcript text (a reply's quote
 /// blocks) set off by a bar in the quote color, and an answered question's quoted line dim.
-struct CLIUserText: View {
+struct CLIUserText {
   let text: String
   var references: ChatPullRequestReferences?
   /// Tints a leading command the session knows (``PromptCommand``); not for a message from
   /// another session, with attachments, or a reply to questions.
   var tintsCommand = false
-  @Environment(\.cliPalette) private var palette
-  @Environment(\.promptCommands) private var commands
 
-  var body: some View {
+  func makeView(in context: NativeViewContext) -> NativeView {
     let runs = UserPrompt.runs(text)
-    if runs.count == 1, let only = runs.first, !only.isQuote, !only.isNote {
-      CLISourceText(
+    if runs.count == 1, let only = runs.first, !only.isQuote, !only.isNote, !only.isQuestion {
+      return CLISourceText(
         text: only.text, referenceSpans: references?.resolve(only.text)?.spans ?? [],
         tintsMarkdown: false, color: \.userText,
-        command: tintsCommand ? PromptCommand.range(in: only.text, commands: commands) : nil)
-    } else {
-      VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-        ForEach(Array(runs.enumerated()), id: \.offset) { _, run in
-          if run.isQuestion {
-            CLISourceText(
-              text: run.text, referenceSpans: references?.resolve(run.text)?.spans ?? [],
-              tintsMarkdown: false, color: \.dim
-            )
-            .accessibilityIdentifier("question-reply-quote")
-          } else if run.isNote {
-            CLISourceText(
-              text: run.text, referenceSpans: references?.resolve(run.text)?.spans ?? [],
-              tintsMarkdown: false, color: \.dim
-            )
-            .accessibilityIdentifier("design-request-subject")
-          } else if run.isQuote {
-            CLISourceText(
-              text: run.text, referenceSpans: references?.resolve(run.text)?.spans ?? [],
-              tintsMarkdown: false, color: \.quote
-            )
-            .padding(.leading, Theme.Spacing.small)
-            .overlay(alignment: .leading) {
-              Rectangle().fill(palette.quote.color.opacity(0.6)).frame(width: 2)
-            }
-            .accessibilityLabel("Quote: \(run.text)")
-          } else {
-            CLISourceText(
-              text: run.text, referenceSpans: references?.resolve(run.text)?.spans ?? [],
-              tintsMarkdown: false, color: \.userText)
-          }
-        }
+        command: tintsCommand
+          ? PromptCommand.range(in: only.text, commands: context.promptCommands) : nil
+      ).makeView(in: context)
+    }
+    let stack = NativeStack(spacing: Theme.Spacing.small)
+    for run in runs {
+      let tint: KeyPath<CLIPalette, SRGB> =
+        run.isQuestion || run.isNote ? \.dim : (run.isQuote ? \.quote : \.userText)
+      let block = CLISourceText(
+        text: run.text, referenceSpans: references?.resolve(run.text)?.spans ?? [],
+        tintsMarkdown: false, color: tint
+      ).makeView(in: context)
+      if run.isQuestion {
+        stack.append(block.named("question-reply-quote"))
+      } else if run.isNote {
+        stack.append(block.named("design-request-subject"))
+      } else if run.isQuote {
+        let row = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .fill)
+        row.append(
+          ThemeBackdrop(
+            .card(tint: .system(context.cliPalette.quote.color.applyingOpacity(0.6))),
+            in: context), fixed: 2)
+        row.append(block, share: 1)
+        row.describeContent("Quote: \(run.text)")
+        stack.append(row)
+      } else {
+        stack.append(block)
       }
     }
+    return stack
   }
 }

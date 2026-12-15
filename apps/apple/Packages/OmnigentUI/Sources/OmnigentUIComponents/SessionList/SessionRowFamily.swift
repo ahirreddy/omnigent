@@ -1,4 +1,5 @@
-import SwiftUI
+import CoreGraphics
+import Foundation
 
 /// How a sidebar row sits in its session family, as the web's nested rows.
 enum SessionRowFamily {
@@ -125,55 +126,6 @@ struct SidebarFamilyLayout {
   }
 }
 
-/// The head row's chevron, a button of its own in the row's gutter: the row's click opens the
-/// session, this one shows or hides the family's other members.
-struct SessionFamilyChevron: View {
-  let sessionID: String
-  let isExpanded: Bool
-  let toggle: @MainActor () -> Void
-
-  #if os(macOS)
-    @Environment(\.usesAppKitSidebarRows) private var usesAppKitSidebarRows
-  #endif
-
-  var body: some View {
-    #if os(macOS)
-      if usesAppKitSidebarRows {
-        MacSessionFamilyDisclosure(sessionID: sessionID, isExpanded: isExpanded, toggle: toggle)
-          .frame(width: SessionFamilyMetrics.gutter, height: SessionFamilyMetrics.gutter)
-      } else {
-        standardButton
-      }
-    #elseif os(iOS)
-      MobileSessionFamilyDisclosure(sessionID: sessionID, isExpanded: isExpanded, toggle: toggle)
-        .frame(width: SessionFamilyMetrics.gutter)
-    #else
-      standardButton
-    #endif
-  }
-
-  private var standardButton: some View {
-    let label = isExpanded ? "Collapse session family" : "Expand session family"
-    return Button(action: toggle) {
-      Image(systemName: "chevron.right")
-        .font(.system(size: 9, weight: .semibold))
-        .frame(width: SessionFamilyMetrics.chevronWidth)
-        .rotationEffect(.degrees(isExpanded ? 90 : 0))
-        .frame(
-          width: SessionFamilyMetrics.gutter, height: SessionFamilyMetrics.gutter,
-          alignment: .leading
-        )
-        .contentShape(Rectangle())
-    }
-    .buttonStyle(.borderless)
-    .foregroundStyle(Theme.mutedText)
-    .help(label)
-    .accessibilityLabel(label)
-    .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
-    .accessibilityIdentifier("session-family-toggle-\(sessionID)")
-  }
-}
-
 /// The sidebar's nesting grid. Every session row and project folder leads with a gutter for its
 /// chevron, left empty on a row without one, so a head and its childless siblings line up; a
 /// family's members sit one small step in. A project's rows don't indent: its box marks them.
@@ -206,7 +158,7 @@ enum SessionFamilyMetrics {
 /// The connector beside a nested row, under its head's chevron: a line from the row's top that
 /// turns toward the row at its mark's midline, and runs on to the row's bottom when another
 /// member follows.
-nonisolated struct SessionFamilyConnector: Shape {
+nonisolated struct SessionFamilyConnector {
   /// Where the line turns, from the top of its frame.
   let turn: CGFloat
   /// Whether the line runs on to the bottom, past the turn.
@@ -214,69 +166,20 @@ nonisolated struct SessionFamilyConnector: Shape {
   /// The turn's corner.
   let cornerRadius: CGFloat
 
-  func path(in rect: CGRect) -> Path {
+  func path(in rect: CGRect, transform: CGAffineTransform = .identity) -> CGPath {
     let turnY = min(max(rect.minY + turn, rect.minY), rect.maxY)
     let radius = min(cornerRadius, rect.width, turnY - rect.minY)
-    var path = Path()
-    path.move(to: CGPoint(x: rect.minX, y: rect.minY))
-    path.addLine(to: CGPoint(x: rect.minX, y: turnY - radius))
+    let path = CGMutablePath()
+    path.move(to: CGPoint(x: rect.minX, y: rect.minY), transform: transform)
+    path.addLine(to: CGPoint(x: rect.minX, y: turnY - radius), transform: transform)
     path.addQuadCurve(
-      to: CGPoint(x: rect.minX + radius, y: turnY), control: CGPoint(x: rect.minX, y: turnY))
-    path.addLine(to: CGPoint(x: rect.maxX, y: turnY))
+      to: CGPoint(x: rect.minX + radius, y: turnY), control: CGPoint(x: rect.minX, y: turnY),
+      transform: transform)
+    path.addLine(to: CGPoint(x: rect.maxX, y: turnY), transform: transform)
     if continues {
-      path.move(to: CGPoint(x: rect.minX, y: turnY - radius))
-      path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+      path.move(to: CGPoint(x: rect.minX, y: turnY - radius), transform: transform)
+      path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY), transform: transform)
     }
     return path
-  }
-}
-
-/// Where a row's mark is, for its connector to meet: its harness icon, else its title.
-struct SessionMarkAnchor: PreferenceKey {
-  static let defaultValue: Anchor<CGRect>? = nil
-
-  static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
-    value = value ?? nextValue()
-  }
-}
-
-extension View {
-  /// A nested row's connector, laid on the row from its family's leading edge (before its
-  /// step): down from the row's top to its mark's midline (its middle while the title is
-  /// edited), and on down when it continues. Every row has the overlay, drawn only for a
-  /// nested one, so a row is one view of one type and the list builds it only when it shows.
-  func sessionFamilyConnector(rowHeight: CGFloat, family: SessionRowFamily) -> some View {
-    overlayPreferenceValue(SessionMarkAnchor.self, alignment: .topLeading) { anchor in
-      if case .nested(let continues) = family {
-        SessionFamilyConnectorLine(anchor: anchor, rowHeight: rowHeight, continues: continues)
-      }
-    }
-  }
-}
-
-/// A nested row's connector line, meeting the row's mark at `anchor`.
-private struct SessionFamilyConnectorLine: View {
-  let anchor: Anchor<CGRect>?
-  let rowHeight: CGFloat
-  let continues: Bool
-
-  var body: some View {
-    GeometryReader { proxy in
-      let midline = anchor.map { proxy[$0].midY } ?? proxy.size.height / 2
-      // The list centers a short row's content; the connector reaches the row's edges.
-      let beyond = max(0, (rowHeight - proxy.size.height) / 2)
-      SessionFamilyConnector(
-        turn: midline + beyond, continues: continues,
-        cornerRadius: SessionFamilyMetrics.connectorRadius
-      )
-      .stroke(Theme.mutedText.opacity(0.4), lineWidth: 1)
-      .frame(
-        width: SessionFamilyMetrics.connectorEnd - SessionFamilyMetrics.connectorX,
-        height: proxy.size.height + beyond * 2
-      )
-      .offset(x: SessionFamilyMetrics.connectorX, y: -beyond)
-    }
-    .allowsHitTesting(false)
-    .accessibilityHidden(true)
   }
 }

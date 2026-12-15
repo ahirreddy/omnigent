@@ -1,5 +1,6 @@
 #if os(macOS) || os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
+  import Foundation
 
   struct TranscriptTableInputs {
     let state: ConversationViewState
@@ -36,7 +37,7 @@
   final class TranscriptTableUpdates: TranscriptRowsSubscriber {
     let controller: TranscriptListController
     private var content: TranscriptTableInputs?
-    private var environment: EnvironmentValues?
+    private var environment: NativeViewContext?
     private var awaitsRows = false
     private var awaitsNavigation = false
     private struct Navigation: Equatable {
@@ -48,7 +49,7 @@
 
     init(controller: TranscriptListController) { self.controller = controller }
 
-    func update(_ content: TranscriptTableInputs, environment: EnvironmentValues) {
+    func update(_ content: TranscriptTableInputs, environment: NativeViewContext) {
       if self.content?.pacer !== content.pacer { detach() }
       let previous = self.content?.state
       self.content = content
@@ -93,6 +94,7 @@
       controller.update(
         rows: rows, state: state, actions: content.actions,
         isCLI: content.isCLI, environment: environment)
+      content.rail.surface?.refreshPreview()
       let turns = content.layout.turns(for: state)
       let several = state.rows.lazy.filter { $0.role == .user }.prefix(2).count == 2
       let hasPendingLink = controller.linkedMessageID() != nil

@@ -2,7 +2,6 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentUIComponents
@@ -42,12 +41,15 @@
       defer { screen.close() }
       #expect(try screen.shows("Admin"))
       #expect(try screen.shows("Today"))
-      let menu = try #require(screen.popUps.first)
-      SystemSideEffects.answer(alert: .alertSecondButtonReturn)
+      let menu = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "settings.member-actions"
+        })
+      SystemSideEffects.answer(alert: .alertFirstButtonReturn)
       try screen.choose("Remove\u{2026}", inPopUp: menu)
       #expect(SystemSideEffects.record.alertMessages == ["Remove ada?"])
       #expect(log.entries.isEmpty)
-      SystemSideEffects.answer(alert: .alertFirstButtonReturn)
+      SystemSideEffects.answer(alert: .alertSecondButtonReturn)
       try screen.choose("Remove\u{2026}", inPopUp: menu)
       #expect(log.entries == ["remove ada"])
     }
@@ -58,7 +60,13 @@
       let member = member
       let screen = settingsForm(store: store) { MembersPane(members: [member], actions: actions) }
       defer { screen.close() }
-      try screen.choose("Reset Password\u{2026}", inPopUp: try #require(screen.popUps.first))
+      SystemSideEffects.answer(alert: .alertSecondButtonReturn)
+      try screen.choose(
+        "Reset Password\u{2026}",
+        inPopUp: try #require(
+          screen.allViews.compactMap { $0 as? NSButton }.first {
+            $0.accessibilityIdentifier() == "settings.member-actions"
+          }))
       try await screen.letTasksRun()
       #expect(log.entries == ["reset ada"])
       #expect(SystemSideEffects.record.alertMessages == ["New password for ada"])
@@ -71,8 +79,13 @@
       let member = member
       let screen = settingsForm(store: store) { MembersPane(members: [member], actions: actions) }
       defer { screen.close() }
-      SystemSideEffects.answer(alert: .alertSecondButtonReturn)
-      try screen.choose("Reset Password\u{2026}", inPopUp: try #require(screen.popUps.first))
+      SystemSideEffects.answer(alert: .alertFirstButtonReturn)
+      try screen.choose(
+        "Reset Password\u{2026}",
+        inPopUp: try #require(
+          screen.allViews.compactMap { $0 as? NSButton }.first {
+            $0.accessibilityIdentifier() == "settings.member-actions"
+          }))
       try await screen.letTasksRun()
       #expect(log.entries == ["reset ada"])
       #expect(SystemSideEffects.record.alertMessages == ["New password for ada"])
@@ -88,7 +101,8 @@
         MembersPane(members: [removable], actions: noRemove)
       }
       defer { screen.close() }
-      #expect(screen.popUps.isEmpty)
+      #expect(
+        !screen.allViews.contains { $0.accessibilityIdentifier() == "settings.member-actions" })
     }
 
     @Test("a failed reset shows no new password")
@@ -100,7 +114,12 @@
         MembersPane(members: [resettable], actions: failing)
       }
       defer { screen.close() }
-      try screen.choose("Reset Password\u{2026}", inPopUp: try #require(screen.popUps.first))
+      try screen.choose(
+        "Reset Password\u{2026}",
+        inPopUp: try #require(
+          screen.allViews.compactMap { $0 as? NSButton }.first {
+            $0.accessibilityIdentifier() == "settings.member-actions"
+          }))
       try await screen.letTasksRun()
       #expect(SystemSideEffects.record.alertMessages.isEmpty)
     }
@@ -117,7 +136,7 @@
 
     private func inviteSheet(
       link: MemberInviteLink?, errorMessage: String? = nil
-    ) throws -> OffscreenWindow<some View> {
+    ) throws -> OffscreenWindow<NSView> {
       var actions = ServerSettingsActions()
       let log = log
       actions.invite = {

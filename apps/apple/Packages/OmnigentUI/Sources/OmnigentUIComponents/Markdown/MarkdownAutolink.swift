@@ -1,4 +1,10 @@
-import SwiftUI
+import Foundation
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Web addresses written out in prose become links, as GitHub's Markdown makes them, and every
 /// link is underlined so it reads as one beside tinted text.
@@ -50,7 +56,7 @@ nonisolated enum MarkdownAutolink {
     text[WorkspacePathAttribute.self] = nil
     text[WorkspacePathIsExplicitAttribute.self] = nil
     text.link = url
-    text.underlineStyle = .single
+    text.underlineStyle = NSUnderlineStyle.single
     return text
   }
 

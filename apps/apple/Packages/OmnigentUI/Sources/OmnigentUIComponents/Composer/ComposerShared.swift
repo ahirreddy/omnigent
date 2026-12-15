@@ -1,4 +1,11 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// What both transcript styles' composers (``ComposerView`` and ``CLIComposer``) share, so the
 /// CLI style changes presentation only: completions, command output, picker requests, sending.
@@ -50,7 +57,7 @@ extension ComposerActions {
 
 /// Over the editor in both styles: a local command's output (`/help`, `/context`), then the
 /// `/mcp` panel, the `/` and `@` completions, or why a mention search found nothing.
-struct ComposerSuggestions: View {
+struct ComposerSuggestions {
   let state: ComposerViewState
   let actions: ComposerActions
   let draft: String
@@ -61,118 +68,188 @@ struct ComposerSuggestions: View {
   var attachFolder: ((ComposerCompletions.Item) -> Void)?
   let apply: (ComposerCompletions.Item) -> Void
 
-  var body: some View {
-    if let answer = state.quickAnswer {
-      QuickAnswerView(answer: answer, dismiss: actions.extras.dismissQuickAnswer)
-    }
-    if let notice = state.commandNotice {
-      CommandNoticeView(text: notice, dismiss: actions.extras.dismissCommandNotice)
-    }
-    if let panel = state.mcpPanel, McpServersPanelState.isRequested(by: draft) {
-      McpServersPanel(state: panel, actions: actions.extras.mcp)
-    } else if !completions.items.isEmpty {
-      CompletionList(
-        items: completions.items, note: ComposerCompletions.note(draft: draft, state: state),
-        highlighted: highlighted, mentionFolder: completions.mentionFolder,
-        attachFolder: attachFolder, pick: apply)
-    } else if let note = ComposerCompletions.failedMentionNote(
-      draft: draft, dismissed: dismissedDraft, state: state)
-    {
-      CompletionList(items: [], note: note) { _ in }
-    }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let view = SuggestionList(frame: .zero)
+    view.refresh(self, in: context)
+    return view
   }
 }
 
-/// What goes with the draft, over the editor in both styles: attached files, `@` paths and
-/// quote blocks.
-struct ComposerDraftAccessories: View {
-  @Environment(\.undoManager) private var undoManager
-  let state: ComposerViewState
-  let actions: ComposerActions
+final class SuggestionList: NativeSlot {
+  private let answer = NativeSlot(frame: .zero)
+  private let notice = NativeSlot(frame: .zero)
+  private let choices = NativeSlot(frame: .zero)
+  private var showsServers = false
+  private var currentAnswer: ComposerQuickAnswer?
+  private var currentNotice: String?
+  private var dismissAnswer: (@MainActor () -> Void)?
+  private var dismissNotice: (@MainActor () -> Void)?
 
-  var body: some View {
-    if !state.attachments.isEmpty {
-      DraftAttachmentStrip(
-        attachments: state.attachments, remove: actions.removeAttachment,
-        retry: actions.retryAttachment)
-    }
-    if !state.mentions.isEmpty {
-      if let remove = actions.extras.removeMentionWithUndo {
-        MentionChips(paths: state.mentions) { remove($0, undoManager) }
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    content = NativeStack(spacing: Theme.Spacing.small, views: [answer, notice, choices])
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  private func refreshChoices(_ next: ComposerSuggestions, in context: NativeViewContext) {
+    let state = next.state
+    if let panel = state.mcpPanel, McpServersPanelState.isRequested(by: next.draft) {
+      let model = McpServersPanel(state: panel, actions: next.actions.extras.mcp)
+      if showsServers, let existing = choices.content {
+        model.update(existing, in: context)
       } else {
-        MentionChips(paths: state.mentions, remove: actions.extras.removeMention)
+        choices.content = model.makeView(in: context)
+      }
+      showsServers = true
+    } else {
+      let items = next.completions.items
+      let note =
+        items.isEmpty
+        ? ComposerCompletions.failedMentionNote(
+          draft: next.draft, dismissed: next.dismissedDraft, state: state)
+        : ComposerCompletions.note(draft: next.draft, state: state)
+      if !items.isEmpty || note != nil {
+        let list = CompletionList(
+          items: items, note: note, highlighted: next.highlighted,
+          mentionFolder: next.completions.mentionFolder, attachFolder: next.attachFolder,
+          pick: next.apply)
+        if !showsServers, let existing = choices.content {
+          list.update(existing, in: context)
+        } else {
+          choices.content = list.makeView(in: context)
+        }
+      } else {
+        choices.content = nil
+      }
+      showsServers = false
+    }
+  }
+
+  func refresh(_ next: ComposerSuggestions, in context: NativeViewContext) {
+    let state = next.state
+    let extras = next.actions.extras
+    if currentAnswer != state.quickAnswer
+      || (dismissAnswer == nil) != (extras.dismissQuickAnswer == nil)
+    {
+      currentAnswer = state.quickAnswer
+      answer.content = currentAnswer.map { value in
+        var close: (@MainActor () -> Void)?
+        if extras.dismissQuickAnswer != nil { close = { [weak self] in self?.dismissAnswer?() } }
+        return QuickAnswerView(answer: value, dismiss: close).makeView(in: context)
       }
     }
-    if !state.reviewComments.isEmpty {
-      ComposerReviewChips(
-        comments: state.reviewComments, open: actions.extras.openReviewComment,
-        delete: actions.extras.deleteReviewComment)
+    dismissAnswer = extras.dismissQuickAnswer
+    if currentNotice != state.commandNotice
+      || (dismissNotice == nil) != (extras.dismissCommandNotice == nil)
+    {
+      currentNotice = state.commandNotice
+      notice.content = currentNotice.map { value in
+        var close: (@MainActor () -> Void)?
+        if extras.dismissCommandNotice != nil { close = { [weak self] in self?.dismissNotice?() } }
+        return CommandNoticeView(text: value, dismiss: close).makeView(in: context)
+      }
     }
-    if !state.quotes.isEmpty {
-      QuoteBlocks(
+    dismissNotice = extras.dismissCommandNotice
+    refreshChoices(next, in: context)
+    syncVisibility([answer, notice, choices])
+  }
+}
+
+extension NativeSlot {
+  func syncVisibility(_ regions: [NativeSlot]) {
+    var visible = false
+    var changed = false
+    for region in regions {
+      let hidden = region.content == nil
+      if hidden != region.isHidden {
+        region.isHidden = hidden
+        changed = true
+      }
+      if !hidden { visible = true }
+    }
+    if visible == isHidden {
+      isHidden = !visible
+      changed = true
+    }
+    if changed { invalidateMeasurement() }
+  }
+}
+
+struct ComposerDraftAccessories {
+  let state: ComposerViewState
+  let actions: ComposerActions
+
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let view = DraftAccessories(frame: .zero)
+    view.refresh(self, in: context)
+    return view
+  }
+}
+
+final class DraftAccessories: NativeSlot {
+  private let attachments = NativeSlot(frame: .zero)
+  private let mentions = NativeSlot(frame: .zero)
+  private let reviews = NativeSlot(frame: .zero)
+  private let quotes = NativeSlot(frame: .zero)
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    content = NativeStack(
+      spacing: Theme.Spacing.small, views: [attachments, mentions, reviews, quotes])
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  func refresh(_ next: ComposerDraftAccessories, in context: NativeViewContext) {
+    let state = next.state
+    let actions = next.actions
+    if state.attachments.isEmpty {
+      attachments.content = nil
+    } else {
+      attachments.mount(
+        DraftAttachmentStrip(
+          attachments: state.attachments, remove: actions.removeAttachment,
+          retry: actions.retryAttachment), in: context)
+    }
+    if state.mentions.isEmpty {
+      mentions.content = nil
+    } else {
+      var remove = actions.extras.removeMention
+      if let withUndo = actions.extras.removeMentionWithUndo {
+        remove = { [weak self] path in withUndo(path, self?.undoManager) }
+      }
+      mentions.content = MentionChips(paths: state.mentions, remove: remove).makeView(in: context)
+    }
+    reviews.content =
+      state.reviewComments.isEmpty
+      ? nil
+      : ComposerReviewChips(
+        comments: state.reviewComments,
+        open: actions.extras.openReviewComment, delete: actions.extras.deleteReviewComment
+      ).makeView(in: context)
+    if state.quotes.isEmpty {
+      quotes.content = nil
+    } else {
+      let blocks = QuoteBlocks(
         quotes: state.quotes, actions: actions.extras.quotes,
         isEnabled: state.availability.reason == nil)
+      if let current = quotes.content {
+        blocks.update(current, in: context)
+      } else {
+        quotes.content = blocks.makeView(in: context)
+      }
     }
-  }
-}
-
-/// Opens the pickers a command or menu asks for: `/permissions`'s approval-mode choice and
-/// Choose Model (Control-Shift-M), which SwiftUI menus cannot open from code.
-private struct ComposerPickerRequests: ViewModifier {
-  let state: ComposerViewState
-  let actions: ComposerActions
-  @State private var showsApprovalPicker = false
-  @State private var showsModelPicker = false
-
-  func body(content: Content) -> some View {
-    content
-      .modifier(
-        ApprovalModePicker(
-          modes: state.approvalModes, request: state.approvalPickerRequest,
-          isPresented: $showsApprovalPicker, select: actions.extras.selectApprovalMode)
-      )
-      .modifier(
-        ModelPicker(
-          configuration: state.configuration, request: state.modelPickerRequest,
-          isPresented: $showsModelPicker, select: actions.selectModel)
-      )
-  }
-}
-
-extension View {
-  /// Answers the composer's picker requests (approval mode, model) in either style.
-  func composerPickerRequests(state: ComposerViewState, actions: ComposerActions) -> some View {
-    modifier(ComposerPickerRequests(state: state, actions: actions))
-  }
-}
-
-extension View {
-  /// With an empty editor, Backspace removes the nearest tagged file ahead of it.
-  func deletesLastMention(draft: String, state: ComposerViewState, actions: ComposerActions)
-    -> some View
-  {
-    modifier(DeleteLastMention(draft: draft, state: state, actions: actions))
-  }
-}
-
-private struct DeleteLastMention: ViewModifier {
-  let draft: String
-  let state: ComposerViewState
-  let actions: ComposerActions
-  @Environment(\.undoManager) private var undoManager
-
-  func body(content: Content) -> some View {
-    content.onKeyPress(.delete, phases: .down) { key in
-      actions.deleteLastMention(
-        draft: draft, state: state, modifiers: key.modifiers, undoManager: undoManager)
-    }
+    syncVisibility([attachments, mentions, reviews, quotes])
   }
 }
 
 extension ComposerActions {
   func deleteLastMention(
-    draft: String, state: ComposerViewState, modifiers: EventModifiers, undoManager: UndoManager?
-  ) -> KeyPress.Result {
+    draft: String, state: ComposerViewState, modifiers: ShortcutModifiers, undoManager: UndoManager?
+  ) -> ShortcutResult {
     guard modifiers.isEmpty, state.availability.reason == nil, draft.isEmpty,
       let path = state.mentions.last, let remove = extras.removeMentionWithUndo
     else { return .ignored }

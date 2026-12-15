@@ -1,13 +1,23 @@
 #if os(iOS)
   import Observation
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
+
+  extension TranscriptCollectionTextStyle {
+    /// Prompts prewarm at a single width. An avatar can narrow the bubble on smaller screens.
+    func canPrewarm(_ message: TranscriptTableTextMessage, width: CGFloat) -> Bool {
+      guard message.usesDrawingHeight else { return false }
+      guard message.avatar != nil else { return true }
+      let metrics = metrics(width: width)
+      return metrics.promptWidth(layoutWidth)
+        == message.textWidth(metrics, layoutWidth: layoutWidth)
+    }
+  }
 
   extension TranscriptCollectionController {
     // MARK: Text rows
 
-    /// The message row `index` shows as text (``TranscriptCollectionTextView``), or `nil` when
-    /// the row stays hosted in SwiftUI.
+    /// The message for a text cell, or nil for a row composed from native views.
     func textMessage(at index: Int) -> TranscriptTableTextMessage? {
       guard model.rows.indices.contains(index) else { return nil }
       return textStyle.message(for: model.rows[index], version: model.version(at: index))
@@ -20,7 +30,7 @@
         return .cliText(row.kind)
       }
       if row.kind == .cliFooter, textStyle.cli != nil { return .native(.cliFooter) }
-      if case .header(let header) = row.content, header.usesNativeHistoryCell {
+      if case .header(let header) = row.content, header.usesNativeCollectionHeader {
         return .native(.header)
       }
       if case .footer(let footer) = row.content, footer.usesNativeWorkingLine {
@@ -29,9 +39,18 @@
       if case .segment(let entry) = row.content, case .worked = entry.segment {
         return .native(.worked)
       }
+      if row.systemNotice != nil { return .native(.activity) }
+      if row.sideQuestion != nil { return .text(.activity) }
       if let kind = row.nativeToolKind { return kind }
       guard let message = textMessage(at: index) else { return .hosted(row.kind) }
       return message.collectionImage == nil ? .text(row.kind) : .native(.answer)
+    }
+
+    func makeTextRow(_ kind: TranscriptTableRowKind) -> any TranscriptCollectionRowView {
+      guard kind == .activity else { return makeTextView() }
+      let view = TranscriptCollectionSideQuestion(style: textStyle)
+      view.sizeChanged = { [weak self] in self?.scheduleRemeasure($0) }
+      return view
     }
 
     func makeTextView() -> TranscriptCollectionTextView {
@@ -59,8 +78,7 @@
       textStyle.redraws.focus(at: Double(middle))
     }
 
-    /// Records row `index`'s height as a text row shows it, from its run's laid-out size, with
-    /// no view; a row whose text can't be drawn is SwiftUI's from now on, and measured so.
+    /// Measure from a text run without creating a view. Oversized rows use the block layout.
     /// - Parameters:
     ///   - index: The row.
     ///   - message: The message it shows.
@@ -103,7 +121,8 @@
     /// drawn as text that is not built yet, or, `near` the viewport, not drawn yet, so the main
     /// thread doesn't draw it too. One citing workspace paths builds here.
     func awaitsPrewarm(_ index: Int, near: Bool = false) -> Bool {
-      guard let message = textMessage(at: index), message.usesDrawingHeight, textStyle.hasPrewarms,
+      guard let message = textMessage(at: index), textStyle.hasPrewarms,
+        textStyle.canPrewarm(message, width: model.width),
         message.split.cited.isEmpty,
         near ? !textStyle.isLaidOut(message, width: model.width) : !textStyle.isBuilt(message)
       else { return false }
@@ -124,7 +143,8 @@
     /// It is asked for, if it wasn't, and measured once it scrolls into view, by when its
     /// drawing has likely landed, rather than drawn on the main thread before it shows.
     func leavesToPrewarm(_ index: Int) -> Bool {
-      guard let message = textMessage(at: index), message.usesDrawingHeight, textStyle.hasPrewarms,
+      guard let message = textMessage(at: index), textStyle.hasPrewarms,
+        textStyle.canPrewarm(message, width: model.width),
         message.split.cited.isEmpty, !textStyle.isLaidOut(message, width: model.width)
       else { return false }
       let rect = frame(ofRow: index)
@@ -134,19 +154,19 @@
 
     // MARK: Text style
 
-    /// Takes the transcript's environment for the text rows: a new style has every row pick its
-    /// kind again, and the text rows on screen show again in it, once SwiftUI's update that
-    /// handed the environment over is done.
-    func syncTextStyle(_ values: EnvironmentValues, wrapsCode: Bool) {
+    /// When styles change, reselect each row’s renderer and refresh the visible cells.
+    func syncTextStyle(_ values: NativeViewContext, wrapsCode: Bool) {
       let previousCLI = textStyle.cli
       let wasEnabled = textStyle.isEnabled
       let imageGeneration = textStyle.images.generation
+      let previews = textStyle.images.previews
       let wasWrapped = textStyle.wrapsCode
       guard textStyle.refresh(from: values, wrapsCode: wrapsCode) else { return }
       prewarmed = [:]
       textStyle.notePrewarms(width: model.width)
       if textStyle.isEnabled != wasEnabled || textStyle.wrapsCode != wasWrapped
         || previousCLI != textStyle.cli || imageGeneration != textStyle.images.generation
+        || previews !== textStyle.images.previews
       {
         textKindsChanged = true
       }
@@ -206,7 +226,7 @@
         let id = model.rows[index].id
         let version = model.version(at: index)
         guard prewarmed[id] != version, let message = textMessage(at: index),
-          message.usesDrawingHeight
+          textStyle.canPrewarm(message, width: model.width)
         else { continue }
         prewarmed[id] = version
         let position = Double(frame(ofRow: index).midY)
@@ -256,8 +276,7 @@
 
     // MARK: Flash
 
-    /// Follows the window's linked-message flash: the text row showing the flashed row tints,
-    /// as a SwiftUI row reading the focus does.
+    /// Tint a visible text row while a linked message is highlighted.
     func watchFlash() {
       guard !awaitsFlash, let focus = environment.values?.transcriptFocus else { return }
       awaitsFlash = true

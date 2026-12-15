@@ -4,7 +4,6 @@ import OmnigentCoreFFI
 import OmnigentTestSupport
 import OmnigentViewTesting
 import OmnigentViewTextReading
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -16,7 +15,7 @@ import Testing
   /// streaming, a side chat on Beta kept built behind it, and Gamma and Delta only in the sidebar.
   @MainActor
   struct BudgetWindow {
-    let screen: OffscreenWindow<AppWindowRoot>
+    let screen: OffscreenWindow<NSView>
     let server: AppServer
     /// The window's own preferences: no other test, in this process or another, writes them.
     let preferences: UserDefaults

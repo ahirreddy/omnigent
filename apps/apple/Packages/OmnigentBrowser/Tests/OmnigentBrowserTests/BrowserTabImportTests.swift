@@ -3,6 +3,11 @@ import Testing
 
 @testable import OmnigentBrowser
 
+#if os(macOS)
+  import AppKit
+  import OmnigentViewTesting
+#endif
+
 @Suite("Import chosen browser tabs")
 @MainActor
 struct BrowserTabImportTests {
@@ -29,4 +34,41 @@ struct BrowserTabImportTests {
     #expect(opened.map(\.profileID) == [profile.id])
     #expect(opened.map(\.url) == [imported.pages[1]])
   }
+
+  #if os(macOS)
+    @Test("The native review keeps only chosen pages and strips credentials and callbacks")
+    func review() async throws {
+      let fixture = try TabFixture()
+      var opened: [BrowserTabModel] = []
+      fixture.environment.onOpenTab = { model, _ in opened.append(model) }
+      let panel = BrowserTabImportView(environment: fixture.environment, opener: fixture.model)
+      let screen = OffscreenWindow(panel, width: 510, height: 440)
+      defer { screen.close() }
+      let editor = try #require(screen.allViews.compactMap { $0 as? NSTextView }.first)
+      let review = try #require(screen.buttons.first { $0.title == "Review Addresses" })
+      #expect(!review.isEnabled && !panel.done.isEnabled)
+      editor.string = """
+        https://example.org/one?code=ignored
+        https://example.org/two#fragment
+        https://name:password@example.org/private
+        """
+      editor.didChangeText()
+      #expect(review.isEnabled)
+      try screen.click(review)
+      await screen.catchUp()
+      #expect(editor.string.isEmpty)
+      let pages = screen.buttons.filter { $0.title.hasPrefix("https://") }
+      #expect(pages.map(\.title) == ["https://example.org/one", "https://example.org/two"])
+      #expect(!panel.done.isEnabled)
+      let select = try #require(screen.buttons.first { $0.title == "Select All" })
+      try screen.click(select)
+      await screen.catchUp()
+      #expect(panel.done.isEnabled && select.title == "Deselect All")
+      let first = try #require(screen.buttons.first { $0.title == "https://example.org/one" })
+      try screen.click(first)
+      try screen.click(panel.done)
+      #expect(opened.map(\.url) == [try testURL("https://example.org/two")])
+      #expect(opened.map(\.profileID) == [fixture.model.profileID])
+    }
+  #endif
 }

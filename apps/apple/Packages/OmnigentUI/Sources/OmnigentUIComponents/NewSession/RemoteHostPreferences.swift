@@ -1,4 +1,11 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 extension RemoteHostInventory {
   /// Settings shared by all instances on this Mac.
@@ -16,59 +23,78 @@ extension RemoteHostInventory {
   }
 }
 
-struct RemoteHostPreferences: View {
+struct RemoteHostPreferences {
   let preferences: RemoteHostInventory.Preferences
-  @State private var expanded = false
-  @State private var setting: String
-  @State private var saved: String?
-  @State private var value = ""
-  @State private var saving = false
-  @State private var error: String?
 
-  init(_ preferences: RemoteHostInventory.Preferences) {
-    self.preferences = preferences
-    _setting = State(initialValue: preferences.fields.keys.min() ?? "")
+  init(_ preferences: RemoteHostInventory.Preferences) { self.preferences = preferences }
+
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let keys = preferences.fields.keys.sorted()
+    let setting = NativeValue.local(keys.first ?? "")
+    return contentDisclosure("Provider Preferences", expanded: .local(false), in: context) {
+      let saving = NativeValue.local(false)
+      let picker = ObservedContent(
+        reading: { saving.value },
+        render: { disabled in
+          context.setting(\.isEnabled, !disabled && context.isEnabled).formChoice(
+            "Setting", selection: setting,
+            options: keys.map { ($0, preferences.fields[$0] ?? $0) })
+        })
+      let detail = ObservedContent(
+        reading: { setting.value },
+        render: { key in
+          ContentLoad(LoadingCaptionView(title: "Reading setting…")) { present in
+            do {
+              let saved = try await preferences.access(key, nil)
+              guard !Task.isCancelled else { return }
+              present(editor(key, initial: saved, saving: saving, in: context))
+            } catch {
+              if !Task.isCancelled { present(context.formDetail(error.localizedDescription)) }
+            }
+          }
+        })
+      return NativeStack(.vertical, spacing: Theme.Spacing.small, views: [picker, detail])
+    }
   }
 
-  var body: some View {
-    Section {
-      DisclosureGroup("Provider Preferences", isExpanded: $expanded) {
-        Picker("Setting", selection: $setting) {
-          ForEach(preferences.fields.keys.sorted(), id: \.self) { key in
-            Text(preferences.fields[key] ?? key).tag(key)
-          }
-        }.disabled(saving)
-        HStack {
-          TextField("Value", text: $value)
-          Button("Save") {
-            saving = true
-            Task {
-              defer { saving = false }
-              await update(setting, newValue: value)
-            }
-          }.disabled(saved == nil || value == saved || value.isEmpty || saving)
+  private func editor(
+    _ key: String, initial: String, saving: NativeValue<Bool>, in context: NativeViewContext
+  ) -> NativeView {
+    let saved = NativeValue.local(initial)
+    let value = NativeValue.local(initial)
+    let error = NativeSlot(frame: .zero)
+    let field = ContentField("Value", text: value, in: context)
+    let button = ContentAction("Save", in: context) { [weak field, weak error] in
+      guard !saving.value else { return }
+      let text = value.value
+      saving.value = true
+      field?.setEditable(false)
+      Task { [weak field, weak error] in
+        defer {
+          saving.value = false
+          field?.setEditable(context.isEnabled)
         }
-        .disabled(saved == nil || saving)
-        if let error { Text(error).font(.caption).foregroundStyle(.secondary) }
+        do {
+          let current = try await preferences.access(key, text)
+          saved.value = current
+          value.value = current
+          error?.content = nil
+        } catch let issue {
+          error?.content = context.formDetail(issue.localizedDescription)
+        }
       }
     }
-    .task(id: expanded ? setting : nil) {
-      guard expanded else { return }
-      saved = nil
-      value = ""
-      await update(setting, newValue: nil)
-    }
-  }
-
-  private func update(_ key: String, newValue: String?) async {
-    do {
-      let current = try await preferences.access(key, newValue)
-      guard !Task.isCancelled && key == setting else { return }
-      saved = current
-      value = current
-      error = nil
-    } catch {
-      if !Task.isCancelled && key == setting { self.error = error.localizedDescription }
-    }
+    let row = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
+    row.append(field, share: 1)
+    row.append(
+      ObservedContent(
+        reading: {
+          !value.value.isEmpty && value.value != saved.value && !saving.value
+        },
+        render: { enabled in
+          button.isEnabled = enabled && context.isEnabled
+          return button
+        }))
+    return NativeStack(.vertical, views: [row, error])
   }
 }

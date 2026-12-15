@@ -1,5 +1,5 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
 import Testing
 
 @testable import OmnigentUIComponents
@@ -95,13 +95,12 @@ struct CLIStyleTests {
     let preferences = TranscriptPreferences(defaults: try scratchDefaults())
     let store = TranscriptWindowStyleStore()
     var stored = "unset"
-    store.storage = Binding(get: { stored }, set: { stored = $0 })
+    store.storage = NativeValue(get: { stored }, set: { stored = $0 })
     // A new value each update, as the host makes, compares equal to the last one.
     let first = TranscriptWindowControls(style: .chat, preferences: preferences, window: store)
     let second = TranscriptWindowControls(style: .chat, preferences: preferences, window: store)
     #expect(first == second)
-    // A reference: SwiftUI compares an environment class by identity, while it saw a struct of
-    // these change on every iPad bar update and re-rendered the conversation in a loop.
+    // A window keeps a stable control identity as its tab bar updates.
     #expect((TranscriptWindowControls.self as Any.Type) is AnyClass)
     let otherWindow = TranscriptWindowControls(
       style: .chat, preferences: preferences, window: TranscriptWindowStyleStore())
@@ -130,13 +129,11 @@ struct CLIStyleTests {
 
   @Test("environment values are dense plain data, so equal values are equal bytes")
   func environmentValuesHaveNoPadding() {
-    // SwiftUI compares plain-data environment values bytewise; padding made equal palettes
-    // differ and re-rendered their readers in a loop.
     #expect(MemoryLayout<SRGB>.size == 4 * MemoryLayout<Double>.size)
     #expect(MemoryLayout<CLIPalette>.size.isMultiple(of: MemoryLayout<SRGB>.size))
     #expect(MemoryLayout<TranscriptAppearance>.size == 2 * MemoryLayout<Double>.size + 3)
     // The default is one stored value, not a palette derived again on every read.
-    #expect(EnvironmentValues().cliPalette == CLIPalette.fallback)
+    #expect(NativeViewContext().cliPalette == CLIPalette.fallback)
   }
 
   // MARK: Colors

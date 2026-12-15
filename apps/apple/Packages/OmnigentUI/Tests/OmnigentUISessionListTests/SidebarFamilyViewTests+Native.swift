@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -54,9 +54,10 @@
       spy.state.projects = [folder]
       spy.selection = .session("coord")
       let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+      var context = NativeViewContext()
+      context.settingsDefaults = defaults
       let screen = OffscreenWindow(
-        SidebarHarness(spy: spy).defaultAppStorage(defaults).environment(
-          \.usesAppKitSidebarRows, true),
+        SidebarHarness(spy: spy, in: context),
         width: 320, height: 850)
       defer { screen.close() }
       await screen.settleTasks()
@@ -93,14 +94,13 @@
         UserDefaults.standard.set("work", forKey: key)
       }
       let screen = OffscreenWindow(
-        SidebarHarness(spy: spy, actions: actions(for: spy)).environment(
-          \.usesAppKitSidebarRows, true),
+        SidebarHarness(spy: spy, actions: actions(for: spy)),
         width: 320, height: 850)
       defer { screen.close() }
       let table = try #require(screen.list as? MacSidebarListView)
       func cell(_ id: String) -> MacSidebarSessionCell? {
         screen.allViews.compactMap { $0 as? MacSidebarSessionCell }.first {
-          $0.hosted == nil && $0.face.accessibilityIdentifier() == "session-row-\(id)"
+          $0.subviews.first === $0.face && $0.face.accessibilityIdentifier() == "session-row-\(id)"
         }
       }
       await screen.settleTasks()

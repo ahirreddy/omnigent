@@ -1,35 +1,44 @@
-public import SwiftUI
+public import AppKit
+public import OmnigentPlatform
 
-/// A Settings tab: one of the shell's own, or one the app adds from packages the desktop shell
-/// does not depend on (for example Appearance from the UI components, or Terminal from the
-/// terminal package).
+/// The title and lazily created pane of a Settings category.
 public struct SettingsTabItem: Identifiable {
   /// The tab title, also its identity.
   public let title: String
   /// An SF Symbol.
   public let systemImage: String
-  /// The tab's content, usually a `Form`.
-  @MainActor public var content: AnyView { makeContent() }
-  private let makeContent: @MainActor () -> AnyView
-  /// The content sizes itself (a split view) instead of taking the form width.
+  /// A split view takes the whole width instead of a readable column.
   public let isWide: Bool
+  private let make: @MainActor (NativeViewContext) -> NSView
+  private let refresh: @MainActor (NSView, NativeViewContext) -> Void
 
-  /// Creates a tab.
-  /// - Parameters:
-  ///   - title: The tab title.
-  ///   - systemImage: An SF Symbol.
-  ///   - isWide: The content sizes itself instead of taking the form width.
-  ///   - content: The tab's content.
+  /// Creates a tab. Only the visible pane is built.
   public init(
     _ title: String, systemImage: String, isWide: Bool = false,
-    @ViewBuilder content: @escaping @MainActor () -> some View
+    content: @escaping @MainActor (NativeViewContext) -> NSView,
+    update: (@MainActor (NSView, NativeViewContext) -> Void)? = nil
   ) {
     self.title = title
     self.systemImage = systemImage
     self.isWide = isWide
-    makeContent = { AnyView(content()) }
+    make = content
+    refresh =
+      update ?? { view, context in
+        (view as? MacGeneralSettingsForm)?.update(in: context)
+        (view as? NotificationSettingsForm.Form)?.update(in: context)
+      }
   }
 
   /// The title.
   public var id: String { title }
+
+  /// Builds this pane in the window's current appearance and search context.
+  @MainActor public func makeView(in context: NativeViewContext = .init()) -> NSView {
+    make(context)
+  }
+
+  /// Reapplies search or appearance state without moving focus out of the form.
+  @MainActor public func update(_ view: NSView, in context: NativeViewContext) {
+    refresh(view, context)
+  }
 }

@@ -1,21 +1,23 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
   /// A short question and its original answer buttons, kept together when the row wraps.
-  struct MobileDecisionChoiceRow: UIViewRepresentable {
+  struct MobileDecisionChoiceRow: NativeControlConfiguration {
     let row: DecisionSummaryRow
     let summary: DecisionSummary
     let options: [String]
 
-    func makeUIView(context: Context) -> MobileDecisionChoiceView { MobileDecisionChoiceView() }
+    typealias Coordinator = Void
+    typealias Control = MobileDecisionChoiceView
+    func makeControl(context: Context) -> MobileDecisionChoiceView { MobileDecisionChoiceView() }
 
-    func updateUIView(_ view: MobileDecisionChoiceView, context: Context) {
+    func refresh(_ view: MobileDecisionChoiceView, context: Context) {
       view.show(self, environment: context.environment)
     }
 
-    func sizeThatFits(
-      _ proposal: ProposedViewSize, uiView: MobileDecisionChoiceView, context: Context
+    func measure(
+      _ proposal: ControlSizeLimit, control uiView: MobileDecisionChoiceView, context: Context
     )
       -> CGSize?
     {
@@ -39,7 +41,7 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func show(_ request: MobileDecisionChoiceRow, environment: EnvironmentValues) {
+    func show(_ request: MobileDecisionChoiceRow, environment: NativeViewContext) {
       let row = request.row
       rightToLeft = environment.layoutDirection == .rightToLeft
       lead.show(row, summary: request.summary, environment: environment)
@@ -130,17 +132,17 @@
     @objc private func open() { if isEnabled { select?() } }
 
     func show(
-      _ row: DecisionSummaryRow, summary: DecisionSummary, environment: EnvironmentValues,
+      _ row: DecisionSummaryRow, summary: DecisionSummary, environment: NativeViewContext,
       sheet: Bool = false, codeFont: MessageCodeFont? = nil
     ) {
       self.sheet = sheet
       let traits = UITraitCollection(
-        preferredContentSizeCategory: UIContentSizeCategory(environment.dynamicTypeSize))
+        preferredContentSizeCategory: environment.dynamicTypeSize.category)
       let size = UIFont.preferredFont(forTextStyle: .callout, compatibleWith: traits).pointSize
       let font = UIFont.systemFont(
         ofSize: size, weight: environment.legibilityWeight == .bold ? .bold : .medium)
       let state = DecisionStateGlyph(card: row.card, phase: row.phase)
-      let tint = UIColor(state.tint.resolve(in: environment))
+      let tint = state.tint.resolve(in: environment)
       let fontChanged = title.font != font
       showTitle(
         summary, font: font, codeFont: codeFont,
@@ -170,8 +172,8 @@
       isEnabled = environment.isEnabled
       isSelected = row.isSelected
       selectionColor =
-        row.isSelected ? UIColor(ThemeColor.selection.resolve(in: environment)) : .clear
-      pressColor = UIColor(ThemeColor.hover.resolve(in: environment))
+        row.isSelected ? ThemeColor.selection.resolve(in: environment) : .clear
+      pressColor = ThemeColor.hover.resolve(in: environment)
       backgroundColor = isHighlighted ? pressColor : selectionColor
       let action = row.showsActions ? "open" : "select"
       let id = "\(environment.decisionIDPrefix)decision-\(action)-\(row.card.id)"

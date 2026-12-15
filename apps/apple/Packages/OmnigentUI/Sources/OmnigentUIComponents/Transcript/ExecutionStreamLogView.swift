@@ -1,5 +1,11 @@
 public import Foundation
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// One event from a session's stream, as it arrived.
 nonisolated public struct ExecutionStreamEvent: Hashable, Sendable, Identifiable {
@@ -45,77 +51,36 @@ enum ExecutionLogMode: Hashable, CaseIterable {
 /// The live stream's events for one session (the web's SSE view of its execution logs panel):
 /// numbered from the first kept, with the time each arrived, one line each until opened. New
 /// events are read every second and the list follows the newest.
-struct ExecutionStreamLogView: View {
+struct ExecutionStreamLogView {
   let sessionID: String
   let read: @MainActor (String, UInt64?) -> [ExecutionStreamEvent]
-  @State private var events: [ExecutionStreamEvent] = []
-  @State private var opened: Set<UInt64> = []
-
-  /// The most events shown, as the core keeps.
   static let limit = 500
 
-  var body: some View {
-    Group {
-      if events.isEmpty {
-        ContentUnavailableView(
-          "No SSE Events Yet", systemImage: "dot.radiowaves.left.and.right",
-          description: Text("Events are captured while the agent runs."))
-      } else {
-        ScrollViewReader { proxy in
-          List(events) { event in
-            row(event).id(event.index)
-          }
-          .font(.callout.monospaced())
-          .onChange(of: events.last?.index) { _, last in
-            if let last { proxy.scrollTo(last, anchor: .bottom) }
-          }
-          .onAppear {
-            if let last = events.last?.index { proxy.scrollTo(last, anchor: .bottom) }
-          }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let table = ExecutionLogList(stream: true, in: context)
+    table.identify("execution-logs-stream")
+    table.empty = contentCaption(
+      "No SSE Events Yet\nEvents are captured while the agent runs.",
+      symbol: "dot.radiowaves.left.and.right", in: context)
+    table.follow { [weak table] in
+      var events = [ExecutionStreamEvent]()
+      while !Task.isCancelled {
+        let incoming = read(sessionID, events.last?.index)
+        if !incoming.isEmpty {
+          events = Self.merged(events, incoming)
+          table?.replace(
+            events.map { event in
+              .init(
+                number: event.index &+ 1, timestamp: Self.time(event.receivedAt),
+                compact: event.compact, pretty: event.pretty)
+            })
         }
-        .accessibilityIdentifier("execution-logs-stream")
+        do { try await Task.sleep(for: .seconds(1)) } catch { return }
       }
     }
-    .task(id: sessionID) { await follow() }
+    return table
   }
 
-  private func row(_ event: ExecutionStreamEvent) -> some View {
-    DisclosureGroup(
-      isExpanded: Binding(
-        get: { opened.contains(event.index) },
-        set: { isOpen in
-          if isOpen { opened.insert(event.index) } else { opened.remove(event.index) }
-        })
-    ) {
-      Text(event.pretty).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-    } label: {
-      HStack(spacing: 6) {
-        Text("#\(event.index + 1)").foregroundStyle(.secondary)
-        Text(Self.time(event.receivedAt)).foregroundStyle(.secondary)
-        if !opened.contains(event.index) {
-          Text(event.compact).lineLimit(1).truncationMode(.tail)
-        }
-      }
-    }
-    .accessibilityIdentifier("execution-log-event")
-  }
-
-  /// Reads the session's events, then the newer ones every second.
-  private func follow() async {
-    events = []
-    opened = []
-    while !Task.isCancelled {
-      events = Self.merged(events, read(sessionID, events.last?.index))
-      do {
-        try await Task.sleep(for: .seconds(1))
-      } catch {
-        return
-      }
-    }
-  }
-
-  /// `shown` with the `newer` events after it, keeping the last ``limit``. A log that started
-  /// over (its stream opened anew) replaces what was shown.
   static func merged(_ shown: [ExecutionStreamEvent], _ newer: [ExecutionStreamEvent])
     -> [ExecutionStreamEvent]
   {

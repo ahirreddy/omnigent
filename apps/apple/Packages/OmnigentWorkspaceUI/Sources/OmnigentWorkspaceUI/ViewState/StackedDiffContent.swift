@@ -1,5 +1,3 @@
-public import SwiftUI
-
 /// Where a stacked diff scrolls to. A new ``token`` asks again for the same place.
 nonisolated public struct StackedDiffScroll: Hashable, Sendable {
   /// What to bring into view.
@@ -48,7 +46,7 @@ public struct StackedDiffContent {
   /// Where to scroll.
   public var scroll: StackedDiffScroll?
   /// A view after the last file, such as comments no file shows.
-  public var footer: AnyView?
+  public var footer: WorkspaceReviewSlot?
 
   /// Creates content.
   /// - Parameter files: The files.

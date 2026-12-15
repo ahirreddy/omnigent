@@ -1,11 +1,12 @@
+import OmnigentPlatform
+
 #if os(macOS)
   import AppKit
   import Observation
-  import SwiftUI
 
   extension TranscriptTableEnvironment {
-    var toolCodeWrapBinding: Binding<Bool> {
-      Binding(
+    var toolCodeWrapBinding: NativeValue<Bool> {
+      NativeValue(
         get: { self.toolCodeWraps },
         set: {
           self.toolCodeWraps = $0
@@ -24,11 +25,11 @@
 
   /// The fonts and code controls for the currently expanded tool.
   struct MacToolDetailStyle {
-    let values: EnvironmentValues
-    let wrap: Binding<Bool>
+    let values: NativeViewContext
+    let wrap: NativeValue<Bool>
     let text: MessageTextStyle
 
-    init(_ values: EnvironmentValues, wrap: Binding<Bool>) {
+    init(_ values: NativeViewContext, wrap: NativeValue<Bool>) {
       self.values = values
       self.wrap = wrap
       text = MessageTextStyle(environment: values, code: MessageCodeFont())
@@ -43,10 +44,10 @@
       panel.show(block, style: text, isEnabled: values.isEnabled, direction: values.layoutDirection)
     }
 
-    func label(_ label: NSTextField, _ title: String, font: Font, secondary: Bool) {
+    func label(_ label: NSTextField, _ title: String, font: NSFont?, secondary: Bool) {
       if label.stringValue != title { label.stringValue = title }
       label.alignment = values.layoutDirection == .rightToLeft ? .right : .left
-      label.font = font.resolve(in: values.fontResolutionContext).ctFont as NSFont
+      label.font = font ?? values.font(.callout)
       label.textColor = secondary ? .secondaryLabelColor : .labelColor
     }
 
@@ -72,7 +73,7 @@
 
     func show(
       _ value: ToolFieldValue, style: MacToolDetailStyle, maxLines: Int = 12,
-      language: String? = "json", font: Font = .callout, secondary: Bool = false,
+      language: String? = "json", font: NSFont? = nil, secondary: Bool = false,
       selectable: Bool = true
     ) {
       switch value {
@@ -82,7 +83,10 @@
         field.isSelectable = selectable && value != .empty
         let title = value.text.isEmpty ? "“”" : value.text
         style.label(
-          field, title, font: value == .empty ? .callout.monospaced() : font,
+          field, title,
+          font: value == .empty
+            ? .monospacedSystemFont(ofSize: style.values.font(.callout).pointSize, weight: .regular)
+            : font,
           secondary: secondary || value == .empty)
       case .fields(let fields):
         use(MacToolFieldGrid.self) { MacToolFieldGrid() }.show(fields, style: style)
@@ -140,7 +144,10 @@
           addSubview(row.name)
           addSubview(row.value)
         }
-        style.label(row.name, field.key, font: .caption.monospaced(), secondary: true)
+        style.label(
+          row.name, field.key,
+          font: .monospacedSystemFont(
+            ofSize: style.values.font(.caption1).pointSize, weight: .regular), secondary: true)
         row.value.show(field.value, style: style)
       }
     }

@@ -1,6 +1,7 @@
+import OmnigentPlatform
+
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
   /// A standalone workspace or embedded Markdown image in a native transcript text cell.
   final class TranscriptTableImageView: NSView, TranscriptTableBlockSurface {

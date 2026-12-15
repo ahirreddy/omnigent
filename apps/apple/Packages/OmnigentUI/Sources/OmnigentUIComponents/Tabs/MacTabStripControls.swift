@@ -1,27 +1,18 @@
+import OmnigentPlatform
+
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
   /// Native controls for the trailing edge of the workspace tab strip.
-  struct MacTabStripControls: NSViewRepresentable {
+  struct MacTabStripControls {
     let overview: MacTabOverviewMenu
     let entries: (() -> [TabMenuEntry])?
     let arrange: (() -> Void)?
 
-    func makeNSView(context: Context) -> Controls { Controls() }
-
-    func updateNSView(_ view: Controls, context: Context) {
-      view.show(self, in: context.environment)
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Controls, context: Context) -> CGSize? {
-      nsView.intrinsicContentSize
-    }
-
     private struct Item: Equatable {
       let view: NSView
-      let width: CGFloat
-      var height: CGFloat = 26
+      var width: CGFloat = WorkspaceToolbarIcon.side
+      var height: CGFloat = WorkspaceToolbarIcon.side
     }
 
     final class Controls: NSView {
@@ -56,29 +47,31 @@
       @available(*, unavailable)
       required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-      override var intrinsicContentSize: NSSize { CGSize(width: width, height: 26) }
+      override var intrinsicContentSize: NSSize {
+        CGSize(width: width, height: WorkspaceToolbarIcon.side)
+      }
 
-      func show(_ controls: MacTabStripControls, in environment: EnvironmentValues) {
+      func show(_ controls: MacTabStripControls, in environment: NativeViewContext) {
         let model = controls.overview
         let locale = environment.locale
         overview.configure(model, locale: locale)
         var next: [Item] = []
         if let entries = controls.entries {
           MacNewTabMenu.update(launchers, entries: entries, locale: locale)
-          next.append(Item(view: launchers, width: 26))
+          next.append(Item(view: launchers))
         } else {
           newTab.show(
             symbol: "plus", label: String(localized: "New tab", locale: locale),
             help: String(localized: "New tab (Command-T)", locale: locale),
             id: "tab-new", run: model.actions.newTab)
-          next.append(Item(view: newTab, width: 26))
+          next.append(Item(view: newTab))
         }
         if let arrange = controls.arrange {
           pane.show(
             symbol: "rectangle.3.group", label: String(localized: "Layout", locale: locale),
             help: String(localized: "Arrange Panes", locale: locale), id: "arrange-panes",
             run: arrange)
-          next.append(Item(view: pane, width: 22, height: 14))
+          next.append(Item(view: pane))
         } else if let toggle = model.actions.toggleSplit {
           let label =
             model.state.split == nil
@@ -87,13 +80,13 @@
           pane.show(
             symbol: "rectangle.split.2x1", label: label, help: label, id: "tab-toggle-split",
             run: toggle)
-          next.append(Item(view: pane, width: 26))
+          next.append(Item(view: pane))
         }
-        next.append(Item(view: overview, width: 22))
+        next.append(Item(view: overview))
         if let issue = model.state.issue {
           warning.toolTip = issue
           warning.setAccessibilityLabel(issue)
-          warning.contentTintColor = NSColor(Theme.warning.resolve(in: environment))
+          warning.contentTintColor = Theme.warning.resolve(in: environment)
           next.append(Item(view: warning, width: 16))
         }
         let rtl = environment.layoutDirection == .rightToLeft
@@ -101,7 +94,7 @@
           rightToLeft = rtl
           needsLayout = true
         }
-        hoverColor = NSColor(ThemeColor.hover.resolve(in: environment))
+        hoverColor = ThemeColor.hover.resolve(in: environment)
         install(next)
       }
 
@@ -113,7 +106,7 @@
         items = next
         setAccessibilityChildren(views)
         width =
-          next.reduce(0) { $0 + $1.width } + CGFloat(next.count - 1) * Theme.Spacing.extraSmall
+          next.reduce(0) { $0 + $1.width } + CGFloat(next.count - 1) * WorkspaceToolbarIcon.gap
         invalidateIntrinsicContentSize()
         needsLayout = true
         updateHover(.zero)
@@ -130,7 +123,7 @@
             y: (bounds.height - height) / 2,
             width: width, height: height)
           item.view.frame = item.view.frame(forAlignmentRect: rect)
-          leading += width + Theme.Spacing.extraSmall
+          leading += width + WorkspaceToolbarIcon.gap
         }
       }
 
@@ -177,7 +170,7 @@
         cell = AccessibleCell(textCell: "")
         isBordered = false
         imagePosition = .imageOnly
-        contentTintColor = .secondaryLabelColor
+        WorkspaceToolbarIcon.style(self)
         target = self
         action = #selector(activate)
       }
@@ -191,7 +184,6 @@
         if self.symbol != symbol {
           self.symbol = symbol
           image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-          symbolConfiguration = .init(pointSize: 13, weight: symbol == "plus" ? .medium : .regular)
         }
         toolTip = help
         setAccessibilityLabel(label)

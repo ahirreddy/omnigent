@@ -1,20 +1,22 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
-  struct MacApprovalSummaryRow: NSViewRepresentable {
+  struct MacApprovalSummaryRow: NativeControlConfiguration {
     let row: DecisionSummaryRow
     let summary: DecisionSummary
     let codeFont: MessageCodeFont
 
-    func makeNSView(context: Context) -> MacApprovalSummaryView { MacApprovalSummaryView() }
+    typealias Coordinator = Void
+    typealias Control = MacApprovalSummaryView
+    func makeControl(context: Context) -> MacApprovalSummaryView { MacApprovalSummaryView() }
 
-    func updateNSView(_ view: MacApprovalSummaryView, context: Context) {
+    func refresh(_ view: MacApprovalSummaryView, context: Context) {
       view.show(self, environment: context.environment)
     }
 
-    func sizeThatFits(
-      _ proposal: ProposedViewSize, nsView: MacApprovalSummaryView, context: Context
+    func measure(
+      _ proposal: ControlSizeLimit, control nsView: MacApprovalSummaryView, context: Context
     )
       -> CGSize?
     {
@@ -40,7 +42,7 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-    func show(_ request: MacApprovalSummaryRow, environment: EnvironmentValues) {
+    func show(_ request: MacApprovalSummaryRow, environment: NativeViewContext) {
       let row = request.row
       let prefix = environment.decisionIDPrefix
       let id = row.card.id
@@ -151,7 +153,7 @@
 
     func show(
       _ row: DecisionSummaryRow, summary: DecisionSummary, codeFont: MessageCodeFont,
-      environment: EnvironmentValues
+      environment: NativeViewContext
     ) {
       let action = row.showsActions ? "open" : "select"
       let identifier = "\(environment.decisionIDPrefix)decision-\(action)-\(row.card.id)"
@@ -161,7 +163,7 @@
         row.showsActions
           ? String(localized: "Shows the full request") : String(localized: "Selects this request"))
       setAccessibilitySelected(row.isSelected)
-      selectionColor = row.isSelected ? NSColor(ThemeColor.selection.resolve(in: environment)) : nil
+      selectionColor = row.isSelected ? ThemeColor.selection.resolve(in: environment) : nil
       open = row.open
       isEnabled = environment.isEnabled
       rtl = environment.layoutDirection == .rightToLeft
@@ -170,7 +172,7 @@
 
     private func configureText(
       _ row: DecisionSummaryRow, summary: DecisionSummary, codeFont: MessageCodeFont,
-      environment: EnvironmentValues
+      environment: NativeViewContext
     ) {
       let font = NSFont.systemFont(
         ofSize: NSFont.preferredFont(forTextStyle: .callout).pointSize,
@@ -188,7 +190,7 @@
       }
       headline = text
       let state = DecisionStateGlyph(card: row.card, phase: row.phase)
-      let tone = NSColor(state.tint.resolve(in: environment))
+      let tone = state.tint.resolve(in: environment)
       let configuration = NSImage.SymbolConfiguration(pointSize: font.pointSize, weight: .semibold)
       glyph = NSImage(systemSymbolName: state.symbol, accessibilityDescription: nil)?
         .withSymbolConfiguration(configuration.applying(.init(paletteColors: [tone])))
@@ -204,7 +206,7 @@
           ])
       }
       measureText()
-      hoverColor = NSColor(ThemeColor.hover.resolve(in: environment))
+      hoverColor = ThemeColor.hover.resolve(in: environment)
       setAccessibilityLabel(
         [summary.plain, secondary].compactMap { $0 }.joined(separator: ", "))
       needsDisplay = true

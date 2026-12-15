@@ -1,293 +1,236 @@
-import SwiftUI
+import OmnigentPlatform
 
-/// One "and <field> <operator> <value>" row.
-struct AutomationTriggerConditionRow: View {
-  @Binding var condition: AutomationTriggerCondition
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+/// A trigger's event, filters and link-back, with a separate instructions panel.
+struct AutomationTriggerFields {
+  @NativeValue var editor: AutomationEditorSheet
+  @NativeValue var trigger: AutomationTriggerDraft
   let template: AutomationTriggerTemplate
-  let fields: [AutomationTriggerTemplate.Field]
-  let remove: () -> Void
-
-  var body: some View {
-    let field = template.fields.first { $0.id == condition.field }
-    let operation = field?.operations.first { $0.id == condition.operation }
-    HStack(spacing: Theme.Spacing.small) {
-      Text("and").foregroundStyle(.secondary).frame(width: 32)
-      Picker("Field", selection: fieldSelection) {
-        ForEach(fields) { Text($0.title).tag($0.id) }
-      }
-      .labelsHidden()
-      .fixedSize()
-      if let namePlaceholder = field?.namePlaceholder {
-        TextField(
-          "Field name",
-          text: Binding(get: { condition.name ?? "" }, set: { condition.name = $0 }),
-          prompt: Text(namePlaceholder)
-        )
-        .frame(width: 130)
-      }
-      Picker("Comparison", selection: $condition.operation) {
-        ForEach(field?.operations ?? []) { Text($0.title).tag($0.id) }
-      }
-      .labelsHidden()
-      .fixedSize()
-      if operation?.isValueless != true {
-        TextField("Value", text: $condition.value, prompt: Text(field?.placeholder ?? ""))
-          .labelsHidden()
-      } else {
-        Spacer(minLength: 0)
-      }
-      Button("Remove condition", systemImage: "xmark", action: remove)
-        .labelStyle(.iconOnly)
-        .buttonStyle(.borderless)
-        .foregroundStyle(.secondary)
-        .accessibilityIdentifier("automation-trigger-remove-\(condition.id)")
-    }
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("automation-trigger-condition-\(condition.id)")
-  }
-
-  /// Switching the field resets the comparison to that field's default.
-  private var fieldSelection: Binding<String> {
-    Binding(
-      get: { condition.field },
-      set: { id in
-        guard id != condition.field else { return }
-        condition.field = id
-        let field = template.fields.first { $0.id == id }
-        condition.operation = field?.operations.first?.id ?? ""
-        condition.name = field?.namePlaceholder == nil ? nil : ""
-        condition.value = ""
-      })
-  }
-}
-
-/// A small tag whose explanation shows on hover and to VoiceOver, as the web's `WarningTag`,
-/// tinted by what it means.
-struct AutomationTag: View {
-  let label: String
-  let systemImage: String
-  let message: String
-  var tint: Color = .secondary
-
-  var body: some View {
-    HStack(spacing: Theme.Spacing.extraSmall) {
-      Image(systemName: systemImage)
-      Text(label)
-    }
-    .font(.caption)
-    .foregroundStyle(tint)
-    .padding(.horizontal, Theme.Spacing.small).padding(.vertical, Theme.Spacing.tiny)
-    .background(tint.opacity(0.12), in: Capsule())
-    .fixedSize()
-    .help(message)
-    .accessibilityElement(children: .ignore)
-    .accessibilityLabel("\(label): \(message)")
-  }
-}
-
-/// A trigger template's fields as form sections behind the web's Trigger and Instructions tabs:
-/// the Trigger tab with what the event does and its tags, the event, scope, inline value,
-/// conditions and link-back; the Instructions tab with the Workflow field, what each started
-/// session gets and the prompt it renders.
-struct AutomationTriggerFields: View {
-  @Binding var trigger: AutomationTriggerDraft
-  let template: AutomationTriggerTemplate
-  let renderedPrompt: String
-  /// The source's own MCP service, when the catalog has one.
-  var mcp: AutomationMcpOption?
-  @Binding var usesMcp: Bool
-  /// Switches the event, as the core's `trigger_fields_for_event`.
-  var switchEvent: (@MainActor (String) -> Void)?
-  /// The Workflow field above the instructions, where the server runs workflows.
-  var workflowField: AutomationWorkflowField?
-  /// A workflow is chosen, so the instructions are optional details for its runs.
-  var instructionsAreDetails = false
-  /// Runs follow the chosen workflow as saved, so there are no instructions to edit.
-  var hidesInstructions = false
-  let editAsPrompt: () -> Void
-  @State private var panel: AutomationTriggerPanel = .trigger
+  private let panel = NativeValue.local(AutomationTriggerPanel.trigger)
+  private let preview = NativeValue.local(false)
 
   private var copy: AutomationTriggerCopy {
     AutomationTriggerCopy(template: template, trigger: trigger)
   }
 
-  private var instructionsTooLong: Bool { !hidesInstructions && copy.instructionsTooLong }
-
-  var body: some View {
-    Section {
-      Picker("Trigger setup", selection: $panel) {
-        ForEach(AutomationTriggerPanel.allCases) { Text(panelTitle($0)).tag($0) }
-      }
-      .pickerStyle(.segmented)
-      .labelsHidden()
-      .accessibilityIdentifier("automation-trigger-tabs")
-      if instructionsTooLong, panel != .instructions {
-        HStack(alignment: .firstTextBaseline) {
-          Label(copy.tooLongMessage, systemImage: "exclamationmark.triangle.fill")
-            .foregroundStyle(.red)
-            .fixedSize(horizontal: false, vertical: true)
-          Spacer(minLength: 0)
-          Button("Edit instructions") { panel = .instructions }
-        }
-        .font(.callout)
-        .accessibilityIdentifier("automation-trigger-too-long-notice")
-      }
-    }
-    switch panel {
-    case .trigger: triggerSection
-    case .instructions:
-      AutomationTriggerInstructions(
-        trigger: $trigger, template: template, renderedPrompt: renderedPrompt,
-        workflowField: workflowField, instructionsAreDetails: instructionsAreDetails,
-        hidesInstructions: hidesInstructions, editAsPrompt: editAsPrompt)
-    }
+  private var instructionsTooLong: Bool {
+    editor.draft.showsInstructions && copy.instructionsTooLong
   }
 
-  private func panelTitle(_ panel: AutomationTriggerPanel) -> String {
-    switch panel {
-    case .trigger: "Trigger"
-    case .instructions:
-      trigger.instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        && !instructionsAreDetails
-        ? "Instructions *" : (instructionsTooLong ? "Instructions \u{26A0}" : "Instructions")
+  private var instructionTitle: String {
+    if trigger.instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+      editor.draft.workflow == nil
+    {
+      return "Instructions *"
     }
+    return instructionsTooLong ? "Instructions ⚠" : "Instructions"
   }
 
-  private var triggerSection: some View {
-    Section {
-      AutomationTriggerHeader(copy: copy, source: trigger.source, mcp: mcp, usesMcp: $usesMcp)
-      Picker("Event", selection: eventSelection) {
-        ForEach(template.events) { Text($0.name).tag($0.id) }
-      }
-      .accessibilityIdentifier("automation-trigger-event")
-      if template.scopeOperators.count > 1, copy.event?.isGroup != true {
-        Picker(
-          "Where \(copy.scopeLabel)",
-          selection: Binding(
-            get: { trigger.scopeOperator ?? "is" }, set: { trigger.scopeOperator = $0 })
-        ) {
-          ForEach(template.scopeOperators) { Text($0.name).tag($0.id) }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let tabs = ObservedContent(
+      reading: { instructionTitle },
+      render: { title in
+        let index = NativeValue<Int>(
+          get: { panel.value == .trigger ? 0 : 1 },
+          set: {
+            panel.value = $0 == 0 ? .trigger : .instructions
+          })
+        let selector = ContentSegments(
+          "Trigger setup", labels: ["Trigger", title], selection: index, in: context)
+        selector.content?.identify("automation-trigger-tabs")
+        return selector
+      })
+    let warning = ObservedContent(
+      reading: { instructionsTooLong && panel.value != .instructions },
+      render: { needed in
+        guard needed else { return nil }
+        let note = context.formDetail(copy.tooLongMessage, color: .systemRed)
+        let edit = ContentAction("Edit instructions", in: context) { panel.value = .instructions }
+        return ContentPair(note, edit).named("automation-trigger-too-long-notice")
+      })
+    let contents = ObservedContent(
+      reading: { panel.value },
+      render: { selected in
+        switch selected {
+        case .trigger:
+          return ObservedContent(
+            reading: { trigger.event }, render: { _ in triggerSection(in: context) })
+        case .instructions: return instructions(in: context)
         }
-        .accessibilityIdentifier("automation-trigger-scope-operator")
-      }
-      LabeledContent(copy.scopeLabel.capitalizedFirst) {
-        HStack(spacing: Theme.Spacing.extraSmall) {
-          if let prefix = copy.event?.scopePrefix, !prefix.isEmpty {
-            Text(prefix).foregroundStyle(.secondary)
-          }
-          TextField(
-            copy.scopeLabel.capitalizedFirst, text: $trigger.scope,
-            prompt: Text(copy.event?.scopePlaceholder ?? template.scopePlaceholder)
-          )
-          .labelsHidden()
-          .accessibilityIdentifier("automation-trigger-scope")
-        }
-      }
-      if let target = copy.event?.target {
-        TextField(
-          "\(target.word.capitalizedFirst) (\(target.label.lowercased()))",
-          text: Binding(get: { trigger.target ?? "" }, set: { trigger.target = $0 }),
-          prompt: Text(target.placeholder)
-        )
-        .accessibilityIdentifier("automation-trigger-target")
-        if copy.targetMissing, let hint = target.hint {
-          Text(hint).font(.callout).foregroundStyle(.secondary)
-        }
-      }
-      ForEach($trigger.conditions) { $condition in
-        AutomationTriggerConditionRow(
-          condition: $condition, template: template, fields: copy.fields,
-          remove: { trigger.conditions.removeAll { $0.id == condition.id } })
-      }
-      if let first = copy.fields.first, let operation = first.operations.first {
-        Button("Add condition", systemImage: "plus") {
-          trigger.conditions.append(
-            AutomationTriggerCondition(field: first.id, operation: operation.id))
-        }
-        .accessibilityIdentifier("automation-trigger-add-condition")
-      }
-      if copy.hasIncompleteCondition {
-        Text("Fill in or remove each condition.").font(.callout).foregroundStyle(.secondary)
-          .accessibilityIdentifier("automation-trigger-empty-condition")
-      }
-      Toggle(template.linkBackLabel, isOn: linkBack)
-        .accessibilityIdentifier("automation-trigger-link-back")
-    }
+      })
+    return NativeStack(spacing: Theme.Spacing.medium, views: [tabs, warning, contents])
   }
 
-  private var linkBack: Binding<Bool> {
-    Binding(
+  private func triggerSection(in context: NativeViewContext) -> NativeView {
+    let header = ObservedContent(
+      reading: { Header(copy: copy, editor: editor) },
+      render: { _ in
+        AutomationTriggerHeader(
+          copy: copy, source: trigger.source, mcp: editor.context.triggerMcp,
+          usesMcp: editor.usesTriggerMcp
+        ).makeView(in: context)
+      })
+    let body = context.formSection(views: [header])
+    let event = NativeValue(
+      get: { trigger.event },
+      set: { id in
+        guard id != trigger.event else { return }
+        if let action = editor.context.switchTriggerEvent { action(id) } else { trigger.event = id }
+      })
+    body.append(
+      context.formChoice(
+        "Event", selection: event, options: template.events.map { ($0.id, $0.name) },
+        identifier: "automation-trigger-event"))
+    if template.scopeOperators.count > 1, copy.event?.isGroup != true {
+      let selection = NativeValue(
+        get: { trigger.scopeOperator ?? "is" }, set: { trigger.scopeOperator = $0 })
+      body.append(
+        context.formChoice(
+          "Where \(copy.scopeLabel)", selection: selection,
+          options: template.scopeOperators.map { ($0.id, $0.name) },
+          identifier: "automation-trigger-scope-operator"))
+    }
+    body.append(scope(in: context))
+    appendTarget(to: body, in: context)
+    let filters = AutomationTriggerConditions(
+      trigger: $trigger, template: template, fields: copy.fields)
+    body.append(filters.makeView(in: context))
+    let link = NativeValue(
       get: { trigger.linkBack },
       set: {
         trigger.linkBack = $0
         trigger.linkBackTouched = true
       })
+    body.append(
+      ContentToggle(
+        template.linkBackLabel, isOn: link,
+        identifier: "automation-trigger-link-back", in: context))
+    return body
   }
 
-  private var eventSelection: Binding<String> {
-    Binding(
-      get: { trigger.event },
-      set: { id in
-        guard id != trigger.event else { return }
-        if let switchEvent { switchEvent(id) } else { trigger.event = id }
+  private func appendTarget(to body: NativeStack, in context: NativeViewContext) {
+    if let target = copy.event?.target {
+      let title = "\(target.word.capitalizedFirst) (\(target.label.lowercased()))"
+      let text = NativeValue(get: { trigger.target ?? "" }, set: { trigger.target = $0 })
+      let field = ContentField(target.placeholder, text: text, in: context)
+      field.field.describeContent(title)
+      field.field.identify("automation-trigger-target")
+      body.append(ContentPair(contentLabel(title, font: context.font(.body)), field))
+      if let hint = target.hint {
+        body.append(
+          ObservedContent(
+            reading: { copy.targetMissing },
+            render: { missing in
+              missing ? context.formDetail(hint) : nil
+            }))
+      }
+    }
+  }
+
+  private struct Header: Equatable {
+    let usesMcp: Bool
+    let mcp: AutomationMcpOption?
+    let warning: String
+    init(copy: AutomationTriggerCopy, editor: AutomationEditorSheet) {
+      usesMcp = editor.usesTriggerMcp.value
+      mcp = editor.context.triggerMcp
+      warning = copy.sourceWarning
+    }
+  }
+
+  private func scope(in context: NativeViewContext) -> NativeView {
+    let title = copy.scopeLabel.capitalizedFirst
+    let row = NativeStack(.horizontal, spacing: Theme.Spacing.extraSmall)
+    if let prefix = copy.event?.scopePrefix, !prefix.isEmpty {
+      row.append(context.formDetail(prefix))
+    }
+    let field = ContentField(
+      copy.event?.scopePlaceholder ?? template.scopePlaceholder,
+      text: $trigger.scope, in: context)
+    field.field.describeContent(title)
+    field.field.identify("automation-trigger-scope")
+    row.append(field, share: 1)
+    return ContentPair(contentLabel(title, font: context.font(.body)), row)
+  }
+
+  func instructions(in context: NativeViewContext) -> NativeView {
+    let workflow = ObservedContent(
+      reading: { Workflow(editor: editor) },
+      render: { _ in
+        editor.showsWorkflowField ? editor.workflowField.makeView(in: context) : nil
+      })
+    let details = ObservedContent(
+      reading: { instructionLabel },
+      render: { label in
+        guard let label else { return nil }
+        let placeholder =
+          editor.draft.workflow != nil
+          ? "Leave empty to run the workflow as saved." : template.instructionsPlaceholder
+        let field = ContentField(
+          placeholder, text: $trigger.instructions, lines: 8...14, in: context)
+        field.identifyEditor("automation-trigger-instructions")
+        field.describeContent(label)
+        let warning = ObservedContent(
+          reading: { instructionsTooLong },
+          render: { show in
+            guard show else { return nil }
+            return context.formDetail(copy.tooLongMessage, color: .systemRed)
+              .named("automation-trigger-instructions-limit")
+          })
+        return context.formSection(label, views: [field, warning, prompt(in: context)])
+      })
+    return NativeStack(spacing: Theme.Spacing.medium, views: [workflow, details])
+  }
+
+  private struct Workflow: Equatable {
+    let offered: Bool
+    let options: [AutomationOption]
+    let selected: AutomationOption?
+    let locked: Bool
+    init(editor: AutomationEditorSheet) {
+      offered = editor.showsWorkflowField
+      options = editor.context.workflows
+      selected = editor.draft.workflow
+      locked = editor.draft.workflowLocked
+    }
+  }
+
+  private var instructionLabel: String? {
+    guard editor.draft.showsInstructions else { return nil }
+    return editor.draft.workflow == nil
+      ? copy.instructionsLabel : "Additional instructions (optional)"
+  }
+
+  private func prompt(in context: NativeViewContext) -> NativeView {
+    ObservedContent(
+      reading: { editor.context.triggerPrompt.isEmpty },
+      render: { empty in
+        guard !empty else { return nil }
+        let disclosure = contentDisclosure(
+          "Prompt each run sends", identifier: "automation-trigger-prompt-preview",
+          expanded: preview, in: context
+        ) {
+          ObservedContent(
+            reading: { editor.context.triggerPrompt },
+            render: { text in
+              reviewText(text, font: context.font(.caption1), color: .secondaryText)
+            })
+        }
+        let edit = ContentAction("Edit as a prompt", in: context) { editor.editAsPrompt() }
+        return NativeStack(
+          spacing: Theme.Spacing.small,
+          views: [
+            disclosure, edit.named("automation-trigger-edit-prompt"),
+          ])
       })
   }
 }
 
-/// The trigger form's Instructions tab: the Workflow field, then what each started session gets
-/// and the prompt it renders, unless the chosen workflow runs as saved.
-struct AutomationTriggerInstructions: View {
-  @Binding var trigger: AutomationTriggerDraft
-  let template: AutomationTriggerTemplate
-  let renderedPrompt: String
-  var workflowField: AutomationWorkflowField?
-  var instructionsAreDetails = false
-  var hidesInstructions = false
-  let editAsPrompt: () -> Void
-
-  private var copy: AutomationTriggerCopy {
-    AutomationTriggerCopy(template: template, trigger: trigger)
-  }
-
-  private var label: String {
-    instructionsAreDetails ? "Additional instructions (optional)" : copy.instructionsLabel
-  }
-
-  var body: some View {
-    if let workflowField { workflowField }
-    if !hidesInstructions {
-      Section {
-        TextField(
-          label, text: $trigger.instructions,
-          prompt: Text(
-            instructionsAreDetails
-              ? "Leave empty to run the workflow as saved." : template.instructionsPlaceholder),
-          axis: .vertical
-        )
-        .lineLimit(8...14)
-        .labelsHidden()
-        .accessibilityIdentifier("automation-trigger-instructions")
-        if copy.instructionsTooLong {
-          Text(copy.tooLongMessage).font(.callout).foregroundStyle(.red)
-            .accessibilityIdentifier("automation-trigger-instructions-limit")
-        }
-        if !renderedPrompt.isEmpty {
-          DisclosureGroup("Prompt each run sends") {
-            Text(renderedPrompt).font(.caption).foregroundStyle(.secondary)
-              .textSelection(.enabled)
-          }
-          .accessibilityIdentifier("automation-trigger-prompt-preview")
-          Button("Edit as a prompt", action: editAsPrompt)
-            .accessibilityIdentifier("automation-trigger-edit-prompt")
-        }
-      } header: {
-        Text(label)
-      }
-    }
-  }
-}
-
 extension String {
-  /// The string with its first letter uppercased: "in project" → "In project".
   fileprivate var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
 }

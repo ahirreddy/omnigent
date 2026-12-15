@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -36,7 +36,10 @@
       TranscriptScrollDriver, TranscriptTableController
     ) {
       let window = transcriptScreen(
-        TableTranscriptHost(conversation: conversation, actions: ConversationActions()),
+        { context in
+          TableTranscriptHost(conversation: conversation, actions: ConversationActions()).makeView(
+            in: context)
+        },
         width: 900, height: 500)
       try await letOpeningEnd(window)
       let driver = TranscriptScrollDriver(screen: window)
@@ -100,8 +103,10 @@
       let conversation = LiveConversation(state)
       let surfaces = DecisionSurfaces()
       let window = transcriptScreen(
-        TableTranscriptHost(conversation: conversation, actions: ConversationActions())
-          .environment(surfaces),
+        { context in
+          TableTranscriptHost(conversation: conversation, actions: ConversationActions()).makeView(
+            in: context.setting(\.decisionSurfaces, surfaces))
+        },
         width: 900, height: 500)
       defer { window.close() }
       try await letOpeningEnd(window)
@@ -114,10 +119,21 @@
         "footer viewport \(String(describing: controller.tableViewport.footer))")
       #expect(surfaces.visibility.approvable == ["card"])
 
-      // Scrolled away above, the card is off screen and the dock answers it.
+      let scroll = try #require(driver.scrollView)
+      window.liveScroll(scroll, began: true)
       driver.move(to: controller.minimumOffset)
+      window.liveScroll(scroll, began: false)
       try await letTasksRun(window)
+      #expect(driver.offset < driver.maximumOffset - controller.visibleHeight)
       #expect(surfaces.visibility.onScreen.isEmpty)
+      #expect(surfaces.visibility.approvable.isEmpty)
+
+      window.liveScroll(scroll, began: true)
+      driver.move(to: driver.maximumOffset)
+      window.liveScroll(scroll, began: false)
+      try await letTasksRun(window)
+      #expect(surfaces.visibility.onScreen == ["card"])
+      #expect(surfaces.visibility.approvable == ["card"])
     }
 
     @Test("An empty first or last row on screen shows what it gains: older history, a request")
@@ -129,7 +145,9 @@
       let conversation = LiveConversation(
         ConversationViewState(header: TranscriptFixture.header, rows: rows))
       let window = transcriptScreen(
-        TableTranscriptHost(conversation: conversation, actions: actions), width: 900,
+        { context in
+          TableTranscriptHost(conversation: conversation, actions: actions).makeView(in: context)
+        }, width: 900,
         height: 500)
       defer { window.close() }
       try await letOpeningEnd(window)
@@ -153,7 +171,10 @@
       var actions = ConversationActions()
       actions.replyWithSelection = { log.add($0) }
       let window = transcriptScreen(
-        TableTranscriptHost(conversation: session(turns: 6), actions: actions), width: 900,
+        { context in
+          TableTranscriptHost(conversation: session(turns: 6), actions: actions).makeView(
+            in: context)
+        }, width: 900,
         height: 500)
       defer { window.close() }
       try await letOpeningEnd(window)
@@ -291,6 +312,7 @@
       #expect(controls.hitTest(middle) == nil)
       conversation.append(TranscriptFixture.answer("new-answer", "Another reply"))
       #expect(await window.waitUntil { controller.follow.pill.hasUnseenOutput })
+      try await letTasksRun(window)
       try window.withAccessibilityTree {
         let element = try window.accessibilityElement("jump-to-latest")
         #expect(element.value(forKey: "accessibilityValue") as? String == "New output")

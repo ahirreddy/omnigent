@@ -1,5 +1,3 @@
-import SwiftUI
-
 #if os(macOS)
   import AppKit
 #else
@@ -43,37 +41,6 @@ import SwiftUI
     }
   }
 #else
-  struct PaneFocusOnClick: ViewModifier {
-    let isActive: Bool
-    @Environment(\.isTabContentHidden) private var isHidden
-    /// Called with the pointer position in the split content.
-    let focus: @MainActor (CGPoint) -> Void
-
-    func body(content: Content) -> some View {
-      content.gesture(PaneFocusTap(enabled: isActive && !isHidden, focus: focus))
-    }
-  }
-
-  private struct PaneFocusTap: UIGestureRecognizerRepresentable {
-    let enabled: Bool
-    let focus: @MainActor (CGPoint) -> Void
-
-    func makeUIGestureRecognizer(context: Context) -> PaneTapRecognizer {
-      let tap = PaneTapRecognizer()
-      tap.isEnabled = enabled
-      return tap
-    }
-
-    func updateUIGestureRecognizer(_ recognizer: PaneTapRecognizer, context: Context) {
-      if recognizer.isEnabled != enabled { recognizer.isEnabled = enabled }
-    }
-
-    func handleUIGestureRecognizerAction(_ recognizer: PaneTapRecognizer, context: Context) {
-      guard enabled, recognizer.state == .ended else { return }
-      focus(context.converter.location(in: .local))
-    }
-  }
-
   /// Observe taps alongside the button, text selection or scroll view in the pane.
   final class PaneTapRecognizer: UITapGestureRecognizer, UIGestureRecognizerDelegate {
     init() {

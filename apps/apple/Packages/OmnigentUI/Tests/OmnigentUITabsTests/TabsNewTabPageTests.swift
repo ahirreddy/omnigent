@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -45,11 +45,11 @@
   struct TabsNewTabPageTests {
     private func page(
       _ state: NewTabPageState, _ actions: NewTabPageActions, defaults: UserDefaults? = nil
-    ) throws -> OffscreenWindow<AnyView> {
-      let view = NewTabPage(state: state, actions: actions)
-        .defaultAppStorage(try defaults ?? TabFixture.scratchDefaults())
-        .frame(width: 800, height: 700)
-      return OffscreenWindow(AnyView(view), width: 800, height: 700)
+    ) throws -> OffscreenWindow<NSView> {
+      var context = NativeViewContext()
+      context.settingsDefaults = try defaults ?? TabFixture.scratchDefaults()
+      let view = NewTabPage(state: state, actions: actions).makeView(in: context)
+      return OffscreenWindow(view, width: 800, height: 700)
     }
 
     @Test("Every launcher opens in the page's session")
@@ -169,7 +169,7 @@
     }
 
     /// The Terminal launcher's name menu, and the launcher around it.
-    private func terminalControls(_ screen: OffscreenWindow<AnyView>) throws
+    private func terminalControls(_ screen: OffscreenWindow<NSView>) throws
       -> (name: NSPopUpButton, card: CGRect)
     {
       let name = try #require(screen.allViews.compactMap { $0 as? NSPopUpButton }.first)
@@ -213,9 +213,10 @@
     func compact() throws {
       func picture(_ layout: LayoutWidth) throws -> Data {
         let rendered = try RenderSupport.render(
-          NewTabPage(state: NewTabPageState(), actions: NewTabPageActions()), width: 500,
-          height: 300,
-          scheme: .light, layout: layout)
+          width: 500, height: 300, scheme: .light, layout: layout
+        ) { context in
+          NewTabPage(state: NewTabPageState(), actions: NewTabPageActions()).makeView(in: context)
+        }
         return try #require(rendered.image.tiffRepresentation)
       }
       #expect(try picture(.compact) != picture(.regular))
@@ -223,7 +224,7 @@
   }
 #else
   import UIKit
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   @testable import OmnigentUIComponents
 
@@ -288,10 +289,10 @@
       let actions = NewTabPageActions(newSideChat: {}, newTerminal: { _ in })
       let launchers = NewTabOptions(state: state, actions: actions).launchers(preferred: nil)
       let grid = NewTabPageGrid()
-      func layout(_ width: CGFloat, _ direction: LayoutDirection, _ size: DynamicTypeSize)
+      func layout(_ width: CGFloat, _ direction: InterfaceDirection, _ size: InterfaceTextSize)
         -> [CGRect]
       {
-        var env = EnvironmentValues()
+        var env = NativeViewContext()
         env.layoutDirection = direction
         env.dynamicTypeSize = size
         grid.show(
@@ -305,7 +306,7 @@
       let mirrored = layout(800, .rightToLeft, .large)
       #expect(wide.count == 3 && mirrored.count == 3)
       #expect(wide[0].minX == mirrored[2].minX && wide[1].midX == mirrored[1].midX)
-      let narrow = layout(270, .leftToRight, .accessibility4)
+      let narrow = layout(270, .leftToRight, .init(.accessibilityExtraExtraLarge))
       #expect(narrow[1].minY > narrow[0].maxY)
       let largest = UITraitCollection(preferredContentSizeCategory: .accessibilityExtraExtraLarge)
       let expected = UIFont.preferredFont(forTextStyle: .callout, compatibleWith: largest).pointSize

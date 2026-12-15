@@ -3,7 +3,6 @@
   import Foundation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentAuthUI
@@ -77,8 +76,8 @@
         loginUrl: "https://omnigent.example.com/login?ticket=abc", userCode: "WXYZ-1234",
         expiresAtMs: 1_793_502_799_000)
       let screen = OffscreenWindow(
-        BrowserApprovalView(server: server, approval: approval, actions: spy.actions())
-          .environment(\.openURL, spy.openURL),
+        BrowserApprovalView(server: server, approval: approval, actions: spy.actions()),
+        options: spy.options,
         width: 560, height: 560)
       defer { screen.close() }
       let text = try screen.allText()
@@ -109,8 +108,8 @@
       let spy = AuthSpy()
       let approval = BrowserApproval(loginUrl: "", userCode: nil, expiresAtMs: 1_793_502_799_000)
       let screen = OffscreenWindow(
-        BrowserApprovalView(server: server, approval: approval, actions: spy.actions())
-          .environment(\.openURL, spy.openURL),
+        BrowserApprovalView(server: server, approval: approval, actions: spy.actions()),
+        options: spy.options,
         width: 560, height: 560)
       defer { screen.close() }
       try screen.clickFromEnd()
@@ -200,8 +199,8 @@
     func unsupported(mode: SignInMode, expected: String) throws {
       let spy = AuthSpy()
       let screen = OffscreenWindow(
-        UnsupportedModeView(server: server, mode: mode, actions: spy.actions())
-          .environment(\.openURL, spy.openURL),
+        UnsupportedModeView(server: server, mode: mode, actions: spy.actions()),
+        options: spy.options,
         width: 560, height: 480)
       defer { screen.close() }
       #expect(try screen.allText().contains(expected))
@@ -257,10 +256,9 @@
 
     private func footer(
       _ account: SignedInAccount, signOut: (@MainActor () -> Void)?, width: CGFloat
-    ) -> OffscreenWindow<some View> {
+    ) -> OffscreenWindow<NSView> {
       OffscreenWindow(
-        AccountChip(account: account, style: .sidebarFooter, signOut: signOut)
-          .frame(width: width),
+        AccountChip(account: account, style: .sidebarFooter, signOut: signOut),
         width: width, height: 80)
     }
 
@@ -331,8 +329,9 @@
       next.accountId = "other"
       next.userId = "another"
       next.serverName = "Second server"
-      screen.host.rootView = AccountChip(
-        account: next, style: .sidebarFooter, signOut: { second += 1 })
+      try screen.show(
+        AccountChip(
+          account: next, style: .sidebarFooter, signOut: { second += 1 }))
       screen.settle()
       #expect(screen.allViews.contains(button))
       #expect(button.accessibilityLabel()?.contains("another") == true)
@@ -342,9 +341,10 @@
       #expect(current.items.contains { $0.title == "Second server" })
       try screen.choose("Sign Out", in: current)
       #expect(second == 1)
-      screen.host.rootView = AccountChip(
-        account: account(canSignOut: false, name: nil), style: .sidebarFooter,
-        signOut: { first += 1 })
+      try screen.show(
+        AccountChip(
+          account: account(canSignOut: false, name: nil), style: .sidebarFooter,
+          signOut: { first += 1 }))
       screen.settle()
       let local = try screen.openMenu(point)
       #expect(local.items.filter { $0.title == "omnigent.example.com" }.count == 1)
@@ -358,9 +358,11 @@
       for (user, initial) in [("ada", "A"), ("__7x", "7"), ("---", "?")] {
         var named = account()
         named.userId = user
-        let screen = OffscreenWindow(AccountChipLabel(account: named), width: 320, height: 80)
+        let screen = OffscreenWindow(
+          AccountChip(account: named, actions: .inert), width: 320, height: 80)
         defer { screen.close() }
-        #expect(try screen.shownText().contains(initial), "\(user)")
+        let chip = try #require(screen.allViews.compactMap { $0 as? MacAccountFooterButton }.first)
+        #expect(chip.initial.string == initial, "\(user)")
       }
     }
 

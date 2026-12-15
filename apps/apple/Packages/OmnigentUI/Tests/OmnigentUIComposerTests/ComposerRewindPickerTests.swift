@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -23,8 +23,8 @@
       RewindPickerState.Prompt(id: "msg_1", text: "Fix the parser"),
     ]
 
-    private func open(_ state: RewindPickerState) -> OffscreenWindow<RewindPickerSheet> {
-      OffscreenWindow(sheet(state))
+    private func open(_ state: RewindPickerState) -> OffscreenWindow<NSView> {
+      OffscreenWindow(sheet(state).makeView(in: .init()))
     }
 
     private func sheet(_ state: RewindPickerState) -> RewindPickerSheet {
@@ -80,7 +80,7 @@
     }
 
     @Test("Paging keeps the reading position and buttons use the current prompt or retry action")
-    func pagingAndSelection() throws {
+    func pagingAndSelection() async throws {
       var state = RewindPickerState(
         phase: .loaded, prompts: (0..<120).map { .init(id: "prompt-\($0)", text: "Prompt \($0)") },
         older: .available)
@@ -97,13 +97,13 @@
       let visible = try cell(row)
       let origin = clip.bounds.origin
       state.prompts.append(.init(id: "last", text: "Last prompt"))
-      screen.host.rootView = sheet(state)
+      sheet(state).update(try #require(screen.host.subviews.first), in: .init())
       screen.settle()
       #expect(table.numberOfRows == 123 && clip.bounds.origin == origin)
       #expect(try cell(row) === visible)
       state.prompts.append(.init(id: "oldest", text: "Oldest prompt"))
       state.older = .none
-      screen.host.rootView = sheet(state)
+      sheet(state).update(try #require(screen.host.subviews.first), in: .init())
       screen.settle()
       #expect(table.numberOfRows == 123 && clip.bounds.origin == origin)
       #expect(try cell(row) === visible)
@@ -119,13 +119,14 @@
       #expect(clip.bounds.origin == parked)
       #expect(try cell(row) === visible)
       try screen.type("missing")
+      await screen.settleTasks()
       #expect(table.numberOfRows == 1)
       state.older = .loading
-      screen.host.rootView = sheet(state)
+      sheet(state).update(try #require(screen.host.subviews.first), in: .init())
       screen.settle()
       #expect(try !cell(1).accessibilityPerformPress())
       state.older = .failed("Offline")
-      screen.host.rootView = sheet(state)
+      sheet(state).update(try #require(screen.host.subviews.first), in: .init())
       screen.settle()
       #expect(try cell(1).accessibilityLabel() == "Offline — try again")
       #expect(try cell(1).accessibilityPerformPress())
@@ -146,7 +147,7 @@
       let marked = editor.markedRange()
       #expect(editor.hasMarkedText())
       state.phase = .failed("Offline")
-      screen.host.rootView = sheet(state)
+      sheet(state).update(try #require(screen.host.subviews.first), in: .init())
       screen.settle()
       #expect(field.currentEditor() === editor && editor.markedRange() == marked)
       #expect(editor.string == "parser")

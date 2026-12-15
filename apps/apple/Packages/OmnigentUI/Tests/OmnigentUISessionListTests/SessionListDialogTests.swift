@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -15,11 +15,12 @@
 
     private func sheet(
       _ sessions: [SessionSummary], branches: [String: String], spy: SidebarSpy
-    ) -> some View {
+    ) -> NSView {
       DeleteSessionsSheet(
         sessions: sessions, branches: branches,
         delete: { spy.calls.append("delete \($0.sorted().joined(separator: ","))") },
-        cancel: { spy.calls.append("cancel") })
+        cancel: { spy.calls.append("cancel") }
+      ).makeView(in: .init())
     }
 
     @Test("deleting one session without a branch has just Cancel and Delete")
@@ -132,20 +133,18 @@
       #expect(decide(ids, true, "junk") == .ask(worktreeSessionIDs: ids))
     }
 
-    private struct PromptHost: View {
-      let spy: SidebarSpy
-      @State private var request: ArchiveWorktreeRequest?
-
-      init(spy: SidebarSpy, request: ArchiveWorktreeRequest) {
-        self.spy = spy
-        _request = State(initialValue: request)
+    private func promptWindow(
+      spy: SidebarSpy, request: ArchiveWorktreeRequest
+    ) -> OffscreenWindow<NSView> {
+      let screen = OffscreenWindow(NSView(), width: 300, height: 200)
+      let pending = NativeValue<ArchiveWorktreeRequest?>.local(request)
+      let context = NativeViewContext(view: screen.host)
+      let presented = context.archiveWorktreePrompt(pending) { request, delete, remember in
+        spy.calls.append("choose \(request.sessionIDs) \(delete) \(remember)")
       }
-
-      var body: some View {
-        Color.clear.archiveWorktreePrompt($request) { request, delete, remember in
-          spy.calls.append("choose \(request.sessionIDs) \(delete) \(remember)")
-        }
-      }
+      #expect(presented)
+      screen.settle()
+      return screen
     }
 
     @Test("the worktree prompt reports the choice, and Cancel reports nothing")
@@ -153,34 +152,24 @@
       let spy = SidebarSpy(SidebarFixture.state)
       let one = ArchiveWorktreeRequest(sessionIDs: ["a"], worktreeSessionIDs: ["a"])
       SystemSideEffects.answer(alert: .alertFirstButtonReturn)
-      let screen = OffscreenWindow(PromptHost(spy: spy, request: one), width: 300, height: 200)
+      let screen = promptWindow(spy: spy, request: one)
       defer { screen.close() }
       #expect(SystemSideEffects.record.alertMessages.contains("Also delete the worktree?"))
       #expect(spy.calls == [#"choose ["a"] true false"#])
 
       SystemSideEffects.answer(alert: .alertSecondButtonReturn)
       let many = ArchiveWorktreeRequest(sessionIDs: ["a", "b"], worktreeSessionIDs: ["a", "b"])
-      let second = OffscreenWindow(PromptHost(spy: spy, request: many), width: 300, height: 200)
+      let second = promptWindow(spy: spy, request: many)
       defer { second.close() }
       #expect(SystemSideEffects.record.alertMessages.contains("Also delete the worktrees?"))
       #expect(spy.calls.last == #"choose ["a", "b"] false false"#)
 
       spy.calls = []
       SystemSideEffects.answer(alert: .alertThirdButtonReturn)
-      let third = OffscreenWindow(PromptHost(spy: spy, request: one), width: 300, height: 200)
+      let third = promptWindow(spy: spy, request: one)
       defer { third.close() }
       #expect(spy.calls.isEmpty)
       #expect(one.id == ["a"])
-    }
-
-    /// The header's Rename Session prompt on a window, open from the start.
-    private struct RenamePromptHost: View {
-      let renaming: EditedValue<SessionSummary?>
-      let text: EditedValue<String>
-
-      var body: some View {
-        Color.clear.sessionRenamePrompt(renaming.binding, text: text.binding, rename: nil)
-      }
     }
 
     /// The text field whose editor has the keyboard on the window's sheet, if any.
@@ -195,10 +184,10 @@
       SystemSideEffects.reset()
       SystemSideEffects.showAlertSheets()
       defer { SystemSideEffects.reset() }
-      let host = RenamePromptHost(
-        renaming: EditedValue<SessionSummary?>(beta), text: EditedValue("Beta"))
-      let screen = OffscreenWindow(host, width: 400, height: 300)
+      let screen = OffscreenWindow(NSView(), width: 400, height: 300)
       defer { screen.close() }
+      let context = NativeViewContext(view: screen.host)
+      #expect(context.sessionRenamePrompt(.local(beta), text: .local("Beta"), rename: nil))
       defer {
         if let sheet = screen.window.attachedSheet { screen.window.endSheet(sheet) }
       }
@@ -214,16 +203,16 @@
     func rememberStaysOnThePrompt() throws {
       let spy = SidebarSpy(SidebarFixture.state)
       let one = ArchiveWorktreeRequest(sessionIDs: ["a"], worktreeSessionIDs: ["a"])
-      let prompt = OffscreenWindow(PromptHost(spy: spy, request: one), width: 300, height: 200)
+      let prompt = promptWindow(spy: spy, request: one)
       defer { prompt.close() }
       #expect(
         SystemSideEffects.record.suppressibleAlertMessages.contains("Also delete the worktree?"))
 
-      let wrapped = Color.clear
-        .alert("Rename Session", isPresented: .constant(true)) { Button("OK") {} }
-        .archiveWorktreePrompt(.constant(nil)) { _, _, _ in }
-      let screen = OffscreenWindow(wrapped, width: 300, height: 200)
+      let screen = OffscreenWindow(NSView(), width: 300, height: 200)
       defer { screen.close() }
+      let context = NativeViewContext(view: screen.host)
+      #expect(!context.archiveWorktreePrompt(.constant(nil)) { _, _, _ in })
+      #expect(context.sessionRenamePrompt(.local(beta), text: .local("Beta"), rename: nil))
       #expect(SystemSideEffects.record.alertMessages.contains("Rename Session"))
       #expect(!SystemSideEffects.record.suppressibleAlertMessages.contains("Rename Session"))
     }
@@ -233,40 +222,45 @@
       let spy = SidebarSpy(SidebarFixture.state)
       let one = ArchiveWorktreeRequest(sessionIDs: ["a"], worktreeSessionIDs: ["a"])
       SystemSideEffects.answer(alert: .alertSecondButtonReturn, ticksSuppression: true)
-      let kept = OffscreenWindow(PromptHost(spy: spy, request: one), width: 300, height: 200)
+      let kept = promptWindow(spy: spy, request: one)
       defer { kept.close() }
       #expect(spy.calls == [#"choose ["a"] false true"#])
 
       SystemSideEffects.answer(alert: .alertFirstButtonReturn, ticksSuppression: true)
-      let deleted = OffscreenWindow(PromptHost(spy: spy, request: one), width: 300, height: 200)
+      let deleted = promptWindow(spy: spy, request: one)
       defer { deleted.close() }
       #expect(spy.calls.last == #"choose ["a"] true true"#)
 
       // Cancel with the box ticked remembers nothing, for this prompt or the next.
       spy.calls = []
       SystemSideEffects.answer(alert: .alertThirdButtonReturn, ticksSuppression: true)
-      let cancelled = OffscreenWindow(PromptHost(spy: spy, request: one), width: 300, height: 200)
+      let cancelled = promptWindow(spy: spy, request: one)
       defer { cancelled.close() }
       #expect(spy.calls.isEmpty)
     }
 
-    @Test("a reasoned menu button is disabled with its reason as the tooltip")
+    @Test("A disabled Fork explains why, and the enabled item dispatches its session")
     func reasoned() throws {
       let spy = SidebarSpy(SidebarFixture.state)
-      let enabled = OffscreenWindow(
-        ReasonedMenuButton("Fork", systemImage: "arrow.branch", unavailableReason: nil) {
-          spy.calls.append("fork")
-        }, width: 200, height: 50)
-      defer { enabled.close() }
-      try enabled.clickControl(at: 0)
-      #expect(spy.calls == ["fork"])
-      let disabled = OffscreenWindow(
-        ReasonedMenuButton("Fork", systemImage: "arrow.branch", unavailableReason: "Busy") {
-          spy.calls.append("fork again")
-        }, width: 200, height: 50)
-      defer { disabled.close() }
-      try disabled.click(CGPoint(x: 100, y: 25))
-      #expect(spy.calls == ["fork"])
+      let screen = OffscreenWindow(NSView(), width: 200, height: 50)
+      defer { screen.close() }
+      func menu(reason: String?) -> NSMenu {
+        var actions = spy.sessionActions
+        actions.fork = { spy.calls.append("fork \($0.id)") }
+        actions.forkUnavailableReason = { _ in reason }
+        return SessionRowMenu(
+          session: beta, isUnread: false, isShared: false, pinLimitReached: false,
+          projects: [], actions: actions, rename: {}, confirmDelete: {}, confirmLeave: {},
+          confirmStop: {}
+        ).nativeMenu(in: .init())
+      }
+      let enabled = menu(reason: nil)
+      try screen.choose("Fork", in: enabled)
+      #expect(spy.calls == ["fork beta"])
+      let disabled = try #require(menu(reason: "Busy").item(named: "Fork"))
+      #expect(!disabled.isEnabled)
+      #expect(disabled.toolTip == "Busy" && disabled.subtitle == "Busy")
+      #expect(spy.calls == ["fork beta"])
     }
 
     @Test("a payload only reads back when it's ours")

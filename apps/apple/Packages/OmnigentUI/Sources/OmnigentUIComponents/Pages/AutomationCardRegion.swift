@@ -1,4 +1,4 @@
-import SwiftUI
+import OmnigentPlatform
 
 struct AutomationCardRegion {
   let rows: [AutomationRow]
@@ -14,17 +14,19 @@ struct AutomationCardRegion {
 
   typealias AutomationPlatformView = NSView
 
-  extension AutomationCardRegion: NSViewRepresentable {
-    func makeNSView(context: Context) -> AutomationCards { AutomationCards(frame: .zero) }
+  extension AutomationCardRegion: NativeControlConfiguration {
+    typealias Coordinator = Void
+    typealias Control = AutomationCards
+    func makeControl(context: Context) -> AutomationCards { AutomationCards(frame: .zero) }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: AutomationCards, context: Context)
+    func measure(_ proposal: ControlSizeLimit, control nsView: AutomationCards, context: Context)
       -> CGSize?
     {
       guard let width = proposal.width else { return nil }
       return CGSize(width: width, height: rowsHeight(MacAutomationCard.height))
     }
 
-    func updateNSView(_ view: AutomationCards, context: Context) {
+    func refresh(_ view: AutomationCards, context: Context) {
       view.show(self, environment: context.environment)
     }
   }
@@ -33,18 +35,20 @@ struct AutomationCardRegion {
 
   typealias AutomationPlatformView = UIView
 
-  extension AutomationCardRegion: UIViewRepresentable {
-    func makeUIView(context: Context) -> AutomationCards { AutomationCards(frame: .zero) }
+  extension AutomationCardRegion: NativeControlConfiguration {
+    typealias Coordinator = Void
+    typealias Control = AutomationCards
+    func makeControl(context: Context) -> AutomationCards { AutomationCards(frame: .zero) }
 
-    func sizeThatFits(
-      _ proposal: ProposedViewSize, uiView: AutomationCards, context: Context
+    func measure(
+      _ proposal: ControlSizeLimit, control uiView: AutomationCards, context: Context
     ) -> CGSize? {
       guard let width = proposal.width else { return nil }
       let height = AutomationTouchCard.height(for: uiView.traitCollection)
       return CGSize(width: width, height: rowsHeight(height))
     }
 
-    func updateUIView(_ view: AutomationCards, context: Context) {
+    func refresh(_ view: AutomationCards, context: Context) {
       view.show(self, environment: context.environment)
     }
   }
@@ -53,12 +57,12 @@ struct AutomationCardRegion {
 /// Reuses card hosts at fixed document positions within the page's single scroll view.
 final class AutomationCards: AutomationPlatformView {
   private var region: AutomationCardRegion?
-  private var environment = EnvironmentValues()
+  private var environment = NativeViewContext()
   private var hosts: [String: AutomationCardHost] = [:]
   private var drawnRange: Range<Int>?
   private var drawnSize: CGSize = .zero
 
-  func show(_ next: AutomationCardRegion, environment: EnvironmentValues) {
+  func show(_ next: AutomationCardRegion, environment: NativeViewContext) {
     region = next
     self.environment = environment
     arrange(refresh: true)
@@ -159,7 +163,10 @@ final class AutomationCards: AutomationPlatformView {
     let pitch = (bounds.height + gap) / CGFloat(region.rows.count)
     let visible = viewport.intersection(bounds)
     let range: Range<Int>
-    if visible.isEmpty {
+    if environment.accessibilityVoiceOverEnabled || environment.accessibilitySwitchControlEnabled {
+      // Assistive clients must be able to discover cards beyond the current viewport.
+      range = region.rows.indices
+    } else if visible.isEmpty {
       range = 0..<0
     } else {
       let start = max(0, Int((visible.minY / pitch).rounded(.down)) - 1)
@@ -188,7 +195,8 @@ final class AutomationCards: AutomationPlatformView {
       let existing = hosts[row.id]
       let host = existing ?? spare.popLast() ?? makeHost()
       if existing == nil || refresh {
-        host.show(row: row, actions: region.actions(row), environment: environment)
+        let card = AutomationRowView(row: row, actions: region.actions(row))
+        card.update(host.view, in: environment)
       }
       let frame = CGRect(x: 0, y: CGFloat(index) * pitch, width: bounds.width, height: pitch - gap)
       if host.view.frame != frame { host.view.frame = frame }
@@ -206,31 +214,16 @@ final class AutomationCards: AutomationPlatformView {
 
 @MainActor
 private final class AutomationCardHost {
-  #if os(macOS)
-    let view = MacAutomationCard(frame: .zero)
+  let view = AutomationRowView.Card(frame: .zero)
 
-    var hasFocus: Bool {
+  var hasFocus: Bool {
+    #if os(macOS)
       guard let responder = unsafe view.window?.firstResponder as? NSView else { return false }
       return responder === view || responder.isDescendant(of: view)
-    }
-
-    func show(
-      row: AutomationRow, actions: AutomationRowView.Actions, environment: EnvironmentValues
-    ) {
-      view.show(
-        row: row, actions: actions, rightToLeft: environment.layoutDirection == .rightToLeft)
-    }
-  #else
-    let view = AutomationTouchCard(frame: .zero)
-
-    var hasFocus: Bool { view.containsResponder }
-
-    func show(
-      row: AutomationRow, actions: AutomationRowView.Actions, environment: EnvironmentValues
-    ) {
-      view.show(row: row, actions: actions, layoutDirection: environment.layoutDirection)
-    }
-  #endif
+    #else
+      return view.containsResponder
+    #endif
+  }
 }
 
 #if os(iOS)

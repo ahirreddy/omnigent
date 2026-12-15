@@ -3,7 +3,7 @@
   import Observation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -60,9 +60,12 @@
       let state = ConversationViewState(
         header: TranscriptFixture.header, rows: [TranscriptFixture.answer("old", "From the state")])
       let window = transcriptScreen(
-        LiveTranscript(
-          state: state, liveRows: source.reader, actions: ConversationActions(),
-          scrollToLatestRequest: 0))
+        { context in
+          TranscriptView(
+            state: state, liveRows: source.reader, actions: ConversationActions(),
+            scrollToLatestRequest: 0
+          ).makeView(in: context)
+        })
       defer { window.close() }
       #expect(try await window.waitUntil { try window.shows("From the live rows") })
       #expect(try !window.shows("From the state"))
@@ -77,14 +80,17 @@
       var actions = ConversationActions()
       actions.loadOlder = { [log] in log.add("older") }
       let window = transcriptScreen(
-        LiveTranscriptHost(conversation: conversation, actions: actions, rows: rows.reader),
+        { context in
+          LiveTranscriptHost(conversation: conversation, actions: actions, rows: rows.reader)
+            .makeView(in: context)
+        },
         width: 900, height: 500)
       defer { window.close() }
       try await letOpeningEnd(window)
       let viewport = TranscriptScrollDriver(screen: window)
       viewport.move(to: viewport.offset - 50)
       log.clear()
-      try window.hover(CGPoint(x: 450, y: 40))
+      try await window.revealJumpToTop()
       try window.click(CGPoint(x: 450, y: 22))
       #expect(log.entries == ["older"])
 
@@ -112,21 +118,30 @@
         ConversationViewState(
           header: TranscriptFixture.header, rows: TranscriptFixture.turns(8)))
       let window = transcriptScreen(
-        LiveTranscriptHost(conversation: conversation, actions: ConversationActions()), width: 900,
+        { context in
+          LiveTranscriptHost(conversation: conversation, actions: ConversationActions()).makeView(
+            in: context)
+        }, width: 900,
         height: 500)
       defer { window.close() }
-      try await letTasksRun(window, milliseconds: 200)
+      try await letOpeningEnd(window)
       let driver = TranscriptScrollDriver(screen: window)
+      let scrollView = try #require(driver.scrollView)
+      window.liveScroll(scrollView, began: true)
       driver.move(to: driver.offset / 2)
+      window.liveScroll(scrollView, began: false)
       try await letTasksRun(window)
-      window.host.setFrameSize(NSSize(width: 700, height: 500))
+      let reading = try #require(try CommittedFrames(window).settled.lineAtMiddle?.text)
+      window.window.setContentSize(NSSize(width: 700, height: 500))
       try await letTasksRun(window, milliseconds: 300)
       #expect(driver.offset > 0)
-      #expect(driver.distanceToEnd() > 80)
+      #expect(driver.maximumOffset - driver.offset > 80)
+      #expect(try CommittedFrames(window).settled.lineAtMiddle?.text == reading)
       // A second resize finds the row's height at the width it's already been measured at.
-      window.host.setFrameSize(NSSize(width: 900, height: 500))
+      window.window.setContentSize(NSSize(width: 900, height: 500))
       try await letTasksRun(window, milliseconds: 300)
-      #expect(driver.distanceToEnd() > 80)
+      #expect(driver.maximumOffset - driver.offset > 80)
+      #expect(try CommittedFrames(window).settled.lineAtMiddle?.text == reading)
     }
 
     @Test("The rail's preview goes when the pointer leaves the ticks or the rail")
@@ -135,7 +150,10 @@
         ConversationViewState(
           header: TranscriptFixture.header, rows: TranscriptFixture.turns(6, startingAt: 10)))
       let window = transcriptScreen(
-        LiveTranscriptHost(conversation: conversation, actions: ConversationActions()), width: 900,
+        { context in
+          LiveTranscriptHost(conversation: conversation, actions: ConversationActions()).makeView(
+            in: context)
+        }, width: 900,
         height: 500)
       defer { window.close() }
       try await letTasksRun(window, milliseconds: 200)
@@ -144,22 +162,26 @@
       // The whole reply as one string: the transcript draws its paragraphs apart.
       let firstTick = CGPoint(x: 16, y: top + TurnRail.fade + 2.5 * TurnRail.pitch)
       let preview = "Line 0 of answer 12\n\nLine 1 of answer 12"
-      #expect(try !window.shows(preview))
+      #expect(!window.railShows(preview))
 
-      try window.hover(firstTick)
+      try window.hoverRail(firstTick)
       try await letTasksRun(window)
-      #expect(try window.shows(preview))
+      #expect(window.railShows(preview))
+      let answer = try #require(conversation.state.rows.firstIndex { $0.id == "a12" })
+      conversation.state.rows[answer].text = "A revised answer"
+      conversation.state.revision += 1
+      #expect(await window.waitUntil { window.railShows("A revised answer") })
       // The fade above the ticks has no tick under it.
-      try window.hover(CGPoint(x: 16, y: top + 4))
+      try window.hoverRail(CGPoint(x: 16, y: top + 4))
       try await letTasksRun(window)
-      #expect(try !window.shows(preview))
+      #expect(!window.railShows("A revised answer"))
 
-      try window.hover(firstTick)
+      try window.hoverRail(firstTick)
       try await letTasksRun(window)
-      #expect(try window.shows(preview))
-      try window.endHover()
+      #expect(window.railShows("A revised answer"))
+      try window.hoverRail(nil)
       try await letTasksRun(window)
-      #expect(try !window.shows(preview))
+      #expect(!window.railShows("A revised answer"))
     }
 
     /// How far a working turn's last row rests above the dock, in a pane `width` wide.
@@ -171,21 +193,28 @@
       let height: CGFloat = 600
       let dock: CGFloat = 120
       let window = transcriptScreen(
-        DockedTranscriptHost(
-          conversation: conversation, pane: TranscriptPane(width: width, dock: dock)
-        )
-        .transcriptAppearance(TranscriptAppearance(style: style)),
+        { context in
+          DockedTranscriptHost(
+            conversation: conversation, pane: TranscriptPane(width: width, dock: dock), list: .table
+          ).makeView(
+            in: context.setting(\.transcriptAppearance, TranscriptAppearance(style: style)))
+        },
         width: width, height: height)
       defer { window.close() }
       try await letOpeningEnd(window)
       conversation.scrollRequest += 1
       try await letTasksRun(window, milliseconds: 400)
+      if style == .chat {
+        let footer = try #require(
+          window.drawnViews.compactMap { $0 as? TranscriptWorkingFooterView }.first)
+        #expect(footer.accessibilityIdentifier() == WorkingIndicator.identifier)
+        let frame = footer.convert(footer.bounds, to: window.host)
+        return height - dock - (frame.minY + footer.lineHeight)
+      }
       let working = try window.withAccessibilityTree {
         try window.accessibilityFrame("transcript-working")
       }
-      // A chat row is at least a control high, with its line centered in it.
-      let rowHeight = style == .cli ? working.height : max(working.height, Theme.Control.target)
-      return (height - dock) - (working.midY + rowHeight / 2)
+      return height - dock - working.maxY
     }
 
     @Test(
@@ -250,12 +279,14 @@
           detail: "A tool", kind: .approval)
       ]
       let window = transcriptScreen(
-        ConversationScreen(
-          state: state, composer: ComposerViewState(), draft: ComposerDraft(.constant("")),
-          showsInspector: .constant(false), mode: .constant(.terminal),
-          actions: ConversationActions(), composerActions: ComposerActions(send: {})
-        ) {
-          Text("the terminal surface")
+        { context in
+          ConversationScreen(
+            state: state, composer: ComposerViewState(), draft: ComposerDraft(.constant("")),
+            showsInspector: .constant(false), mode: .constant(.terminal),
+            actions: ConversationActions(), composerActions: ComposerActions(send: {})
+          ) { _ in
+            NSTextField(labelWithString: "the terminal surface")
+          }.makeView(in: context)
         }, width: 900, height: 600)
       defer { window.close() }
       #expect(try await window.waitUntil { try window.shows("the terminal surface") })
@@ -278,16 +309,16 @@
         header: TranscriptFixture.header,
         rows: [Row(id: "failure", role: .tool, activity: failure)])
       let window = transcriptScreen(
-        TranscriptView(state: state, actions: actions, scrollToLatestRequest: 0), width: 900)
+        { context in
+          TranscriptView(state: state, actions: actions, scrollToLatestRequest: 0).makeView(
+            in: context)
+        }, width: 900)
       defer { window.close() }
-      let isLink = { (frame: CGRect) in frame.width > 120 && frame.width < 240 }
-      #expect(await window.waitUntil { window.controlFrames.contains(where: isLink) })
-      let link = try #require(window.controlFrames.first(where: isLink))
-      try window.click(CGPoint(x: link.midX, y: link.midY))
+      #expect(
+        await window.waitUntil { window.visibleTranscriptButton("error-sign-in-failure") != nil })
+      try window.click(#require(window.visibleTranscriptButton("error-sign-in-failure")))
       #expect(try await window.waitUntil { try window.shows("Copy Code ABCD-1234") })
-      let copy = try #require(
-        window.controlFrames.first { $0.minX >= link.maxX && abs($0.midY - link.midY) < 4 })
-      try window.click(CGPoint(x: copy.midX, y: copy.midY))
+      try window.click(#require(window.visibleTranscriptButton("error-sign-in-code-failure")))
       #expect(copiedText() == "ABCD-1234")
     }
   }
@@ -300,7 +331,10 @@
       var actions = ConversationActions()
       actions.loadOlder = { [log] in log.add("older") }
       let window = transcriptScreen(
-        TableTranscriptHost(conversation: conversation, actions: actions, rows: rows.reader),
+        { context in
+          TableTranscriptHost(conversation: conversation, actions: actions, rows: rows.reader)
+            .makeView(in: context)
+        },
         width: 900, height: 500)
       defer { window.close() }
       try await letOpeningEnd(window)

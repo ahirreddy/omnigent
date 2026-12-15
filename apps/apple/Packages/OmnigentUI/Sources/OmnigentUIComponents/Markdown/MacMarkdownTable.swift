@@ -1,13 +1,13 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// A settled transcript table keeps one selectable text field per cell in a single scroll view.
-  struct MacMarkdownTable: NSViewRepresentable {
+  struct MacMarkdownTable: NativeControlConfiguration {
     let table: MarkdownTable
     var measurement: Measurement?
 
-    /// The measuring host dismantles its grid before SwiftUI mounts the same block in the row.
+    /// The row can reuse the cells that measured this grid.
     final class Measurement {
       fileprivate var cells: Cells?
     }
@@ -25,20 +25,22 @@
       }
     }
 
-    func makeNSView(context: Context) -> Scroll { Scroll(measurement: measurement) }
+    typealias Coordinator = Void
+    typealias Control = Scroll
+    func makeControl(context: Context) -> Scroll { Scroll(measurement: measurement) }
 
-    static func dismantleNSView(_ scroll: Scroll, coordinator: ()) {
+    static func releaseControl(_ scroll: Scroll, coordinator: ()) {
       scroll.releaseMeasuredCells()
     }
 
-    func updateNSView(_ scroll: Scroll, context: Context) {
+    func refresh(_ scroll: Scroll, context: Context) {
       scroll.cells.openURL = TranscriptTableTextCell.openURL(in: context.environment)
       scroll.measurement = measurement
       scroll.cells.show(
         table, style: MessageTextStyle(environment: context.environment, code: MessageCodeFont()))
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView scroll: Scroll, context: Context)
+    func measure(_ proposal: ControlSizeLimit, control scroll: Scroll, context: Context)
       -> CGSize?
     {
       scroll.size(fitting: proposal.width)
@@ -127,8 +129,8 @@
         self.style = style
         let palette = MessageTextPalette(style)
         let builder = MessageTextBuilder(palette: palette)
-        headerFill = NSColor(Color(style.tableColors.header))
-        border = NSColor(Color(style.tableColors.border))
+        headerFill = style.tableColors.header
+        border = style.tableColors.border
         let rows = [table.header] + table.rows
         var widths = Array(
           repeating: MessageTableColumns.minimum, count: rows.map(\.count).max() ?? 0)

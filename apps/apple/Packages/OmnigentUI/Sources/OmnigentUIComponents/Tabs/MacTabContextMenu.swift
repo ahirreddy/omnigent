@@ -17,7 +17,7 @@
       item(at: 0)?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
       imagePosition = .imageOnly
       symbolConfiguration = .init(pointSize: size, weight: weight)
-      contentTintColor = .secondaryLabelColor
+      contentTintColor = .labelColor
       synchronizeTitleAndSelectedItem()
       menu?.autoenablesItems = false
       setAccessibilityIdentifier(id)

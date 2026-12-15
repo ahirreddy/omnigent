@@ -1,9 +1,8 @@
 #if os(iOS)
   import OmnigentPlatform
-  import SwiftUI
   import UIKit
 
-  struct TouchArchivedSessionsTable<Header: View>: UIViewControllerRepresentable {
+  struct TouchArchivedSessionsTable: NativeControlConfiguration {
     let groups: [ArchivedGroup]
     let selection: Set<String>
     let protectedIDs: Set<String>
@@ -11,20 +10,22 @@
     let restore: (@MainActor (SessionSummary) -> Void)?
     let remove: (@MainActor (String) -> Void)?
     let loadMore: (@MainActor () -> Void)?
-    let header: Header
+    let header: ArchivedSessionControls
 
-    func makeUIViewController(context: Context) -> TouchArchiveController<Header> {
+    typealias Coordinator = Void
+    typealias Control = TouchArchiveController
+    func makeControl(context: Context) -> TouchArchiveController {
       TouchArchiveController(style: .insetGrouped)
     }
 
-    func updateUIViewController(_ controller: TouchArchiveController<Header>, context: Context) {
+    func refresh(_ controller: TouchArchiveController, context: Context) {
       controller.apply(self, environment: context.environment)
     }
   }
 
-  final class TouchArchiveController<Header: View>: UITableViewController {
-    private var model: TouchArchivedSessionsTable<Header>?
-    private var environment = EnvironmentValues()
+  final class TouchArchiveController: UITableViewController {
+    private var model: TouchArchivedSessionsTable?
+    private var environment = NativeViewContext()
     private var reveal: SettingsReveal?
     private var positions: [String: IndexPath] = [:]
 
@@ -33,12 +34,13 @@
       tableView.accessibilityIdentifier = "archived-sessions-list"
       tableView.rowHeight = UITableView.automaticDimension
       tableView.estimatedRowHeight = 70
-      tableView.register(UITableViewCell.self, forCellReuseIdentifier: "archive-header")
+      tableView.selfSizingInvalidation = .enabledIncludingConstraints
+      tableView.register(TouchArchivedHeaderCell.self, forCellReuseIdentifier: "archive-header")
       tableView.register(UITableViewCell.self, forCellReuseIdentifier: "archive-page")
       tableView.register(TouchArchivedSessionCell.self, forCellReuseIdentifier: "archived-session")
     }
 
-    func apply(_ next: TouchArchivedSessionsTable<Header>, environment: EnvironmentValues) {
+    func apply(_ next: TouchArchivedSessionsTable, environment: NativeViewContext) {
       loadViewIfNeeded()
       let previous = model
       let changed =
@@ -138,10 +140,8 @@
             },
             unarchive: model.restore == nil ? nil : { [weak self] in _ = self?.restore(id) },
             delete: canDelete ? { [weak self] in _ = self?.remove(id) } : nil))
-      } else if path.section == 0 {
-        let env = environment
-        cell.selectionStyle = .none
-        cell.contentConfiguration = UIHostingConfiguration { model.header.environment(\.self, env) }
+      } else if let header = cell as? TouchArchivedHeaderCell {
+        header.show(model.header, environment: environment)
       } else {
         cell.selectionStyle = .default
         var content = cell.defaultContentConfiguration()

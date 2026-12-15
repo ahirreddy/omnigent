@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   final class MacOverviewItem: NSCollectionViewItem {
     static let reuseID = NSUserInterfaceItemIdentifier("tab-overview-item")
@@ -9,8 +9,8 @@
       let row: MacTabOverviewRow
       let selected: Bool
       let canReopen: Bool
-      let scheme: ColorScheme
-      let contrast: ColorSchemeContrast
+      let scheme: InterfaceScheme
+      let contrast: InterfaceContrast
       let theme: OmnigentTheme
       let active: Bool
       let reduceMotion: Bool
@@ -21,7 +21,7 @@
     override func loadView() { view = card }
 
     func show(
-      _ row: MacTabOverviewRow, selected: String?, canReopen: Bool, environment: EnvironmentValues
+      _ row: MacTabOverviewRow, selected: String?, canReopen: Bool, environment: NativeViewContext
     ) {
       let next = Display(
         row: row, selected: row.id == selected.map(MacTabOverviewRow.ID.tab), canReopen: canReopen,
@@ -97,7 +97,7 @@
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     func show(
-      _ row: MacTabOverviewRow, selected: String?, canReopen: Bool, environment: EnvironmentValues
+      _ row: MacTabOverviewRow, selected: String?, canReopen: Bool, environment: NativeViewContext
     ) {
       var symbol: String?
       var badge: TabStatus = .none

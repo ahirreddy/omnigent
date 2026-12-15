@@ -1,4 +1,4 @@
-import SwiftUI
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
@@ -70,7 +70,7 @@ final class CodeEditorController {
 /// The editor's text view (AppKit or UIKit, for undo, find and fast typing in long files) over
 /// a ``FileEditor``: typing writes ``FileEditor/text``, and the text view reloads only when the
 /// editor's text is replaced (``FileEditor/textRevision``).
-struct CodeEditorTextView {
+struct CodeEditorTextView: WorkspaceScreen {
   let editor: FileEditor
   let language: SyntaxLanguage?
   let controller: CodeEditorController
@@ -84,7 +84,6 @@ struct CodeEditorTextView {
   var citedLine: UInt64?
   /// Reports a selection of at least one character, or `nil`.
   let onSelection: (NSRange?) -> Void
-  @Environment(\.colorScheme) private var scheme
 
   /// Keeps the text view and the editor in step.
   final class Coordinator: NSObject {
@@ -101,7 +100,7 @@ struct CodeEditorTextView {
     #endif
 
     init(
-      editor: FileEditor, language: SyntaxLanguage?, scheme: ColorScheme,
+      editor: FileEditor, language: SyntaxLanguage?, scheme: InterfaceScheme,
       onSelection: @escaping (NSRange?) -> Void, markdownDocument: MarkdownEditingDocument? = nil,
       markdownBlock: MarkdownEditingBlock? = nil
     ) {
@@ -188,7 +187,7 @@ struct CodeEditorTextView {
 
     /// Loads the editor's text into `storage` when it was replaced, or recolors after a theme
     /// change.
-    func sync(_ storage: NSTextStorage?, editor: FileEditor, scheme: ColorScheme) {
+    func sync(_ storage: NSTextStorage?, editor: FileEditor, scheme: InterfaceScheme) {
       guard let storage else { return }
       if editor !== self.editor || editor.textRevision != revision {
         self.editor = editor
@@ -203,7 +202,18 @@ struct CodeEditorTextView {
     }
   }
 
-  func makeCoordinator() -> Coordinator {
+  func makeView() -> NativeView {
+    let pane = CodeEditorPane(frame: .zero)
+    update(pane)
+    return pane
+  }
+
+  func update(_ view: NativeView, context: NativeViewContext?) {
+    guard let pane = view as? CodeEditorPane else { return }
+    pane.bind(context) { [weak pane] in pane?.show(self) }
+  }
+
+  func makeCoordinator(scheme: InterfaceScheme) -> Coordinator {
     Coordinator(
       editor: editor, language: language, scheme: scheme, onSelection: onSelection,
       markdownDocument: markdownDocument, markdownBlock: markdownBlock)
@@ -211,8 +221,8 @@ struct CodeEditorTextView {
 }
 
 #if os(macOS)
-  extension CodeEditorTextView: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSScrollView {
+  extension CodeEditorTextView {
+    func makeEditor(_ coordinator: Coordinator) -> NSScrollView {
       let scrollView = MarkdownCopyTextView.scrollableTextView()
       guard let textView = scrollView.documentView as? NSTextView else { return scrollView }
       (textView as? MarkdownCopyTextView)?.copiesMarkdown = copiesMarkdown
@@ -230,24 +240,24 @@ struct CodeEditorTextView {
       textView.isContinuousSpellCheckingEnabled = false
       textView.smartInsertDeleteEnabled = false
       textView.textContainerInset = NSSize(width: 6, height: 8)
-      textView.typingAttributes = context.coordinator.highlighter.baseAttributes
-      textView.delegate = context.coordinator
-      context.coordinator.followUndo(of: textView)
+      textView.typingAttributes = coordinator.highlighter.baseAttributes
+      textView.delegate = coordinator
+      coordinator.followUndo(of: textView)
       textView.setAccessibilityIdentifier("workspace.editor")
-      unsafe context.coordinator.load(textView.textStorage)
+      unsafe coordinator.load(textView.textStorage)
       controller.textView = textView
       return scrollView
     }
 
-    func updateNSView(_ scrollView: NSScrollView, context: Context) {
-      context.coordinator.onSelection = onSelection
+    func sync(_ scrollView: NSScrollView, coordinator: Coordinator, scheme: InterfaceScheme) {
+      coordinator.onSelection = onSelection
       guard let textView = scrollView.documentView as? NSTextView else { return }
       controller.textView = textView
-      unsafe context.coordinator.sync(textView.textStorage, editor: editor, scheme: scheme)
-      unsafe context.coordinator.highlighter.find(
+      unsafe coordinator.sync(textView.textStorage, editor: editor, scheme: scheme)
+      unsafe coordinator.highlighter.find(
         findRanges, active: activeFindRange, in: textView.textStorage)
-      context.coordinator.select(requestedSelection, in: textView)
-      context.coordinator.revealLine(citedLine, in: textView)
+      coordinator.select(requestedSelection, in: textView)
+      coordinator.revealLine(citedLine, in: textView)
     }
   }
 
@@ -284,8 +294,8 @@ struct CodeEditorTextView {
     }
   }
 #else
-  extension CodeEditorTextView: UIViewRepresentable {
-    func makeUIView(context: Context) -> UITextView {
+  extension CodeEditorTextView {
+    func makeEditor(_ coordinator: Coordinator) -> UITextView {
       let textView = MarkdownCopyTextView()
       textView.copiesMarkdown = copiesMarkdown
       textView.focusWhenAttached =
@@ -299,22 +309,22 @@ struct CodeEditorTextView {
       textView.keyboardDismissMode = .interactive
       textView.alwaysBounceVertical = true
       textView.textContainerInset = UIEdgeInsets(top: 8, left: 6, bottom: 8, right: 6)
-      textView.typingAttributes = context.coordinator.highlighter.baseAttributes
-      textView.delegate = context.coordinator
+      textView.typingAttributes = coordinator.highlighter.baseAttributes
+      textView.delegate = coordinator
       textView.accessibilityIdentifier = "workspace.editor"
-      context.coordinator.load(textView.textStorage)
+      coordinator.load(textView.textStorage)
       controller.textView = textView
       return textView
     }
 
-    func updateUIView(_ textView: UITextView, context: Context) {
-      context.coordinator.onSelection = onSelection
+    func sync(_ textView: UITextView, coordinator: Coordinator, scheme: InterfaceScheme) {
+      coordinator.onSelection = onSelection
       controller.textView = textView
-      context.coordinator.sync(textView.textStorage, editor: editor, scheme: scheme)
-      context.coordinator.highlighter.find(
+      coordinator.sync(textView.textStorage, editor: editor, scheme: scheme)
+      coordinator.highlighter.find(
         findRanges, active: activeFindRange, in: textView.textStorage)
-      context.coordinator.select(requestedSelection, in: textView)
-      context.coordinator.revealLine(citedLine, in: textView)
+      coordinator.select(requestedSelection, in: textView)
+      coordinator.revealLine(citedLine, in: textView)
     }
   }
 

@@ -1,14 +1,14 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
   /// Worked folds and an empty header or footer drawn in AppKit cells in the table transcript:
-  /// they size as SwiftUI's rows do, a fold opens and closes as SwiftUI's does, and the reader's
+  /// they size as the reference rows do, a fold opens and closes as the reference does, and the reader's
   /// choice outlasts the cell.
   @Suite("Transcript table fold cells", .serialized)
   @MainActor
@@ -19,21 +19,11 @@
       SystemSideEffects.reset()
     }
 
-    struct Host: View {
-      let conversation: LiveConversation
-
-      var body: some View {
-        TableTranscriptView(
-          state: conversation.state, liveRows: nil, actions: ConversationActions(),
-          scrollToLatestRequest: conversation.scrollRequest)
-      }
-    }
-
     private func environment(labelSize: CGFloat = TypeRamp.defaultBody)
       -> TranscriptTableEnvironment
     {
       let environment = TranscriptTableEnvironment()
-      var values = EnvironmentValues()
+      var values = NativeViewContext()
       values.typeRamp = TypeRamp(body: labelSize)
       environment.values = values
       return environment
@@ -62,13 +52,11 @@
             decorations: [:], duration: 12)))
     }
 
-    /// The height SwiftUI's row gives `row` in a hosted cell.
-    private func hostedHeight(
+    /// The height of the corresponding standalone row.
+    private func standaloneHeight(
       _ row: TranscriptTableRow, _ environment: TranscriptTableEnvironment
     ) -> CGFloat {
-      let cell = TranscriptTableHostingCell.make(environment: environment)
-      cell.show(row, version: 0, width: Self.width)
-      return cell.idealHeight
+      hostedRowHeight(row, environment, width: Self.width)
     }
 
     @Test("History controls use native cells in both chat styles until a banner needs the header")
@@ -78,18 +66,17 @@
         for history in [TranscriptTableHeader.History.none, .offersOlder, .loading] {
           var header = TranscriptTableHeader(isCLI: isCLI, history: history)
           let row = TranscriptTableRow(.header(header))
-          #expect(TranscriptTableCellStyle.native.drawsNatively(row))
-          #expect(!TranscriptTableCellStyle.hosted.drawsNatively(row))
+          #expect(row.usesNativeCell)
           header.empty = conversation
           #expect(
-            !TranscriptTableCellStyle.native.drawsNatively(TranscriptTableRow(.header(header))))
+            !TranscriptTableRow(.header(header)).usesNativeCell)
         }
         let section = EventSection(id: "todos", title: "Plan", summary: "")
         let plan = TranscriptTableHeader(isCLI: isCLI, plan: section)
         let superseded = TranscriptTableHeader(isCLI: isCLI, superseded: section)
-        #expect(!TranscriptTableCellStyle.native.drawsNatively(TranscriptTableRow(.header(plan))))
+        #expect(!TranscriptTableRow(.header(plan)).usesNativeCell)
         #expect(
-          !TranscriptTableCellStyle.native.drawsNatively(TranscriptTableRow(.header(superseded))))
+          !TranscriptTableRow(.header(superseded)).usesNativeCell)
         let header = TranscriptTableRow.header(
           for: conversation, isCLI: isCLI, isEmpty: false, false)
         #expect(header.isCLI == isCLI)
@@ -163,7 +150,7 @@
       }
     }
 
-    @Test("A closed fold is as tall as SwiftUI's at each label size, an open one as well")
+    @Test("A closed fold is as tall as the reference at each label size, an open one as well")
     func sizing() {
       for size in [TypeRamp.defaultBody, 20] {
         let environment = environment(labelSize: size)
@@ -171,17 +158,18 @@
           style: style(environment), folds: TranscriptTableFolds(disclosures: .init()))
         cell.show(fold(), version: 0, width: Self.width)
         #expect(!cell.isExpanded)
-        #expect(cell.itemsView == nil, "a closed fold hosts nothing")
-        #expect(cell.idealHeight == hostedHeight(fold(), environment), "label size \(size)")
+        #expect(cell.button.title.font?.pointSize == size)
+        #expect(cell.itemsView == nil, "a closed fold mounts no item views")
+        #expect(cell.idealHeight == standaloneHeight(fold(), environment), "label size \(size)")
         cell.show(fold("f-live", isLive: true), version: 0, width: Self.width)
         #expect(cell.isExpanded, "open while its turn is live")
         #expect(
-          cell.idealHeight == hostedHeight(fold("f-live", isLive: true), environment),
+          cell.idealHeight == standaloneHeight(fold("f-live", isLive: true), environment),
           "label size \(size), open")
       }
     }
 
-    @Test("A SwiftUI row fitted without constraints is as tall as one sized by Auto Layout")
+    @Test("Fitted fold and activity cells measure the same height as standalone rows")
     func fitted() {
       let environment = environment()
       let activity = TranscriptTableRow(
@@ -191,9 +179,12 @@
               .activity(TranscriptFixture.activityRow(.error, id: "e1", title: "A failure"))),
             decorations: [:], duration: nil)))
       for row in [fold(), fold("f-live", isLive: true), activity] {
-        let cell = TranscriptTableFittedCell(environment: environment)
+        let controller = TranscriptTableController()
+        controller.environment.values = environment.values
+        let cell = controller.makeCell(.hosted(row.kind))
+        #expect(cell is TranscriptTableFittedCell)
         cell.show(row, version: 0, width: Self.width)
-        #expect(cell.idealHeight == hostedHeight(row, environment), "\(row.id)")
+        #expect(cell.idealHeight == standaloneHeight(row, environment), "\(row.id)")
       }
     }
 
@@ -216,7 +207,7 @@
       #expect(button.accessibilityPerformPress())
       #expect(cell.isExpanded)
       #expect(button.accessibilityValue() as? String == "Expanded")
-      // Kept where SwiftUI's fold reads it.
+      // Kept where the reference fold reads it.
       #expect(disclosures.choice("worked-f1-step-1").isExpanded == true)
       #expect(reports == 1)
       let open = cell.idealHeight
@@ -240,12 +231,16 @@
       let rows = [
         TranscriptFixture.user("u1", "Short?"),
         TranscriptFixture.toolCall("t1"),
+        TranscriptFixture.toolResult("output", callID: "t1", output: "Example output"),
         TranscriptFixture.answer("a1", "Yes.", responseID: "resp-1"),
       ]
       let conversation = LiveConversation(
         ConversationViewState(header: TranscriptFixture.header, rows: rows))
       let window = transcriptScreen(
-        Host(conversation: conversation), width: Self.width, height: 900)
+        { context in
+          TableTranscriptHost(conversation: conversation, actions: ConversationActions()).makeView(
+            in: context)
+        }, width: Self.width, height: 900)
       defer { window.close() }
       try await letTasksRun(window, milliseconds: 200)
       let driver = TranscriptScrollDriver(screen: window)
@@ -270,19 +265,32 @@
       window.settle()
       #expect(table.rect(ofRow: foldIndex).height > closed, "the table took the open height")
       #expect(controller.model.height(at: foldIndex) == cell.idealHeight)
+      let content = try #require(cell.itemsView as? TranscriptWorkedContent)
+      let tool = try #require(content.subviews.compactMap { $0 as? TranscriptTableShellCell }.first)
+      #expect(tool.header.toggle.accessibilityIdentifier() == "tool-toggle-t1")
+      let open = cell.idealHeight
+      #expect(tool.header.toggle.accessibilityPerformPress())
+      window.settle()
+      #expect(tool.header.expanded && cell.idealHeight > open)
+      #expect(controller.model.height(at: foldIndex) == cell.idealHeight)
+      try window.choose("Copy Output", in: #require(tool.menu))
+      #expect(copiedText() == "Example output")
     }
   }
   extension TranscriptTableFoldCellTests {
     @Test(
       "The working footer uses an AppKit cell and the transcript’s resolved callout font",
-      arguments: [DynamicTypeSize.small, .large, .accessibility3])
-    func workingFooterFont(size: DynamicTypeSize) async throws {
+      arguments: [InterfaceTextSize(scale: 0.85), .large, .init(scale: 40.0 / 17)])
+    func workingFooterFont(size: InterfaceTextSize) async throws {
       let conversation = LiveConversation(
         ConversationViewState(
           header: TranscriptFixture.header, rows: [TranscriptFixture.user("prompt", "Continue")]))
       conversation.state.header.status = .running
       let window = transcriptScreen(
-        Host(conversation: conversation).dynamicTypeSize(size), width: 360)
+        { context in
+          TableTranscriptHost(conversation: conversation, actions: ConversationActions()).makeView(
+            in: context.setting(\.dynamicTypeSize, size))
+        }, width: 360)
       defer { window.close() }
       try await letTasksRun(window)
       let controller = try #require(TranscriptScrollDriver(screen: window).tableController)
@@ -291,7 +299,7 @@
       let caption = try #require(view.subviews.compactMap { $0 as? NSTextField }.first)
       let values = try #require(controller.textStyle.environment.values)
       #expect(values.dynamicTypeSize == size)
-      let expected = Font.callout.monospacedDigit().resolve(in: values.fontResolutionContext)
+      let expected = values.font(.callout)
       #expect(caption.font?.pointSize == expected.pointSize)
       #expect(caption.frame.height >= ceil(caption.font?.ascender ?? 0))
       #expect(view.accessibilityLabel()?.hasPrefix("Working") == true)
@@ -300,8 +308,9 @@
 
     @Test("A historical Worked fold retains its native tool group, disclosure and output height")
     func nestedToolGroup() async throws {
-      let window = transcriptScreen(
-        Host(conversation: conversationWithToolGroup()), width: 540, height: 760)
+      let content = TableTranscriptHost(
+        conversation: conversationWithToolGroup(), actions: ConversationActions())
+      let window = transcriptScreen({ content.makeView(in: $0) }, width: 540, height: 760)
       defer { window.close() }
       try await letTasksRun(window)
       let table = try #require(
@@ -364,7 +373,7 @@
     private func checkAdaptiveFold(_ row: TranscriptTableRow, folds: TranscriptTableFolds) {
       let environment = self.environment()
       environment.values?.layoutDirection = .rightToLeft
-      environment.values?.dynamicTypeSize = .accessibility2
+      environment.values?.dynamicTypeSize = .init(scale: 33.0 / 17)
       let adaptive = TranscriptTableFoldCell(style: style(environment), folds: folds)
       adaptive.show(row, version: 0, width: 320)
       #expect(adaptive.itemsView is TranscriptTableFoldItemsView && adaptive.idealHeight > 0)

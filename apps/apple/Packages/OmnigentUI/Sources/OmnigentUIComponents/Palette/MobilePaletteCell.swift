@@ -1,5 +1,4 @@
 #if os(iOS)
-  import SwiftUI
   import UIKit
 
   final class MobilePaletteCell: UITableViewCell {

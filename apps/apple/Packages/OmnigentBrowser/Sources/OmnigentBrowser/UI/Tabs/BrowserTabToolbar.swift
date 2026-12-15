@@ -1,220 +1,86 @@
-public import SwiftUI
+#if os(macOS)
+  import AppKit
+  import OmnigentPlatform
 
-/// Back, forward, reload, omnibox with suggestions and bookmark star, mute, zoom, downloads,
-/// profile chip and the tab menu.
-struct BrowserTabToolbar: View {
-  let model: BrowserTabModel
-  let environment: BrowserEnvironment
-  @Binding var sheet: BrowserTabSheet?
+  /// The browser toolbar keeps navigation, the field and the tab menu mounted through navigation.
+  final class BrowserTabToolbar: NativeLayoutView {
+    let omnibox: BrowserOmniboxField
+    private let history: [BrowserNavigationButton]
+    private let design: BrowserDesignToolButtons
+    private let extensions: BrowserExtensionButtons
+    private let mute = BrowserButton("", identifier: "browser.mute", style: .plain)
+    private let zoom = BrowserButton("", identifier: "browser.zoom", style: .plain)
+    private let downloads: BrowserDownloadsButton
+    private let profiles: BrowserProfileMenu
+    private let pageMenu: BrowserPageMenu
+    private let observation = NativeObservation()
 
-  var body: some View {
-    HStack(spacing: 6) {
-      BrowserNavigationButton(model: model, action: .back)
-      BrowserNavigationButton(model: model, action: .forward)
-      BrowserNavigationButton(model: model, action: .reload)
-      BrowserOmniboxField(model: model, environment: environment)
-      if model.offersDesignTools {
-        BrowserDesignToolButtons(tools: model.designTools)
-      }
-      #if os(macOS)
-        BrowserExtensionButtons(model: model, environment: environment)
-      #endif
-      if model.isAudible || model.isMuted {
-        Button(
-          model.isMuted ? "Unmute Tab" : "Mute Tab",
-          systemImage: model.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill"
-        ) {
-          model.toggleMute()
-        }
-        .accessibilityIdentifier("browser.mute")
-      }
-      if abs(model.zoomFactor - 1) > 0.001 {
-        Button("\(Int((model.zoomFactor * 100).rounded()))%") { model.resetZoom() }
-          .labelStyle(.titleOnly)
-          .font(.caption.monospacedDigit())
-          .help("Reset zoom")
-          .accessibilityIdentifier("browser.zoom")
-      }
-      BrowserTabDownloadsButton(
+    init(
+      model: BrowserTabModel, environment: BrowserEnvironment,
+      sheet: @escaping (BrowserTabSheet) -> Void
+    ) {
+      history = [.back, .forward, .reload].map { BrowserNavigationButton(model: model, action: $0) }
+      omnibox = BrowserOmniboxField(model: model, environment: environment)
+      design = BrowserDesignToolButtons(tools: model.designTools)
+      extensions = BrowserExtensionButtons(model: model, environment: environment)
+      downloads = BrowserDownloadsButton(
         presenter: environment.presenter, profileIdentifier: model.browserProfile.identifier)
-      BrowserProfileMenu(model: model, environment: environment, sheet: $sheet)
-      BrowserTabMenu(model: model, environment: environment, sheet: $sheet)
-    }
-    .labelStyle(.iconOnly)
-    .buttonStyle(.borderless)
-    .padding(.horizontal, 8)
-    .padding(.vertical, 5)
-  }
-}
-
-/// The profile chip; it opens a list of profiles for "New Tab in Profile" and "Manage
-/// Profiles…". A button with a popover, because menu labels cannot draw the chip.
-struct BrowserProfileMenu: View {
-  let model: BrowserTabModel
-  let environment: BrowserEnvironment
-  @Binding var sheet: BrowserTabSheet?
-  @State private var showing = false
-
-  var body: some View {
-    Button {
-      showing.toggle()
-    } label: {
-      BrowserProfileChip(profile: model.profile)
-    }
-    .buttonStyle(.plain)
-    .help("Profile: \(model.profile?.name ?? "deleted")")
-    .popover(isPresented: $showing, arrowEdge: .bottom) {
-      BrowserProfileMenuContent(
-        model: model, environment: environment, sheet: $sheet, close: { showing = false })
-    }
-    .accessibilityIdentifier("browser.profileChip")
-  }
-}
-
-/// The profile chip's popover: a new tab in any profile, or the profile manager.
-struct BrowserProfileMenuContent: View {
-  let model: BrowserTabModel
-  let environment: BrowserEnvironment
-  @Binding var sheet: BrowserTabSheet?
-  let close: () -> Void
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 6) {
-      Text("New Tab in Profile").font(.caption).foregroundStyle(.secondary)
-      ForEach(environment.profiles.profiles) { profile in
-        Button {
-          close()
-          environment.openTab(url: nil, profileID: profile.id, opener: model)
-        } label: {
-          HStack {
-            BrowserProfileAvatarView(profile: profile, size: 18)
-            Text(profile.name)
-            if profile.id == environment.profiles.defaultProfileID {
-              Text("default").font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer()
-          }
-          .contentShape(Rectangle())
+      profiles = BrowserProfileMenu(model: model, environment: environment, sheet: sheet)
+      pageMenu = BrowserPageMenu(model: model, environment: environment, sheet: sheet)
+      super.init(frame: .zero)
+      zoom.toolTip = "Reset zoom"
+      zoom.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+      zoom.pressed = model.resetZoom
+      mute.pressed = model.toggleMute
+      for button in history { addSubview(button) }
+      for child in [omnibox, design, extensions, mute, zoom, downloads, profiles, pageMenu]
+        as [NSView]
+      {
+        addSubview(child)
+      }
+      observation.observe { [weak self] in
+        guard let self else { return }
+        design.isHidden = !model.offersDesignTools
+        mute.isHidden = !model.isAudible && !model.isMuted
+        mute.setLabel(
+          model.isMuted ? "Unmute Tab" : "Mute Tab",
+          icon: model.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+        let factor = model.zoomFactor
+        zoom.isHidden = !factor.isFinite || abs(factor - 1) <= 0.001
+        if !zoom.isHidden {
+          zoom.setLabel(factor.formatted(.percent.precision(.fractionLength(0))))
         }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("browser.profileMenu.\(profile.name)")
+        requestLayout()
       }
-      Divider()
-      Button("Manage Profiles…") {
-        close()
-        sheet = .profiles
-      }
-      .buttonStyle(.plain)
     }
-    .padding(12)
-    .frame(minWidth: 220)
-  }
-}
 
-/// Toolbar button for this profile's downloads.
-struct BrowserTabDownloadsButton: View {
-  let presenter: BrowserPromptPresenter
-  let profileIdentifier: String
-  @State private var showing = false
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
 
-  var body: some View {
-    let active = presenter.downloadCenter.items(profileIdentifier: profileIdentifier)
-      .contains { !$0.state.isFinal }
-    Button("Downloads", systemImage: active ? "arrow.down.circle.fill" : "arrow.down.circle") {
-      showing.toggle()
-    }
-    .popover(isPresented: $showing) {
-      BrowserDownloadsView(
-        center: presenter.downloadCenter, settings: presenter.downloadSettings,
-        profileIdentifier: profileIdentifier
-      )
-      .frame(width: 380, height: 320)
-    }
-    .accessibilityIdentifier("browser.downloads")
-  }
-}
-
-/// The tab's overflow menu.
-struct BrowserTabMenu: View {
-  let model: BrowserTabModel
-  let environment: BrowserEnvironment
-  @Binding var sheet: BrowserTabSheet?
-
-  var body: some View {
-    @Bindable var settings = environment.settings
-    Menu {
-      Button("History") { sheet = .history }
-      Button("Bookmarks") { sheet = .bookmarks }
-      if environment.onOpenTab != nil { Button("Import Tabs…") { sheet = .importTabs } }
-      Button(model.isBookmarked ? "Remove Bookmark" : "Bookmark This Page") {
-        model.toggleBookmark()
+    override func arrange(in rect: CGRect) {
+      let width = max(0, rect.width - 16)
+      let button = min(28, max(14, floor(width / 16)))
+      let profile = min(profiles.intrinsicContentSize.width, max(22, width * 0.15))
+      var trailing: [(NSView, CGFloat)] = []
+      if !design.isHidden { trailing.append((design, button * 2)) }
+      if !extensions.isHidden {
+        trailing.append((extensions, extensions.intrinsicContentSize.width))
       }
-      Toggle("Show Bookmarks Bar", isOn: $settings.showsBookmarksBar)
-      #if os(iOS)
-        // The iPhone's row has no room for the tools' buttons; the menu has them on iPad too.
-        if model.offersDesignTools {
-          Divider()
-          let tools = model.designTools
-          ForEach(BrowserDesignTool.allCases, id: \.self) { tool in
-            Toggle(
-              isOn: Binding(get: { tools.tool == tool }, set: { _ in tools.toggle(tool) })
-            ) {
-              Label(tool.title, systemImage: tool.systemImage)
-            }
-            .accessibilityIdentifier("browser.menu.design.\(tool.rawValue)")
-          }
-        }
-      #endif
-      Divider()
-      Button("Find…") { model.findSeedingSelection() }
-      Menu("Zoom") {
-        Button("Zoom In") { model.zoomIn() }
-        Button("Zoom Out") { model.zoomOut() }
-        Button("Actual Size") { model.resetZoom() }
+      if !mute.isHidden { trailing.append((mute, button)) }
+      if !zoom.isHidden { trailing.append((zoom, max(36, ceil(zoom.intrinsicContentSize.width)))) }
+      trailing += [(downloads, button), (profiles, profile), (pageMenu, button)]
+      var left: CGFloat = 8
+      let rtl = isLayoutRightToLeft
+      func position(_ view: NSView, _ span: CGFloat) {
+        view.place(
+          in: CGRect(x: rtl ? rect.width - left - span : left, y: 5, width: span, height: 30))
+        left += span
       }
-      Button(model.isMuted ? "Unmute Tab" : "Mute Tab") { model.toggleMute() }
-      Button("Reload Ignoring Cache") { model.reloadIgnoringCache() }
-      Divider()
-      Button("Print…") { model.printPage() }
-      Button("View Source") { model.viewSource() }
-      #if os(macOS)
-        // WebKit on iOS has no in-app inspector; Safari's Develop menu reaches the page.
-        Button("Developer Tools") { model.showDevTools() }
-      #endif
-      Divider()
-      Button("Downloads") { sheet = .downloads }
-      Button("Site Permissions…") { sheet = .siteSettings }
-      Button("Clear Browsing Data…") { sheet = .clearData }
-      Button("Profiles…") { sheet = .profiles }
-      if model.controller.offeredEngines.count > 1 { engineMenu }
-      #if os(iOS)
-        // Touch layouts have no ⌘W, and the iPhone has no tab strip.
-        Divider()
-        Button("Close Tab") { environment.pageClosed(model) }
-          .accessibilityIdentifier("browser.closeTab")
-      #endif
-    } label: {
-      Label("More", systemImage: "ellipsis.circle")
-    }
-    .menuStyle(.borderlessButton)
-    .menuIndicator(.hidden)
-    .fixedSize()
-    .accessibilityIdentifier("browser.tabMenu")
-  }
-
-  private var engineMenu: some View {
-    Menu("Browser Engine") {
-      ForEach(model.controller.offeredEngines) { kind in
-        Button {
-          model.controller.switchEngine(to: kind)
-        } label: {
-          if model.controller.activeEngine == kind {
-            Label(kind.displayName, systemImage: "checkmark")
-          } else {
-            Text(kind.displayName)
-          }
-        }
-      }
+      for view in history { position(view, button) }
+      let reserved = trailing.reduce(0) { $0 + $1.1 }
+      position(omnibox, max(0, width - button * 3 - reserved))
+      for (item, span) in trailing { position(item, span) }
+      omnibox.positionSuggestions()
     }
   }
-}
+#endif

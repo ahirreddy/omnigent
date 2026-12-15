@@ -3,7 +3,6 @@
   import Foundation
   import OmnigentGhosttyKit
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
 
   @testable import OmnigentTerminalUI
@@ -80,7 +79,7 @@
     }
 
     @Test("the consent banner's Copy puts the program's text on the clipboard; Ignore doesn't")
-    func consentBanner() throws {
+    func consentBanner() async throws {
       let surface = try NeverShownSurface()
       SystemSideEffects.reset()
       surface.controller.remoteCopied("secret", policy: .ask)
@@ -97,7 +96,7 @@
       #expect(surface.controller.pendingClipboard == nil)
       #expect(SystemSideEffects.pasteboard.string(forType: .string) == nil)
       surface.controller.remoteCopied("secret", policy: .ask)
-      screen.settle()
+      await screen.settleTasks()
       original.performClick(nil)
       #expect(surface.controller.pendingClipboard != nil)
       #expect(SystemSideEffects.pasteboard.string(forType: .string) == nil)
@@ -157,13 +156,12 @@
       let controller = try NeverShownSurface().controller
       var routed: [URL] = []
       let screen = OffscreenWindow(
-        SessionTerminalView(controller: controller)
-          .environment(
-            \.openTerminalURL,
-            TerminalLinkOpener { url in
-              routed.append(url)
-              return false
-            }),
+        SessionTerminalView(
+          controller: controller,
+          opener: TerminalLinkOpener { url in
+            routed.append(url)
+            return false
+          }),
         width: 480, height: 240)
       defer { screen.close() }
       screen.settle()

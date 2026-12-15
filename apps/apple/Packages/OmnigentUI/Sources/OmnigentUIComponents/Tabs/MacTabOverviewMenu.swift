@@ -1,15 +1,17 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
-  struct MacTabOverviewMenu: NSViewRepresentable {
+  struct MacTabOverviewMenu: NativeControlConfiguration {
     let state: TabsState
     let actions: TabActions
     let showAll: () -> Void
 
-    func makeNSView(context: Context) -> Button { Button(frame: .zero, pullsDown: true) }
+    typealias Coordinator = Void
+    typealias Control = Button
+    func makeControl(context: Context) -> Button { Button(frame: .zero, pullsDown: true) }
 
-    func updateNSView(_ button: Button, context: Context) {
+    func refresh(_ button: Button, context: Context) {
       button.configure(self, locale: context.environment.locale)
     }
 
@@ -20,7 +22,7 @@
 
       override init(frame: NSRect, pullsDown flag: Bool) {
         super.init(frame: frame, pullsDown: flag)
-        configureTabMenuFace("chevron.down", size: 11, weight: .semibold, id: "tab-overview")
+        configureTabMenuFace("chevron.down", size: 12, weight: .semibold, id: "tab-overview")
         menu?.delegate = self
       }
 

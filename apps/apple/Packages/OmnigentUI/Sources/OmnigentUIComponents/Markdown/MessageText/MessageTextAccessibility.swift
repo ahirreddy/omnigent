@@ -4,9 +4,8 @@
   import UIKit
 #endif
 
-/// One accessibility element of a message's text, as SwiftUI exposes ``MarkdownView``'s: a
-/// heading, a paragraph with its links, a list's number or task box, a code block with its label
-/// and code, or a table with its cells. Bullets, quote bars and rules read as nothing.
+/// A heading, paragraph, link, list number, task, code block or table read by VoiceOver.
+/// Bullets, quote bars and rules are decorative.
 nonisolated struct MessageTextAccessibilityItem: Equatable {
   enum Role: Equatable {
     case heading(level: Int)
@@ -215,7 +214,7 @@ nonisolated struct MessageTextAccessibilityItem: Equatable {
       }
     }
 
-    /// Its links, which a rotor named Link steps through, as SwiftUI offers on a `Text`.
+    /// Links the Link rotor can visit.
     func showLinks(_ links: [MessageTextAccessibilityElement]) {
       setAccessibilityChildren(links)
       guard !links.isEmpty else { return }
@@ -259,8 +258,7 @@ nonisolated struct MessageTextAccessibilityItem: Equatable {
   extension MessageTextContentView {
     override func isAccessibilityElement() -> Bool { false }
 
-    // The text's elements, as SwiftUI exposes MarkdownView's (MessageTextAccessibilityItem),
-    // with each block's controls in their place. AppKit's signature makes them optional.
+    // Interleave each block’s controls with the text in reading order.
     // swiftlint:disable:next discouraged_optional_collection
     override func accessibilityChildren() -> [Any]? {
       if accessibilityItemsAreBuilt { return accessibilityItems }

@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -30,18 +30,19 @@
 
     private func sheet(
       _ draft: EditedValue<AutomationDraftState>, context: AutomationEditorContext
-    ) -> OffscreenWindow<AutomationEditorSheet> {
+    ) -> OffscreenWindow<NSView> {
       SystemSideEffects.reset()
       let log = log
       return OffscreenWindow(
         AutomationEditorSheet(
           draft: draft.binding, context: context, save: { log.record("save") },
-          cancel: { log.record("cancel") }), width: 720, height: 1_500)
+          cancel: { log.record("cancel") }
+        ).makeView(in: .init()), width: 720, height: 1_500)
     }
 
     /// Where the footer's buttons are. A disabled Save isn't a control, but it sits just after Cancel.
     private func footer(
-      _ screen: OffscreenWindow<AutomationEditorSheet>
+      _ screen: OffscreenWindow<NSView>
     ) throws -> (cancel: CGPoint, save: CGPoint) {
       let bottom = screen.host.bounds.height - 80
       let cancel = try #require(screen.controlFrames.first { $0.minY > bottom })
@@ -51,7 +52,7 @@
     }
 
     private func popUp(
-      _ screen: OffscreenWindow<AutomationEditorSheet>, showing title: String
+      _ screen: OffscreenWindow<NSView>, showing title: String
     ) throws -> NSButton {
       try #require(screen.popUps.first { $0.title == title }, "no picker showing \(title)")
     }

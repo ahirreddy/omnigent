@@ -1,9 +1,9 @@
 #if os(macOS)
   import AppKit
   import Foundation
+  import OmnigentPlatform
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
   import WebKit
 
@@ -15,10 +15,11 @@
   struct FilePreviewRenderingTests {
     private func hosted(
       _ kind: FilePreviewKind, _ text: String, renderer: WorkspaceMarkdownRenderer? = nil
-    ) -> OffscreenWindow<some View> {
-      OffscreenWindow(
-        FilePreviewView(kind: kind, text: text).environment(\.workspaceMarkdownRenderer, renderer),
-        width: 600, height: 400)
+    ) -> OffscreenWindow<NSView> {
+      var context = NativeViewContext()
+      context.workspaceMarkdownRenderer = renderer
+      return OffscreenWindow(
+        FilePreviewView(kind: kind, text: text).makeView(in: context), width: 600, height: 400)
     }
 
     @Test("a file's extension chooses its preview, in any case")
@@ -49,11 +50,11 @@
 
     @Test("the host's renderer draws Markdown")
     func markdownRenderer() throws {
-      let renderer = WorkspaceMarkdownRenderer(id: "host") { text in
-        AnyView(Text("Rendered: \(text)"))
+      let renderer = WorkspaceMarkdownRenderer(id: "host") { text, _ in
+        WorkspaceLabel("Rendered: \(text)")
       }
-      #expect(renderer == WorkspaceMarkdownRenderer(id: "host") { _ in AnyView(EmptyView()) })
-      #expect(renderer != WorkspaceMarkdownRenderer(id: "other") { _ in AnyView(EmptyView()) })
+      #expect(renderer == WorkspaceMarkdownRenderer(id: "host") { _, _ in NSView() })
+      #expect(renderer != WorkspaceMarkdownRenderer(id: "other") { _, _ in NSView() })
       let screen = hosted(.markdown, "words", renderer: renderer)
       defer { screen.close() }
       #expect(try screen.shows("Rendered: words"))
@@ -69,15 +70,20 @@
         WorkspaceMarkdownPreview.Group(id: id, title: id == 79 ? "Last heading" : nil, level: 1)
       }
       var drawn: Set<Int> = []
-      let preview = WorkspaceMarkdownPreview(groups: groups) { group in
+      let preview = WorkspaceMarkdownPreview(groups: groups) { group, _ in
         drawn.insert(group.id)
-        return AnyView(Text("Body group \(group.id)").frame(height: 105))
+        let row = NativeStack(.vertical)
+        row.append(WorkspaceLabel("Body group \(group.id)"), fixed: 105)
+        return row
       }
       let renderer = WorkspaceMarkdownRenderer(
-        id: "grouped", preparePreview: { _ in preview }, render: { _ in AnyView(Text("Fallback")) })
+        id: "grouped", preparePreview: { _ in preview },
+        render: { _, _ in WorkspaceLabel("Fallback") })
+      var context = NativeViewContext()
+      context.workspaceMarkdownRenderer = renderer
       let screen = OffscreenWindow(
         FilePreviewView(kind: .markdown, text: String(repeating: "a", count: 65_536))
-          .environment(\.workspaceMarkdownRenderer, renderer), width: 900, height: 500)
+          .makeView(in: context), width: 900, height: 500)
       defer { screen.close() }
       for _ in 0..<80 where !drawn.contains(0) {
         try await Task.sleep(for: .milliseconds(10))
@@ -85,8 +91,11 @@
       }
       #expect(drawn.contains(0) && !drawn.contains(79))
       #expect(try screen.shows("Last heading"))
-      let action = try #require(screen.controlFrames.last)
-      try screen.click(CGPoint(x: action.midX, y: action.midY))
+      let heading = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.title == "Last heading"
+        })
+      try screen.click(heading)
       for _ in 0..<80 where !drawn.contains(79) {
         try await Task.sleep(for: .milliseconds(10))
         screen.settle()

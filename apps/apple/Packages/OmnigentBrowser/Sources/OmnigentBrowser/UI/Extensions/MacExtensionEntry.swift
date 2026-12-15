@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   final class MacExtensionEntry: NSView, NSMenuDelegate {
     private var item: BrowserExtension?
@@ -42,8 +42,8 @@
     }
     required init?(coder: NSCoder) { nil }
 
-    func apply(_ value: BrowserExtension, in environment: EnvironmentValues) {
-      let rtl = environment.layoutDirection == .rightToLeft
+    func apply(_ value: BrowserExtension, in environment: NativeViewContext) {
+      let rtl = environment.isRightToLeft
       if item?.iconURL != value.iconURL || item?.manifest?.version != value.manifest?.version
         || item == nil
       {
@@ -81,7 +81,7 @@
       }
       item = value
       let direction: NSUserInterfaceLayoutDirection =
-        environment.layoutDirection == .rightToLeft ? .rightToLeft : .leftToRight
+        environment.isRightToLeft ? .rightToLeft : .leftToRight
       if userInterfaceLayoutDirection != direction {
         userInterfaceLayoutDirection = direction
         needsLayout = true

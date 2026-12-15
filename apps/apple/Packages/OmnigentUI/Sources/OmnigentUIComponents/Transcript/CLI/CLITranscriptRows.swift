@@ -1,5 +1,11 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// One block of the CLI transcript: the folded segments, plus a "Worked for" footer under each
 /// settled turn, where the Codex CLI puts it.
@@ -96,75 +102,24 @@ extension TurnSegment {
   }
 }
 
-/// The CLI transcript's rows, laid out inside ``TranscriptView``'s lazy stack so the reading
-/// position rules and Jump to latest are shared with chat style. Text blocks are terminal-like;
-/// plans, decisions and banners stay native.
-struct CLITranscriptRows<Header: View>: View {
-  let state: ConversationViewState
-  let actions: ConversationActions
-  /// The folded blocks, from ``TranscriptLayoutMemo``.
-  let blocks: [CLIBlockEntry]
-  let header: Header
-  @Environment(\.transcriptFocus) private var focus
-
-  var body: some View {
-    header
-    if let todos = state.section("todos"), !todos.details.isEmpty {
-      PlanCard(section: todos).transcriptColumn()
-    }
-    if let superseded = state.section("superseded"), let target = superseded.sessionId,
-      target != state.header.id
-    {
-      SupersededBanner(section: superseded, target: target).transcriptColumn()
-    }
-    if blocks.isEmpty {
-      EmptyTranscriptView(state: state).transcriptColumn()
-    }
-    ForEach(blocks) { entry in
-      CLIBlockView(block: entry.block, decorations: entry.decorations)
-        .equatable()
-        .id(entry.id)
-        .reportsReadingAnchor(entry.id)
-        // Over the row, since a user message's band is opaque.
-        .overlay { if focus?.flashedRowID == entry.id { MessageFlash(isBand: true) } }
-    }
-    // No sub-agent block here: an agent's start reads where the turn logged it, the sidebar
-    // lists the agents, and a request of theirs shows with the transcript's own.
-    InlineDecisions(state: state, actions: actions)
-      .transcriptColumn()
-    if state.header.status == .running, !(state.rows.last?.isStreaming ?? false) {
-      CLIWorkingLine(
-        isBlocked: !state.blockingDecisions.isEmpty, startedAt: TurnElapsed.start(in: state))
-    }
-    let failures = TranscriptFailures(state)
-    if let failure = failures.turnFailure {
-      FailureBanner(message: failure, resume: actions.resume).transcriptColumn()
-    }
-    if let error = failures.sessionError {
-      ErrorBanner(message: error, dismiss: actions.dismissError, retry: actions.retry)
-        .transcriptColumn()
-    }
-  }
-
-}
-
 /// One CLI block; equatable so unchanged rows skip re-rendering while output streams.
-struct CLIBlockView: View, Equatable {
+struct CLIBlockView: Equatable {
   let block: CLIBlock
   let decorations: [String: MessageDecoration]
 
-  var body: some View {
-    content.countsRenders("row")
-  }
-
-  @ViewBuilder private var content: some View {
-    switch block {
-    case .segment(.item(let item)):
-      CLIItemView(item: item, decorations: decorations)
-    case .segment(.worked(let id, _, let items, let isLive)):
-      CLIWorkGroup(id: id, items: items, isLive: isLive, decorations: decorations)
-    case .footer(_, let text):
-      CLIFooterLine(text: text)
-    }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    var values = context
+    values.markdownOutputRendering = context.transcriptAppearance.outputRendering
+    let content: NativeView =
+      switch block {
+      case .segment(.item(let item)):
+        CLIItemView(item: item, decorations: decorations).makeView(in: values)
+      case .segment(.worked(let id, _, let items, let isLive)):
+        CLIWorkGroup(id: id, items: items, isLive: isLive, decorations: decorations).makeView(
+          in: values)
+      case .footer(_, let text):
+        CLIFooterLine(text: text).makeView(in: values)
+      }
+    return content.countsRenders("row")
   }
 }

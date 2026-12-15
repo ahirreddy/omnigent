@@ -1,12 +1,12 @@
 import AppKit
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
 import OmnigentViewTextReading
 import OmnigentWorkspaceUI
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -117,8 +117,8 @@ extension ConversationWiringTests {
         changedFilesRevision: { source.revision }, navigation: SessionCommandActions(),
         opener: ExternalURLOpener { _ in true }, openSession: { _ in }, retry: {}, server: nil,
         tabRoutes: nil, makeForkStore: { nil }, failureList: ConversationFailures(),
-        forkFlow: ForkFlow(), livenessSheets: SessionLivenessSheets()),
-      width: 1000, height: 600)
+        forkFlow: ForkFlow(), livenessSheets: SessionLivenessSheets()
+      ).makeView(in: .init()), width: 1000, height: 600)
     defer { screen.close() }
     try await pause(screen)
     let before = data.requests.count(where: { $0.hasPrefix("changes") })
@@ -136,7 +136,7 @@ extension ConversationWiringTests {
       change: TranscriptChange(
         rows: [], header: nil,
         sections: [ConversationFixtures.section("status", details: [("background", "2")])]))
-    let screen = OffscreenWindow(wired.container, width: 1000, height: 600)
+    let screen = OffscreenWindow(wired.container.makeView(in: .init()), width: 1000, height: 600)
     defer { screen.close() }
     try await settle(screen, until: "the tray") { (try? screen.shownText())?.isEmpty == false }
     #expect(
@@ -235,7 +235,7 @@ extension ConversationWiringTests {
     var settings = ConversationFixtures.settings()
     settings.sideChatSourceId = "conv_b"
     let wired = try await wired(settings: settings)
-    let screen = OffscreenWindow(wired.container, width: 1000, height: 600)
+    let screen = OffscreenWindow(wired.container.makeView(in: .init()), width: 1000, height: 600)
     defer { screen.close() }
     try await settle(screen, untilShowing: "Side chat of")
   }

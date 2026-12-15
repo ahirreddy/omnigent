@@ -1,6 +1,6 @@
 import AppKit
 import OmnigentDesktop
-import SwiftUI
+import OmnigentPlatform
 
 /// `--screenshots=<dir>`: runs a real local server from the source checkout in an isolated
 /// directory (`<dir>/lsm-shot`), captures the local-server surfaces as PNGs, stops it and quits.
@@ -49,14 +49,13 @@ enum Screenshots {
     do {
       try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
       try await capture(
-        LocalServerSettingsView(desktop: desktop).frame(width: 540, height: 860),
+        LocalServerSettingsView(desktop: desktop).makeView(), size: CGSize(width: 540, height: 860),
         title: "Local Server", to: directory.appending(path: "lsm-settings.png"))
       try await capture(
-        LocalServerLogsView(manager: manager).frame(width: 900, height: 520),
+        LocalServerLogsView(manager: manager), size: CGSize(width: 900, height: 520),
         title: "Server Logs", to: directory.appending(path: "lsm-logs.png"))
       try await capture(
-        OmnigentMenuBarContent(desktop: desktop, sessions: ExampleSessions.source)
-          .fixedSize(),
+        OmnigentMenuBarContent(desktop: desktop, sessions: ExampleSessions.source),
         title: nil, to: directory.appending(path: "lsm-menubar.png"))
       try await captureAppStoreEdition(to: directory.appending(path: "lsm-settings-appstore.png"))
     } catch {
@@ -74,19 +73,20 @@ enum Screenshots {
     let desktop = DesktopController(
       defaults: defaults, managedDomains: [], localServerCapability: .unavailable(.appSandbox))
     try await capture(
-      LocalServerSettingsView(desktop: desktop).frame(width: 540, height: 260),
+      LocalServerSettingsView(desktop: desktop).makeView(), size: CGSize(width: 540, height: 260),
       title: "Local Server (Mac App Store edition)", to: url)
   }
 
   /// Shows `view` in a window, lets it lay out, and writes the window (with its title bar when
   /// `title` is set) as a PNG.
   @MainActor
-  private static func capture(_ view: some View, title: String?, to url: URL) async throws {
-    let host = NSHostingView(rootView: view.background(Color(nsColor: .windowBackgroundColor)))
-    host.setFrameSize(host.fittingSize)
+  private static func capture(_ host: NSView, size: CGSize? = nil, title: String?, to url: URL)
+    async throws
+  {
+    host.setFrameSize(size ?? host.contentSizeThatFits())
     let style: NSWindow.StyleMask = title == nil ? [.borderless] : [.titled, .closable]
     let window = NSWindow(
-      contentRect: NSRect(origin: .zero, size: host.fittingSize), styleMask: style,
+      contentRect: NSRect(origin: .zero, size: host.frame.size), styleMask: style,
       backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
     window.title = title ?? ""

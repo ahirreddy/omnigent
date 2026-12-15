@@ -1,7 +1,11 @@
+import Foundation
+import Observation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
+
+extension HarnessDetailView: PageContent {}
 
 /// What a fix sheet is for: one harness on one host, in one mode.
 struct HarnessFixTarget: Identifiable, Equatable {
@@ -15,41 +19,52 @@ struct HarnessFixTarget: Identifiable, Equatable {
 /// Settings > Harnesses > a harness: its details on the selected host, with the fix sheet
 /// (switch account, device sign-in, update) and, for steps the app cannot do itself, the setup
 /// sheet. The host is captured when a fix opens, so changing hosts cannot redirect it.
-struct HarnessDetailContainer: View {
+struct HarnessDetailContainer: PageAdapter {
   let setup: HarnessSetupStore
   let fix: HarnessFixStore
   let harness: String
   let name: String
   let hostID: String
   let back: @MainActor () -> Void
-  @Binding var setupTarget: HarnessSetupTarget?
-  @State private var fixTarget: HarnessFixTarget?
-  @State private var notice: String?
-  @State private var openSkill: HarnessCatalogState.Skill?
+  @NativeValue var setupTarget: HarnessSetupTarget?
+  @Observable final class Fields {
+    var fixTarget: HarnessFixTarget?
+    var nextSetup: HarnessSetupTarget?
+    var notice: String?
+    var openSkill: HarnessCatalogState.Skill?
+  }
+  var local = Fields()
+  var identity: AnyHashable { "\(hostID)/\(harness)" }
 
-  var body: some View {
-    Group {
-      if let detail {
-        HarnessDetailView(state: state(detail), actions: actions(detail))
-      } else {
-        Section {
-          Button("Harnesses", systemImage: "chevron.left", action: back)
-            .buttonStyle(.borderless)
-          Text("This host is no longer connected.").foregroundStyle(.secondary)
-        }
-      }
-    }
-    .task(id: "\(hostID)/\(harness)") {
-      openSkill = nil
-      guard let detail else { return }
-      await fix.loadStartup(harness: harness, hostID: hostID, hostName: detail.hostName)
-      if HarnessCatalogAdapter.offersCatalog(detail) {
+  func render(in page: PageAdapterContent<Self>) {
+    if let detail {
+      page.show(HarnessDetailView(state: state(detail), actions: actions(detail)))
+      page.load("startup", key: identity) {
+        await fix.loadStartup(harness: harness, hostID: hostID, hostName: detail.hostName)
+        guard !Task.isCancelled, HarnessCatalogAdapter.offersCatalog(detail) else { return }
         await setup.loadCatalog(harness: harness, hostID: hostID)
       }
+    } else {
+      let button = ContentAction(
+        "Harnesses", symbol: "chevron.left", in: page.context, action: back)
+      page.unavailable(
+        "This host is no longer connected.", symbol: "network.slash", actions: [button])
     }
-    .sheet(item: $fixTarget, onDismiss: fix.cancel) { target in
-      fixSheet(target)
+    guard let target = local.fixTarget else {
+      page.dismissSheet()
+      return
     }
+    page.present(
+      FixPresentation(parent: self, target: target), id: target.id, title: target.name,
+      size: CGSize(width: 520, height: 430),
+      onDismiss: {
+        fix.cancel()
+        local.fixTarget = nil
+        if let pending = local.nextSetup {
+          local.nextSetup = nil
+          setupTarget = pending
+        }
+      })
   }
 
   private var detail: HarnessDetail? {
@@ -60,7 +75,7 @@ struct HarnessDetailContainer: View {
     var state = HarnessFixAdapter.detail(
       detail, startup: fix.startup["\(hostID)/\(harness)"],
       notice: setup.mcpSwitchError.map { "Couldn\u{2019}t change the MCP server: \($0.message)" }
-        ?? notice)
+        ?? local.notice)
     state.catalog = HarnessCatalogAdapter.catalog(
       setup.catalogs["\(hostID)/\(harness)"], detail: detail)
     let prefix = HarnessSetupStore.mcpToolsKey(hostID, harness, "")
@@ -70,7 +85,7 @@ struct HarnessDetailContainer: View {
           $0, tools: setup.mcpTools, prefix: prefix, harness: harness, host: detail.hostName),
         setup.mcpSwitching, prefix: prefix)
     }
-    if let openSkill {
+    if let openSkill = local.openSkill {
       let key = HarnessSetupStore.skillKey(hostID, harness, openSkill.name)
       state.skillPage = HarnessCatalogAdapter.skillPage(
         openSkill, load: setup.skillContents[key], host: detail.hostName)
@@ -88,13 +103,13 @@ struct HarnessDetailContainer: View {
       })
     let (setup, harness, hostID) = (setup, harness, hostID)
     actions.openSkill = { skill in
-      openSkill = skill
+      local.openSkill = skill
       Task {
         await setup.loadSkill(
           skill.name, sourceID: skill.sourceID, harness: harness, hostID: hostID)
       }
     }
-    actions.closeSkill = { openSkill = nil }
+    actions.closeSkill = { local.openSkill = nil }
     let servers = setup.catalogs["\(hostID)/\(harness)"]?.value?.mcpServers ?? []
     actions.probeServer = { id in
       guard let server = servers.first(where: { $0.id == id }) else { return }
@@ -112,10 +127,10 @@ struct HarnessDetailContainer: View {
   /// Runs `mode` in the fix sheet, or opens the setup sheet for steps only it can do: an
   /// install or a credential with no account sign-in, as the web's setup dialog does.
   private func open(_ mode: HarnessFixMode, detail: HarnessDetail) {
-    notice = nil
+    local.notice = nil
     if mode == .reconfigure, setup.authenticationChoices(harness: harness, hostID: hostID) != nil {
       fix.cancel()
-      fixTarget = HarnessFixTarget(harness: harness, name: name, hostID: hostID, mode: mode)
+      local.fixTarget = HarnessFixTarget(harness: harness, name: name, hostID: hostID, mode: mode)
       return
     }
     let signsIn = detail.supportsDeviceLogin || detail.personalLoginCommand != nil
@@ -123,25 +138,36 @@ struct HarnessDetailContainer: View {
       setupTarget = HarnessSetupTarget(harness: harness, hostID: hostID)
       return
     }
-    fixTarget = HarnessFixTarget(harness: harness, name: name, hostID: hostID, mode: mode)
+    local.fixTarget = HarnessFixTarget(harness: harness, name: name, hostID: hostID, mode: mode)
     Task { await fix.begin(mode, detail: detail, hostID: hostID) }
   }
 
-  @ViewBuilder private func fixSheet(_ target: HarnessFixTarget) -> some View {
-    let current = setup.detail(harness: target.harness, name: target.name, hostID: target.hostID)
-    if let current, target.mode == .reconfigure,
-      setup.authenticationChoices(harness: target.harness, hostID: target.hostID) != nil
-    {
-      HarnessAuthenticationFlow(
-        setup: setup, fix: fix, detail: current, hostID: target.hostID,
-        close: fixActions(target, detail: current).close)
-    } else if let current,
-      let state = HarnessFixAdapter.sheet(
-        fix.phase, mode: target.mode, detail: current, isChecking: fix.isChecking)
-    {
-      HarnessFixSheet(state: state, actions: fixActions(target, detail: current))
-    } else {
-      ProgressView().padding()
+  private struct FixPresentation: PageAdapter {
+    let parent: HarnessDetailContainer
+    let target: HarnessFixTarget
+    var local: Void = ()
+    var identity: AnyHashable { target.id }
+
+    func render(in page: PageAdapterContent<Self>) {
+      let setup = parent.setup
+      let fix = parent.fix
+      let current = setup.detail(harness: target.harness, name: target.name, hostID: target.hostID)
+      if let current, target.mode == .reconfigure,
+        setup.authenticationChoices(harness: target.harness, hostID: target.hostID) != nil
+      {
+        page.show(
+          HarnessAuthenticationFlow(
+            setup: setup, fix: fix, detail: current, hostID: target.hostID,
+            close: parent.fixActions(target, detail: current).close))
+      } else if let current,
+        let state = HarnessFixAdapter.sheet(
+          fix.phase, mode: target.mode, detail: current, isChecking: fix.isChecking)
+      {
+        page.show(
+          HarnessFixSheet(state: state, actions: parent.fixActions(target, detail: current)))
+      } else {
+        page.show(LoadingCaptionView(title: "Loading…"))
+      }
     }
   }
 
@@ -153,12 +179,12 @@ struct HarnessDetailContainer: View {
       checkAgain: { Task { await fix.checkAgain(detail: detail, hostID: target.hostID) } },
       retry: { Task { await fix.begin(target.mode, detail: detail, hostID: target.hostID) } },
       continueSetup: {
-        fixTarget = nil
-        setupTarget = HarnessSetupTarget(harness: target.harness, hostID: target.hostID)
+        local.fixTarget = nil
+        local.nextSetup = HarnessSetupTarget(harness: target.harness, hostID: target.hostID)
       },
       close: {
-        if case .done(let message) = fix.phase { notice = message }
-        fixTarget = nil
+        if case .done(let message) = fix.phase { local.notice = message }
+        local.fixTarget = nil
       })
   }
 }

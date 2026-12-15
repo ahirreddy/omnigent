@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   import UniformTypeIdentifiers
 
@@ -26,7 +26,7 @@
       return try #require(bitmap.representation(using: .png, properties: [:]))
     }
 
-    private func pressCommandV(_ screen: OffscreenWindow<ComposerScreen>) async throws {
+    private func pressCommandV(_ screen: OffscreenWindow<NSView>) async throws {
       let event = try #require(
         NSEvent.keyEvent(
           with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,

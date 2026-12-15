@@ -1,25 +1,36 @@
-public import SwiftUI
+public import OmnigentPlatform
+import OmnigentWorkspaceUI
+
+#if os(macOS)
+  public import AppKit
+  private typealias PanelHeader = MacWorkspaceInspectorHeader
+#else
+  public import UIKit
+  private typealias PanelHeader = MobileWorkspaceInspectorHeader
+#endif
 
 #if os(iOS)
-  extension EnvironmentValues {
-    @Entry var showsInspectorSheetClose = false
+  extension NativeViewContext {
+    var showsInspectorSheetClose: Bool {
+      get { self[ShowsInspectorSheetCloseOption.self] }
+      set { self[ShowsInspectorSheetCloseOption.self] = newValue }
+    }
+
+    private enum ShowsInspectorSheetCloseOption: NativeContextKey {
+      static let defaultValue: Bool = false
+    }
   }
 #endif
 
 /// The right panel, laid out like the web's workspace rail: the fixed tabs with the "Open
 /// new" menu, the panel picker and the full-screen toggle, then the files and diffs open as
 /// tabs, then the shown tab.
-public struct WorkspaceInspector: View {
-  private let state: ConversationViewState
-  private let actions: ConversationActions
-  private let slots: WorkspaceSlots
-  @Binding private var tab: InspectorTab
-  private let maximized: Binding<Bool>?
-  #if os(iOS)
-    @Environment(\.showsInspectorSheetClose) private var showsSheetClose
-    @Environment(\.dismiss) private var dismiss
-  #endif
-
+public struct WorkspaceInspector {
+  fileprivate let state: ConversationViewState
+  fileprivate let actions: ConversationActions
+  fileprivate let slots: WorkspaceSlots
+  fileprivate let tab: NativeValue<InspectorTab>
+  fileprivate let maximized: NativeValue<Bool>?
   /// Creates the panel.
   /// - Parameters:
   ///   - state: The conversation.
@@ -29,174 +40,197 @@ public struct WorkspaceInspector: View {
   ///   - maximized: Whether the panel fills the conversation; `nil` hides Full Screen.
   public init(
     state: ConversationViewState, actions: ConversationActions, slots: WorkspaceSlots,
-    tab: Binding<InspectorTab>, maximized: Binding<Bool>? = nil
+    tab: NativeValue<InspectorTab>, maximized: NativeValue<Bool>? = nil
   ) {
     self.state = state
     self.actions = actions
     self.slots = slots
-    _tab = tab
+    self.tab = tab
     self.maximized = maximized
   }
 
-  private var labels: InspectorTabLabels { InspectorTabLabels(state: state, slots: slots) }
-
-  private var tabs: [InspectorTab] { labels.tabs }
-
-  /// A hidden selection falls back to the first available tab.
-  private var shownTab: InspectorTab { tabs.contains(tab) ? tab : tabs.first ?? .agents }
-
-  private var documents: InspectorDocuments? { slots.visibleDocuments }
-
-  /// A file or diff tab is on screen instead of the fixed tab.
-  private var showsDocument: Bool { documents?.selected != nil }
-
-  /// The panel.
-  public var body: some View {
-    #if os(macOS)
-      let commands = InspectorTrailingControls(
-        openNewSections: slots.openNew, panels: tabs, documents: documents, maximized: maximized,
-        label: label(for:), select: select)
-      MacWorkspaceInspector(
-        session: state.header.id, selection: showsDocument ? nil : shownTab,
-        retainsFiles: slots.showsWorkspaceFiles && slots.files != nil, commands: commands,
-        sections: slots.openNew?() ?? [], isMaximized: maximized?.wrappedValue == true,
-        heading: showsDocument ? nil : label(for: shownTab),
-        search: !showsDocument && shownTab == .search ? slots.contentSearch : nil, panel: macPanel
-      )
-      .environment(\.conversationActions, actions)
-    #else
-      VStack(spacing: 0) {
-        HStack(spacing: Theme.Spacing.extraSmall) {
-          ViewThatFits(in: .horizontal) {
-            systemTabPicker(showsTitles: true)
-            systemTabPicker(showsTitles: false)
-          }
-          .layoutPriority(1)
-          Spacer(minLength: 0)
-          InspectorTrailingControls(
-            openNewSections: slots.openNew, panels: tabs, documents: documents,
-            maximized: maximized,
-            label: label(for:), select: select)
-          if showsSheetClose {
-            Button("Close right sidebar", systemImage: "xmark") { dismiss() }
-              .labelStyle(.iconOnly)
-              .accessibilityIdentifier("close-inspector-sheet")
-          }
-        }
-        .padding(Theme.Spacing.small)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("inspector-tabs")
-        if let documents, !documents.tabs.isEmpty {
-          InspectorDocumentStrip(documents: documents)
-        }
-        if !showsDocument {
-          Text(label(for: shownTab))
-            .font(Theme.Typography.label)
-            .accessibilityAddTraits(.isHeader)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, Theme.Spacing.large)
-            .padding(.bottom, Theme.Spacing.small)
-        }
-        Divider()
-        content.id(state.header.id)
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
-      }
-      .background(ThemeColor.surface)
-      .environment(\.conversationActions, actions)
-    #endif
+  /// Builds the workspace inspector with the selected panel.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let view = InspectorPanelView(frame: .zero)
+    update(view, in: context)
+    return view
   }
 
-  #if os(macOS)
-    private var macPanel: AnyView {
-      if !showsDocument, shownTab == .files, let files = slots.files { return files }
-      return AnyView(content)
-    }
-  #endif
-
-  /// Shows a fixed tab, setting aside any open file or diff.
-  private func select(_ item: InspectorTab) {
-    documents?.showPanel()
-    tab = item
-  }
-
-  #if !os(macOS)
-    private func systemTabPicker(showsTitles: Bool) -> some View {
-      Picker("Right panel tab", selection: Binding(get: { shownTab }, set: select)) {
-        ForEach(tabs) { tab in
-          let title = label(for: tab)
-          Group {
-            if showsTitles {
-              Text(tab.shortTitle)
-            } else {
-              Label(title, systemImage: tab.systemImage).labelStyle(.iconOnly)
-            }
-          }
-          .help(title)
-          .accessibilityLabel(title)
-          .tag(tab)
-        }
-      }
-      .pickerStyle(.segmented)
-      .tint(Theme.secondary)
-      .labelsHidden()
-      .accessibilityLabel("Right panel tab")
-      .accessibilityHint("Switches the right panel")
-    }
-  #endif
-
-  private func label(for tab: InspectorTab) -> String { labels.label(for: tab) }
-
-  @ViewBuilder private var content: some View {
-    if let documents, documents.selected != nil {
-      documents.content
-    } else {
-      switch shownTab {
-      case .files:
-        if let files = slots.files {
-          files
-        } else {
-          ContentUnavailableView(
-            "Files", systemImage: "folder",
-            description: Text("The session's files appear here when its host is connected."))
-        }
-      case .changes:
-        if let changes = slots.changes {
-          changes
-        } else {
-          ChangedFilesFallback(state: state)
-        }
-      case .search:
-        slots.search
-      case .pullRequests:
-        if let pullRequests = slots.pullRequests {
-          PullRequestsPanel(
-            state: pullRequests, extras: slots.pullRequestPanel, open: actions.openURL,
-            refresh: slots.refreshPullRequests)
-        } else {
-          PullRequestList(pullRequests: state.pullRequests, open: actions.openURL)
-        }
-      case .tasks:
-        if let tasks = slots.tasks {
-          TasksTab(slot: tasks)
-        }
-      case .agents:
-        if let agents = slots.agents {
-          agents
-        } else {
-          AgentsPanel(state: state, open: actions.openSession)
-        }
-      case .info:
-        SessionInspectorView(state: state, actions: actions)
-      }
-    }
+  /// Refreshes the inspector controls and the contents of the selected panel.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? InspectorPanelView)?.show(self, in: context)
   }
 }
 
-/// The Tasks tab, reading its content as it draws.
-private struct TasksTab: View {
-  let slot: TasksSlot
+struct InspectorHeader {
+  let selection: InspectorTab?
+  let commands: InspectorTrailingControls
+  let sections: [InspectorMenuSection]
+  let isMaximized: Bool
+  let heading: String?
+}
 
-  var body: some View {
-    TasksPanel(content: slot.content())
+/// The tab row's trailing controls, as on the web: "Open new" (+), the panel picker that also
+/// lists the open files, and Full Screen.
+struct InspectorTrailingControls {
+  let openNewSections: (@MainActor () -> [InspectorMenuSection])?
+  let panels: [InspectorTab]
+  let documents: InspectorDocuments?
+  let maximized: NativeValue<Bool>?
+  let label: (InspectorTab) -> String
+  let select: (InspectorTab) -> Void
+
+}
+
+/// Each built-in panel owns the update that preserves its controls and scroll position.
+protocol InspectorDestination {
+  func makeView(in context: NativeViewContext) -> NativeView
+  func update(_ view: NativeView, in context: NativeViewContext)
+}
+
+extension SessionInspectorView: InspectorDestination {}
+extension ChangedFilesFallback: InspectorDestination {}
+extension AgentsPanel: InspectorDestination {}
+extension TasksPanel: InspectorDestination {}
+extension PullRequestsPanel: InspectorDestination {}
+extension PullRequestList: InspectorDestination {}
+
+final class InspectorPanelView: NativeLayoutView {
+  private let header = PanelHeader(frame: .zero)
+  private let surface = ThemeBackdrop(.card(tint: .surface), in: .init())
+  private let observation = NativeObservation()
+  private var session: String?
+  private var destination: ObjectIdentifier?
+  private var active: NativeView?
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    addSubview(surface)
+    addSubview(header)
+  }
+
+  func show(_ source: WorkspaceInspector, in context: NativeViewContext) {
+    if session != source.state.header.id {
+      session = source.state.header.id
+      display(nil)
+    }
+    var environment = context
+    environment.presentationAnchor = self
+    environment.conversationActions = source.actions
+    surface.configure(.card(tint: .surface), in: environment)
+    observation.observe { [weak self] in self?.refresh(source, in: environment) }
+  }
+
+  private func refresh(_ source: WorkspaceInspector, in context: NativeViewContext) {
+    let slots = source.slots
+    let documents = slots.visibleDocuments
+    let labels = InspectorTabLabels(state: source.state, slots: slots)
+    let tabs = labels.tabs
+    let current = source.tab.value
+    let tab = tabs.contains(current) ? current : tabs.first ?? .agents
+    let selected: InspectorTab? = documents?.selected == nil ? tab : nil
+    let commands = InspectorTrailingControls(
+      openNewSections: slots.openNew, panels: tabs, documents: documents,
+      maximized: source.maximized, label: labels.label(for:),
+      select: { panel in
+        documents?.showPanel()
+        source.tab.value = panel
+      })
+    let model = InspectorHeader(
+      selection: selected, commands: commands, sections: slots.openNew?() ?? [],
+      isMaximized: source.maximized?.value == true, heading: selected.map(labels.label(for:)))
+    header.show(model, environment: context)
+    if let documents, documents.selected != nil {
+      display(documents.content)
+    } else {
+      show(tab, source: source, in: context)
+    }
+    requestLayout()
+  }
+
+  private func show(_ tab: InspectorTab, source: WorkspaceInspector, in context: NativeViewContext)
+  {
+    let slots = source.slots
+    let state = source.state
+    let actions = source.actions
+    switch tab {
+    case .files:
+      display(
+        slots.files
+          ?? inspectorCentered(
+            contentIcon("folder", size: 34), contentLabel("Files", font: context.font(.headline)),
+            contentLabel(
+              "The session's files appear here when its host is connected.",
+              font: context.font(.body), color: .secondaryText)))
+    case .changes:
+      if let changes = slots.changes {
+        display(changes)
+      } else {
+        display(ChangedFilesFallback(state: state), in: context)
+      }
+    case .search: showSearch(slots, in: context)
+    case .pullRequests: showPullRequests(source, in: context)
+    case .tasks:
+      if let tasks = slots.tasks { display(TasksPanel(content: tasks.content()), in: context) }
+    case .agents:
+      if let agents = slots.agents {
+        display(agents)
+      } else {
+        display(AgentsPanel(state: state, open: actions.openSession), in: context)
+      }
+    case .info: display(SessionInspectorView(state: state, actions: actions), in: context)
+    }
+  }
+
+  private func showPullRequests(_ source: WorkspaceInspector, in context: NativeViewContext) {
+    let slots = source.slots
+    let state = source.state
+    let actions = source.actions
+    if let linked = slots.pullRequests {
+      display(
+        PullRequestsPanel(
+          state: linked, extras: slots.pullRequestPanel, open: actions.openURL,
+          refresh: slots.refreshPullRequests), in: context)
+    } else {
+      display(
+        PullRequestList(pullRequests: state.pullRequests, open: actions.openURL), in: context)
+    }
+  }
+
+  private func showSearch(_ slots: WorkspaceSlots, in context: NativeViewContext) {
+    #if os(macOS)
+      if let search = slots.contentSearch {
+        let panel = active as? MacContentSearchView ?? MacContentSearchView(frame: .zero)
+        search.update(panel, context: context)
+        display(panel)
+        return
+      }
+    #endif
+    display(slots.search)
+  }
+
+  private func display<Panel: InspectorDestination>(_ panel: Panel, in context: NativeViewContext) {
+    let kind = ObjectIdentifier(Panel.self)
+    if let active, destination == kind {
+      panel.update(active, in: context)
+    } else {
+      display(panel.makeView(in: context))
+      destination = kind
+    }
+  }
+
+  private func display(_ next: NativeView?) {
+    guard active !== next else { return }
+    active?.removeFromSuperview()
+    destination = nil
+    active = next
+    if let next { addSubview(next) }
+  }
+
+  override func arrange(in rect: CGRect) {
+    surface.place(in: rect)
+    let height = min(rect.height, header.contentSizeThatFits(width: rect.width).height)
+    header.place(in: CGRect(x: 0, y: 0, width: rect.width, height: height))
+    active?.place(in: CGRect(x: 0, y: height, width: rect.width, height: rect.height - height))
   }
 }

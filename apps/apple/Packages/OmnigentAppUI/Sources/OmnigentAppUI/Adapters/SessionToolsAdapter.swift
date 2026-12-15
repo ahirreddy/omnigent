@@ -2,7 +2,6 @@ import Foundation
 import OmnigentCoreFFI
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
 
 /// The composer's Add (+) menu tools (side chat, goal, plan mode) and the tray's task
 /// indicators (pull requests, background tasks, sub-agents, goal), over the conversation's

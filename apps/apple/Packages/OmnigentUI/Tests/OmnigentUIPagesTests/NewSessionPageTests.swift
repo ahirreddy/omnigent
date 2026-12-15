@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -46,10 +46,10 @@
 
     fileprivate func bar(
       _ options: NewSessionOptions, actions: NewSessionOptionActions? = nil
-    ) -> OffscreenWindow<some View> {
+    ) -> OffscreenWindow<NSView> {
       let root = NewSessionOptionsBar(options: options, actions: actions ?? log.actions)
-        .frame(width: 800, height: 600, alignment: .top)
-      let screen = OffscreenWindow(root)
+        .makeView(in: .init())
+      let screen = OffscreenWindow(root, width: 800, height: 600)
       screen.settle()
       return screen
     }
@@ -58,17 +58,17 @@
       heading: String = NewSessionPage.defaultHeading, draft: String = "",
       importSessions: (@MainActor () -> Void)? = nil, options: NewSessionOptions? = nil,
       layout: ComposerLayoutStyle = .platformDefault, width: LayoutWidth = .regular
-    ) -> OffscreenWindow<some View> {
+    ) -> OffscreenWindow<NSView> {
       var state = ComposerViewState()
       state.purpose = .start
       let root = NewSessionPage(
         draft: .constant(draft), composer: state, actions: composerLog.actions, heading: heading,
         importSessions: importSessions, options: options, optionActions: log.actions
       )
-      .environment(\.composerLayoutStyle, layout)
-      .environment(\.layoutWidth, width)
-      .frame(width: 800, height: 600)
-      let screen = OffscreenWindow(root)
+      var context = NativeViewContext()
+      context.layoutWidth = width
+      context.composerLayoutStyle = layout
+      let screen = OffscreenWindow(root.makeView(in: context), width: 800, height: 600)
       screen.settle()
       return screen
     }
@@ -326,8 +326,9 @@
       SystemSideEffects.reset()
       let closes = ImportCounter()
       let screen = OffscreenWindow(
-        ComposerSheetHost(
-          sheet: ConnectHostSheet(serverURL: "https://a.test") { closes.count += 1 }))
+        ComposerSheetHost { context in
+          ConnectHostSheet(serverURL: "https://a.test") { closes.count += 1 }.makeView(in: context)
+        })
       defer { screen.close() }
       #expect(
         try MainLoop.settle(until: { try screen.shows("omni host --server https://a.test") }))
@@ -344,9 +345,11 @@
     func useThisMac() async throws {
       let answers = AnswerQueue(["Connected", nil])
       let screen = OffscreenWindow(
-        ComposerSheetHost(
-          sheet: ConnectHostSheet(
-            serverURL: "https://a.test", useThisMachine: { answers.next() }, close: {})))
+        ComposerSheetHost { context in
+          ConnectHostSheet(
+            serverURL: "https://a.test", useThisMachine: { answers.next() }, close: {}
+          ).makeView(in: context)
+        })
       defer { screen.close() }
       #expect(
         try MainLoop.settle(until: {

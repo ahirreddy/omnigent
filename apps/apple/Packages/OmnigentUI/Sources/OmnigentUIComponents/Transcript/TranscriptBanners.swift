@@ -1,25 +1,47 @@
+import Foundation
 import OmnigentPlatform
-import SwiftUI
 
-/// The empty conversation: Otto, one heading shared with the new-session page, and a second line
-/// that says what to do next. In a split window only the focused pane shows Otto.
-struct EmptyTranscriptView: View {
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+struct EmptyTranscriptView {
   let state: ConversationViewState
-  @Environment(\.isActiveTabPane) private var isActivePane
 
-  var body: some View {
-    // While the first read is in flight the empty state would flash "What should we work on?"
-    // before the messages arrive: say the conversation is loading instead.
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let stack = NativeStack(
+      .vertical, spacing: Theme.Spacing.small,
+      insets: .init(horizontal: 0, vertical: Self.loadingPadding), alignment: .center)
     if state.isHydrating {
-      loading
-    } else if Self.isEmpty(state) {
-      // A side chat hides the history it copied, so it starts empty like a new one.
-      if state.header.settings?.sideChatSourceId != nil, !state.hasMoreHistory {
-        SideChatIntro()
-      } else {
-        content
-      }
+      #if os(macOS)
+        stack.append(TranscriptHistoryProgress().initialView(in: context))
+        return stack
+      #else
+        stack.append(TranscriptCollectionLoadingCaption(category: context.dynamicTypeSize.category))
+        return stack
+      #endif
     }
+    guard Self.isEmpty(state) else { return NativeSlot(frame: .zero) }
+    if state.header.settings?.sideChatSourceId != nil, !state.hasMoreHistory {
+      return SideChatIntro().makeView(in: context)
+    }
+    if !state.hasMoreHistory {
+      let mascot =
+        context.isActiveTabPane ? OttoView().makeView(in: context) : NativeView(frame: .zero)
+      stack.append(SizedContent(mascot, width: Theme.Control.mascot, height: Theme.Control.mascot))
+    }
+    stack.append(contentLabel(Self.title(state), font: context.font(.title2, weight: .semibold)))
+    let detail = contentLabel(
+      Self.detail(state), font: context.font(.callout), color: .secondaryText)
+    #if os(macOS)
+      detail.alignment = .center
+    #else
+      detail.textAlignment = .center
+    #endif
+    stack.append(detail)
+    return stack.named("transcript-empty")
   }
 
   /// Whether the conversation is known to be empty, not still loading its history.
@@ -30,34 +52,6 @@ struct EmptyTranscriptView: View {
   static let loadingTitle = "Loading conversation\u{2026}"
   static let loadingIdentifier = "transcript-loading"
   static let loadingPadding = Theme.Spacing.section * 2
-
-  private var loading: some View {
-    LoadingCaption(title: Self.loadingTitle)
-      .frame(maxWidth: .infinity)
-      .padding(.vertical, Self.loadingPadding)
-      .accessibilityIdentifier(Self.loadingIdentifier)
-  }
-
-  private var content: some View {
-    VStack(spacing: Theme.Spacing.small) {
-      if !state.hasMoreHistory {
-        OttoView()
-          .frame(width: Theme.Control.mascot, height: Theme.Control.mascot)
-          .opacity(isActivePane ? 1 : 0)
-          .accessibilityHidden(true)
-      }
-      Text(Self.title(state)).font(Theme.Typography.title)
-        .multilineTextAlignment(.center)
-      Text(Self.detail(state))
-        .font(.callout)
-        .foregroundStyle(.secondary)
-        .multilineTextAlignment(.center)
-    }
-    .frame(maxWidth: .infinity)
-    .padding(.vertical, Theme.Spacing.section * 2)
-    .accessibilityElement(children: .combine)
-    .accessibilityIdentifier("transcript-empty")
-  }
 
   /// The one empty-state heading, which the new-session page shares.
   static let heading = "What should we work on?"
@@ -100,118 +94,71 @@ enum StatusBannerKind {
   }
 }
 
-/// The one banner grammar for failures, connection problems, delivery questions and notices: a
-/// glyph, a title, a line of detail, Copy in the overflow menu, and the actions at the trailing
-/// edge, the primary one last.
-struct StatusBanner<Actions: View>: View {
+struct StatusBanner {
   let kind: StatusBannerKind
-  /// The headline; `nil` shows the detail as the headline.
   let title: String?
   let detail: String
-  /// What Copy copies; `nil` offers no overflow menu.
   var copyText: String?
-  /// The banner's identifier; the overflow menu appends `-more`.
   let identifier: String
-  @ViewBuilder var actions: Actions
+  var actions: [NativeView] = []
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.medium) {
-        Image(systemName: kind.systemImage)
-          .foregroundStyle(kind.tint)
-          .accessibilityHidden(true)
-        VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
-          if let title {
-            Text(title).font(.callout.weight(.semibold))
-          }
-          // No vertical fixedSize: in the composer's bottom inset it feeds the inset's height
-          // back into the transcript's layout, which then never draws.
-          Text(detail)
-            .font(.callout)
-            .foregroundStyle(title == nil ? .primary : .secondary)
-            .textSelection(.enabled)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        if let copyText { overflow(copyText) }
-      }
-      if Actions.self != EmptyView.self {
-        HStack(spacing: Theme.Spacing.small) {
-          Spacer(minLength: 0)
-          actions
-        }
-        // Neutral buttons: the system tint is blue, and the accent is for the primary action.
-        .tint(ThemeColor.primary)
-      }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let stack = NativeStack(
+      .vertical, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium))
+    let row = NativeStack(.horizontal, spacing: Theme.Spacing.medium, alignment: .start)
+    row.append(contentIcon(kind.systemImage, color: kind.tint.resolve(in: context)))
+    let text = NativeStack(.vertical, spacing: Theme.Spacing.tiny)
+    if let title {
+      text.append(contentLabel(title, font: context.font(.callout, weight: .semibold)))
     }
-    .padding(Theme.Spacing.medium)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .cardSurface(
-      cornerRadius: Theme.Radius.medium, tint: kind == .notice ? nil : kind.tint,
-      stroke: kind == .notice ? nil : kind.tint.opacity(0.3)
-    )
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier(identifier)
-  }
-
-  private func overflow(_ text: String) -> some View {
-    Menu {
-      Button(kind == .failure ? "Copy Error" : "Copy", systemImage: "doc.on.doc") {
-        Pasteboard.copy(text)
+    text.append(
+      contentLabel(
+        detail, font: context.font(.callout), color: title == nil ? .primaryText : .secondaryText,
+        selectable: true))
+    row.append(text, share: 1)
+    if let copyText {
+      let menu = contentMenu("More", in: context) {
+        [
+          .action(
+            .init(title: kind == .failure ? "Copy Error" : "Copy", symbol: "doc.on.doc") {
+              Pasteboard.copy(copyText)
+            })
+        ]
       }
-    } label: {
-      Image(systemName: "ellipsis")
-        .accessibilityHidden(true)
-        .frame(width: Theme.Control.target, height: Theme.Control.target)
-        .contentShape(Rectangle())
+      row.append(menu.named("\(identifier)-more"), fixed: Theme.Control.target)
     }
-    .menuStyle(.button)
-    .buttonStyle(.plain)
-    .menuIndicator(.hidden)
-    .foregroundStyle(.secondary)
-    .fixedSize()
-    .help("More")
-    .accessibilityLabel("More")
-    .accessibilityIdentifier("\(identifier)-more")
+    stack.append(row)
+    if !actions.isEmpty {
+      let buttons = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
+      buttons.appendSpace()
+      for action in actions { buttons.append(action) }
+      stack.append(buttons)
+    }
+    stack.backdrop = ThemeBackdrop(
+      .card(
+        tint: kind == .notice ? nil : kind.tint,
+        stroke: kind == .notice ? nil : kind.tint.opacity(0.3)), in: context,
+      radius: Theme.Radius.medium)
+    return stack.named(identifier)
   }
 }
 
-extension StatusBanner where Actions == EmptyView {
-  /// A banner without actions.
-  init(
-    kind: StatusBannerKind, title: String?, detail: String, copyText: String? = nil,
-    identifier: String
-  ) {
-    self.init(
-      kind: kind, title: title, detail: detail, copyText: copyText, identifier: identifier
-    ) { EmptyView() }
-  }
-}
-
-struct SupersededBanner: View {
+struct SupersededBanner {
   let section: EventSection
   let target: String
-  @Environment(\.conversationActions) private var actions
 
-  var body: some View {
-    if let open = actions.openSession {
-      StatusBanner(
-        kind: .notice, title: section.title, detail: section.summary,
-        identifier: "session-superseded"
-      ) {
-        Button("Open") { open(target) }
-          .buttonStyle(.bordered)
-          .accessibilityIdentifier("session-open-successor")
-      }
-    } else {
-      StatusBanner(
-        kind: .notice, title: section.title, detail: section.summary,
-        identifier: "session-superseded")
+  func makeView(in context: NativeViewContext) -> NativeView {
+    var banner = StatusBanner(
+      kind: .notice, title: section.title, detail: section.summary, identifier: "session-superseded"
+    )
+    if let open = context.conversationActions.openSession {
+      banner.actions.append(
+        ContentAction("Open", in: context) { open(target) }.named("session-open-successor"))
     }
+    return banner.makeView(in: context)
   }
 }
 
-/// The banners to end a transcript with, so a failure the turn, a row and the stream all report
-/// shows once.
 nonisolated struct TranscriptFailures: Equatable {
   /// The last turn's failure, unless a recent row already says it.
   var turnFailure: String?
@@ -232,55 +179,39 @@ nonisolated struct TranscriptFailures: Equatable {
 }
 
 /// The last turn failed, with Resume when the session can resume.
-struct FailureBanner: View {
+struct FailureBanner {
   let message: String
   let resume: (@MainActor () -> Void)?
-
   private static let title = "The last turn failed"
 
-  var body: some View {
+  func makeView(in context: NativeViewContext) -> NativeView {
+    var banner = StatusBanner(
+      kind: .failure, title: Self.title, detail: message, copyText: message,
+      identifier: "turn-failure")
     if let resume {
-      StatusBanner(
-        kind: .failure, title: Self.title, detail: message, copyText: message,
-        identifier: "turn-failure"
-      ) {
-        Button("Resume session", action: resume).buttonStyle(.bordered)
-          .accessibilityIdentifier("turn-failure-resume")
-      }
-    } else {
-      StatusBanner(
-        kind: .failure, title: Self.title, detail: message, copyText: message,
-        identifier: "turn-failure")
+      banner.actions.append(
+        ContentAction("Resume session", in: context, action: resume).named("turn-failure-resume"))
     }
+    return banner.makeView(in: context)
   }
 }
 
-/// The session's startup in the thread, from the core's `startup` section: the sandbox's launch
-/// stage or the MCP servers still starting as a spinner line, or a failed launch's banner.
-struct StartupLine: View {
+struct StartupLine {
   let section: EventSection
 
-  var body: some View {
+  func makeView(in context: NativeViewContext) -> NativeView {
     if section.details.first?.text == "failed" {
       let error = section.details.first { $0.id == "error" }?.text ?? ""
-      StatusBanner(
+      return StatusBanner(
         kind: .failure, title: section.summary, detail: error, copyText: error,
-        identifier: "sandbox-failed")
-    } else {
-      TurnStatusRow {
-        ProgressView().controlSize(.small)
-      } label: {
-        Text(section.summary)
-      }
-      .frame(minHeight: Theme.Control.target)
-      .accessibilityAddTraits(.updatesFrequently)
-      .accessibilityIdentifier("startup-line")
+        identifier: "sandbox-failed"
+      ).makeView(in: context)
     }
+    return LoadingCaptionView(title: section.summary).named("startup-line")
   }
 }
 
-/// A session-level error with optional dismiss and retry.
-struct ErrorBanner: View {
+struct ErrorBanner {
   let message: String
   /// A headline; `nil` lets the message stand alone.
   var title: String?
@@ -292,27 +223,23 @@ struct ErrorBanner: View {
   /// The banner's identifier; its buttons append `-retry` and `-dismiss`.
   var identifier = "session-error"
 
-  var body: some View {
-    Group {
-      if dismiss == nil, retry == nil {
-        StatusBanner(
-          kind: .failure, title: title, detail: message, copyText: message,
-          identifier: identifier)
-      } else {
-        StatusBanner(
-          kind: .failure, title: title, detail: message, copyText: message, identifier: identifier
-        ) {
-          if let dismiss {
-            Button(dismissTitle, action: dismiss).buttonStyle(.borderless)
-              .accessibilityIdentifier("\(identifier)-dismiss")
-          }
-          if let retry {
-            Button(retryTitle, action: retry).buttonStyle(.bordered)
-              .accessibilityIdentifier("\(identifier)-retry")
-          }
-        }
-      }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    var banner = StatusBanner(
+      kind: .failure, title: title, detail: message, copyText: message, identifier: identifier)
+    if let dismiss {
+      banner.actions.append(
+        ContentAction(dismissTitle, in: context, action: dismiss).named("\(identifier)-dismiss"))
     }
-    .accessibilityLabel("Error: \(message)")
+    if let retry {
+      banner.actions.append(
+        ContentAction(retryTitle, in: context, action: retry).named("\(identifier)-retry"))
+    }
+    let view = banner.makeView(in: context)
+    #if os(macOS)
+      view.setAccessibilityLabel("Error: \(message)")
+    #else
+      view.accessibilityLabel = "Error: \(message)"
+    #endif
+    return view
   }
 }

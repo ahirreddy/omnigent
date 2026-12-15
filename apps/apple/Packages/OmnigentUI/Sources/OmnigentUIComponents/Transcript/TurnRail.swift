@@ -1,5 +1,4 @@
-import Observation
-import SwiftUI
+import Foundation
 
 /// One user turn on the turn rail: the user message's segment id and its text.
 nonisolated struct TranscriptTurn: Hashable, Sendable, Identifiable {
@@ -10,14 +9,14 @@ nonisolated struct TranscriptTurn: Hashable, Sendable, Identifiable {
 /// What the turn rail shows. Only the rail reads it, so the transcript publishes turns and the
 /// active turn here without re-rendering itself.
 @MainActor
-@Observable
 final class TurnRailModel {
   private(set) var turns: [TranscriptTurn] = []
   /// The turn owning the middle of the screen.
   private(set) var activeID: String?
-  @ObservationIgnored private(set) var indices: [String: Int] = [:]
+  weak var surface: TurnRailSurface?
+  private(set) var indices: [String: Int] = [:]
   /// The rows' and turns' places in the last order the active turn was found in.
-  @ObservationIgnored private(set) var places: TurnPlaces?
+  private(set) var places: TurnPlaces?
 
   func setTurns(_ turns: [TranscriptTurn]) {
     guard turns != self.turns else { return }
@@ -25,10 +24,13 @@ final class TurnRailModel {
       turns.enumerated().lazy.map { ($0.element.id, $0.offset) },
       uniquingKeysWith: { first, _ in first })
     self.turns = turns
+    surface?.refreshTurns()
   }
 
   func setActive(_ id: String?) {
-    if id != activeID { activeID = id }
+    guard id != activeID else { return }
+    activeID = id
+    surface?.refreshTicks()
   }
 
   /// Marks the turn owning the middle of the visible rows (``activeTurn(order:turns:visible:)``).
@@ -159,18 +161,11 @@ nonisolated struct TurnPlaces {
 /// The web's turn rail: a minimap at the transcript's leading edge with one tick per user turn.
 /// Pointing at a tick previews the turn; clicking scrolls to it. Left out at compact widths (the
 /// web hides it on phones). Scrolling the rail to its top pages in older history.
-struct TurnRail: View {
+struct TurnRail {
   let model: TurnRailModel
   let jump: (String) -> Void
   let preview: (String) -> String
   let loadOlder: () -> Void
-
-  @State private var pointer = TurnRailPointer()
-
-  private var hoveredTurn: TranscriptTurn? {
-    guard let hit = pointer.hit, model.turns.indices.contains(hit.index) else { return nil }
-    return model.turns[hit.index]
-  }
 
   /// Each tick's band, the whole of it clickable.
   static let pitch: CGFloat = 8
@@ -186,88 +181,7 @@ struct TurnRail: View {
   /// Where a resting tick ends, from the transcript's leading edge.
   static let restingEdge = Theme.Spacing.small + restingTickWidth
 
-  var body: some View {
-    if model.turns.count >= 2 {
-      rail
-        .overlay(alignment: .topLeading) { previewBox }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Turns")
-        .accessibilityIdentifier("turn-rail")
-    }
-  }
-
-  private var rail: some View {
-    let content = TurnRailContent(
-      turns: model.turns, indices: model.indices, activeID: model.activeID,
-      hoveredID: hoveredTurn?.id,
-      jump: jump, offsetChanged: pointer.scrolled, loadOlder: loadOlder)
-    return TurnRailNativeViewport(content: content)
-      .frame(width: Self.width, height: min(Self.maxHeight, content.documentHeight))
-      .onContinuousHover { phase in
-        switch phase {
-        case .active(let point): pointer.move(to: point.y)
-        case .ended: pointer.move(to: nil)
-        }
-      }
-      .onDisappear { pointer.move(to: nil) }
-  }
-
-  /// The preview beside the hovered tick. The guides sit on the stack, not on the preview: an
-  /// overlay ignores the guides of a view inside an `if`.
-  private var previewBox: some View {
-    let centerY = pointer.hit?.centerY ?? 0
-    return ZStack(alignment: .topLeading) {
-      if let turn = hoveredTurn {
-        TurnPreview(text: turn.text, response: preview(turn.id))
-          .allowsHitTesting(false)
-          .transition(.opacity)
-      }
-    }
-    .alignmentGuide(.top) { $0[VerticalAlignment.center] - centerY }
-    .alignmentGuide(.leading) { _ in -32 }
-  }
-}
-
-/// The hover preview: the user's message, then the start of the reply.
-private struct TurnPreview: View {
-  let text: String
-  let response: String
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.extraSmall) {
-      Text(text.isEmpty ? "(no text)" : text)
-        .font(.callout.weight(.medium))
-        .lineLimit(2)
-      if !response.isEmpty {
-        Text(response).font(.callout).foregroundStyle(.secondary).lineLimit(3)
-      }
-    }
-    .padding(.horizontal, Theme.Spacing.medium)
-    .padding(.vertical, Theme.Spacing.small)
-    .frame(width: 320, alignment: .leading)
-    .background(.background, in: RoundedRectangle(cornerRadius: Theme.Radius.medium))
-    .overlay {
-      RoundedRectangle(cornerRadius: Theme.Radius.medium).strokeBorder(.separator)
-    }
-    .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
-    .accessibilityHidden(true)
-  }
-}
-
-/// Puts the ``TurnRail`` at the transcript's leading edge, vertically centered, wherever the
-/// width is regular (Mac, iPad); compact widths leave it out, as the web does on phones.
-struct TurnRailOverlay: ViewModifier {
-  let model: TurnRailModel
-  let jump: (String) -> Void
-  let preview: (String) -> String
-  let loadOlder: () -> Void
-  @Environment(\.layoutWidth) private var layoutWidth
-
-  func body(content: Content) -> some View {
-    content.overlay(alignment: .leading) {
-      if layoutWidth == .regular {
-        TurnRail(model: model, jump: jump, preview: preview, loadOlder: loadOlder)
-      }
-    }
+  var height: CGFloat {
+    min(Self.maxHeight, 2 * Self.fade + CGFloat(model.turns.count) * Self.pitch)
   }
 }

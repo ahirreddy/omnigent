@@ -1,5 +1,3 @@
-import SwiftUI
-
 #if os(macOS)
   import AppKit
 #else
@@ -13,14 +11,6 @@ enum SidebarBoxPart: Hashable {
   case middle
   case bottom
   case single
-
-  var shape: UnevenRoundedRectangle {
-    let top = opens ? SidebarBoxMetrics.radius : 0
-    let bottom = closes ? SidebarBoxMetrics.radius : 0
-    return UnevenRoundedRectangle(
-      topLeadingRadius: top, bottomLeadingRadius: bottom, bottomTrailingRadius: bottom,
-      topTrailingRadius: top, style: .continuous)
-  }
 
   /// The box starts at this row's top.
   var opens: Bool { self == .top || self == .single }
@@ -43,42 +33,9 @@ enum SidebarBoxMetrics {
     static let contentInset = rowInset + padding
     /// The box's corners, around a selection's.
     static let radius = Theme.Radius.small + padding
-    /// A source list's grouping: the system's faintest fill inside a separator hairline.
-    static let fill = Color(nsColor: .quaternarySystemFill)
-    static let edge: Color? = Color(nsColor: .separatorColor)
   #else
-    // The system's own sidebar selection is the full row; the box takes its place.
-    static let inset: CGFloat = 0
     static let radius = Theme.Radius.large
-    /// An inset-grouped section's fill, with no border.
-    static let fill = Color(uiColor: .quaternarySystemFill)
-    static let edge: Color? = nil
   #endif
-}
-
-/// One row's part of its project's box: each row of the outline draws its own, and together they
-/// read as one box with rounded ends.
-struct SidebarProjectBox: View {
-  let part: SidebarBoxPart
-
-  var body: some View {
-    let shape = part.shape
-    // The hairline's open ends reach past the row, so rows above and below continue its sides.
-    let reach = SidebarBoxMetrics.radius
-    shape.fill(SidebarBoxMetrics.fill)
-      .overlay {
-        if let edge = SidebarBoxMetrics.edge {
-          shape.strokeBorder(edge, lineWidth: 1)
-            .padding(.top, part.opens ? 0 : -reach)
-            .padding(.bottom, part.closes ? 0 : -reach)
-        }
-      }
-      .clipped()
-      .padding(.horizontal, SidebarBoxMetrics.inset)
-      .padding(.top, part.opens ? SidebarBoxMetrics.gap : 0)
-      .padding(.bottom, part.closes ? SidebarBoxMetrics.gap : 0)
-      .accessibilityHidden(true)
-  }
 }
 
 #if os(macOS)
@@ -93,18 +50,25 @@ struct SidebarProjectBox: View {
       context.saveGState()
       defer { context.restoreGState() }
       context.clip(to: fill)
-      context.setFillColor(NSColor(SidebarBoxMetrics.fill).cgColor)
-      context.addPath(shape.path(in: fill).cgPath)
-      context.fillPath()
-      guard let edge = SidebarBoxMetrics.edge else { return }
-      let reach = SidebarBoxMetrics.radius
-      let start = opens ? 0 : reach
-      let end = closes ? 0 : reach
-      let border = CGRect(
+      // Extend open ends beyond the clip so adjacent cells share straight edges.
+      let radius = SidebarBoxMetrics.radius
+      let start: CGFloat = opens ? 0 : radius
+      let end: CGFloat = closes ? 0 : radius
+      let box = CGRect(
         x: fill.minX, y: fill.minY - start, width: fill.width, height: fill.height + start + end)
-      context.setStrokeColor(NSColor(edge).cgColor)
+      // A cell can inherit copy mode, which replaces the sidebar instead of tinting it.
+      context.setBlendMode(.normal)
+      let primary = NSColor.primaryText
+      context.setFillColor(primary.withAlphaComponent(0.04).cgColor)
+      context.addPath(NSBezierPath(roundedRect: box, xRadius: radius, yRadius: radius).cgPath)
+      context.fillPath()
+      context.setStrokeColor(primary.withAlphaComponent(0.10).cgColor)
       context.setLineWidth(1)
-      context.addPath(shape.inset(by: 0.5).path(in: border).cgPath)
+      context.addPath(
+        NSBezierPath(
+          roundedRect: box.insetBy(dx: 0.5, dy: 0.5),
+          xRadius: radius - 0.5, yRadius: radius - 0.5
+        ).cgPath)
       context.strokePath()
     }
   }

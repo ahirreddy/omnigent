@@ -1,3 +1,5 @@
+import OmnigentPlatform
+
 #if os(macOS)
   import AppKit
   typealias TranscriptToolChildCard = TranscriptTableShellCell
@@ -7,7 +9,6 @@
 #endif
 
 #if os(macOS) || os(iOS)
-  import SwiftUI
 
   @MainActor
   protocol TranscriptGroupCard: LoopingPlatformView {

@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -43,10 +43,11 @@
 
     private func page(
       _ state: AutomationsViewState, actions: AutomationsActions? = nil
-    ) -> OffscreenWindow<AutomationsView> {
+    ) -> OffscreenWindow<NSView> {
       SystemSideEffects.reset()
       return OffscreenWindow(
-        AutomationsView(state: state, actions: actions ?? self.actions), width: 1_000, height: 800)
+        AutomationsView(state: state, actions: actions ?? self.actions).makeView(in: .init()),
+        width: 1_000, height: 800)
     }
 
     private var cards: [AutomationTemplateCard] {
@@ -271,13 +272,14 @@
     @Test(
       "a right click on a row offers its menu's actions, and nothing while a write is in flight")
     func contextMenu() throws {
-      func rowScreen(busy: Bool) -> OffscreenWindow<MacAccessibleAutomationCard> {
+      func rowScreen(busy: Bool) -> OffscreenWindow<NSView> {
         var actions = AutomationRowView.Actions()
         let log = log
         actions.runNow = { log.record("run") }
         actions.edit = { log.record("edit") }
         return OffscreenWindow(
-          MacAccessibleAutomationCard(row: row("a", busy: busy), actions: actions), width: 600,
+          AutomationRowView(row: row("a", busy: busy), actions: actions).makeView(in: .init()),
+          width: 600,
           height: 120)
       }
       SystemSideEffects.reset()
@@ -343,7 +345,8 @@
       state.rows[0].name = String(repeating: "Long automation name ", count: 12)
       state.templates = cards
       let screen = OffscreenWindow(
-        AutomationsView(state: state, actions: actions), width: 520, height: 800)
+        AutomationsView(state: state, actions: actions).makeView(in: .init()), width: 520,
+        height: 800)
       defer { screen.close() }
       for frame in screen.controlFrames {
         #expect(frame.minX >= 0 && frame.maxX <= 520, "\(frame)")

@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -21,9 +21,7 @@
     /// The style a text cell draws in, read from a chat environment with TextKit chosen.
     private func textStyle() -> TranscriptTableTextStyle {
       let environment = TranscriptTableEnvironment()
-      var values = EnvironmentValues()
-      values.messageTextRenderer = .textKit
-      environment.values = values
+      environment.values = NativeViewContext()
       let style = TranscriptTableTextStyle(environment: environment)
       style.refresh()
       return style
@@ -32,18 +30,6 @@
     private func row(_ message: Row) -> TranscriptTableRow {
       TranscriptTableRow(
         .segment(SegmentEntry(segment: .item(.message(message)), decorations: [:], duration: nil)))
-    }
-
-    private struct Host: View {
-      let conversation: LiveConversation
-
-      var body: some View {
-        TableTranscriptView(
-          state: conversation.state, liveRows: nil, actions: ConversationActions(),
-          scrollToLatestRequest: conversation.scrollRequest
-        )
-        .environment(\.messageTextRenderer, .textKit)
-      }
     }
 
     /// Measures a block in a hosting view of its own.
@@ -172,7 +158,11 @@
       let conversation = LiveConversation(
         ConversationViewState(
           header: TranscriptFixture.header, rows: TranscriptFixture.turns(3)))
-      let window = transcriptScreen(Host(conversation: conversation), width: 520, height: 700)
+      let window = transcriptScreen(
+        { context in
+          TableTranscriptHost(conversation: conversation, actions: ConversationActions()).makeView(
+            in: context)
+        }, width: 520, height: 700)
       defer { window.close() }
       try await letTasksRun(window, milliseconds: 200)
       let driver = TranscriptScrollDriver(screen: window)
@@ -208,6 +198,43 @@
   }
 
   extension TranscriptTableTextMeasureTests {
+    private struct ResizingPiece: TranscriptTablePieceContent {
+      let width: CGFloat
+      let pane: TranscriptPane
+
+      func makeView(reusing previous: NativeView?) -> NativeView {
+        SizedContent(NSView(), width: width, height: pane.dock)
+      }
+    }
+
+    @Test("Rich content reports new heights after display and drops pending changes on reuse")
+    func fittedPiece() async {
+      let screen = OffscreenWindow(NSView(), width: 400, height: 250)
+      defer { screen.close() }
+      let pane = TranscriptPane(width: 300, dock: 36)
+      let piece = TranscriptTablePieceView(rootView: ResizingPiece(width: pane.width, pane: pane))
+      screen.host.addSubview(piece)
+      var changes = 0
+      piece.sizeChanged = { [weak piece] in
+        guard let piece else { return }
+        changes += 1
+        piece.frame = CGRect(origin: .zero, size: piece.idealSize)
+      }
+      piece.frame = CGRect(origin: .zero, size: piece.idealSize)
+      await screen.settleTasks()
+      #expect(changes == 0 && piece.frame.height == 36)
+      pane.dock = 104
+      await screen.settleTasks()
+      #expect(changes == 1 && piece.frame.height == 104)
+      pane.dock = 150
+      piece.layoutSubtreeIfNeeded()
+      let next = TranscriptPane(width: 140, dock: 48)
+      piece.present(ResizingPiece(width: next.width, pane: next))
+      piece.frame = CGRect(origin: .zero, size: piece.idealSize)
+      await screen.settleTasks()
+      #expect(changes == 1 && piece.frame.size == CGSize(width: 140, height: 48))
+    }
+
     @Test("Cached display math shares its measured height, exposes TeX and scrolls wide equations")
     func cachedDisplayMath() async throws {
       let style = textStyle()
@@ -217,7 +244,7 @@
       let answer = row(TranscriptFixture.answer("a-equation", "$$\n\(tex)\n$$"))
       let message = try #require(TranscriptTableTextMessage.make(answer, ramp: style.ramp))
       let cell = TranscriptTableTextCell(style: style)
-      let window = OffscreenWindow(Color.clear, width: 400, height: 250)
+      let window = OffscreenWindow(NSView(), width: 400, height: 250)
       defer { window.close() }
       window.host.addSubview(cell)
       cell.show(answer, version: 0, width: 400)
@@ -254,8 +281,8 @@
       #expect(math.imageAlignment == .alignCenter && math.image != nil)
       menu.performActionForItem(at: 0)
       #expect(NSPasteboard.general.string(forType: .string) == other)
-      var changed = style.environment.values ?? EnvironmentValues()
-      changed.dynamicTypeSize = .accessibility3
+      var changed = style.environment.values ?? NativeViewContext()
+      changed.dynamicTypeSize = .init(scale: 40.0 / 17)
       style.environment.values = changed
       style.refresh()
       cell.show(answer, version: 2, width: 400)
@@ -271,7 +298,11 @@
       let answers = (0..<30).map { TranscriptFixture.answer("math-step-\($0)", "Step \($0)") }
       let conversation = LiveConversation(
         ConversationViewState(header: TranscriptFixture.header, rows: answers))
-      let screen = transcriptScreen(Host(conversation: conversation), width: 500, height: 320)
+      let host = TableTranscriptHost(conversation: conversation, actions: ConversationActions())
+      var context = NativeViewContext()
+      context.flattensGlass = true
+      let list = host.makeView(in: context)
+      let screen = transcriptScreen(list, width: 500, height: 320)
       defer { screen.close() }
       try await letOpeningEnd(screen)
       let driver = TranscriptScrollDriver(screen: screen)
@@ -283,7 +314,9 @@
       let anchor = try #require(controller.readingAnchor())
       conversation.state.rows[14] = TranscriptFixture.answer("math-step-14", "$$\n\(tex)\n$$")
       conversation.state.revision += 1
-      screen.settle()
+      // Capture the uncached row before the asynchronous typesetter can finish.
+      host.update(list, in: context)
+      list.layoutSubtreeIfNeeded()
       let cold = try #require(controller.realizedCell(at: index) as? TranscriptTableTextCell)
       #expect(cold.runs.contains { $0.view is TranscriptTableBlockView })
       _ = try await RichBlockRenderer.shared.render(request)

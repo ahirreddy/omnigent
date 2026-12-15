@@ -1,7 +1,7 @@
 #if os(macOS) && DEBUG
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -46,19 +46,19 @@
     }
 
     /// The conversation open in a narrow pane, at its end as opening leaves it.
-    private func narrowPane(_ host: ResizedTranscriptHost) async throws -> OffscreenWindow<AnyView>
-    {
+    private func narrowPane(_ host: ResizedTranscriptHost) async throws -> OffscreenWindow<NSView> {
       // These start from where the opening leaves the reader; its framing wait runs a tenth as long.
       Theme.Timing.scale = 0.1
       defer { Theme.Timing.scale = 1 }
-      let window = transcriptScreen(host, width: Self.wide, height: Self.height)
+      let window = transcriptScreen(
+        { context in host.makeView(in: context) }, width: Self.wide, height: Self.height)
       try await letOpeningEnd(window)
       return window
     }
 
     /// Starts a scroll gesture that takes the reader to the middle of the conversation, which is
     /// what stops following. The caller ends the gesture.
-    private func scrollToTheMiddle(of window: OffscreenWindow<AnyView>) throws -> NSScrollView {
+    private func scrollToTheMiddle(of window: OffscreenWindow<NSView>) throws -> NSScrollView {
       let viewport = TranscriptScrollDriver(screen: window)
       let scroll = try #require(viewport.scrollView)
       window.liveScroll(scroll, began: true)
@@ -173,7 +173,7 @@
     func jumpLandingMidPassageEndsAtTheEnd() async throws {
       let width = PaneWidth(Self.narrow)
       let conversation = session()
-      // The jump arrives in the layout pass that brought the rows to the top.
+      // The jump arrives inside the layout pass delivering the new width.
       let host = ResizedTranscriptHost(conversation: conversation, width: width) {
         if width.value == Self.wide { conversation.scrollRequest += 1 }
       }
@@ -185,10 +185,10 @@
       let recorder = try CommittedFrames(window)
 
       var frames: [CommittedFrame] = []
-      let widening = RenderTally.recording {
-        frames = recorder.recording {
+      let widening = await RenderTally.recordingAsync {
+        frames = await recorder.recordingAsync {
           width.value = Self.wide
-          commitFrames(for: 0.5)
+          await window.settleTasks(limit: .milliseconds(500))
         }
       }
 

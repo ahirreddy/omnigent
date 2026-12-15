@@ -1,23 +1,19 @@
-public import SwiftUI
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// The new-session sheet: pick a host, harness and agent, a workspace on that host and an
 /// optional model, then create. Availability comes from the core and is shown as the reason the
 /// Create button is disabled. An uncertain creation blocks another until the user has checked.
-public struct NewSessionView: View {
-  private let state: NewSessionViewState
-  private let actions: NewSessionActions
+public struct NewSessionView {
+  fileprivate let state: NewSessionViewState
+  fileprivate let actions: NewSessionActions
 
-  @State private var selection = CreationSelection()
-  @State private var harness = ""
-  @State private var title = ""
-  @State private var firstMessage = ""
-  @FocusState private var focusedField: Field?
-
-  private enum Field: Hashable {
-    case workspace
-    case title
-    case message
-  }
+  fileprivate let initialSelection: CreationSelection
 
   /// Creates the sheet.
   /// - Parameters:
@@ -30,9 +26,37 @@ public struct NewSessionView: View {
   ) {
     self.state = state
     self.actions = actions
-    _selection = State(initialValue: initialSelection)
+    self.initialSelection = initialSelection
   }
 
+  /// Mounts a new form with its own editable draft.
+  public func makeView(in context: NativeViewContext) -> NativeView {
+    ContentFormHost(self) { SessionCreationDraft(input: $0).page(in: context) }
+  }
+
+  /// Refreshes the catalog and submission status without replacing the user's draft.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? ContentFormHost<Self>)?.input.value = self
+  }
+}
+
+private final class SessionCreationDraft {
+  let input: NativeValue<NewSessionView>
+  @NativeValue var selection: CreationSelection
+  @NativeValue var harness: String
+  @NativeValue var title: String
+  @NativeValue var firstMessage: String
+
+  init(input: NativeValue<NewSessionView>) {
+    self.input = input
+    _selection = .local(input.value.initialSelection)
+    _harness = .local("")
+    _title = .local("")
+    _firstMessage = .local("")
+  }
+
+  private var state: NewSessionViewState { input.value.state }
+  private var actions: NewSessionActions { input.value.actions }
   private var catalog: CreationCatalog? { state.catalog.value }
 
   private var harnesses: [String] {
@@ -61,263 +85,217 @@ public struct NewSessionView: View {
     return actions.unavailableReason(selection)
   }
 
-  /// The sheet.
-  public var body: some View {
-    NavigationStack {
-      Form {
-        destinationSection
-        conversationSection
-        CreationStatusSection(
-          phase: state.phase, blockedReason: catalog == nil ? nil : blockedReason,
-          acknowledge: actions.acknowledgeUncertain)
-      }
-      .formStyle(.grouped)
-      .disabled(isBusy)
-      .navigationTitle("New Session")
-      #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-      #endif
-      .toolbar {
-        ToolbarItem(placement: .cancellationAction) {
-          Button("Cancel", action: actions.cancel)
-            .disabled(isBusy)
-        }
-        ToolbarItem(placement: .confirmationAction) {
-          Button {
-            actions.create(selection, title, firstMessage)
-          } label: {
-            if isBusy {
-              ProgressView().controlSize(.small)
-            } else {
-              Text("Create")
-            }
-          }
-          .disabled(blockedReason != nil || isBusy)
-          .help(blockedReason ?? "Create the session")
-          .accessibilityIdentifier("create-session")
-        }
-      }
+  func page(in context: NativeViewContext) -> NativeView {
+    let page = PageSheet(
+      "New Session", action: "Create", identifier: "create-session", in: context,
+      cancel: { [self] in if !isBusy { actions.cancel() } },
+      submit: { [self] in
+        guard !isBusy, blockedReason == nil else { return }
+        actions.create(selection, title, firstMessage)
+      })
+    page.validate { [self] in
+      .init(enabled: blockedReason == nil, busy: isBusy, reason: blockedReason)
     }
-    .interactiveDismissDisabled(isBusy)
-    #if os(macOS)
-      .frame(minWidth: 480, idealWidth: 540, minHeight: 520)
-    #endif
-    .onChange(of: harness) { _, _ in
-      if !agents.contains(where: { $0.id == selection.agentId }) {
-        selection.agentId =
-          agents.first { actions.unavailableReason(withAgent($0.id)) == nil }?.id
-          ?? agents.first?.id ?? ""
-      }
-    }
-    .onChange(of: selection.hostId) { _, _ in
-      selection.workspace = ""
-      selection.model = nil
-      actions.selectionChanged?(selection)
-    }
-    .onChange(of: selection.agentId) { _, _ in
-      selection.model = nil
-      actions.selectionChanged?(selection)
-    }
+    page.fields.append(
+      ObservedContent(
+        reading: { [self] in isBusy },
+        render: { [self] busy in
+          let values = context.setting(\.isEnabled, context.isEnabled && !busy)
+          return NativeStack(
+            spacing: Theme.Spacing.medium,
+            views: [
+              values.formSection(
+                "Where",
+                views: [
+                  ObservedContent(
+                    reading: { [self] in state.catalog },
+                    render: { phase in
+                      self.destination(phase, in: values)
+                    })
+                ]),
+              workspace(in: values),
+              values.formSection(
+                "Conversation",
+                views: [
+                  ContentField("Title (optional)", text: $title, in: values).named(
+                    "creation-title"),
+                  ContentField(
+                    "What should the agent work on?", text: $firstMessage, lines: 3...8, in: values
+                  )
+                  .named("creation-first-message"),
+                  values.formDetail(
+                    "The first message is kept as a draft in the new session, so you can review it before sending."
+                  ),
+                ]),
+            ])
+        }))
+    page.fields.append(ObservedContent { [self] in status(in: context) })
+    return page
   }
 
-  private func withAgent(_ id: String) -> CreationSelection {
-    var copy = selection
-    copy.agentId = id
-    return copy
+  private func setSelection(_ next: CreationSelection) {
+    var value = next
+    let changedHost = selection.hostId != next.hostId
+    guard changedHost || selection.agentId != next.agentId else { return }
+    if changedHost { value.workspace = "" }
+    value.model = nil
+    selection = value
+    actions.selectionChanged?(value)
   }
 
-  @ViewBuilder private var destinationSection: some View {
-    Section {
-      switch state.catalog {
-      case .idle, .loading:
-        HStack {
-          ProgressView().controlSize(.small)
-          Text("Loading hosts and agents").foregroundStyle(.secondary)
-        }
-      case .failed(let message):
-        VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-          Label(message, systemImage: "exclamationmark.triangle.fill")
-            .foregroundStyle(Theme.failure)
-            .textSelection(.enabled)
-          if let reload = actions.reload {
-            Button("Try Again", action: reload)
-              .accessibilityIdentifier("creation-catalog-retry")
-          }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("creation-catalog-error")
-      case .loaded(let catalog):
-        hostPicker(catalog)
-        Picker("Harness", selection: $harness) {
-          Text("Any harness").tag("")
-          ForEach(harnesses, id: \.self) { id in
-            Text(HarnessAppearance(harness: id).label).tag(id)
-          }
-        }
-        .accessibilityIdentifier("creation-harness")
-        Picker("Agent", selection: $selection.agentId) {
-          Text("Choose an agent").tag("")
-          ForEach(agents) { agent in
-            Text(agent.name.isEmpty ? agent.id : agent.name).tag(agent.id)
-          }
-        }
-        .accessibilityIdentifier("creation-agent")
-        if let agent = catalog.agents.first(where: { $0.id == selection.agentId }),
-          let description = agent.description, !description.isEmpty
-        {
-          Text(description).font(.caption).foregroundStyle(.secondary)
-        }
-      }
-    } header: {
-      Text("Where")
-    }
-    Section {
-      LabeledContent("Workspace") {
-        TextField("Workspace", text: $selection.workspace, prompt: Text("/absolute/path/on/host"))
-          .labelsHidden()
-          .font(Theme.codeFont)
-          .autocorrectionDisabled()
-          #if os(iOS)
-            .textInputAutocapitalization(.never)
-          #endif
-          .focused($focusedField, equals: .workspace)
-          .accessibilityIdentifier("creation-workspace")
-        workspaceMenu
-      }
-      if let error = state.workspaces.errorMessage {
-        Text("Folders could not be loaded: \(error) Enter an absolute path.")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-      }
-      modelPicker
-    } header: {
-      Text("Workspace and Model")
-    }
+  private var harnessBinding: NativeValue<String> {
+    NativeValue(
+      get: { self.harness },
+      set: { [self] value in
+        harness = value
+        guard !agents.contains(where: { $0.id == selection.agentId }) else { return }
+        var next = selection
+        next.agentId =
+          agents.first { agent in
+            var candidate = selection
+            candidate.agentId = agent.id
+            return actions.unavailableReason(candidate) == nil
+          }?.id ?? agents.first?.id ?? ""
+        setSelection(next)
+      })
   }
 
-  private func hostPicker(_ catalog: CreationCatalog) -> some View {
-    Picker("Host", selection: $selection.hostId) {
-      Text("Choose a host").tag("")
-      ForEach(catalog.hosts) { host in
-        HStack {
-          Text(host.name)
-          if !host.isAvailable {
-            Text(host.sandboxProvider == nil ? "Offline" : "Managed").foregroundStyle(.secondary)
-          }
-        }
-        .tag(host.hostId)
-      }
+  private func catalogError(_ message: String, in context: NativeViewContext) -> NativeView {
+    let line = NativeStack(spacing: Theme.Spacing.small)
+    line.append(
+      contentCaption(
+        message, symbol: "exclamationmark.triangle.fill", in: context,
+        color: Theme.failure.resolve(in: context), selectable: true))
+    if actions.reload != nil {
+      line.append(
+        ContentAction("Try Again", in: context) { self.actions.reload?() }
+          .named("creation-catalog-retry"))
     }
-    .accessibilityIdentifier("creation-host")
+    return line.named("creation-catalog-error")
   }
 
-  @ViewBuilder private var workspaceMenu: some View {
-    switch state.workspaces {
-    case .loading:
-      ProgressView().controlSize(.small)
-    case .loaded(let workspaces) where !workspaces.isEmpty:
-      Menu {
-        ForEach(workspaces) { workspace in
-          Button(workspace.path) { selection.workspace = workspace.path }
-        }
-      } label: {
-        Label("Choose a Folder", systemImage: "folder")
-      }
-      .labelStyle(.iconOnly)
-      .menuIndicator(.hidden)
-      .fixedSize()
-      .help("Choose a folder the host knows")
-      .accessibilityHint("Fills the directory with one of the host's folders")
-      .accessibilityIdentifier("creation-workspace-choices")
-    case .idle, .loaded, .failed:
-      EmptyView()
-    }
-  }
-
-  @ViewBuilder private var modelPicker: some View {
-    let models = state.models.value?.filter { !$0.hidden } ?? []
-    Picker("Model", selection: $selection.model) {
-      Text("Harness default").tag(String?.none)
-      ForEach(models) { option in
-        Text(option.label).tag(Optional(option.model ?? option.id))
-      }
-    }
-    .disabled(models.isEmpty)
-    .accessibilityIdentifier("creation-model")
-    if state.models.isLoading {
-      HStack {
-        ProgressView().controlSize(.small)
-        Text("Loading models").font(.caption).foregroundStyle(.secondary)
-      }
-    } else if let error = state.models.errorMessage {
-      Text("Models could not be loaded: \(error)").font(.caption).foregroundStyle(.secondary)
-    }
-  }
-
-  private var conversationSection: some View {
-    Section {
-      TextField("Title", text: $title, prompt: Text("Optional"))
-        .focused($focusedField, equals: .title)
-        .accessibilityIdentifier("creation-title")
-      TextField(
-        "First message", text: $firstMessage, prompt: Text("What should the agent work on?"),
-        axis: .vertical
-      )
-      .lineLimit(3...8)
-      .focused($focusedField, equals: .message)
-      .accessibilityIdentifier("creation-first-message")
-    } header: {
-      Text("Conversation")
-    } footer: {
-      Text(
-        "The first message is kept as a draft in the new session, so you can review it before sending."
-      )
-    }
-  }
-}
-
-/// Where the creation request stands: why Create is disabled, progress, a rejection, or an
-/// uncertain result that blocks another creation until the user has checked.
-private struct CreationStatusSection: View {
-  let phase: CreationPhase
-  let blockedReason: String?
-  let acknowledge: (@MainActor () -> Void)?
-
-  var body: some View {
+  private func destination(_ phase: LoadPhase<CreationCatalog>, in context: NativeViewContext)
+    -> NativeView
+  {
     switch phase {
-    case .editing:
-      if let reason = blockedReason {
-        Section {
-          Label(reason, systemImage: "info.circle")
-            .font(.callout)
-            .foregroundStyle(.secondary)
-            .accessibilityIdentifier("creation-blocked-reason")
-        }
-      }
-    case .creating:
-      Section {
-        HStack {
-          ProgressView().controlSize(.small)
-          Text("Creating the session")
-        }
-      }
+    case .idle, .loading:
+      return LoadingCaptionView(title: "Loading hosts and agents")
     case .failed(let message):
-      Section {
-        Label(message, systemImage: "exclamationmark.triangle.fill")
-          .foregroundStyle(Theme.failure)
-          .textSelection(.enabled)
-          .accessibilityIdentifier("creation-error")
+      return catalogError(message, in: context)
+    case .loaded(let catalog):
+      let destination = NativeValue(get: { self.selection }, set: setSelection)
+      let hosts = catalog.hosts.map { host in
+        let detail =
+          host.isAvailable ? "" : (host.sandboxProvider == nil ? " (Offline)" : " (Managed)")
+        return (host.hostId, host.name + detail)
       }
+      let choices = harnesses.map { ($0, HarnessAppearance(harness: $0).label) }
+      return NativeStack(
+        spacing: Theme.Spacing.medium,
+        views: [
+          context.formChoice(
+            "Host", selection: destination.hostId,
+            options: [("", "Choose a host")] + hosts, identifier: "creation-host"),
+          context.formChoice(
+            "Harness", selection: harnessBinding,
+            options: [("", "Any harness")] + choices, identifier: "creation-harness"),
+          ObservedContent(
+            reading: { self.harness },
+            render: { [self] _ in
+              let options = agents.map { ($0.id, $0.name.isEmpty ? $0.id : $0.name) }
+              return context.formChoice(
+                "Agent", selection: destination.agentId,
+                options: [("", "Choose an agent")] + options, identifier: "creation-agent")
+            }),
+          ObservedContent(
+            reading: { self.selection.agentId },
+            render: { agentID in
+              guard
+                let description = catalog.agents.first(where: { $0.id == agentID })?.description,
+                !description.isEmpty
+              else { return nil }
+              return context.formDetail(description)
+            }),
+        ])
+    }
+  }
+
+  private func workspace(in context: NativeViewContext) -> NativeView {
+    let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+    let field = ContentField("/absolute/path/on/host", text: $selection.workspace, in: context)
+    field.setFont(Theme.codeFont)
+    #if os(iOS)
+      field.field.autocapitalizationType = .none
+      field.field.autocorrectionType = .no
+    #endif
+    row.append(field.named("creation-workspace"), share: 1)
+    row.append(
+      ObservedContent(
+        reading: { self.state.workspaces },
+        render: { phase in
+          if phase.isLoading { return inspectorSpinner() }
+          guard let folders = phase.value, !folders.isEmpty else { return nil }
+          let menu = contentMenu("Choose a Folder", symbol: "folder", iconOnly: true, in: context) {
+            folders.map { folder in
+              .action(.init(title: folder.path) { self.selection.workspace = folder.path })
+            }
+          }.named("creation-workspace-choices")
+          menu.explain("Choose a folder the host knows")
+          return menu
+        }))
+    return context.formSection(
+      "Workspace and Model",
+      views: [
+        row,
+        ObservedContent { [self] in
+          state.workspaces.errorMessage.map {
+            context.formDetail("Folders could not be loaded: \($0) Enter an absolute path.")
+          }
+        },
+        ObservedContent(
+          reading: { self.state.models },
+          render: { [self] phase in
+            let models = phase.value?.filter { !$0.hidden } ?? []
+            let options = models.map { (Optional($0.model ?? $0.id), $0.label) }
+            let enabled = context.isEnabled && !options.isEmpty
+            let picker = context.setting(\.isEnabled, enabled).formChoice(
+              "Model", selection: $selection.model,
+              options: [(nil, "Harness default")] + options, identifier: "creation-model")
+            let group = NativeStack(spacing: Theme.Spacing.small, views: [picker])
+            if phase.isLoading { group.append(LoadingCaptionView(title: "Loading models")) }
+            if let error = phase.errorMessage {
+              group.append(context.formDetail("Models could not be loaded: \(error)"))
+            }
+            return group
+          }),
+      ])
+  }
+
+  private func status(in context: NativeViewContext) -> NativeView? {
+    switch state.phase {
+    case .editing:
+      guard catalog != nil, let reason = blockedReason else { return nil }
+      return contentCaption(reason, symbol: "info.circle", in: context).named(
+        "creation-blocked-reason")
+    case .creating:
+      return LoadingCaptionView(title: "Creating the session")
+    case .failed(let message):
+      return contentCaption(
+        message, symbol: "exclamationmark.triangle.fill", in: context,
+        color: Theme.failure.resolve(in: context), selectable: true
+      ).named("creation-error")
     case .uncertain(let message):
-      Section {
-        Label(message, systemImage: "questionmark.circle.fill")
-          .foregroundStyle(Theme.warning)
-          .accessibilityIdentifier("creation-uncertain")
-        if let acknowledge {
-          Button("I Checked Sessions, Allow Another", action: acknowledge)
-            .accessibilityIdentifier("creation-acknowledge-uncertain")
-        }
+      let line = contentCaption(
+        message, symbol: "questionmark.circle.fill", in: context,
+        color: Theme.warning.resolve(in: context)
+      ).named("creation-uncertain")
+      let group = context.formSection(views: [line])
+      if let action = actions.acknowledgeUncertain {
+        group.append(
+          ContentAction("I Checked Sessions, Allow Another", in: context, action: action)
+            .named("creation-acknowledge-uncertain"))
       }
+      return group
     }
   }
 }

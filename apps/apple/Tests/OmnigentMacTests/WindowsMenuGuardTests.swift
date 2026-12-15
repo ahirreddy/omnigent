@@ -36,7 +36,7 @@ struct WindowsMenuGuardTests {
     }
   }
 
-  /// Reports each ordering, as SwiftUI can change windows when one comes back on screen.
+  /// Reports each ordering, as AppKit can change windows when one comes back on screen.
   private final class OrderedWindow: NSWindow {
     var orders: Orders?
 

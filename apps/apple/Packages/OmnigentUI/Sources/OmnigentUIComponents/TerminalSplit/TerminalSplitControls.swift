@@ -1,4 +1,10 @@
-public import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// What a session's split Terminal view offers its owner (`splittable_terminal_view_ui`): Split
 /// Right and Split Down with a shell the agent declares, and Close Pane.
@@ -59,35 +65,41 @@ public struct TerminalSplitControls {
 
 /// The Terminal view's toolbar items: Split Right and Split Down, each a menu of the shells
 /// with the default first, and Close Pane while a shell pane has the focus.
-struct TerminalSplitToolbarItems: View {
+struct TerminalSplitToolbarItems {
   let controls: TerminalSplitControls
 
   /// The toolbar widths the items take, in button widths.
   static let width = 3
 
-  var body: some View {
-    menu("Split Right", systemImage: "rectangle.split.2x1", axis: .columns)
-    menu("Split Down", systemImage: "rectangle.split.1x2", axis: .rows)
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let stack = NativeStack(.horizontal, spacing: 4, alignment: .center)
+    stack.append(menu("Split Right", symbol: "rectangle.split.2x1", axis: .columns, in: context))
+    stack.append(menu("Split Down", symbol: "rectangle.split.1x2", axis: .rows, in: context))
     if let focused = controls.panes.state?.focused, focused != .agent {
-      Button("Close Pane", systemImage: "xmark.rectangle") { controls.close(focused) }
-        .help("Close the focused shell pane")
-        .accessibilityIdentifier("terminal-close-pane")
+      let close = ContentAction(
+        "Close Pane", symbol: "xmark.rectangle", iconOnly: true, in: context
+      ) {
+        controls.close(focused)
+      }
+      close.explain("Close the focused shell pane")
+      stack.append(close.named("terminal-close-pane"))
     }
+    return stack
   }
 
-  private func menu(_ title: String, systemImage: String, axis: TerminalSplitAxis) -> some View {
+  private func menu(
+    _ title: String, symbol: String, axis: TerminalSplitAxis, in context: NativeViewContext
+  ) -> NativeView {
     let shortcut =
       axis == .columns ? AppShortcuts.splitTerminalRight : AppShortcuts.splitTerminalDown
-    return Menu(title, systemImage: systemImage) {
-      Section("\(title) with") {
-        ForEach(Array(controls.shells.enumerated()), id: \.element) { index, shell in
-          Button(index == 0 ? "\(shell) (default)" : shell) { controls.split(axis, shell) }
-        }
+    let button = contentMenu(title, symbol: symbol, in: context) {
+      controls.shells.enumerated().map { index, shell in
+        .action(
+          .init(title: index == 0 ? "\(shell) (default)" : shell) { controls.split(axis, shell) })
       }
     }
-    .menuIndicator(.hidden)
-    .disabled(controls.isBusy || controls.shells.isEmpty)
-    .help("\(title) (\(AppShortcuts.text(shortcut)))")
-    .accessibilityIdentifier(axis == .columns ? "terminal-split-right" : "terminal-split-down")
+    button.isEnabled = context.isEnabled && !controls.isBusy && !controls.shells.isEmpty
+    button.explain("\(title) (\(AppShortcuts.text(shortcut)))")
+    return button.named(axis == .columns ? "terminal-split-right" : "terminal-split-down")
   }
 }

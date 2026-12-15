@@ -1,13 +1,13 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   final class MacInspectorDocumentsScrollView: NSScrollView, NSCollectionViewDataSource,
     NSCollectionViewDelegateFlowLayout
   {
     private let collection = DocumentCollection()
     private var documents: InspectorDocuments?
-    private var environment = EnvironmentValues()
+    private var environment = NativeViewContext()
     private var pendingReveal: String?
 
     // NSCollectionView enables a scroller when its document grows. Its overlay would
@@ -48,7 +48,7 @@
       fatalError("init(coder:) is not supported")
     }
 
-    func show(_ next: InspectorDocuments, environment: EnvironmentValues) {
+    func show(_ next: InspectorDocuments, environment: NativeViewContext) {
       let previous = documents
       documents = next
       self.environment = environment
@@ -208,7 +208,7 @@
       fatalError("init(coder:) is not supported")
     }
 
-    func show(_ tab: InspectorDocumentTab, selected: Bool, environment: EnvironmentValues) {
+    func show(_ tab: InspectorDocumentTab, selected: Bool, environment: NativeViewContext) {
       if self.tab != tab {
         if self.tab?.id != tab.id { hovered = false }
         self.tab = tab
@@ -223,11 +223,11 @@
       }
       self.selected = selected
       name.setAccessibilitySelected(selected)
-      let foreground = NSColor(
-        (selected ? ThemeColor.primary : ThemeColor.mutedText).resolve(in: environment))
+      let foreground = (selected ? ThemeColor.primary : ThemeColor.mutedText).resolve(
+        in: environment)
       name.contentTintColor = foreground
       cross.contentTintColor = foreground
-      hover = NSColor(ThemeColor.hover.resolve(in: environment))
+      hover = ThemeColor.hover.resolve(in: environment)
       needsDisplay = true
     }
 

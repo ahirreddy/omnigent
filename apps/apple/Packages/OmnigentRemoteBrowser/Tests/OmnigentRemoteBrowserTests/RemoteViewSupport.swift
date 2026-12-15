@@ -3,7 +3,6 @@
   import Foundation
   import OmnigentCoreFFI
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
 
   @testable import OmnigentRemoteBrowser
@@ -21,16 +20,16 @@
     return window
   }
 
-  /// A SwiftUI view in a never-shown window, drawn and pressed without any pointer.
+  /// An AppKit view in a never-shown window, drawn and pressed without any pointer.
   @MainActor
-  final class OffscreenPage<Content: View> {
-    let host: NSHostingView<AnyView>
+  final class OffscreenPage {
+    let host: NSView
     let window: NSWindow
 
-    init(width: CGFloat = 900, height: CGFloat = 600, @ViewBuilder content: () -> Content) {
+    init(width: CGFloat = 900, height: CGFloat = 600, content: () -> NSView) {
       let size = CGSize(width: width, height: height)
       window = neverShownWindow(size: size)
-      host = NSHostingView(rootView: AnyView(content().frame(width: width, height: height)))
+      host = content()
       window.contentView = host
       host.frame = CGRect(origin: .zero, size: size)
     }
@@ -50,20 +49,20 @@
       return pixels
     }
 
-    /// The buttons AppKit draws, in order: the borderless style's, and never a popup button,
-    /// whose click would open its menu.
+    /// Popups are inspected through their menus without presenting them.
     var buttons: [NSButton] {
-      descendants(of: host, as: NSButton.self).filter { !($0 is NSPopUpButton) }
+      descendants(of: host, as: NSButton.self).filter {
+        !($0 is NSPopUpButton) && !$0.isHiddenOrHasHiddenAncestor
+      }
+    }
+
+    var navigationButtons: [NSButton] {
+      buttons.filter { $0.accessibilityIdentifier() != "remote-browser.video" }
     }
 
     /// The text fields on the page, in order.
     var textFields: [NSTextField] {
       descendants(of: host, as: NSTextField.self).filter { $0.isEditable }
-    }
-
-    /// The titles of the page's popup menus; they are never opened.
-    var popupTitles: [String] {
-      descendants(of: host, as: NSPopUpButton.self).map(\.title)
     }
 
     private func descendants<Found: NSView>(of view: NSView, as type: Found.Type) -> [Found] {

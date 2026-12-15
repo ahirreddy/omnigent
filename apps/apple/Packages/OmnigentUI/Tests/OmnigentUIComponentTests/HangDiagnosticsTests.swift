@@ -4,6 +4,7 @@ import Testing
 import os
 
 @testable import OmnigentUIComponents
+@testable import OmnigentUITestSupport
 
 /// What every build keeps for the unified log: change counts, loop lines and stall lines.
 @MainActor
@@ -198,7 +199,7 @@ struct HangDiagnosticsTests {
     scroll.contentChanged()
     scroll.contentChanged()
     scroll.firstRowChanged()
-    scroll.jumped(to: TranscriptView.bottomID)
+    scroll.jumped(to: StackReferenceView.bottomID)
     watch.check(at: start + 1)
     watch.check(at: start + 1.6)
     let changed = [

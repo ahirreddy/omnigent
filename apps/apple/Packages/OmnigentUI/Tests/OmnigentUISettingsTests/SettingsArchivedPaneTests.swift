@@ -2,7 +2,8 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import Observation
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -13,13 +14,26 @@
     init(_ state: ServerSettingsViewState) { self.state = state }
   }
 
-  private struct ArchiveSettingsScene: View {
-    let model: ArchiveSettingsModel
-    let actions: ServerSettingsActions
-    var body: some View {
-      ServerSettingsView(
-        state: model.state, selectedServer: .constant("one"),
-        selectedPane: .constant(.archived), actions: actions)
+  private final class ArchiveSettingsScene: NativeSlot {
+    private let updates = NativeObservation()
+
+    init(model: ArchiveSettingsModel, actions: ServerSettingsActions, store: UserDefaults) {
+      super.init(frame: .zero)
+      var context = NativeViewContext(view: self)
+      context.settingsDefaults = store
+      updates.bind {
+        model.state
+      } update: { [weak self] state in
+        guard let self else { return }
+        let server = ServerSettingsView(
+          state: state, selectedServer: .constant("one"),
+          selectedPane: .constant(.archived), actions: actions)
+        if let content {
+          server.update(content, in: context)
+        } else {
+          content = server.makeView(in: context)
+        }
+      }
     }
   }
 
@@ -74,16 +88,18 @@
     private func screen(
       showing shownSessions: ArchivedShown = .all, hasMore: Bool = false,
       actions: ServerSettingsActions? = nil, projects: [SettingChoice] = []
-    ) -> OffscreenWindow<some View> {
+    ) -> OffscreenWindow<NSView> {
       let sessions = shownSessions == .all ? self.sessions : []
       let info = info
       let actions = actions ?? self.actions
       SystemSideEffects.reset()
-      return OffscreenWindow(
-        ArchivedSessionsPane(
-          sessions: sessions, info: info, projects: projects, hasMore: hasMore, actions: actions
-        )
-        .defaultAppStorage(store), width: 800, height: 800)
+      let pane = ArchivedSessionsPane(
+        sessions: sessions, info: info, projects: projects, hasMore: hasMore, actions: actions)
+      let host = NativeSlot(frame: .zero)
+      var context = NativeViewContext(view: host)
+      context.settingsDefaults = store
+      host.content = pane.makeView(in: context)
+      return OffscreenWindow(host, width: 800, height: 800)
     }
 
     /// Reading order with no retention set: Select all, then each row's check, Unarchive and,
@@ -131,11 +147,11 @@
       defer { screen.close() }
       // Select all; check, Unarchive, trash; check, Unarchive.
       #expect(screen.archiveButtonFrames.count == 6)
-      SystemSideEffects.answer(alert: .alertSecondButtonReturn)
+      SystemSideEffects.answer(alert: .alertFirstButtonReturn)
       try click(3, screen)
       #expect(SystemSideEffects.record.alertMessages == ["Delete 1 session?"])
       #expect(log.entries.isEmpty)
-      SystemSideEffects.answer(alert: .alertFirstButtonReturn)
+      SystemSideEffects.answer(alert: .alertSecondButtonReturn)
       try click(3, screen)
       #expect(log.entries == ["delete [\"mine\"]"])
     }
@@ -178,7 +194,7 @@
       let screen = screen()
       defer { screen.close() }
       try click(0, screen)
-      SystemSideEffects.answer(alert: .alertFirstButtonReturn)
+      SystemSideEffects.answer(alert: .alertSecondButtonReturn)
       // The check, Unarchive, Delete.
       try click(2, screen)
       #expect(SystemSideEffects.record.alertMessages == ["Delete 1 session?"])
@@ -194,7 +210,7 @@
       try screen.choose("After 30 days", inPopUp: try #require(screen.popUps.first))
       #expect(store.string(forKey: ArchivedRetention.key) == "30")
       #expect(try screen.shows("1 session past the 30-day retention"))
-      SystemSideEffects.answer(alert: .alertFirstButtonReturn)
+      SystemSideEffects.answer(alert: .alertSecondButtonReturn)
       try click(0, screen)
       #expect(SystemSideEffects.record.alertMessages == ["Delete 1 session?"])
       #expect(log.entries == ["delete [\"mine\"]"])
@@ -281,7 +297,7 @@
       #expect(menu.items.map(\.title) == ["Delete\u{2026}", "Unarchive"])
       try screen.choose("Unarchive", in: menu)
       #expect(log.entries == ["unarchive [\"mine\"]", "open mine"])
-      SystemSideEffects.answer(alert: .alertSecondButtonReturn)
+      SystemSideEffects.answer(alert: .alertFirstButtonReturn)
       try screen.choose("Delete\u{2026}", in: menu)
       #expect(SystemSideEffects.record.alertMessages.count == 1, "asks before deleting")
       #expect(log.entries.count == 2, "declined")
@@ -300,8 +316,7 @@
         SessionSummary(id: "short", title: "Short", updatedAt: now),
       ]
       let screen = OffscreenWindow(
-        ArchiveSettingsScene(model: ArchiveSettingsModel(state), actions: actions)
-          .defaultAppStorage(store),
+        ArchiveSettingsScene(model: ArchiveSettingsModel(state), actions: actions, store: store),
         width: 940, height: 620)
       defer { screen.close() }
       let table = try #require(
@@ -329,7 +344,7 @@
       state.archived = sessions
       let model = ArchiveSettingsModel(state)
       let screen = OffscreenWindow(
-        ArchiveSettingsScene(model: model, actions: actions).defaultAppStorage(store),
+        ArchiveSettingsScene(model: model, actions: actions, store: store),
         width: 900, height: 560)
       defer { screen.close() }
       let table = try #require(

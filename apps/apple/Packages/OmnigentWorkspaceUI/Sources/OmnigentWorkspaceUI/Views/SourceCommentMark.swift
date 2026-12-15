@@ -1,4 +1,10 @@
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// A part of a comment's source range visible on one line, in Unicode scalar columns.
 struct SourceCommentMark: Equatable {
@@ -62,7 +68,8 @@ struct SourceCommentMark: Equatable {
         let end = scalars.index(start, offsetBy: mark.columns.count, limitedBy: scalars.endIndex)
       else { continue }
       text[start..<end].link = link(at: index)
-      text[start..<end].backgroundColor = Color.yellow.opacity(mark.id == selected ? 0.35 : 0.16)
+      text[start..<end].backgroundColor = NativeColor.systemYellow.withAlphaComponent(
+        mark.id == selected ? 0.35 : 0.16)
     }
   }
 }

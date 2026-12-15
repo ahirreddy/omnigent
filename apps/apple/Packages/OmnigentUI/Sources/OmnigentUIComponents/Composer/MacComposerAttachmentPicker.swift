@@ -1,22 +1,24 @@
 #if os(macOS)
   import AppKit
   import PhotosUI
-  import SwiftUI
+  import OmnigentPlatform
   import UniformTypeIdentifiers
 
-  extension ComposerAttachmentPickerPresenter: NSViewRepresentable {
-    func makeNSView(context: Context) -> Anchor {
+  extension ComposerAttachmentPickerPresenter: NativeControlConfiguration {
+    typealias Coordinator = Void
+    typealias Control = Anchor
+    func makeControl(context: Context) -> Anchor {
       let view = Anchor()
       view.setAccessibilityElement(false)
       return view
     }
 
-    func updateNSView(_ view: Anchor, context: Context) {
+    func refresh(_ view: Anchor, context: Context) {
       view.request = self
       view.schedule()
     }
 
-    static func dismantleNSView(_ view: Anchor, coordinator: ()) { view.stop() }
+    static func releaseControl(_ view: Anchor, coordinator: ()) { view.stop() }
 
     final class Anchor: NSView, PHPickerViewControllerDelegate {
       fileprivate var request: ComposerAttachmentPickerPresenter?

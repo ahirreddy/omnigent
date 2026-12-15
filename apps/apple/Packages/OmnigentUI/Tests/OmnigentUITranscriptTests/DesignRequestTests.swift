@@ -135,7 +135,7 @@ struct DesignRequestTests {
 }
 
 #if os(macOS)
-  /// The table transcript's text cell shows a design-tool message as the SwiftUI row does.
+  /// Design-tool messages in the transcript table.
   @Suite("Design request in a text cell", .serialized)
   @MainActor
   struct DesignRequestTextCellTests {
@@ -143,12 +143,12 @@ struct DesignRequestTests {
       SystemSideEffects.reset()
     }
 
-    @Test("A design-tool message is its words over its subject, as tall as SwiftUI's row")
-    func matchesSwiftUI() throws {
+    @Test("A design-tool message puts its words above its subject and matches the reference height")
+    func matchesReferenceRow() throws {
       let text =
         "Make it red\n\n---\n[Design Mode \u{2014} modify this element in the browser preview]\n"
         + "Element: <p>\nCSS selector: #blurb\n---"
-      let cell = try shownMatchingSwiftUI(
+      let cell = try shownMatchingReference(
         textCellRow(Row(id: "u-design", role: .user, text: text)), textCellEnvironment())
       #expect(cell.message?.markdown == "Make it red", "the block leaves the text")
       let subject = try #require(cell.accessoryViews.first)

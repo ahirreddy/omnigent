@@ -1,7 +1,9 @@
+import OmnigentPlatform
+
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import Observation
 
   @testable import OmnigentUIComponents
 
@@ -30,30 +32,34 @@
   }
 
   /// One card as a screen hosts it.
-  struct DecisionCardScreen: View {
+  struct DecisionCardScreen {
     let card: DecisionCard
-    @Bindable var model: DecisionCardModel
+    let model: DecisionCardModel
     let log: DecisionResponseLog
     var style = DecisionCardStyle.full
     var context: String?
     var layoutWidth = LayoutWidth.regular
     var responds = true
 
-    var body: some View {
-      DecisionCardView(
-        card: card, phase: model.phase, isReadOnly: model.isReadOnly, style: style,
-        context: context, respond: responds ? log.respond : nil, validate: log.validator
-      )
-      .environment(\.layoutWidth, layoutWidth)
-      .environment(
-        \.openURL,
-        OpenURLAction { [log] url in
-          log.openedURLs.append(url)
-          return .handled
+    func makeView(in parent: NativeViewContext = .init()) -> NSView {
+      var values = parent
+      values.layoutWidth = layoutWidth
+      values.openURL = { [log] url in log.openedURLs.append(url) }
+      let slot = DecisionTestSurface {
+        DecisionCardView(
+          card: card, phase: model.phase, isReadOnly: model.isReadOnly, style: style,
+          context: context, respond: responds ? log.respond : nil, validate: log.validator
+        )
+      } show: { input, root in
+        if let content = root.content {
+          input.update(content, in: values)
+        } else {
+          root.content = input.makeView(in: values)
         }
-      )
-      .padding()
-      .frame(width: 800, height: 600, alignment: .top)
+      }
+      let stack = NativeStack(insets: .init(16), views: [slot])
+      stack.appendSpace()
+      return stack
     }
   }
 
@@ -83,4 +89,24 @@
         id: id, detail: line, permissions: options, acceptsFeedback: acceptsFeedback)
     }
   }
+#else
+  import UIKit
 #endif
+
+/// Pass store changes through the existing renderer so keyboard focus and drafts survive updates.
+@MainActor final class DecisionTestSurface: NativeSlot {
+  private let updates = NativeObservation()
+
+  init<Input>(
+    _ input: @escaping @MainActor () -> Input,
+    show: @escaping @MainActor (Input, DecisionTestSurface) -> Void
+  ) {
+    super.init(frame: .zero)
+    updates.start(input) { [weak self] input in
+      if let self { show(input, self) }
+    }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+}

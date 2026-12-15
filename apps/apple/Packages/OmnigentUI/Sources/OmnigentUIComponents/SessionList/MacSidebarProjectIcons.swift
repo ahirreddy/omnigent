@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   @MainActor final class MacSidebarProjectIcons {
     let folder = NSImageView()
@@ -13,10 +13,10 @@
     }
 
     func show(
-      _ project: SessionProject, font: NSFont, environment: EnvironmentValues, in parent: NSView
+      _ project: SessionProject, font: NSFont, environment: NativeViewContext, in parent: NSView
     ) {
       folder.isHidden = project.icon != nil
-      folder.contentTintColor = NSColor(ThemeColor.controlTint.resolve(in: environment))
+      folder.contentTintColor = ThemeColor.controlTint.resolve(in: environment)
       if let icon = project.icon {
         let label = emoji ?? NSTextField(labelWithString: "")
         if emoji == nil {

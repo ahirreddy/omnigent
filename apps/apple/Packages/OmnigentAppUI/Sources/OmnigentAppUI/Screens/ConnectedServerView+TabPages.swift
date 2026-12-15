@@ -1,64 +1,63 @@
+import Foundation
 import OmnigentCoreFFI
 import OmnigentPlatform
 import OmnigentRemoteBrowser
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 // MARK: Tab pages
 
 extension ConnectedServerView {
   /// Actions here answer the same request as the transcript and only for its own tab.
-  @ViewBuilder func browserHandoffBanner(
-    sessionID: String, tabID: String, remote: Bool, handBack: @escaping @MainActor () -> Void
-  ) -> some View {
-    if let decisions = connection.conversation(sessionID)?.decisions,
+  func browserHandoffBanner(
+    sessionID: String, tabID: String, remote: Bool, in context: NativeViewContext,
+    handBack: @escaping @MainActor () -> Void
+  ) -> NativeView? {
+    guard let decisions = connection.conversation(sessionID)?.decisions,
       let card = decisions.browserHandoff(remote: remote, tabID: tabID)
-    {
-      VStack(alignment: .leading, spacing: 4) {
-        Text(card.message ?? card.title).font(.callout).textSelection(.enabled)
-        HStack {
-          Button("Done") {
-            Task {
-              handBack()
-              await decisions.resolve(card, with: .approve)
-            }
-          }
-          Button("I can’t") {
-            Task {
-              handBack()
-              await decisions.resolve(card, with: .decline)
-            }
-          }
+    else { return nil }
+    let body = NativeStack(spacing: 4, insets: .init(8))
+    body.backdrop = ThemeBackdrop(.bar, in: context)
+    body.append(
+      contentLabel(card.message ?? card.title, font: context.font(.callout), selectable: true))
+    let actions = NativeStack(.horizontal, spacing: 8)
+    actions.append(
+      ContentAction("Done", in: context) {
+        Task {
+          handBack()
+          await decisions.resolve(card, with: .approve)
         }
-        if let error = decisions.errors[card.id] {
-          Text(error.localizedDescription).font(.caption).foregroundStyle(.red)
+      })
+    actions.append(
+      ContentAction("I can’t", in: context) {
+        Task {
+          handBack()
+          await decisions.resolve(card, with: .decline)
         }
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .padding(8).background(.bar)
-      .accessibilityIdentifier("browser.agent.handoff")
+      })
+    body.append(actions)
+    if let error = decisions.errors[card.id] {
+      body.append(context.formDetail(error.localizedDescription, color: .systemRed))
     }
-  }
-
-  /// Tells the core which session's chat is on screen, for notifications and the badge.
-  var viewedSessionReport: ViewedSessionReport {
-    let connection = connection
-    return ViewedSessionReport(tabs: session.tabs, isWindowFocused: isWindowFocused) {
-      connection.setView(sessionID: $0, focused: $1)
-    }
+    return body.named("browser.agent.handoff")
   }
 
   /// The new-session page, or beside a source session its Add nested agent composer, which opens
   /// a created session whose setup didn't finish under `notify`'s notice.
-  @ViewBuilder func newSessionPage(
+  func newSessionPage(
     nestedBeside destination: SidebarDestination?, notify: @escaping @MainActor (String) -> Void
-  ) -> some View {
+  ) -> NewSessionContainer {
     let selection = selectionBinding
     let open: @MainActor (String) -> Void = { selection.wrappedValue = .session($0) }
     if case .nestedSession(let sourceID) = destination {
       // A kept composer comes back as it was left.
-      NewSessionContainer(
+      return NewSessionContainer(
         connection: connection, form: session.nestedComposerDrafts.form(for: sourceID),
         nestedSourceID: sourceID, open: open,
         openWithNotice: { sessionID, notice in
@@ -68,9 +67,8 @@ extension ConnectedServerView {
         continueInNewSession: { selection.wrappedValue = .newSession },
         nestedDrafts: session.nestedComposerDrafts
       )
-      .id(sourceID)
     } else {
-      NewSessionContainer(
+      return NewSessionContainer(
         connection: connection, open: open,
         openWorkflow: { [connection] id in
           connection.workflows?.requestedWorkflowID = id
@@ -127,71 +125,61 @@ extension ConnectedServerView {
     return { model.askToRename(tabID: $0, tabs: tabs, list: list) }
   }
 
-  /// The New Tab page; the window reads what it offers (``NewTabOptionsLoading``).
-  @ViewBuilder
-  func newTabPage(_ tab: AppTab, routes: WindowTabs) -> some View {
-    if routes.store?.openingRemoteBrowsers[tab.id] != nil {
-      LoadingCaption(title: "Starting the remote browser…")
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .accessibilityIdentifier("newtab-remote-browser-opening")
-    } else {
-      NewTabPage(state: routes.newTabState, actions: routes.newTabActions(replacing: tab.id))
-        .safeAreaInset(edge: .top, spacing: 0) {
-          if let group = routes.store, let message = group.remoteBrowserLaunchErrors[tab.id] {
-            TabFailureBanner(message: message) {
-              group.remoteBrowserLaunchErrors.removeValue(forKey: tab.id)
-            }
-          }
-        }
+  func newTabPage(_ tab: AppTab, routes: WindowTabs) -> any PageContent {
+    guard routes.store?.openingRemoteBrowsers[tab.id] == nil else {
+      return WaitingPage(
+        title: "Starting the remote browser…", identifier: "newtab-remote-browser-opening")
     }
+    return NewTabPage(state: routes.newTabState, actions: routes.newTabActions(replacing: tab.id))
   }
 
-  /// A local browser page and the human tasks for its owning session.
   func localBrowser(
     _ tab: AppTab, browserID: UUID, routes: WindowTabs, host: (any BrowserTabHosting)?
-  ) -> some View {
+  ) -> BrowserTabContainer {
     let tabs = session.tabs
     return BrowserTabContainer(
       host: host, tab: tab, browserID: browserID,
       navigation: BrowserTabNavigation(
         showSessions: { selectionBinding.wrappedValue = nil },
-        tabsButton: AnyView(tabsButton(routes))),
-      changed: { tabs.tab(tab.id).flatMap { tabs.groups[$0.sessionID] }?.contentChanged() }
-    )
-    .safeAreaInset(edge: .top, spacing: 0) {
-      if let sessionID = tabs.tab(tab.id)?.sessionID {
-        browserHandoffBanner(sessionID: sessionID, tabID: tab.id, remote: false) {
-          host?.finishHandoff(on: browserID)
-        }
-      }
-    }
-    .titlebarTrailingItems(0)
+        tabsButton: { tabsButton(routes).makeView(in: $0) }),
+      changed: { tabs.tab(tab.id).flatMap { tabs.groups[$0.sessionID] }?.contentChanged() })
   }
 
-  /// A session's remote browser tab. On iPhone it hides the navigation bar (Safari's layout),
-  /// so it offers the session list and the tab overview itself.
   func remoteBrowser(
     _ tab: AppTab, sessionID: String, tabID: String, routes: WindowTabs
-  ) -> some View {
+  ) -> RemoteBrowserTabContainer {
     RemoteBrowserTabContainer(
       session: session, tab: tab, sessionID: sessionID, tabID: tabID,
       reopen: reopenRemoteBrowser(tab, sessionID: sessionID, routes: routes),
       showSessions: { selectionBinding.wrappedValue = nil },
-      tabsButton: { tabsButton(routes) }
-    )
-    .safeAreaInset(edge: .top, spacing: 0) {
-      browserHandoffBanner(sessionID: sessionID, tabID: tabID, remote: true) {
-        if let store = session.remoteBrowsers?.existingStore(
-          sessionID: sessionID, tabID: tabID),
+      tabsButton: { tabsButton(routes) })
+  }
+
+  func banner(for tab: AppTab, in context: NativeViewContext) -> NativeView? {
+    switch tab.content {
+    case .browser(let id):
+      guard let sessionID = session.tabs.tab(tab.id)?.sessionID else { return nil }
+      return browserHandoffBanner(sessionID: sessionID, tabID: tab.id, remote: false, in: context) {
+        windowTabs.context.browser?.finishHandoff(on: id)
+      }
+    case .remoteBrowser(let sessionID, let tabID):
+      return browserHandoffBanner(sessionID: sessionID, tabID: tabID, remote: true, in: context) {
+        if let store = session.remoteBrowsers?.existingStore(sessionID: sessionID, tabID: tabID),
           store.canSendInput
         {
           store.releaseControl()
         }
       }
+    case .newTab:
+      guard let group = windowTabs.store, let message = group.remoteBrowserLaunchErrors[tab.id]
+      else { return nil }
+      return TabFailureBanner(message: message) {
+        group.remoteBrowserLaunchErrors.removeValue(forKey: tab.id)
+      }.makeView(in: context)
+    default: return nil
     }
   }
 
-  /// A remote tab that ended opens again at a URL, in its place.
   func reopenRemoteBrowser(
     _ tab: AppTab, sessionID: String, routes: WindowTabs
   ) -> @MainActor (String, RemoteBrowserTabRecord) -> Void {
@@ -233,7 +221,19 @@ extension ConnectedServerView {
 
 /// Reads the shown session's remote browser profiles for the New Tab page and the + menu each
 /// time a session shows; its declared terminals load when it opens (``ServerSession/open(_:)``).
-struct NewTabOptionsLoading: ViewModifier {
+final class NewTabOptionsLoading {
+  private let watch = NativeObservation()
+  private var task: Task<Void, Never>?
+
+  init(session: ServerSession) { self.session = session }
+
+  isolated deinit { task?.cancel() }
+
+  func stop() {
+    watch.cancel()
+    task?.cancel()
+    task = nil
+  }
   let session: ServerSession
 
   private struct Load: Equatable {
@@ -242,11 +242,15 @@ struct NewTabOptionsLoading: ViewModifier {
     let reconnections: Int
   }
 
-  func body(content: Content) -> some View {
-    let load = Load(
-      sessionID: session.tabs.currentSessionID,
-      accountID: session.connection.connectedServer?.accountId,
-      reconnections: session.connection.health.reconnections)
-    return content.task(id: load) { await session.loadRemoteBrowserProfiles(load.sessionID) }
+  func start() {
+    watch.bind { [session] in
+      Load(
+        sessionID: session.tabs.currentSessionID,
+        accountID: session.connection.connectedServer?.accountId,
+        reconnections: session.connection.health.reconnections)
+    } update: { [weak self, session] load in
+      self?.task?.cancel()
+      self?.task = Task { await session.loadRemoteBrowserProfiles(load.sessionID) }
+    }
   }
 }

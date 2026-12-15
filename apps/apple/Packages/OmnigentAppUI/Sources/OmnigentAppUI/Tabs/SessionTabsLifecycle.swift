@@ -1,61 +1,60 @@
 import OmnigentCoreFFI
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
 
 /// Releases live pages when their session leaves the list. Only confirmed archives and explicit
 /// user removals forget the saved layout. Returning sessions can recover their tabs.
-struct SessionTabsLifecycle: ViewModifier {
+struct SessionTabsLifecycle {
   let session: ServerSession
 
-  @State private var known = SessionPresence()
-
-  func body(content: Content) -> some View {
-    content.onChange(of: presence, initial: true) { _, latest in
-      let current = latest.account == known.account ? latest.holding(known) : latest
-      defer { known = current }
-      let tabs = session.tabs
-      guard current.isLoaded, let account = current.account,
-        account.server == tabs.savedTabAccount?.server,
-        account.viewer == tabs.savedTabAccount?.viewer
-      else { return }
-      if current.live {
-        let returned =
-          known.live && known.account == account && known.loadRevision == current.loadRevision
-          ? current.archivedByID.filter { known.archivedByID[$0.key] != $0.value }
-          : current.archivedByID
-        if !returned.isEmpty {
-          tabs.reconcileListed(returned.filter { !current.departing.contains($0.key) })
-        }
+  func reconcile(_ latest: SessionPresence, known: inout SessionPresence) {
+    let current = latest.account == known.account ? latest.holding(known) : latest
+    defer { known = current }
+    let tabs = session.tabs
+    guard current.isLoaded, let account = current.account,
+      account.server == tabs.savedTabAccount?.server,
+      account.viewer == tabs.savedTabAccount?.viewer
+    else { return }
+    if current.live {
+      let returned =
+        known.live && known.account == account && known.loadRevision == current.loadRevision
+        ? current.archivedByID.filter { known.archivedByID[$0.key] != $0.value }
+        : current.archivedByID
+      if !returned.isEmpty {
+        tabs.reconcileListed(returned.filter { !current.departing.contains($0.key) })
       }
-      guard known.isLoaded, known.account == account else { return }
-      let gone = Self.departed(previous: known.archivedByID, current: current.archivedByID)
-      let archived = gone.filter { current.archivedByID[$0] == true }
-      if !archived.isEmpty { tabs.removeSessions(archived) }
-      let absent = gone.subtracting(archived)
-      if !absent.isEmpty { tabs.suspendSessions(absent) }
     }
-    .onChange(of: missingSessions, initial: true) { _, missing in
-      let connection = session.connection
-      guard !missing.isEmpty, let server = connection.connectedServer,
-        server.baseUrl == session.tabs.savedTabAccount?.server,
-        server.userId == session.tabs.savedTabAccount?.viewer
-      else { return }
-      session.tabs.suspendSessions(missing)
-    }
+    guard known.isLoaded, known.account == account else { return }
+    let gone = Self.departed(previous: known.archivedByID, current: current.archivedByID)
+    let archived = gone.filter { current.archivedByID[$0] == true }
+    if !archived.isEmpty { tabs.removeSessions(archived) }
+    let absent = gone.subtracting(archived)
+    if !absent.isEmpty { tabs.suspendSessions(absent) }
+  }
+
+  func suspendMissing(_ missing: Set<String>) {
+    guard !missing.isEmpty, let server = session.connection.connectedServer,
+      server.baseUrl == session.tabs.savedTabAccount?.server,
+      server.userId == session.tabs.savedTabAccount?.viewer
+    else { return }
+    session.tabs.suspendSessions(missing)
   }
 
   /// The open sessions the server says no longer exist.
-  private var missingSessions: Set<String> {
+  var missingSessions: Set<String> {
     let list = session.connection.sessionList
     let answers = session.openSessionIDs.compactMap { id in
-      session.connection.conversations[id].map { conversation in
+      session.connection.openConversation(id).map { conversation in
         SessionAnswer(
           id: id, isClosed: conversation.isClosed,
           answeredNotFound: conversation.answeredNotFoundBeforeLoading)
       }
     }
-    return Self.missing(answers, isListLoaded: list.isLoaded, listed: Set(list.sessionsByID.keys))
+    let listed = Set(
+      answers.lazy.filter(\.answeredNotFound).map(\.id).filter {
+        list.archivedByID[$0] != nil
+      })
+    return Self.missing(answers, isListLoaded: list.isLoaded, listed: listed)
   }
 
   /// A closed session is gone. A 404 alone can be a proxy whose backend is restarting, so it
@@ -77,7 +76,7 @@ struct SessionTabsLifecycle: ViewModifier {
   }
 
   /// Each known session's archived flag, once the list has loaded.
-  private var presence: SessionPresence {
+  var presence: SessionPresence {
     let list = session.connection.sessionList
     guard list.isLoaded else { return SessionPresence() }
     let connection = session.connection
@@ -87,7 +86,7 @@ struct SessionTabsLifecycle: ViewModifier {
     return SessionPresence(
       account: account, live: !connection.isShowingSavedList && !connection.isOffline,
       isLoaded: true, loadRevision: list.loadRevision,
-      archivedByID: list.sessionsByID.mapValues(\.isArchived),
+      archivedByID: list.archivedByID,
       departing: list.departing)
   }
 

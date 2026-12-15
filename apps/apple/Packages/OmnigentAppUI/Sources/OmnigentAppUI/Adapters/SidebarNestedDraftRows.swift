@@ -1,8 +1,8 @@
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
 
 /// The provisional "New nested agent" rows of open Add nested agent composers, as the web's
 /// `withNestedSessionDrafts` lays them over the sidebar: each the last member of its source's
@@ -58,11 +58,13 @@ enum SidebarNestedDraftRows {
 }
 
 /// Drops the provisional rows the list now shows for real, as rows arrive.
-struct NestedDraftRetirement: ViewModifier {
+struct NestedDraftRetirement {
   let connection: ConnectionStore
 
-  func body(content: Content) -> some View {
-    content.onChange(of: trigger, initial: true) {
+  func observe(_ changes: NativeObservation) {
+    changes.bind {
+      trigger
+    } update: { _ in
       let list = connection.sessionList
       connection.creationStore?.retireNestedDrafts { list.session($0) }
     }

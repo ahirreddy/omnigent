@@ -1,5 +1,3 @@
-import SwiftUI
-
 #if canImport(AppKit)
   import AppKit
 #else
@@ -9,12 +7,13 @@ import SwiftUI
 /// A message split into runs of blocks drawn as text and the blocks between them.
 nonisolated struct MessageTextSplit {
   var pieces: [MessageTextPiece]
+  let separatesControls: Bool
   /// The workspace paths the message cites.
   var cited: [CitedPath]
 
   /// Splits `blocks` where a block can't be text: display math, a diagram, an image or a
   /// table too wide.
-  init(_ blocks: [MarkdownBlock], ramp: TypeRamp) {
+  init(_ blocks: [MarkdownBlock], ramp: TypeRamp, separatesControls: Bool = false) {
     var pieces: [MessageTextPiece] = []
     var run: [MarkdownBlock] = []
     var runGap: CGFloat = 0
@@ -28,7 +27,7 @@ nonisolated struct MessageTextSplit {
     }
     for (index, block) in blocks.enumerated() {
       let gap = ramp.spacing(above: block, after: index > 0 ? blocks[index - 1] : nil)
-      if Self.drawsAsText(block, ramp: ramp) {
+      if Self.drawsAsText(block, ramp: ramp, separatesControls: separatesControls) {
         if run.isEmpty { runGap = gap }
         run.append(block)
       } else {
@@ -38,23 +37,30 @@ nonisolated struct MessageTextSplit {
     }
     flush()
     self.pieces = pieces
+    self.separatesControls = separatesControls
     cited = MarkdownBlock.citedPaths(in: blocks)
   }
 
   /// Whether `block` draws as text. A list or quote holding a block that can't stays whole,
   /// drawn as ``MarkdownView`` draws it.
-  static func drawsAsText(_ block: MarkdownBlock, ramp: TypeRamp) -> Bool {
+  static func drawsAsText(
+    _ block: MarkdownBlock, ramp: TypeRamp, separatesControls: Bool = false
+  ) -> Bool {
     switch block {
     case .paragraph, .heading, .rule, .html: true
-    case .quote(let blocks): blocks.allSatisfy { drawsAsText($0, ramp: ramp) }
+    case .quote(let blocks):
+      blocks.allSatisfy { drawsAsText($0, ramp: ramp, separatesControls: separatesControls) }
     case .list(_, _, let items):
-      items.allSatisfy { $0.blocks.allSatisfy { drawsAsText($0, ramp: ramp) } }
-    case .code(let language, _): CodeHighlighting.fenceName(language) != "mermaid"
+      items.allSatisfy {
+        $0.blocks.allSatisfy { drawsAsText($0, ramp: ramp, separatesControls: separatesControls) }
+      }
+    case .code(let language, _):
+      !separatesControls && CodeHighlighting.fenceName(language) != "mermaid"
     #if os(macOS)
       // The grid keeps the same selectable cells and scroll position when a table gains focus.
       case .table: false
     #else
-      case .table(let table): MessageTableColumns.fits(table, ramp: ramp)
+      case .table(let table): !separatesControls && MessageTableColumns.fits(table, ramp: ramp)
     #endif
     case .image, .math, .videos: false
     }
@@ -83,6 +89,7 @@ final class MessageTextSplits {
   private struct Key: Hashable {
     var text: String
     var ramp: TypeRamp
+    var separatesControls: Bool
   }
 
   private var entries: BoundedCache<Key, MessageTextSplit>
@@ -91,9 +98,10 @@ final class MessageTextSplits {
     entries = BoundedCache(limit: limit)
   }
 
-  func split(_ text: String, ramp: TypeRamp) -> MessageTextSplit {
-    entries.value(for: Key(text: text, ramp: ramp)) {
-      MessageTextSplit(MarkdownCache.shared.blocks(for: text), ramp: ramp)
+  func split(_ text: String, ramp: TypeRamp, separatesControls: Bool = false) -> MessageTextSplit {
+    entries.value(for: Key(text: text, ramp: ramp, separatesControls: separatesControls)) {
+      MessageTextSplit(
+        MarkdownCache.shared.blocks(for: text), ramp: ramp, separatesControls: separatesControls)
     }
   }
 }

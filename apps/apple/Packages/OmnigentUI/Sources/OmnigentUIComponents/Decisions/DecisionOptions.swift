@@ -1,4 +1,4 @@
-import SwiftUI
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
@@ -21,24 +21,32 @@ struct DecisionOptions {
 }
 
 #if os(macOS)
-  extension DecisionOptions: NSViewRepresentable {
-    func makeNSView(context: Context) -> DecisionOptionsView { DecisionOptionsView(frame: .zero) }
-    func updateNSView(_ view: DecisionOptionsView, context: Context) {
+  extension DecisionOptions: NativeControlConfiguration {
+    typealias Coordinator = Void
+    typealias Control = DecisionOptionsView
+    func makeControl(context: Context) -> DecisionOptionsView { DecisionOptionsView(frame: .zero) }
+    func refresh(_ view: DecisionOptionsView, context: Context) {
       view.update(self, environment: context.environment)
     }
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: DecisionOptionsView, context: Context)
+    func measure(
+      _ proposal: ControlSizeLimit, control nsView: DecisionOptionsView, context: Context
+    )
       -> CGSize?
     {
       nsView.size(at: proposal.width)
     }
   }
 #else
-  extension DecisionOptions: UIViewRepresentable {
-    func makeUIView(context: Context) -> DecisionOptionsView { DecisionOptionsView(frame: .zero) }
-    func updateUIView(_ view: DecisionOptionsView, context: Context) {
+  extension DecisionOptions: NativeControlConfiguration {
+    typealias Coordinator = Void
+    typealias Control = DecisionOptionsView
+    func makeControl(context: Context) -> DecisionOptionsView { DecisionOptionsView(frame: .zero) }
+    func refresh(_ view: DecisionOptionsView, context: Context) {
       view.update(self, environment: context.environment)
     }
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: DecisionOptionsView, context: Context)
+    func measure(
+      _ proposal: ControlSizeLimit, control uiView: DecisionOptionsView, context: Context
+    )
       -> CGSize?
     {
       uiView.size(at: proposal.width)
@@ -64,7 +72,7 @@ final class DecisionOptionsView: DecisionOptionsBase {
   }
   private var layoutCache: Arrangement?
 
-  func update(_ request: DecisionOptions, environment: EnvironmentValues) {
+  func update(_ request: DecisionOptions, environment: NativeViewContext) {
     act = request.act
     let expanded = request.expanded
     let enabled = request.enabled && environment.isEnabled
@@ -77,7 +85,7 @@ final class DecisionOptionsView: DecisionOptionsBase {
       let nextFont = NSFont.systemFont(ofSize: size)
     #else
       let traits = UITraitCollection(
-        preferredContentSizeCategory: UIContentSizeCategory(environment.dynamicTypeSize))
+        preferredContentSizeCategory: environment.dynamicTypeSize.category)
       let nextFont = UIFont.preferredFont(
         forTextStyle: expanded ? .body : .subheadline, compatibleWith: traits)
     #endif
@@ -134,7 +142,7 @@ final class DecisionOptionsView: DecisionOptionsBase {
 
   private func configure(
     _ button: OptionButton, title answer: String, identifier: String?, cancels: Bool,
-    environment: EnvironmentValues
+    environment: NativeViewContext
   ) {
     #if os(macOS)
       button.secondary = cancels
@@ -147,7 +155,7 @@ final class DecisionOptionsView: DecisionOptionsBase {
       button.alignment = expanded ? (rightToLeft ? .right : .left) : .center
     #else
       let traits = UITraitCollection(
-        preferredContentSizeCategory: UIContentSizeCategory(environment.dynamicTypeSize))
+        preferredContentSizeCategory: environment.dynamicTypeSize.category)
       button.isEnabled = enabled
       var title = AttributedString(answer)
       title.font = cancels ? .preferredFont(forTextStyle: .callout, compatibleWith: traits) : font

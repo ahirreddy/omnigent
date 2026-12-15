@@ -1,48 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
-
-  extension EnvironmentValues {
-    @Entry var usesAppKitSidebarRows =
-      UserDefaults.standard.string(forKey: "omnigent:sidebar-rows") == "appkit"
-  }
-
-  extension SessionRow {
-    func nativeLabels(_ metadata: [Detail]) -> some View {
-      MacSessionRowText(content: nativeText(metadata))
-        .anchorPreference(
-          key: SessionMarkAnchor.self,
-          value: .rect(CGRect(x: 0, y: 0, width: 1, height: MacSessionRowTextView.titleHeight))
-        ) { $0 }
-        .accessibilityHidden(true)
-    }
-
-  }
-
-  struct MacSessionRowText: NSViewRepresentable {
-    typealias Caption = SessionRowLabels.Caption
-    typealias Content = SessionRowLabels
-
-    let content: Content
-
-    func makeNSView(context: Context) -> MacSessionRowTextView {
-      let view = MacSessionRowTextView(frame: .zero)
-      view.show(content)
-      return view
-    }
-
-    func updateNSView(_ view: MacSessionRowTextView, context: Context) {
-      view.show(content)
-    }
-
-    func sizeThatFits(
-      _ proposal: ProposedViewSize, nsView view: MacSessionRowTextView, context: Context
-    ) -> CGSize? {
-      view.show(content)
-      let size = view.idealSize
-      return CGSize(width: min(size.width, proposal.width ?? size.width), height: size.height)
-    }
-  }
+  import OmnigentPlatform
 
   /// Draws up to three single-line labels, reusing their measurements while the sidebar resizes.
   final class MacSessionRowTextView: NSView {
@@ -50,6 +8,12 @@
     private static let unreadFont = NSFont.systemFont(
       ofSize: titleFont.pointSize, weight: .semibold)
     private static let captionFont = NSFont.preferredFont(forTextStyle: .caption1)
+    private static let rightAligned: NSParagraphStyle = {
+      let paragraph = NSMutableParagraphStyle()
+      paragraph.lineBreakMode = .byTruncatingTail
+      paragraph.alignment = .right
+      return paragraph
+    }()
     private static let truncating: NSParagraphStyle = {
       let paragraph = NSMutableParagraphStyle()
       paragraph.lineBreakMode = .byTruncatingTail
@@ -61,7 +25,15 @@
     var isEditingTitle = false {
       didSet { if isEditingTitle != oldValue { needsDisplay = true } }
     }
-    private var content: MacSessionRowText.Content?
+    private var content: SessionRowLabels?
+    private var style: Style?
+    private(set) var currentTitleFont = MacSessionRowTextView.titleFont
+    var firstLineHeight: CGFloat { lines.first?.height ?? Self.titleHeight }
+    private struct Style: Equatable {
+      var size: InterfaceTextSize
+      var bold: Bool
+      var rtl: Bool
+    }
     private var lines: [Line] = []
     private(set) var idealSize = CGSize.zero
     @objc var drawnText: String { lines.map(\.text.string).joined(separator: "\n") }
@@ -76,15 +48,33 @@
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    func show(_ next: MacSessionRowText.Content) {
-      guard next != content else { return }
+    func show(
+      _ next: SessionRowLabels, environment: NativeViewContext = NativeViewContext()
+    ) {
+      let nextStyle = Style(
+        size: environment.dynamicTypeSize, bold: environment.legibilityWeight == .bold,
+        rtl: environment.layoutDirection == .rightToLeft)
+      guard next != content || nextStyle != style else { return }
       content = next
+      style = nextStyle
+      userInterfaceLayoutDirection = nextStyle.rtl ? .rightToLeft : .leftToRight
+      let captionFont: NSFont
+      if nextStyle.size == .large && !nextStyle.bold {
+        currentTitleFont = next.unread ? Self.unreadFont : Self.titleFont
+        captionFont = Self.captionFont
+      } else {
+        let font = environment.font(
+          .callout, weight: next.unread || nextStyle.bold ? .semibold : .regular)
+        currentTitleFont = font
+        captionFont =
+          environment.font(.caption1, weight: nextStyle.bold ? .semibold : .regular)
+      }
       let title = line(
-        .init(text: next.title), font: next.unread ? Self.unreadFont : Self.titleFont,
+        .init(text: next.title), font: currentTitleFont,
         color: next.muted ? .secondaryLabelColor : .labelColor)
       lines = [title]
       for caption in [next.goal, next.metadata].compactMap({ $0 }) {
-        lines.append(line(caption, font: Self.captionFont, color: .secondaryLabelColor))
+        lines.append(line(caption, font: captionFont, color: .secondaryLabelColor))
       }
       idealSize = CGSize(
         width: lines.map(\.width).max() ?? 0,
@@ -96,10 +86,11 @@
       ceil(font.ascender - font.descender + font.leading)
     }
 
-    private func line(_ caption: MacSessionRowText.Caption, font: NSFont, color: NSColor) -> Line {
+    private func line(_ caption: SessionRowLabels.Caption, font: NSFont, color: NSColor) -> Line {
+      let paragraph = style?.rtl == true ? Self.rightAligned : Self.truncating
       let text = NSAttributedString(
         string: caption.text,
-        attributes: [.font: font, .foregroundColor: color, .paragraphStyle: Self.truncating])
+        attributes: [.font: font, .foregroundColor: color, .paragraphStyle: paragraph])
       let image = caption.symbol.flatMap {
         NSImage(systemSymbolName: $0, accessibilityDescription: nil)?
           .withSymbolConfiguration(

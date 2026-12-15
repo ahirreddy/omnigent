@@ -1,8 +1,8 @@
 import OmnigentCoreFFI
 import OmnigentServices
 
-/// Stores for SwiftUI previews and the offline sample, backed by the core's demo server: the real
-/// core, sample sessions, and replies that stream on a timer. No network is used.
+/// Previews and the offline sample use the core's demo server. It supplies sample sessions
+/// and streams replies on a timer without making network requests.
 public enum PreviewData {
   /// The address the offline sample server answers on; the demo connects to it on launch.
   public static let demoServerURL = "http://127.0.0.1:6767"

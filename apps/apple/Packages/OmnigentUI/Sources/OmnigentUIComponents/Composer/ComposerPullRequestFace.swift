@@ -1,4 +1,4 @@
-import SwiftUI
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
@@ -17,14 +17,14 @@ final class ComposerPullRequestFace: LinkedRequestBaseView {
     fileprivate let titleHeight: CGFloat
     let rtl: Bool
 
-    init(_ environment: EnvironmentValues) {
+    init(_ environment: NativeViewContext) {
       appearance = .init(environment)
       rtl = environment.layoutDirection == .rightToLeft
       #if os(macOS)
         let callout = NSFont.preferredFont(forTextStyle: .callout)
       #else
         let traits = UITraitCollection(
-          preferredContentSizeCategory: UIContentSizeCategory(environment.dynamicTypeSize))
+          preferredContentSizeCategory: environment.dynamicTypeSize.category)
         let callout = UIFont.preferredFont(forTextStyle: .callout, compatibleWith: traits)
       #endif
       titleFont = .systemFont(

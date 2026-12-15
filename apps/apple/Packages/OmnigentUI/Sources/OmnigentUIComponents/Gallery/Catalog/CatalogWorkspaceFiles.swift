@@ -1,5 +1,11 @@
+import OmnigentPlatform
 import OmnigentWorkspaceUI
-import SwiftUI
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Workspace files: the file viewer's review and edit modes, and the Files tab's search.
 enum WorkspaceFilesCatalog {
@@ -11,40 +17,47 @@ enum WorkspaceFilesCatalog {
         systemImage: "doc.text", canvas: .fixed(width: 720, height: 460),
         keywords: ["files", "edit", "save", "comment", "search", "sort"],
         states: [
-          CatalogState("review", "Review") { WorkspaceFileSample(stage: .review) },
-          CatalogState("edit", "Unsaved edit") { WorkspaceFileSample(stage: .edit) },
-          CatalogState("conflict", "Conflict") { WorkspaceFileSample(stage: .conflict) },
-          CatalogState("comments", "Comments panel") { WorkspaceFileSample(stage: .comments) },
-          CatalogState("markdown", "Markdown editor") { WorkspaceFileSample(stage: .markdown) },
-          CatalogState("search", "File search") { WorkspaceFileSample(stage: .search) },
+          CatalogState("review", "Review") {
+            WorkspaceFileSample(stage: .review).makeView(in: $0.environment)
+          },
+          CatalogState("edit", "Unsaved edit") {
+            WorkspaceFileSample(stage: .edit).makeView(in: $0.environment)
+          },
+          CatalogState("conflict", "Conflict") {
+            WorkspaceFileSample(stage: .conflict).makeView(in: $0.environment)
+          },
+          CatalogState("comments", "Comments panel") {
+            WorkspaceFileSample(stage: .comments).makeView(in: $0.environment)
+          },
+          CatalogState("markdown", "Markdown editor") {
+            WorkspaceFileSample(stage: .markdown).makeView(in: $0.environment)
+          },
+          CatalogState("search", "File search") {
+            WorkspaceFileSample(stage: .search).makeView(in: $0.environment)
+          },
         ])
     ]
   }
 }
 
 /// One stage of the sample workspace, prepared on appear.
-private struct WorkspaceFileSample: View {
+private struct WorkspaceFileSample {
   enum Stage { case review, edit, conflict, comments, markdown, search }
 
   let stage: Stage
-  @State private var source = SampleWorkspaceDataSource()
-  @State private var browser: WorkspaceBrowserModel?
+  private let source = SampleWorkspaceDataSource()
 
-  var body: some View {
-    Group {
-      if let browser {
-        if stage == .search {
-          FileTreeView(model: browser.tree, source: source, actions: .none)
-            .frame(width: 340)
-        } else {
-          WorkspaceDocumentView(model: browser, actions: actions)
-        }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    ContentLoad(LoadingCaptionView(title: "Loading workspace…")) { show in
+      let browser = await prepare()
+      if stage == .search {
+        let tree = FileTreeView(model: browser.tree, source: source, actions: .none)
+        show(SizedContent(tree.makeView(in: context), width: 340))
       } else {
-        ProgressView()
+        let document = WorkspaceDocumentView(model: browser, actions: actions, defaults: defaults)
+        show(document.makeView(in: context))
       }
     }
-    .defaultAppStorage(defaults)
-    .task { await prepare() }
   }
 
   private var actions: WorkspaceActions {
@@ -56,14 +69,15 @@ private struct WorkspaceFileSample: View {
 
   /// The view mode the stage opens in, kept apart from the app's own setting.
   private var defaults: UserDefaults {
-    let defaults = UserDefaults(suiteName: "gallery.workspace-files") ?? .standard
+    let defaults =
+      UserDefaults(suiteName: "gallery.workspace-files.\(stage)") ?? CatalogSettings.scratchDefaults
     let mode = [.review, .comments].contains(stage) ? "source" : "edit"
     defaults.set(mode, forKey: "workspace.fileViewMode")
     defaults.set(stage == .comments, forKey: "workspace.showsComments")
     return defaults
   }
 
-  private func prepare() async {
+  private func prepare() async -> WorkspaceBrowserModel {
     let browser = WorkspaceBrowserModel(source: source)
     let path = WorkspaceSamples.mainFile.path
     if let span = FileTextSpan.line(2, in: WorkspaceSamples.mainText, path: path) {
@@ -92,7 +106,7 @@ private struct WorkspaceFileSample: View {
       browser.tree.filter = ".rs"
       await browser.tree.searchNow()
     }
-    self.browser = browser
+    return browser
   }
 
   /// A second comment, already sent to the agent, so the panel's Sent tab has one.

@@ -1,5 +1,11 @@
 public import Foundation
-public import SwiftUI
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// A comment in an inline review conversation.
 nonisolated public struct PullRequestReviewCommentRow: Hashable, Sendable, Identifiable {
@@ -108,9 +114,9 @@ nonisolated public struct PullRequestNewThreadState: Hashable, Sendable {
 /// What review conversations can do. `nil` hides the control.
 public struct PullRequestReviewActions {
   /// Host controls for changing one thread’s resolved state.
-  public var resolution: (@MainActor (String) -> AnyView?)?
+  public var resolution: (@MainActor (String) -> NativeView?)?
   /// Host controls for a published inline comment.
-  public var commentTools: (@MainActor (String, String) -> AnyView?)?
+  public var commentTools: (@MainActor (String, String) -> NativeView?)?
   /// Keeps a reply's text, by thread.
   public var setReply: (@MainActor (_ threadID: String, _ text: String) -> Void)?
   /// Posts a thread's reply.

@@ -1,7 +1,7 @@
 #if os(iOS)
   import Observation
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   import UIKit
 
@@ -17,13 +17,14 @@
 
     @Test("The workspace presents and dismisses a live UIKit overview in its own window")
     func workspacePresentation() async throws {
-      @Bindable var workspace = Workspace()
-      let screen = try InProcessWindow(
-        ObservationScope("workspace tabs") {
-          Color.clear.tabOverview(
-            isPresented: $workspace.showsOverview, state: workspace.tabs,
-            actions: workspace.spy.actions)
-        })
+      let workspace = Workspace()
+      let anchor = ObservedTabControl {
+        TabOverviewPresentation(
+          isPresented: NativeValue(
+            get: { workspace.showsOverview }, set: { workspace.showsOverview = $0 }),
+          state: workspace.tabs, actions: workspace.spy.actions)
+      }
+      let screen = try InProcessWindow(view: anchor)
       defer { screen.close() }
       screen.window.windowScene = try #require(
         UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)

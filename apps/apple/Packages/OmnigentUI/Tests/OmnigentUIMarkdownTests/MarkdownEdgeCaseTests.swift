@@ -3,7 +3,7 @@
   import OmnigentWorkspaceUI
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import UniformTypeIdentifiers
   import Testing
   import WebKit
@@ -71,15 +71,13 @@
     @Test("An equation still streaming reads as text rather than typesetting")
     func openEquationStaysText() throws {
       let screen = transcriptScreen(
-        MathBlockView(tex: "x^2").environment(\.markdownBlockIsOpen, true))
+        { MathBlockView(tex: "x^2").makeView(in: $0.setting(\.markdownBlockIsOpen, true)) })
       defer { screen.close() }
       #expect(try screen.shows("x\u{00B2}"))
     }
 
-    @Test(
-      "A recording link opens the file from its sentence above the scrollable previews",
-      arguments: [MessageTextRenderer.swiftUI, .textKit])
-    func recordingLinkInSentence(renderer: MessageTextRenderer) async throws {
+    @Test("A recording link opens the file from its sentence above the scrollable previews")
+    func recordingLinkInSentence() async throws {
       let source = "[Before](a.webm) and [after](b.mov) work."
       let blocks = MarkdownParser.parse(source)
       guard case .paragraph(let text) = blocks.first else {
@@ -93,9 +91,7 @@
         listFolder: { _ in WorkspaceFolderListing(files: ["a.webm", "b.mov"]) },
         videoSource: SampleWorkspaceDataSource(), open: { opened.append($0) })
       let screen = transcriptScreen(
-        MessageMarkdown(text: source)
-          .environment(\.messageTextRenderer, renderer)
-          .environment(\.workspaceFileLinks, links),
+        { MessageMarkdown(text: source).makeView(in: $0.setting(\.workspaceFileLinks, links)) },
         width: 320, height: 400)
       defer { screen.close() }
       try await letTasksRun(screen)
@@ -123,7 +119,9 @@
         },
         open: { opened.append($0) })
       let screen = transcriptScreen(
-        MarkdownView("[src/a.ts](src/a.ts)").environment(\.workspaceFileLinks, links))
+        {
+          MarkdownView("[src/a.ts](src/a.ts)").makeView(in: $0.setting(\.workspaceFileLinks, links))
+        })
       defer { screen.close() }
       try await letTasksRun(screen)
       #expect(listed == ["src"])

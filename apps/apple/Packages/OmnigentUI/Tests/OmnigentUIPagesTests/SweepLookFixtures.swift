@@ -1,5 +1,5 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
 
 @testable import OmnigentUIComponents
 
@@ -18,7 +18,7 @@ enum SweepLookFixtures {
       status: status, detail: "Created in this session")
   }
 
-  static func list(offline: Bool) -> some View {
+  static func list(offline: Bool, in values: NativeViewContext) -> NativeView {
     let rows = [
       summary(42, "Retry uploads on timeout", .failing),
       summary(43, "Add the settings search", .running),
@@ -43,7 +43,8 @@ enum SweepLookFixtures {
       if !item.isEmpty { extras.rows[row.url] = item }
     }
     return PullRequestsPanel(
-      state: .loaded(rows, synced: true), extras: extras, open: nil, refresh: {})
+      state: .loaded(rows, synced: true), extras: extras, open: nil, refresh: {}
+    ).makeView(in: values)
   }
 
   static var detail: PullRequestDetailViewState {
@@ -91,16 +92,17 @@ enum SweepLookFixtures {
     return extras
   }
 
-  static var summaryTab: some View {
-    PullRequestSummaryView(state: detail, extras: extras, open: nil)
+  static func summaryTab(in values: NativeViewContext) -> NativeView {
+    return PullRequestSummaryView(state: detail, extras: extras, open: nil).makeView(in: values)
   }
 
-  static var commentsTab: some View {
-    PullRequestCommentsView(
-      state: detail, extras: extras, open: nil, keptDraft: .constant("Thanks, merging now."))
+  static func commentsTab(in values: NativeViewContext) -> NativeView {
+    return PullRequestCommentsView(
+      state: detail, extras: extras, open: nil, keptDraft: .constant("Thanks, merging now.")
+    ).makeView(in: values)
   }
 
-  static var suggestion: some View {
+  static func suggestion(in values: NativeViewContext) -> NativeView {
     let comments = [
       PullRequestReviewCommentRow(
         id: "s1", author: "sam", date: now.addingTimeInterval(-1_800),
@@ -121,11 +123,15 @@ enum SweepLookFixtures {
     actions.reply = { _ in }
     actions.setReply = { _, _ in }
     actions.account = "dev-bot"
-    return PullRequestReviewThreadsView(threads: [thread, moved], actions: actions)
-      .padding(Theme.Spacing.medium)
+    return NativeStack(
+      insets: .init(Theme.Spacing.medium),
+      views: [
+        PullRequestReviewThreadsView(threads: [thread, moved], actions: actions).makeView(
+          in: values)
+      ])
   }
 
-  static var unresolved: some View {
+  static func unresolved(in values: NativeViewContext) -> NativeView {
     var extras = PullRequestPanelExtras()
     extras.actions.setAccount = { _ in }
     extras.accountChoices = [
@@ -139,28 +145,40 @@ enum SweepLookFixtures {
           "Pick the account to use, or run `gh auth status` on the host to confirm the GitHub "
           + "CLI is signed in.",
         systemImage: "key"),
-      extras: extras, listCount: 1, open: nil)
+      extras: extras, listCount: 1, open: nil
+    ).makeView(in: values)
   }
 
-  static var remote: some View {
-    PullRequestDetailView(
+  static func remote(in values: NativeViewContext) -> NativeView {
+    return PullRequestDetailView(
       content: .unavailable(
         title: "No supported remote",
         message: "Omnigent couldn\u{2019}t identify the git provider for `git.example.com`.\n\n"
           + "On the execution host, run `glab auth login --hostname git.example.com` for GitLab "
           + "or `gh auth login --hostname git.example.com` for GitHub Enterprise.",
         systemImage: "server.rack"),
-      extras: PullRequestPanelExtras(), listCount: 1, open: nil)
+      extras: PullRequestPanelExtras(), listCount: 1, open: nil
+    ).makeView(in: values)
   }
 
-  static var toolFields: some View {
-    let input = ToolFieldValue.fields(
-      json: #"{"path":"App/Retry.swift","limit":40,"recursive":false,"options":{"depth":2}}"#)
+  static func toolFields(in values: NativeViewContext) -> NativeView {
+    let input = #"{"path":"App/Retry.swift","limit":40,"recursive":false,"options":{"depth":2}}"#
     let output = #"{"matches":3,"files":["Retry.swift","Upload.swift"],"truncated":false}"#
-    return ToolFieldsBody(input: input, output: output).padding(Theme.Spacing.medium)
+    let call = PreviewData.tool(
+      "search", kind: .toolCall, title: "Search", summary: "",
+      details: [
+        DetailSection(id: "arguments", title: "Input", text: input, isCode: true)
+      ], callId: "search")
+    let result = PreviewData.tool(
+      "found", kind: .toolResult, title: "Search", summary: "",
+      details: [
+        DetailSection(id: "output", title: "Output", text: output, isCode: true)
+      ], callId: "search")
+    let details = ToolRowDetails(entry: ToolEntry(call: call, result: result), found: nil)
+    return NativeStack(insets: .init(Theme.Spacing.medium), views: [details.makeView(in: values)])
   }
 
-  static var smartRouting: some View {
+  static func smartRouting(in values: NativeViewContext) -> NativeView {
     let arguments = #"""
       {"tasks":[{"title":"Fix the login retry","agents":[{"agent":"codex"}]},
                 {"title":"Write the release notes","agents":[{"agent":"claude"}]}]}
@@ -172,13 +190,16 @@ enum SweepLookFixtures {
         {"title":"Write the release notes","model":"databricks-claude-haiku-4",
          "rationale":"Short prose from a known change list."}]}
       """#
-    return SmartRoutingCardView(
-      plan: .read(arguments: arguments, output: output), isJudging: false, output: output
-    )
-    .padding(Theme.Spacing.medium)
+    return NativeStack(
+      insets: .init(Theme.Spacing.medium),
+      views: [
+        SmartRoutingCardView(
+          plan: .read(arguments: arguments, output: output), isJudging: false, output: output
+        ).makeView(in: values)
+      ])
   }
 
-  static var mcpPanel: some View {
+  static func mcpPanel(in values: NativeViewContext) -> NativeView {
     var docs = McpServersPanelState.Row(
       id: "docs", name: "docs", detail: "kit plugin \u{00B7} mcp.example.com", symbol: .failed)
     docs.account = "Account: Connected"
@@ -197,22 +218,26 @@ enum SweepLookFixtures {
     var files = McpServersPanelState.Row(id: "files", name: "files", symbol: .connected)
     files.live = "In this session: Connected"
     let state = McpServersPanelState(rows: [docs, search, vault, files])
-    return McpServersPanel(
-      state: state, actions: McpServersPanelActions(perform: { _ in }, openSettings: {})
-    )
-    .frame(maxWidth: 480)
-    .padding(Theme.Spacing.medium)
+    return NativeStack(
+      insets: .init(Theme.Spacing.medium),
+      views: [
+        McpServersPanel(
+          state: state, actions: McpServersPanelActions(perform: { _ in }, openSettings: {})
+        ).makeView(in: values)
+      ])
   }
 
-  static var quickAnswer: some View {
-    QuickAnswerView(
-      answer: ComposerQuickAnswer(
-        question: "Which test covers the retry delay?",
-        answer: "`UploadRetryTests.testBackoffDoubles` checks the 1, 2 and 4 second waits.",
-        isTruncated: true),
-      dismiss: {}
-    )
-    .frame(maxWidth: 480)
-    .padding(Theme.Spacing.medium)
+  static func quickAnswer(in values: NativeViewContext) -> NativeView {
+    return NativeStack(
+      insets: .init(Theme.Spacing.medium),
+      views: [
+        QuickAnswerView(
+          answer: ComposerQuickAnswer(
+            question: "Which test covers the retry delay?",
+            answer: "`UploadRetryTests.testBackoffDoubles` checks the 1, 2 and 4 second waits.",
+            isTruncated: true),
+          dismiss: {}
+        ).makeView(in: values)
+      ])
   }
 }

@@ -1,24 +1,8 @@
 #if os(iOS)
   import OmnigentPlatform
-  import SwiftUI
   import UIKit
 
   /// The same terminal page in a session's Terminal mode and in a shell tab.
-  struct MobileAttachedTerminal: UIViewRepresentable {
-    let controller: TerminalSurfaceController
-
-    func makeUIView(context: Context) -> MobileTerminalPage { MobileTerminalPage() }
-
-    func updateUIView(_ page: MobileTerminalPage, context: Context) {
-      page.mount(controller)
-      page.links.bind(to: controller, opener: context.environment.openTerminalURL)
-    }
-
-    static func dismantleUIView(_ page: MobileTerminalPage, coordinator: Void) {
-      page.unmount()
-    }
-  }
-
   final class MobileTerminalPage: UIView {
     let links = TerminalLinkHandler()
     private weak var controller: TerminalSurfaceController?

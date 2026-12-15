@@ -1,69 +1,42 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
 
-/// Retains the message and each action when the pane crosses from one line to a wrapped row.
-struct QueuedMessageLayout: Layout {
-  let spacing: CGFloat
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
-  struct Arrangement {
-    let size: CGSize
-    let text: CGRect
-    let tools: CGRect
+/// A local gesture keeps queued text and attachments inside their conversation.
+final class QueuedMessageHandle: NativeSlot {
+  private weak var queueStack: NativeStack?
+  private let change: (CGPoint?, Bool) -> Void
 
-    init(width: CGFloat, subviews: Subviews, idealTools: CGSize, gap: CGFloat) {
-      let inline = idealTools.width == 0 || width >= 144 + gap + idealTools.width
-      let toolsSize =
-        inline ? idealTools : subviews[1].sizeThatFits(.init(width: width, height: nil))
-      let textWidth = inline && toolsSize.width > 0 ? width - gap - toolsSize.width : width
-      let textSize = subviews[0].sizeThatFits(.init(width: textWidth, height: nil))
-      let height: CGFloat
-      if inline {
-        height = max(textSize.height, toolsSize.height)
-        text = CGRect(
-          x: 0, y: (height - textSize.height) / 2, width: textWidth, height: textSize.height)
-        tools = CGRect(
-          origin: CGPoint(x: width - toolsSize.width, y: (height - toolsSize.height) / 2),
-          size: toolsSize)
-      } else {
-        text = CGRect(x: 0, y: 0, width: width, height: textSize.height)
-        tools = CGRect(origin: CGPoint(x: 0, y: text.maxY + gap), size: toolsSize)
-        height = tools.maxY
-      }
-      size = CGSize(width: width, height: height)
-    }
+  #if os(macOS)
+    private typealias Drag = NSPanGestureRecognizer
+  #else
+    private typealias Drag = UIPanGestureRecognizer
+  #endif
+
+  init(in queueStack: NativeStack, change: @escaping (CGPoint?, Bool) -> Void) {
+    self.queueStack = queueStack
+    self.change = change
+    super.init(frame: .zero)
+    content = SizedContent(contentIcon("line.3.horizontal", size: 13), width: 24, height: 24)
+    explain("Drag to reorder")
+    describeContent("Reorder")
+    addGestureRecognizer(Drag(target: self, action: #selector(dragged(_:))))
   }
 
-  struct Cache {
-    var tools: CGSize
-    var arrangement: Arrangement?
-  }
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
 
-  func makeCache(subviews: Subviews) -> Cache {
-    Cache(tools: subviews[1].sizeThatFits(.unspecified))
-  }
-
-  private func arrange(_ width: CGFloat?, _ subviews: Subviews, _ cache: inout Cache) -> Arrangement
-  {
-    let ideal = 144 + spacing + cache.tools.width
-    let width = width.flatMap { $0.isFinite ? max(0, $0) : nil } ?? ideal
-    if let result = cache.arrangement, result.size.width == width { return result }
-    let result = Arrangement(
-      width: width, subviews: subviews, idealTools: cache.tools, gap: spacing)
-    cache.arrangement = result
-    return result
-  }
-
-  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
-    arrange(proposal.width, subviews, &cache).size
-  }
-
-  func placeSubviews(
-    in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache
-  ) {
-    let result = arrange(bounds.width, subviews, &cache)
-    for (item, rect) in zip(subviews, [result.text, result.tools]) {
-      item.place(
-        at: CGPoint(x: bounds.minX + rect.minX, y: bounds.minY + rect.minY),
-        proposal: .init(rect.size))
+  @objc private func dragged(_ gesture: Drag) {
+    guard let queueStack else { return }
+    switch gesture.state {
+    case .began, .changed: change(gesture.location(in: queueStack), false)
+    case .ended: change(gesture.location(in: queueStack), true)
+    default: change(nil, true)
     }
   }
 }

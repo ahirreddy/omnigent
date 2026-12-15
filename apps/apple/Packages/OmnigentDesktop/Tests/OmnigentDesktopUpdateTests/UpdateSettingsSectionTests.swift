@@ -3,21 +3,9 @@
   import Foundation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentDesktopUpdate
-
-  /// Settings' grouped form around the section, as General shows it.
-  private struct UpdatesForm: View {
-    let updater: SparkleUpdater
-    let issue: String?
-
-    var body: some View {
-      Form { UpdateSettingsSection(updater: updater, issue: issue) }
-        .formStyle(.grouped)
-    }
-  }
 
   /// Settings › General › Updates: the two switches, Check Now, Last checked and the issue line.
   @MainActor
@@ -30,9 +18,10 @@
 
     private func hosted(
       _ driver: FakeSparkleDriver, issue: String? = nil
-    ) -> OffscreenWindow<UpdatesForm> {
+    ) -> OffscreenWindow<NSView> {
       OffscreenWindow(
-        UpdatesForm(updater: IssueLog().updater(driver), issue: issue), width: 580, height: 400)
+        UpdateSettingsSection(updater: IssueLog().updater(driver), issue: issue), width: 580,
+        height: 400)
     }
 
     /// Where each control sits while all are enabled; a disabled one keeps its place.
@@ -45,7 +34,7 @@
     }
 
     private func click(
-      _ control: Control, in screen: OffscreenWindow<UpdatesForm>, layout: [CGRect]
+      _ control: Control, in screen: OffscreenWindow<NSView>, layout: [CGRect]
     ) throws {
       let frame = layout[control.rawValue]
       try screen.click(CGPoint(x: frame.midX, y: frame.midY))
@@ -127,7 +116,13 @@
       busy.canCheckForUpdates = false
       let busyScreen = hosted(busy)
       defer { busyScreen.close() }
-      #expect(busyScreen.controlFrames.count == 2, "only the switches")
+      let button = try #require(
+        busyScreen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "settings.updates.check-now"
+        })
+      #expect(!button.isEnabled)
+      let switches = busyScreen.allViews.compactMap { $0 as? NSSwitch }
+      #expect(switches.count == 2 && switches.allSatisfy(\.isEnabled))
       try click(.checkNow, in: busyScreen, layout: layout)
       #expect(busy.checkCount == 0)
       #expect(busy.startCount == 0)

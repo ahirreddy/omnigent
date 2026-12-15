@@ -1,12 +1,12 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// The form owns scrolling. Resource changes update the affected header and keep its button.
   final class MacInspectorResourceColumn: NSView {
     private var headers: [MacInspectorResourceHeader] = []
     private var cells: [MacInspectorResourceCell] = []
-    private var direction: LayoutDirection = .leftToRight
+    private var direction: InterfaceDirection = .leftToRight
     private var activate: ((String) -> Void)?
     private var measured: [CGFloat: Layout] = [:]
     private struct Layout {
@@ -16,7 +16,7 @@
     override var isFlipped: Bool { true }
 
     func show(
-      _ next: [MacInspectorResourceHeader], direction: LayoutDirection,
+      _ next: [MacInspectorResourceHeader], direction: InterfaceDirection,
       activate: @escaping (String) -> Void
     ) {
       self.activate = activate

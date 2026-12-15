@@ -1,6 +1,6 @@
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   import UIKit
 
@@ -12,10 +12,12 @@
   struct MobileNewTabMenuTests {
     private func controls(
       state: NewTabPageState, actions: NewTabPageActions, spy: TabSpy, defaults: UserDefaults
-    ) -> some View {
+    ) -> UIView {
       var tabs = spy.basicActions
       tabs.newTabMenu = { NewTabOptions(state: state, actions: actions) }
-      return TabStripControls(state: TabFixture.pair, actions: tabs).defaultAppStorage(defaults)
+      var context = NativeViewContext()
+      context.settingsDefaults = defaults
+      return TabStripControls(state: TabFixture.pair, actions: tabs).makeView(in: context)
     }
 
     @Test("VoiceOver opens the native launcher and choosing a terminal is remembered")
@@ -23,7 +25,7 @@
       let spy = TabSpy()
       let defaults = try TabFixture.scratchDefaults()
       let screen = try InProcessWindow(
-        controls(
+        view: controls(
           state: .init(terminals: .declared(["shell", "alternate"])), actions: spy.newTabActions,
           spy: spy, defaults: defaults))
       defer { screen.close() }
@@ -57,7 +59,7 @@
     func profiles() async throws {
       let spy = TabSpy()
       let screen = try InProcessWindow(
-        controls(
+        view: controls(
           state: .init(remoteBrowserProfiles: ["personal", "default"]), actions: spy.newTabActions,
           spy: spy, defaults: TabFixture.scratchDefaults()), width: 930, height: 780,
         horizontalSizeClass: .regular)
@@ -92,7 +94,7 @@
       let spy = TabSpy()
       let defaults = try TabFixture.scratchDefaults()
       let screen = try InProcessWindow(
-        controls(
+        view: controls(
           state: .init(remoteBrowserIssue: .serverDisabled), actions: .init(), spy: spy,
           defaults: defaults))
       defer { screen.close() }
@@ -102,7 +104,7 @@
       #expect(item.attributes.contains(.disabled))
       #expect(item.accessibilityHint == RemoteBrowserLaunchIssue.serverDisabled.detail)
       let fallback = try InProcessWindow(
-        controls(
+        view: controls(
           state: .init(), actions: .init(), spy: spy, defaults: defaults))
       defer { fallback.close() }
       await fallback.settle()

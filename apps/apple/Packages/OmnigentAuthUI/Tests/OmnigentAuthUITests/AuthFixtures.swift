@@ -3,7 +3,6 @@
   import Foundation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
 
   @testable import OmnigentAuthUI
 
@@ -46,12 +45,36 @@
     }
 
     /// Records opened links, so that no test reaches a real browser.
-    var openURL: OpenURLAction {
-      OpenURLAction(
-        handler: { url in
-          self.opened.append(url)
-          return .handled
-        })
+    var options: AuthViewOptions {
+      var options = AuthViewOptions()
+      options.openURL = { self.opened.append($0) }
+      return options
+    }
+  }
+
+  extension AuthViewOptions {
+    static func rightToLeft(compact: Bool) -> Self {
+      var options = Self()
+      options.direction = .rightToLeft
+      options.width = compact ? .compact : .regular
+      return options
+    }
+  }
+
+  extension OffscreenWindow where Content == NSView {
+    convenience init(
+      _ screen: some AuthContent, options: AuthViewOptions = .init(),
+      width: CGFloat, height: CGFloat
+    ) {
+      self.init(screen.makeView(options: options), width: width, height: height)
+    }
+
+    func show(_ screen: some AuthContent, options: AuthViewOptions? = nil) throws {
+      guard let view = allViews.compactMap({ $0 as? AuthView }).first else {
+        throw OffscreenWindowError.notFound("Auth view")
+      }
+      if let options { view.options = options }
+      screen.update(view)
     }
   }
 
@@ -124,7 +147,7 @@
 
   /// Waits for a condition while tasks and the run loop proceed.
   @MainActor
-  func settle<Content: View>(
+  func settle<Content>(
     _ screen: OffscreenWindow<Content>, until condition: () -> Bool
   ) async -> Bool {
     await screen.waitUntil(timeout: .seconds(5), condition)
@@ -132,7 +155,7 @@
 
   /// Lets started tasks run and the view update, until the window is at rest.
   @MainActor
-  func flush<Content: View>(_ screen: OffscreenWindow<Content>) async {
+  func flush<Content>(_ screen: OffscreenWindow<Content>) async {
     await screen.settleTasks()
   }
 #endif

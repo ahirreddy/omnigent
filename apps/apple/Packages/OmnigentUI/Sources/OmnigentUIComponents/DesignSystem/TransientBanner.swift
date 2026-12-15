@@ -1,4 +1,13 @@
-public import SwiftUI
+import Accessibility
+public import Foundation
+public import OmnigentPlatform
+import QuartzCore
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// A short confirmation that hides itself (the web's toasts): "Reply sent to Fix tests",
 /// optionally with one action such as Open.
@@ -10,6 +19,11 @@ nonisolated public struct TransientBanner: Hashable, Sendable, Identifiable {
   /// The action's title, when it has one.
   public var actionTitle: String?
 
+  /// A status update can override the presenter’s default icon and wait for completion.
+  public var symbol: String?
+  /// Keeps the banner visible until its owner clears it or the user dismisses it.
+  public var persists = false
+
   /// Creates a banner.
   public init(message: String, actionTitle: String? = nil) {
     self.message = message
@@ -17,83 +31,139 @@ nonisolated public struct TransientBanner: Hashable, Sendable, Identifiable {
   }
 }
 
-extension View {
-  /// Shows `banner` at the bottom for a few seconds, announced to VoiceOver.
-  /// - Parameters:
-  ///   - banner: The banner; cleared when it hides.
-  ///   - duration: How long to show a banner, or `nil` until dismissed.
-  ///   - symbol: The status symbol.
-  ///   - dismissible: Whether to show a Dismiss button.
-  ///   - action: Runs the banner's action.
-  /// - Returns: The view.
+extension NativeView {
+  /// Overlays a confirmation. Only its own action and dismiss controls take input.
   public func transientBanner(
-    _ banner: Binding<TransientBanner?>, duration: Duration? = .seconds(4),
-    symbol: String = "checkmark.circle", dismissible: Bool = false,
-    action: (@MainActor (TransientBanner) -> Void)? = nil
-  ) -> some View {
-    modifier(
-      TransientBannerPresenter(
-        banner: banner, action: action, duration: duration, symbol: symbol, dismissible: dismissible
-      ))
+    _ banner: NativeValue<TransientBanner?>, in context: NativeViewContext,
+    duration: Duration? = .seconds(4), symbol: String = "checkmark.circle",
+    dismissible: Bool = false, action: (@MainActor (TransientBanner) -> Void)? = nil
+  ) -> NativeView {
+    TransientBannerPresenter(
+      content: self, banner: banner, context: context, duration: duration,
+      symbol: symbol, dismissible: dismissible, action: action)
   }
 }
 
-struct TransientBannerPresenter: ViewModifier {
-  @Binding var banner: TransientBanner?
-  let action: (@MainActor (TransientBanner) -> Void)?
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+/// The timer belongs to one visible message. Replacing that message restarts the full interval.
+final class TransientBannerPresenter: NativeSlot {
+  private let banner: NativeValue<TransientBanner?>
+  private let action: (@MainActor (TransientBanner) -> Void)?
+  private let duration: Duration?
+  private let symbol: String
+  private let dismissible: Bool
+  private let observation = NativeObservation()
+  private var timer: Task<Void, Never>?
+  private var displayed: TransientBanner?
+  private var bar: NativeStack?
+  var context: NativeViewContext
 
-  var duration: Duration? = .seconds(4)
-  var symbol = "checkmark.circle"
-  var dismissible = false
-
-  func body(content: Content) -> some View {
-    content
-      .overlay(alignment: .bottom) {
-        if let current = banner {
-          bar(current)
-            .transition(.move(edge: .bottom).combined(with: .opacity))
-            .task(id: current.id) {
-              AccessibilityNotification.Announcement(current.message).post()
-              guard let duration else { return }
-              do {
-                try await Task.sleep(for: Theme.Timing.pause(duration))
-              } catch {
-                return  // Replaced or dismissed; the newer banner owns the timer.
-              }
-              hide(current)
-            }
+  init(
+    content: NativeView?, banner: NativeValue<TransientBanner?>, context: NativeViewContext,
+    duration: Duration? = .seconds(4), symbol: String = "checkmark.circle",
+    dismissible: Bool = false, action: (@MainActor (TransientBanner) -> Void)? = nil
+  ) {
+    self.banner = banner
+    self.action = action
+    self.duration = duration
+    self.symbol = symbol
+    self.dismissible = dismissible
+    self.context = context
+    super.init(frame: .zero)
+    self.content = content
+    attachmentDidChange = { [weak self] mounted in
+      guard let self else { return }
+      if mounted {
+        observation.bind {
+          banner.value
+        } update: { [weak self] in
+          self?.display($0)
         }
-      }
-      .animation(reduceMotion ? nil : Theme.Motion.feedback, value: banner)
-  }
-
-  private func bar(_ current: TransientBanner) -> some View {
-    HStack(spacing: Theme.Spacing.medium) {
-      Label(current.message, systemImage: symbol).font(.callout)
-      if let title = current.actionTitle, let action {
-        Button(title) {
-          action(current)
-          hide(current)
-        }
-        .buttonStyle(.borderless)
-        .fontWeight(.semibold)
-        .accessibilityIdentifier("transient-banner-action")
-      }
-      if dismissible {
-        Button("Dismiss", systemImage: "xmark") { hide(current) }
-          .labelStyle(.iconOnly).buttonStyle(.borderless)
+      } else {
+        observation.cancel()
+        display(nil)
       }
     }
-    .padding(.horizontal, Theme.Spacing.large)
-    .padding(.vertical, Theme.Spacing.small)
-    .glassSurface(in: Capsule())
-    .padding(Theme.Spacing.large)
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("transient-banner")
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  deinit { timer?.cancel() }
+
+  override func arrange(in rect: CGRect) {
+    content?.place(in: rect)
+    guard let bar else { return }
+    let margin = Theme.Spacing.large
+    let width = min(max(0, rect.width - 2 * margin), bar.contentSizeThatFits().width)
+    let height = bar.contentSizeThatFits(width: width).height
+    bar.place(
+      in: CGRect(
+        x: rect.midX - width / 2, y: max(0, rect.maxY - margin - height),
+        width: width, height: height))
+  }
+
+  func display(_ current: TransientBanner?) {
+    guard current != displayed else { return }
+    displayed = current
+    timer?.cancel()
+    bar?.removeFromSuperview()
+    bar = nil
+    guard let current else { return }
+    let row = NativeStack(
+      .horizontal, spacing: Theme.Spacing.medium,
+      insets: .init(horizontal: Theme.Spacing.large, vertical: Theme.Spacing.small))
+    row.append(contentIcon(current.symbol ?? symbol))
+    row.append(contentLabel(current.message, font: context.font(.callout)), share: 1)
+    if let title = current.actionTitle, let action {
+      let button = ContentAction(title, in: context) { [weak self] in
+        action(current)
+        self?.hide(current)
+      }
+      row.append(button.named("transient-banner-action"))
+    }
+    if dismissible {
+      let dismiss: @MainActor () -> Void = { [weak self] in self?.hide(current) }
+      let close = ContentAction(
+        "Dismiss", symbol: "xmark", iconOnly: true, in: context, action: dismiss)
+      row.append(close.named("transient-banner-dismiss"))
+    }
+    row.backdrop = ThemeBackdrop(.glass(), in: context, radius: 24)
+    bar = row.named("transient-banner")
+    addSubview(row)
+    requestLayout()
+    animate(row)
+    AccessibilityNotification.Announcement(current.message).post()
+    guard !current.persists, let duration else { return }
+    timer = Task { [weak self] in
+      do { try await Task.sleep(for: Theme.Timing.pause(duration)) } catch { return }
+      self?.hide(current)
+    }
+  }
+
+  private func animate(_ row: NativeStack) {
+    guard !context.accessibilityReduceMotion, Theme.Motion.feedback > 0 else { return }
+    #if os(macOS)
+      row.wantsLayer = true
+      guard let layer = row.layer else { return }
+    #else
+      let layer = row.layer
+    #endif
+    let fade = CABasicAnimation(keyPath: "opacity")
+    fade.fromValue = 0
+    fade.toValue = 1
+    let slide = CABasicAnimation(keyPath: "transform.translation.y")
+    slide.fromValue = Theme.Spacing.large
+    slide.toValue = 0
+    let group = CAAnimationGroup()
+    group.animations = [slide, fade]
+    group.duration = Theme.Motion.feedback
+    group.timingFunction = CAMediaTimingFunction(name: .easeOut)
+    layer.add(group, forKey: "banner-enter")
   }
 
   private func hide(_ current: TransientBanner) {
-    if banner?.id == current.id { banner = nil }
+    guard banner.value?.id == current.id else { return }
+    banner.value = nil
+    display(nil)
   }
 }

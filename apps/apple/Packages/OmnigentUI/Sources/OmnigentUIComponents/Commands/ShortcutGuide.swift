@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 /// One line of the Keyboard Shortcuts sheet.
 nonisolated public struct ShortcutRow: Hashable, Sendable, Identifiable {
@@ -209,7 +209,7 @@ enum ShortcutGuide {
   }
 
   private static func row(
-    _ title: String, _ first: KeyboardShortcut, _ second: KeyboardShortcut? = nil,
+    _ title: String, _ first: AppShortcut, _ second: AppShortcut? = nil,
     or alternative: Bool = false
   ) -> ShortcutRow {
     guard let second else { return ShortcutRow(title, AppShortcuts.text(first)) }
@@ -220,7 +220,7 @@ enum ShortcutGuide {
         : keys(first, second))
   }
 
-  private static func keys(_ first: KeyboardShortcut, _ second: KeyboardShortcut) -> String {
+  private static func keys(_ first: AppShortcut, _ second: AppShortcut) -> String {
     "\(AppShortcuts.text(first)) / \(AppShortcuts.text(second))"
   }
 }

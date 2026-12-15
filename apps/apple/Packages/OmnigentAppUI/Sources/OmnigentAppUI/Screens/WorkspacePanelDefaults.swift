@@ -1,23 +1,40 @@
+import Foundation
+import OmnigentPlatform
 import OmnigentUIComponents
 import OmnigentWorkspaceUI
-import SwiftUI
 
-/// The right panel's device default: showing or hiding the panel becomes the default for the
-/// next chat, as on the web, and a file opened from a link or the Inbox shows the panel.
-struct WorkspacePanelDefaults: ViewModifier {
-  let workspace: WorkspaceBrowserModel?
-  /// The chat's own choice; `nil` until it shows or hides the panel.
-  @Binding var choice: WorkspacePanelDefault?
-  @AppStorage(wrappedValue: .collapsed, InterfacePreferences.workspacePanelKey)
-  private var panelDefault: WorkspacePanelDefault
+/// A user choice sets the next chat’s default. Opening a file also reveals its panel.
+final class WorkspacePanelDefaults {
+  private let choices = NativeObservation()
+  private let documents = NativeObservation()
+  private weak var owner: WorkspaceBrowserModel?
 
-  func body(content: Content) -> some View {
-    content
-      .onChange(of: choice) { _, chosen in
-        if let chosen, panelDefault != chosen { panelDefault = chosen }
+  func update(
+    workspace: WorkspaceBrowserModel?, choice: NativeValue<WorkspacePanelDefault?>,
+    defaults: UserDefaults = .standard
+  ) {
+    var initial = true
+    choices.bind {
+      choice.value
+    } update: { selected in
+      defer { initial = false }
+      guard !initial, let selected, WorkspacePanelDefault.stored(in: defaults) != selected else {
+        return
       }
-      .onChange(of: workspace?.document?.tabID, initial: true) { _, opened in
-        if opened != nil, choice != .open { choice = .open }
-      }
+      defaults.set(selected.rawValue, forKey: InterfacePreferences.workspacePanelKey)
+    }
+    guard workspace !== owner else { return }
+    owner = workspace
+    documents.bind {
+      workspace?.document?.tabID
+    } update: { opened in
+      if opened != nil, choice.value != .open { choice.value = .open }
+    }
+  }
+
+  func stop() {
+    owner = nil
+    choices.cancel()
+    documents.cancel()
   }
 }

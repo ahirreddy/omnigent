@@ -1,8 +1,18 @@
-public import SwiftUI
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
-/// Layout metrics shared by the sign-in screens.
+/// Where the sign-in UI is shown.
+public enum AuthPresentation: Hashable, Sendable {
+  /// Centered in a window or a full-screen view.
+  case window
+  /// In a sheet: a fixed card width on the Mac, the sheet's width elsewhere.
+  case sheet
+}
+
 enum AuthMetrics {
-  /// The card's width in a desktop window or sheet.
   static let cardWidth: CGFloat = 440
   static let cardPadding: CGFloat = 28
   static let compactPadding: CGFloat = 20
@@ -11,279 +21,187 @@ enum AuthMetrics {
   static let fieldSpacing: CGFloat = 6
 }
 
-/// The common frame of a sign-in screen: an icon, a title, optional subtitle, the content, and a
-/// button row laid out by ``AuthButtonRow``.
-struct AuthCard<Content: View, Buttons: View>: View {
-  let systemImage: String
-  let title: String
-  var subtitle: String?
-  var isProgress = false
-  @ViewBuilder var content: Content
-  @ViewBuilder var buttons: Buttons
-
-  @Environment(\.horizontalSizeClass) private var sizeClass
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: AuthMetrics.sectionSpacing) {
-      header
-      content
-      if Buttons.self != EmptyView.self { buttonRow }
-    }
-    .frame(maxWidth: AuthMetrics.cardWidth, alignment: .leading)
-  }
-
-  private var header: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      Group {
-        if isProgress {
-          ProgressView()
-            .controlSize(.large)
-            .accessibilityLabel(title)
-        } else {
-          // Neutral: the host's tint is for the one primary action.
-          Image(systemName: systemImage)
-            .font(.system(size: 30, weight: .regular))
-            .foregroundStyle(.secondary)
-            .symbolRenderingMode(.hierarchical)
-            .accessibilityHidden(true)
-        }
-      }
-      .frame(height: 36)
-      Text(title)
-        .font(.title2.weight(.semibold))
-        .accessibilityAddTraits(.isHeader)
-      if let subtitle {
-        Text(subtitle)
-          .font(.callout)
-          .foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
-      }
-    }
-  }
-
-  private var buttonRow: some View {
-    AuthButtonRow(stacked: sizeClass == .compact) {
-      buttons
-    }
-    .environment(\.authButtonLayout, sizeClass == .compact ? .stacked : .row)
-  }
-}
-
-/// How ``AuthButton``s lay out in a card's button row.
-enum AuthButtonLayout {
-  case row
-  case stacked
-}
-
-extension EnvironmentValues {
-  @Entry var authButtonLayout = AuthButtonLayout.row
-}
-
-/// Orders a card's buttons by role. A row (desktop) is trailing-aligned with the primary button
-/// rightmost; a stack (compact) is full width with the primary button on top.
-struct AuthButtonRow: Layout {
-  var stacked: Bool
-  var spacing: CGFloat = 10
-
-  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    let ordered = order(subviews)
-    if stacked {
-      let width = proposal.width ?? ordered.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0
-      let heights = ordered.map {
-        $0.sizeThatFits(ProposedViewSize(width: width, height: nil)).height
-      }
-      return CGSize(width: width, height: heights.reduce(0, +) + gaps(ordered.count))
-    }
-    let sizes = ordered.map { $0.sizeThatFits(.unspecified) }
-    let width = sizes.map(\.width).reduce(0, +) + gaps(ordered.count)
-    return CGSize(width: proposal.width ?? width, height: sizes.map(\.height).max() ?? 0)
-  }
-
-  func placeSubviews(
-    in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+extension AuthView {
+  func heading(
+    _ title: String, icon: String, subtitle: String? = nil, progress: Bool = false,
+    identifier: String? = nil
   ) {
-    let ordered = order(subviews)
-    if stacked {
-      var top = bounds.minY
-      for subview in ordered {
-        let size = subview.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
-        subview.place(
-          at: CGPoint(x: bounds.minX, y: top), anchor: .topLeading,
-          proposal: ProposedViewSize(width: bounds.width, height: size.height))
-        top += size.height + spacing
-      }
-      return
+    let badge = row("badge", make: { AuthBadge() }, height: { _, _ in 36 })
+    badge.show(title, icon: icon, progress: progress, rtl: context.rtl)
+    label("heading", title, style: .title2, weight: .semibold, gap: 10)
+    if let subtitle {
+      label("subtitle", subtitle, secondary: true, gap: 10)
     }
-    var trailing = bounds.maxX
-    for subview in ordered.reversed() {
-      let size = subview.sizeThatFits(.unspecified)
-      subview.place(
-        at: CGPoint(x: trailing, y: bounds.midY), anchor: .trailing,
-        proposal: ProposedViewSize(size))
-      trailing -= size.width + spacing
-    }
+    identify(identifier)
   }
 
-  private func order(_ subviews: Subviews) -> [LayoutSubview] {
-    let primary = subviews.filter { $0[AuthButtonKindKey.self] == .primary }
-    let others = subviews.filter { $0[AuthButtonKindKey.self] != .primary }
-    return stacked ? primary + others : others + primary
+  @discardableResult
+  func label(
+    _ key: String, _ text: String, style: AuthFont.TextStyle = .callout,
+    weight: AuthFont.Weight = .regular, secondary: Bool = false,
+    gap: CGFloat = AuthMetrics.sectionSpacing
+  ) -> AuthLabel {
+    let label = row(
+      key, gap: gap, make: { AuthLabel.authText() }, height: { $0.authHeight(at: $1) })
+    label.authConfigure(
+      text, font: authFont(style, weight: weight), secondary: secondary, rtl: context.rtl)
+    if style == .title2 {
+      #if os(macOS)
+        label.setAccessibilityRole(.init(rawValue: "AXHeading"))
+        label.cell?.setAccessibilityRole(.init(rawValue: "AXHeading"))
+      #else
+        label.accessibilityTraits.insert(.header)
+      #endif
+    }
+    return label
   }
 
-  private func gaps(_ count: Int) -> CGFloat {
-    CGFloat(max(count - 1, 0)) * spacing
+  func authFont(_ style: AuthFont.TextStyle, weight: AuthFont.Weight = .regular) -> AuthFont {
+    #if os(macOS)
+      let font = NSFont.preferredFont(forTextStyle: style)
+    #else
+      let font = UIFont.preferredFont(forTextStyle: style, compatibleWith: traitCollection)
+    #endif
+    return weight == .regular ? font : .systemFont(ofSize: font.pointSize, weight: weight)
+  }
+
+  func selectable(
+    _ key: String, _ text: String, font: AuthFont, label: String? = nil,
+    gap: CGFloat = AuthMetrics.fieldSpacing
+  ) {
+    #if os(macOS)
+      let control = self.label(key, text, gap: gap)
+      control.font = font
+      control.isSelectable = true
+      control.setAccessibilityLabel(label)
+      control.cell?.setAccessibilityIdentifier(key)
+    #else
+      let control = row(
+        key, gap: gap, make: { UITextView() },
+        height: { $0.sizeThatFits(CGSize(width: $1, height: .greatestFiniteMagnitude)).height })
+      control.font = font
+      control.isScrollEnabled = false
+      control.isEditable = false
+      control.isSelectable = true
+      control.backgroundColor = .clear
+      control.textContainer.lineFragmentPadding = 0
+      control.textContainerInset = .zero
+      if control.text != text { control.text = text }
+      control.accessibilityLabel = label
+      control.textAlignment = context.rtl ? .right : .left
+    #endif
+    control.identify(key)
+  }
+
+  func serverSummary(_ server: ServerIdentity) {
+    let summary = row(
+      "summary", make: { ServerSummary(frame: .zero) }, height: { view, _ in view.height })
+    summary.show(server, in: self)
   }
 }
 
-private nonisolated struct AuthButtonKindKey: LayoutValueKey {
-  static let defaultValue = AuthButtonKind.secondary
-}
+extension AuthPlatformView {
+  func identify(_ name: String?) {
+    #if os(macOS)
+      setAccessibilityIdentifier(name ?? "")
+    #else
+      accessibilityIdentifier = name
+    #endif
+  }
 
-/// A card button's role.
-nonisolated enum AuthButtonKind: Hashable, Sendable {
-  /// The default button.
-  case primary
-  /// The cancel button.
-  case cancel
-  /// Any other button.
-  case secondary
-}
-
-/// A card button. The default button is prominent and answers Return; the cancel button answers
-/// Escape (Command-period on the Mac).
-struct AuthButton: View {
-  let title: String
-  var kind = AuthButtonKind.secondary
-  var isBusy = false
-  var identifier: String
-  let action: () -> Void
-
-  @Environment(\.authButtonLayout) private var layout
-
-  var body: some View {
-    Button(action: action) {
-      HStack(spacing: 6) {
-        if isBusy {
-          ProgressView().controlSize(.small)
-        }
-        Text(title)
-      }
-      .frame(maxWidth: layout == .stacked ? .infinity : nil)
-      .padding(.horizontal, layout == .row ? 6 : 0)
-    }
-    .controlSize(.large)
-    .modifier(AuthButtonStyle(kind: kind))
-    .accessibilityIdentifier(identifier)
-    .layoutValue(key: AuthButtonKindKey.self, value: kind)
+  func requestLayout() {
+    #if os(macOS)
+      needsLayout = true
+    #else
+      setNeedsLayout()
+    #endif
   }
 }
 
-private struct AuthButtonStyle: ViewModifier {
-  let kind: AuthButtonKind
+extension AuthLabel {
+  static func authText() -> AuthLabel {
+    #if os(macOS)
+      NSTextField(wrappingLabelWithString: "")
+    #else
+      let label = UILabel()
+      label.numberOfLines = 0
+      return label
+    #endif
+  }
 
-  func body(content: Content) -> some View {
-    switch kind {
-    case .primary:
-      content
-        .buttonStyle(.borderedProminent)
-        .keyboardShortcut(.defaultAction)
-    case .cancel:
-      content
-        .buttonStyle(.bordered)
-        .keyboardShortcut(.cancelAction)
-    case .secondary:
-      content
-        .buttonStyle(.bordered)
+  #if os(iOS)
+    func authHeight(at width: CGFloat) -> CGFloat {
+      ceil(sizeThatFits(CGSize(width: max(1, width), height: .greatestFiniteMagnitude)).height)
     }
+  #endif
+
+  func authConfigure(_ text: String, font: AuthFont, secondary: Bool = false, rtl: Bool) {
+    self.font = font
+    #if os(macOS)
+      if stringValue != text { stringValue = text }
+      textColor = secondary ? .secondaryLabelColor : .labelColor
+      alignment = rtl ? .right : .left
+    #else
+      if self.text != text { self.text = text }
+      textColor = secondary ? .secondaryLabel : .label
+      textAlignment = rtl ? .right : .left
+    #endif
   }
 }
 
-/// The server a screen is about: its name, host, version and sign-in mode.
-struct ServerSummary: View {
-  let server: ServerIdentity
+private final class AuthBadge: AuthSurface {
+  private let symbol = AuthImageView()
+  #if os(macOS)
+    private let spinner = NSProgressIndicator()
+  #else
+    private let spinner = UIActivityIndicatorView(style: .large)
+  #endif
+  private var rtl = false
 
-  var body: some View {
-    HStack(alignment: .center, spacing: 12) {
-      Image(systemName: "server.rack")
-        .font(.title3)
-        .foregroundStyle(.secondary)
-        .frame(width: 32, height: 32)
-        .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
-        .accessibilityHidden(true)
-      VStack(alignment: .leading, spacing: 2) {
-        Text(verbatim: server.displayName)
-          .font(.headline)
-          .lineLimit(1)
-        Text(verbatim: details)
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .lineLimit(1)
-          .truncationMode(.middle)
-      }
-      Spacer(minLength: 0)
+  func show(_ title: String, icon: String, progress: Bool, rtl: Bool) {
+    self.rtl = rtl
+    if subviews.isEmpty {
+      addSubview(spinner)
+      addSubview(symbol)
     }
-    .padding(12)
-    .background(.background.secondary, in: RoundedRectangle(cornerRadius: AuthMetrics.radius))
-    .overlay {
-      RoundedRectangle(cornerRadius: AuthMetrics.radius)
-        .strokeBorder(.separator, lineWidth: 0.5)
+    symbol.isHidden = progress
+    spinner.isHidden = !progress
+    #if os(macOS)
+      symbol.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)
+      symbol.symbolConfiguration = .init(pointSize: 30, weight: .regular)
+      symbol.contentTintColor = .secondaryLabelColor
+      symbol.setAccessibilityElement(false)
+      spinner.style = .spinning
+      spinner.controlSize = .large
+      spinner.setAccessibilityLabel(title)
+      if progress { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
+    #else
+      symbol.image = UIImage(
+        systemName: icon, withConfiguration: UIImage.SymbolConfiguration(pointSize: 30))
+      symbol.contentMode = .scaleAspectFit
+      symbol.tintColor = .secondaryLabel
+      spinner.accessibilityLabel = title
+      spinner.isAccessibilityElement = progress
+      if progress { spinner.startAnimating() } else { spinner.stopAnimating() }
+    #endif
+    requestLayout()
+  }
+
+  #if os(macOS)
+    override func layout() {
+      super.layout()
+      position()
     }
-    .accessibilityElement(children: .combine)
-    .accessibilityLabel(accessibilityText)
-    .accessibilityIdentifier("auth.server-summary")
-  }
-
-  private var details: String {
-    var parts: [String] = []
-    if server.displayName != server.hostLabel { parts.append(server.hostLabel) }
-    if let version = server.serverVersion, !version.isEmpty {
-      parts.append("v\(ServerText.escaped(version, limit: 32))")
+  #else
+    override func layoutSubviews() {
+      super.layoutSubviews()
+      position()
     }
-    if let mode = server.mode { parts.append(mode.displayName) }
-    return parts.isEmpty ? server.hostLabel : parts.joined(separator: " \u{00B7} ")
+  #endif
+
+  private func position() {
+    let frame = CGRect(x: rtl ? bounds.width - 36 : 0, y: 0, width: 36, height: 36)
+    symbol.frame = frame
+    spinner.frame = frame
   }
-
-  private var accessibilityText: String {
-    "Server \(server.displayName), \(details)"
-  }
-}
-
-/// Places a screen in its presentation: centered in a window, or sized for a sheet.
-struct AuthContainer<Content: View>: View {
-  let presentation: AuthPresentation
-  @ViewBuilder var content: Content
-
-  @Environment(\.horizontalSizeClass) private var sizeClass
-
-  var body: some View {
-    switch presentation {
-    case .window:
-      GeometryReader { proxy in
-        ScrollView {
-          content
-            .padding(padding)
-            .frame(maxWidth: .infinity, minHeight: proxy.size.height)
-        }
-        .scrollBounceBehavior(.basedOnSize)
-      }
-    case .sheet:
-      content
-        .padding(padding)
-        #if os(macOS)
-          .frame(width: sizeClass == .compact ? nil : AuthMetrics.cardWidth + 2 * padding)
-        #endif
-    }
-  }
-
-  private var padding: CGFloat {
-    sizeClass == .compact ? AuthMetrics.compactPadding : AuthMetrics.cardPadding
-  }
-}
-
-/// Where the sign-in UI is shown.
-public enum AuthPresentation: Hashable, Sendable {
-  /// Centered in a window or a full-screen view.
-  case window
-  /// In a sheet: a fixed card width on the Mac, the sheet's width elsewhere.
-  case sheet
 }

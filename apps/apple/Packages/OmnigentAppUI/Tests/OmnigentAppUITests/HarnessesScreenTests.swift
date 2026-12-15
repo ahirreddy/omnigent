@@ -1,12 +1,12 @@
 import AppKit
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
 import OmnigentViewTextReading
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -35,7 +35,7 @@ func harnessServer(
 struct HarnessesScreenTests {
   func opened(
     _ server: AppServer = harnessServer()
-  ) async throws -> OffscreenWindow<HarnessesSettingsView> {
+  ) async throws -> OffscreenWindow<NSView> {
     let connection = try await signedInStore(server)
     server.route(
       "/v1/info",
@@ -43,17 +43,15 @@ struct HarnessesScreenTests {
         #"{"single_user":true,"features":{"harness_install":true},"installable_harnesses":["codex-native"]}"#
       ))
     let screen = OffscreenWindow(
-      HarnessesSettingsView(connection: connection), width: 700, height: 600)
+      HarnessesSettingsView(connection: connection).makeView(), width: 700, height: 600)
     try await settle(screen, untilShowing: "Codex")
     return screen
   }
 
-  // Controls top to bottom: host, filter, Refresh, then Set Up and Details on each row.
-  private static let refresh = 2
-  static let claudeSetUp = 3
-  static let claudeDetails = 4
-  static let codexSetUp = 5
-  private static let codexDetails = 6
+  private func chooseHost(_ title: String, in screen: OffscreenWindow<NSView>) throws {
+    let host = try #require(screen.setting("harness-settings-host") as? NSPopUpButton)
+    try screen.choose(title, in: #require(host.menu))
+  }
 
   private final class Backs {
     var count = 0
@@ -66,12 +64,11 @@ struct HarnessesScreenTests {
     defer { screen.close() }
     #expect(try screen.shows("Not installed"))
     let reads = server.requests("GET", "/v1/harnesses").count
-    try screen.clickControl(at: Self.refresh)
+    try screen.clickSetting("Refresh")
     try await settle(screen, until: "another read") {
       server.requests("GET", "/v1/harnesses").count > reads
     }
-    let menu = try screen.openMenu(screen.controlFrames[0].center)
-    try screen.choose("Box", in: menu)
+    try chooseHost("Box", in: screen)
     try await settle(screen, until: "Box's state") {
       (try? screen.shows("Not installed")) == false
     }
@@ -86,15 +83,15 @@ struct HarnessesScreenTests {
       .json(#"{"configured_harnesses":{"codex-native":"needs-auth"}}"#))
     let screen = try await opened(server)
     defer { screen.close() }
-    try screen.clickControl(at: Self.codexSetUp)
+    try screen.clickSetting("harness-settings-setup-codex-native")
     try await settle(screen, untilShowing: "Set Up Codex on Mac")
-    try screen.clickControl(at: 1)
+    try screen.clickSetting("harness-setup-install")
     try await settle(screen, until: "the install") {
       !server.requests("POST", "/v1/hosts/h1/harnesses/codex-native/install").isEmpty
     }
     try await settle(
       screen, untilShowing: "Codex is installed on Mac. One more step to finish setup.")
-    try screen.clickControl(at: 2)
+    try screen.clickSetting("harness-setup-close")
     try await settle(screen, until: "the sheet to close") {
       (try? screen.shows("Set Up Codex on Mac")) == false
     }
@@ -109,20 +106,22 @@ struct HarnessesScreenTests {
       .json(#"{"command":"claude --flag","env":{}}"#))
     let screen = try await opened(server)
     defer { screen.close() }
-    try screen.clickControl(at: Self.claudeDetails)
+    try screen.clickSetting("harness-settings-open-claude-native")
     try await settle(screen, untilShowing: "Not signed in")
     #expect(!server.requests("GET", "/v1/hosts/h1/harnesses/claude-native/startup").isEmpty)
-    try screen.clickControl(at: 0)
-    try await settle(screen, untilShowing: "Search harnesses")
+    try screen.clickSetting("harness-detail-back")
+    try await settle(screen, until: "the search field to return") {
+      screen.allViews.contains { ($0 as? NSTextField)?.placeholderString == "Search harnesses" }
+    }
   }
 
   @Test("A harness that isn't installed offers the install in the setup sheet")
   func detailsInstall() async throws {
     let screen = try await opened()
     defer { screen.close() }
-    try screen.clickControl(at: Self.codexDetails)
+    try screen.clickSetting("harness-settings-open-codex-native")
     try await settle(screen, untilShowing: "Not installed")
-    try screen.clickControl(at: 1)
+    try screen.clickSetting("harness-detail-fix")
     try await settle(screen, untilShowing: "Set Up Codex on Mac")
   }
 
@@ -134,14 +133,14 @@ struct HarnessesScreenTests {
       .json(#"{"configured_harnesses":{"codex-native":"needs-auth"},"version":"2"}"#))
     let screen = try await opened(server)
     defer { screen.close() }
-    try screen.clickControl(at: Self.codexDetails)
+    try screen.clickSetting("harness-settings-open-codex-native")
     try await settle(screen, untilShowing: "Codex is out of date on Mac.", contains: true)
-    try screen.clickControl(at: 1)
+    try screen.clickSetting("harness-detail-fix")
     try await settle(screen, until: "the update") {
       !server.requests("POST", "/v1/hosts/h1/harnesses/codex-native/install").isEmpty
     }
     try await pause(screen, .milliseconds(150))
-    try screen.clickControl(at: screen.controlFrames.count - 1)
+    try screen.clickSetting("Continue Setup…")
     try await settle(screen, untilShowing: "Set Up Sign-In")
   }
 
@@ -153,12 +152,12 @@ struct HarnessesScreenTests {
       .json(#"{"detail":"no disk"}"#, status: 500))
     let screen = try await opened(server)
     defer { screen.close() }
-    try screen.clickControl(at: Self.codexDetails)
+    try screen.clickSetting("harness-settings-open-codex-native")
     try await settle(screen, untilShowing: "Codex is out of date on Mac.", contains: true)
-    try screen.clickControl(at: 1)
+    try screen.clickSetting("harness-detail-fix")
     try await settle(screen, untilShowing: "Couldn\u{2019}t Update Codex")
     let attempts = server.requests("POST", "/v1/hosts/h1/harnesses/codex-native/install").count
-    try screen.clickControl(at: screen.controlFrames.count - 1)
+    try screen.clickSetting("harness-fix-retry")
     try await settle(screen, until: "another attempt") {
       server.requests("POST", "/v1/hosts/h1/harnesses/codex-native/install").count > attempts
     }
@@ -185,18 +184,18 @@ struct HarnessesScreenTests {
     server.route("/v1/hosts/h1/harnesses/codex/login/l1", method: "DELETE", .json("{}"))
     let screen = try await opened(server)
     defer { screen.close() }
-    try screen.clickControl(at: 5)
+    try screen.clickSetting("harness-settings-open-codex-native")
     try await settle(screen, untilShowing: "Machine")
     // A ready harness opens on its MCP servers, as the web's; the credential is under Settings.
     try screen.clickLastTab()
     try await settle(screen, untilShowing: "Switch Account")
-    try screen.clickControl(at: screen.controlFrames.count - 1)
+    try screen.clickSetting("harness-detail-credential-action")
     try await settle(screen, untilShowing: "Switch Codex Account?")
     #expect(try screen.shownText().contains { $0.contains("a@b.co") })
-    try screen.clickControl(at: screen.controlFrames.count - 1)
+    try screen.clickSetting("harness-fix-confirm-switch")
     try await settle(screen, untilShowing: "AB-12")
     #expect(!server.requests("POST", "/v1/hosts/h1/harnesses/codex/logout").isEmpty)
-    try screen.clickControl(at: screen.controlFrames.count - 1)
+    try screen.clickSetting("Cancel")
     try await settle(screen, until: "the sign-in to end") {
       !server.requests("DELETE", "/v1/hosts/h1/harnesses/codex/login/l1").isEmpty
     }
@@ -209,18 +208,16 @@ struct HarnessesScreenTests {
     let store = try #require(connection.harnessSetup())
     let fix = try #require(connection.harnessFix(setup: store))
     await store.load()
-    var target: HarnessSetupTarget?
     let backs = Backs()
     let screen = OffscreenWindow(
-      Form {
-        HarnessDetailContainer(
-          setup: store, fix: fix, harness: "codex-native", name: "Codex", hostID: "gone",
-          back: { backs.count += 1 },
-          setupTarget: Binding(get: { target }, set: { target = $0 }))
-      }, width: 500, height: 300)
+      HarnessDetailContainer(
+        setup: store, fix: fix, harness: "codex-native", name: "Codex", hostID: "gone",
+        back: { backs.count += 1 },
+        setupTarget: .local(nil)
+      ).makeView(in: .init()), width: 500, height: 300)
     defer { screen.close() }
     try await settle(screen, untilShowing: "This host is no longer connected.")
-    try screen.clickControl(at: 0)
+    try screen.clickSetting("Harnesses")
     #expect(backs.count == 1)
   }
 
@@ -230,7 +227,7 @@ struct HarnessesScreenTests {
     let connection = try await signedInStore(server)
     server.route("/v1/hosts", .json(#"{"detail":"down"}"#, status: 500))
     let screen = OffscreenWindow(
-      HarnessesSettingsView(connection: connection), width: 700, height: 600)
+      HarnessesSettingsView(connection: connection).makeView(), width: 700, height: 600)
     defer { screen.close() }
     try await settle(
       screen, untilShowing: "The server returned HTTP 500. Check that it is running and try again.")
@@ -251,12 +248,12 @@ extension HarnessesScreenTests {
     #expect(try screen.shows("Codex"))
     #expect(server.requests("POST", path).count == 1)
     server.route(path, method: "POST", .json(#"{"harness_accounts":{}}"#))
-    try screen.clickControl(at: 0)
+    try screen.clickSetting("Retry")
     try await settle(screen, until: "the account probe recovered") {
       server.requests("POST", path).count == 2
         && (try? screen.shows("Couldn’t refresh harness accounts.")) == false
     }
-    try screen.clickControl(at: Self.refresh)
+    try screen.clickSetting("Refresh")
     try await settle(screen, until: "Refresh re-probed the same host") {
       server.requests("POST", path).count == 3
     }
@@ -266,8 +263,7 @@ extension HarnessesScreenTests {
     let server = harnessServer()
     let screen = try await opened(server)
     defer { screen.close() }
-    let menu = try screen.openMenu(screen.controlFrames[0].center)
-    try screen.choose("Box", in: menu)
+    try chooseHost("Box", in: screen)
     try await settle(screen, until: "Box's inventory") {
       (try? screen.shows("Not installed")) == false
     }
@@ -281,16 +277,12 @@ extension HarnessesScreenTests {
     server.route(
       path, method: "POST",
       .json(#"{"harness_accounts":{"codex":{"kind":"chatgpt","email":"reader@example.com"}}}"#))
-    try screen.clickControl(at: Self.refresh)
+    try screen.clickSetting("Refresh")
     try await settle(screen, untilShowing: "reader@example.com")
     #expect(server.requests("POST", path).count == 1)
     #expect(server.requests("POST", "/v1/hosts/h1/harnesses/accounts/refresh").isEmpty)
   }
 
-}
-
-extension CGRect {
-  fileprivate var center: CGPoint { CGPoint(x: midX, y: midY) }
 }
 
 extension OffscreenWindow {

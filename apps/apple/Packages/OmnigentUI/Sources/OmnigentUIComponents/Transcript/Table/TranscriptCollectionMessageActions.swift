@@ -1,5 +1,4 @@
 #if os(iOS)
-  import SwiftUI
   import UIKit
 
   @MainActor
@@ -115,8 +114,7 @@
 
     // MARK: VoiceOver
 
-    /// The message's actions, as its SwiftUI row offers them to VoiceOver: those that apply,
-    /// then Reply and Ask in side chat with the whole message.
+    /// Offer applicable VoiceOver actions, then reply and side chat for the whole message.
     func messageAccessibilityActions() -> [UIAccessibilityCustomAction] {
       guard let row = actionRow, let values = style.environment.values else { return [] }
       let actions = values.conversationActions

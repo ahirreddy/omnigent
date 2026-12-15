@@ -1,19 +1,11 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
-  struct MacFileTreeTable: NSViewRepresentable {
+  struct MacFileTreeTable {
     let model: FileTreeModel
     let source: any WorkspaceDataSource
     let actions: WorkspaceActions
     let openFile: ((WorkspaceEntry) -> Void)?
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-    func makeNSView(context: Context) -> NSScrollView { context.coordinator.scroll }
-
-    func updateNSView(_ view: NSScrollView, context: Context) {
-      context.coordinator.update(self)
-    }
 
     final class Coordinator: NSObject, NSTableViewDelegate, NSTableViewDataSource {
       let table = FileTreeTableView()

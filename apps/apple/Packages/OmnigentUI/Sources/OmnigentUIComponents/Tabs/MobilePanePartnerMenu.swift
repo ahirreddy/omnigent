@@ -1,13 +1,15 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
   /// The tab to place in the next split. Build the full list only when the menu opens.
-  struct MobilePanePartnerMenu: UIViewRepresentable {
+  struct MobilePanePartnerMenu: NativeControlConfiguration {
     let available: [TabItemState]
-    @Binding var selection: String?
+    @NativeValue var selection: String?
 
-    func makeUIView(context: Context) -> Button { Self.makeButton() }
+    typealias Coordinator = Void
+    typealias Control = Button
+    func makeControl(context: Context) -> Button { Self.makeButton() }
 
     static func makeButton() -> Button {
       let button = Button(type: .system)
@@ -31,11 +33,12 @@
       return button
     }
 
-    func updateUIView(_ button: Button, context: Context) {
+    func refresh(_ button: Button, context: Context) {
       button.show(self, environment: context.environment)
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: Button, context: Context) -> CGSize? {
+    func measure(_ proposal: ControlSizeLimit, control uiView: Button, context: Context) -> CGSize?
+    {
       let width = max(0, min(uiView.intrinsicContentSize.width, proposal.width ?? .infinity))
       return CGSize(width: width, height: max(44, uiView.intrinsicContentSize.height))
     }
@@ -86,7 +89,7 @@
       private var source: MobilePanePartnerMenu?
       private var newTab = ""
 
-      func show(_ next: MobilePanePartnerMenu, environment: EnvironmentValues) {
+      func show(_ next: MobilePanePartnerMenu, environment: NativeViewContext) {
         source = next
         semanticContentAttribute =
           environment.layoutDirection == .rightToLeft ? .forceRightToLeft : .forceLeftToRight

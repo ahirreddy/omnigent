@@ -1,53 +1,30 @@
 import ModelIO
+import OmnigentPlatform
 import SceneKit
 import SceneKit.ModelIO
-import SwiftUI
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// A 3D model in an interactive view (the web's `ModelViewer`): drag to orbit, scroll or pinch
 /// to zoom, lit and framed by the system. STL carries no material, so it gets a plain one.
-struct ModelPreviewView: View {
+struct ModelPreviewView: WorkspaceScreen {
   let format: ModelFormat
   let data: Data
   let truncated: Bool
-  @State private var loaded: Loaded?
 
-  /// The scene read from `data`; `nil` when the reader could not open it.
-  private struct Loaded {
-    let data: Data
-    let scene: SCNScene?
+  func makeView() -> NativeView {
+    let view = ModelPane(frame: .zero)
+    update(view)
+    return view
   }
 
-  var body: some View {
-    Group {
-      if truncated {
-        note(Self.truncatedMessage)
-      } else if !Self.canRead(format) {
-        note("This 3D format can\u{2019}t be previewed here. Download the file to open it.")
-      } else if let loaded, loaded.data == data {
-        if let scene = loaded.scene {
-          ModelScene(scene: scene)
-            .accessibilityLabel("3D model")
-            .accessibilityIdentifier("workspace.model")
-        } else {
-          note("Unable to render this 3D model.")
-        }
-      } else {
-        ProgressView("Loading 3D model\u{2026}").frame(maxWidth: .infinity, maxHeight: .infinity)
-      }
-    }
-    .task(id: data) {
-      guard !truncated, Self.canRead(format) else { return }
-      loaded = Loaded(data: data, scene: Self.scene(data, format: format))
-    }
-  }
-
-  private func note(_ message: String) -> some View {
-    Text(message)
-      .foregroundStyle(.secondary)
-      .multilineTextAlignment(.center)
-      .padding(24)
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .accessibilityIdentifier("workspace.model.note")
+  func update(_ view: NativeView, context: NativeViewContext?) {
+    guard let pane = view as? ModelPane else { return }
+    pane.bind(context) { [weak pane] in pane?.show(self) }
   }
 
   /// What a model the server cut shows, as a PDF's does.
@@ -110,32 +87,73 @@ struct ModelPreviewView: View {
 }
 
 /// SceneKit's view: system lighting, the camera framing the model, orbit and zoom by hand.
-private struct ModelScene {
-  let scene: SCNScene
+private final class ModelPane: WorkspaceSurface {
+  private let note = WorkspaceLabel(secondary: true)
+  private let progress = LoadingCaptionView(title: "Loading 3D model\u{2026}")
+  private var sceneView: SCNView?
+  private var pending: Task<Void, Never>?
+  private var previous: ModelPreviewView?
 
-  func make() -> SCNView {
-    let view = SCNView()
-    view.scene = scene
-    view.autoenablesDefaultLighting = true
-    view.allowsCameraControl = true
-    view.backgroundColor = .clear
-    view.antialiasingMode = .multisampling4X
-    return view
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    note.align(.center)
+    note.identify("workspace.model.note")
   }
 
-  func update(_ view: SCNView) {
-    if view.scene !== scene { view.scene = scene }
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+  isolated deinit { pending?.cancel() }
+
+  func show(_ model: ModelPreviewView) {
+    guard
+      previous?.data != model.data || previous?.format != model.format
+        || previous?.truncated != model.truncated
+    else { return }
+    previous = model
+    pending?.cancel()
+    sceneView?.removeFromSuperview()
+    sceneView = nil
+    progress.removeFromSuperview()
+    note.removeFromSuperview()
+    if model.truncated {
+      failure(ModelPreviewView.truncatedMessage)
+    } else if !ModelPreviewView.canRead(model.format) {
+      failure("This 3D format can\u{2019}t be previewed here. Download the file to open it.")
+    } else {
+      addSubview(progress)
+      pending = Task { [weak self] in
+        guard !Task.isCancelled, let self else { return }
+        progress.removeFromSuperview()
+        guard let scene = ModelPreviewView.scene(model.data, format: model.format) else {
+          failure("Unable to render this 3D model.")
+          return
+        }
+        let view = SCNView()
+        view.scene = scene
+        view.autoenablesDefaultLighting = true
+        view.allowsCameraControl = true
+        view.backgroundColor = .clear
+        view.antialiasingMode = .multisampling4X
+        view.identify("workspace.model", label: "3D model")
+        sceneView = view
+        addSubview(view)
+        requestLayout()
+      }
+    }
+  }
+
+  private func failure(_ message: String) {
+    note.value = message
+    addSubview(note)
+    requestLayout()
+  }
+
+  override func placeContents() {
+    progress.place(in: bounds)
+    sceneView?.place(in: bounds)
+    let width = max(1, bounds.width - 48)
+    let height = note.height(for: width)
+    note.place(x: 24, y: (bounds.height - height) / 2, width: width, height: height)
   }
 }
-
-#if os(macOS)
-  extension ModelScene: NSViewRepresentable {
-    func makeNSView(context: Context) -> SCNView { make() }
-    func updateNSView(_ view: SCNView, context: Context) { update(view) }
-  }
-#else
-  extension ModelScene: UIViewRepresentable {
-    func makeUIView(context: Context) -> SCNView { make() }
-    func updateUIView(_ view: SCNView, context: Context) { update(view) }
-  }
-#endif

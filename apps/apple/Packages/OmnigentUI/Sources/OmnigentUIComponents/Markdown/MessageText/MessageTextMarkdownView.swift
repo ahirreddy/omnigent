@@ -1,172 +1,229 @@
+import Foundation
+import OmnigentPlatform
+
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  typealias NativeMessageRun = MessageTextHostView
+#else
+  import UIKit
+  typealias NativeMessageRun = MobileMessageRun
+#endif
 
-  /// A message's markdown with each run of text blocks in one TextKit 2 view
-  /// (``MessageTextContentView``), so its layout is kept and selection crosses paragraphs. Display
-  /// math, diagrams, images and tables too wide to draw as text stay ``MarkdownView``'s blocks,
-  /// between the runs. A streaming answer's text views take each update in place, and its last
-  /// block is drawn as still open, as ``MarkdownView`` draws it.
-  struct MessageTextMarkdownView: View {
-    let text: String
-    var isStreaming = false
-    var fillsWidth = true
-    @Environment(\.typeRamp) private var ramp
-    @Environment(\.workspaceFileLinks) private var links
-    /// Inline math typeset since the view appeared, by its TeX.
-    @State private var typeset: [String: RenderedRichBlock] = [:]
-    /// A streaming answer's parse, which parses only its open block again.
-    @State private var memo = MarkdownRenderMemo()
+/// A text run keeps its selection and layout while its outer row changes size.
+struct MessageTextBlocksView: NativeControlConfiguration {
+  typealias Control = NativeMessageRun
+  typealias Coordinator = Void
 
-    var body: some View {
-      let split =
-        isStreaming
-        ? MessageTextSplit(memo.blocks(for: text, isStreaming: true), ramp: ramp)
-        : MessageTextSplits.shared.split(text, ramp: ramp)
-      // Reading the links' state here redraws the text once a cited file is found; a streaming
-      // answer links nothing yet, as in MarkdownView.
-      let linked =
-        isStreaming
-        ? []
-        : links.map { links in
-          split.cited.map { links.link(for: $0) }
-        } ?? []
-      let code = MessageCodeFont()
-      let last = split.pieces.last { piece in
-        if case .block(.videos) = piece.content { return false }
-        return true
-      }?.id
-      // The open block's math typesets once it closes.
-      let math = split.pieces.flatMap { mathTypeset(in: $0, isOpen: $0.id == last) }
-      VStack(alignment: .leading, spacing: 0) {
-        ForEach(split.pieces) { piece in
-          Group {
-            switch piece.content {
-            case .text(let blocks):
-              MessageTextBlocksView(
-                source: MessageTextSource(text: text, piece: piece.id), blocks: blocks,
-                linked: linked,
-                math: readyMath(mathTypeset(in: piece, isOpen: piece.id == last)), code: code,
-                fillsWidth: fillsWidth, isStreaming: isStreaming,
-                lastBlockIsOpen: isStreaming && piece.id == last)
-            case .block(let block):
-              MarkdownBlockView(block: block)
-                .environment(\.markdownBlockIsOpen, isStreaming && piece.id == last)
-            }
-          }
-          .padding(.top, piece.gapAbove)
-        }
-      }
-      .frame(maxWidth: fillsWidth ? .infinity : nil, alignment: .leading)
-      .modifier(WorkspacePathLinking(paths: isStreaming ? [] : split.cited))
-      .task(id: math) { await typesetMath(math) }
-    }
+  let source: MessageTextSource?
+  let blocks: [MarkdownBlock]
+  let linked: [URL?]
+  var math: [String: RenderedRichBlock] = [:]
+  let code: MessageCodeFont
+  let fillsWidth: Bool
+  var isStreaming = false
+  var lastBlockIsOpen = false
 
-    /// The inline math `piece` typesets: none in a streaming answer's still open block.
-    private func mathTypeset(in piece: MessageTextPiece, isOpen: Bool) -> [String] {
-      guard isStreaming, isOpen, case .text(let blocks) = piece.content else {
-        return piece.inlineMath
-      }
-      return MarkdownBlock.inlineMath(in: blocks.dropLast())
-    }
+  func makeControl(context: Context) -> Control { Control(frame: .zero) }
 
-    private func request(_ tex: String) -> RichBlockRequest {
-      RichBlockRequest(kind: .math(display: false, size: ramp.body), source: tex)
-    }
-
-    /// The typeset images of `math` that are ready.
-    private func readyMath(_ math: [String]) -> [String: RenderedRichBlock] {
-      var ready: [String: RenderedRichBlock] = [:]
-      for tex in math {
-        if let image = typeset[tex] ?? RichBlockRenderer.shared.cached(request(tex)) {
-          ready[tex] = image
-        }
-      }
-      return ready
-    }
-
-    /// Typesets each span not yet typeset; a span KaTeX rejects keeps its Unicode form, as in
-    /// ``MarkdownParagraphText``.
-    private func typesetMath(_ math: [String]) async {
-      for tex in math where typeset[tex] == nil {
-        let request = request(tex)
-        if RichBlockRenderer.shared.cached(request) != nil { continue }
-        do {
-          typeset[tex] = try await RichBlockRenderer.shared.render(request)
-        } catch {
-          continue
-        }
+  func refresh(_ view: Control, context: Context) {
+    let environment = context.environment
+    let style = MessageTextStyle(environment: environment, code: code)
+    let document: MessageTextDocument
+    if let source, !isStreaming {
+      document = Self.document(
+        source: source, blocks: blocks, linked: linked, math: math, style: style,
+        links: environment.workspaceFileLinks)
+    } else {
+      var builder = MessageTextBuilder(palette: MessageTextPalette(style))
+      builder.typesetMath = math
+      builder.lastBlockIsOpen = lastBlockIsOpen
+      if let links = environment.workspaceFileLinks, !isStreaming {
+        document = builder.document(blocks.map { $0.linking(with: links) })
+      } else {
+        document = builder.document(blocks)
       }
     }
+    view.show(
+      document, fillsWidth: fillsWidth, isStreaming: isStreaming,
+      copyFileCitation: environment.copyFileCitation, openURL: environment.openURL)
   }
 
-  /// One run of text blocks in a ``MessageTextHostView``: the document is built once per text,
-  /// style and linked paths, and its view lays out once per width.
-  struct MessageTextBlocksView: NSViewRepresentable {
-    let source: MessageTextSource
-    let blocks: [MarkdownBlock]
-    let linked: [URL?]
-    /// The piece's inline math typeset so far.
-    var math: [String: RenderedRichBlock] = [:]
-    let code: MessageCodeFont
-    let fillsWidth: Bool
-    /// The answer still streams: its document is built for each update and shown in place.
-    var isStreaming = false
-    /// Its last block is the one still streaming.
-    var lastBlockIsOpen = false
+  func measure(_ limit: ControlSizeLimit, control view: Control, context: Context) -> CGSize? {
+    view.fittingSize(for: limit.width)
+  }
 
-    func makeNSView(context: Context) -> MessageTextHostView {
-      MessageTextHostView()
-    }
+  static func releaseControl(_ view: Control, coordinator: Void) {
+    view.releaseContent()
+  }
 
-    func updateNSView(_ view: MessageTextHostView, context: Context) {
-      let environment = context.environment
-      let style = MessageTextStyle(environment: environment, code: code)
-      let document: MessageTextDocument
-      if isStreaming {
-        // Each update's text is new: it isn't kept for another row.
-        var builder = MessageTextBuilder(palette: MessageTextPalette(style))
-        builder.typesetMath = math
-        builder.lastBlockIsOpen = lastBlockIsOpen
-        document = builder.document(blocks)
-      } else {
-        document = Self.document(
-          source: source, blocks: blocks, linked: linked, math: math, style: style,
-          links: environment.workspaceFileLinks)
-      }
-      let openURL = environment.openURL
-      view.show(
-        document, fillsWidth: fillsWidth, isStreaming: isStreaming,
-        copyFileCitation: environment.copyFileCitation
-      ) { openURL($0) }
-    }
-
-    func sizeThatFits(
-      _ proposal: ProposedViewSize, nsView view: MessageTextHostView, context: Context
-    ) -> CGSize? {
-      view.fittingSize(for: proposal.width)
-    }
-
-    static func dismantleNSView(_ view: MessageTextHostView, coordinator: ()) {
-      view.releaseContent()
-    }
-
-    /// The document for one piece, built on first ask.
-    static func document(
-      source: MessageTextSource, blocks: [MarkdownBlock], linked: [URL?],
-      math: [String: RenderedRichBlock] = [:], style: MessageTextStyle, links: WorkspaceFileLinks?
-    ) -> MessageTextDocument {
-      let key = MessageTextDocumentKey(
-        text: source.text, piece: source.piece, style: style, linked: linked,
-        math: math.keys.sorted())
-      return MessageTextDocuments.shared.document(for: key) {
-        // An answer laid out ahead, off the main actor, comes with its layout.
+  static func document(
+    source: MessageTextSource, blocks: [MarkdownBlock], linked: [URL?],
+    math: [String: RenderedRichBlock] = [:], style: MessageTextStyle, links: WorkspaceFileLinks?
+  ) -> MessageTextDocument {
+    let key = MessageTextDocumentKey(
+      text: source.text, piece: source.piece, style: style, linked: linked,
+      math: math.keys.sorted(), separatesControls: source.separatesControls)
+    return MessageTextDocuments.shared.document(for: key) {
+      // An answer laid out ahead, off the main actor, comes with its layout.
+      #if os(macOS)
         if let prepared = MessageTextPrewarm.preparedDocument(for: key) { return prepared }
-        let shown = links.map { links in blocks.map { $0.linking(with: links) } } ?? blocks
-        var builder = MessageTextBuilder(palette: MessageTextPalette(style))
-        builder.typesetMath = math
-        return builder.document(linked.isEmpty ? blocks : shown)
+      #endif
+      let shown = links.map { links in blocks.map { $0.linking(with: links) } } ?? blocks
+      var builder = MessageTextBuilder(palette: MessageTextPalette(style))
+      builder.typesetMath = math
+      return builder.document(linked.isEmpty ? blocks : shown)
+    }
+  }
+}
+
+#if os(iOS)
+  /// Secondary markdown uses a live, selectable TextKit document. The transcript collection
+  /// keeps its own prewarmed drawing path for scrolling.
+  final class MobileMessageRun: UIView, UITextViewDelegate {
+    private let text = MessageTextSelectionView(usingTextLayoutManager: true)
+    private var document: MessageTextDocument?
+    private var fillsWidth = true
+    private var openLink: (@MainActor (URL) -> Void)?
+    private var copyCitation: (@MainActor (String) -> Void)?
+    private var measured: Measurement?
+    private var decorations: MessageTextLayersView?
+    private var fragmentFit = MessageTextFragmentFit()
+    private var streaming = false
+
+    private struct Measurement {
+      let width: CGFloat
+      let size: CGSize
+      let shapes: [MessageTextShape]
+    }
+
+    override init(frame: CGRect) {
+      super.init(frame: frame)
+      text.isEditable = false
+      text.isScrollEnabled = false
+      text.backgroundColor = .clear
+      text.textContainerInset = .zero
+      text.textContainer.lineFragmentPadding = 0
+      text.textContainer.widthTracksTextView = false
+      text.textContainer.heightTracksTextView = false
+      text.contentInsetAdjustmentBehavior = .never
+      text.delegate = self
+      addSubview(text)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    func show(
+      _ document: MessageTextDocument, fillsWidth: Bool, isStreaming: Bool = false,
+      copyFileCitation: (@MainActor (String) -> Void)?,
+      openURL: @escaping @MainActor (URL) -> Void
+    ) {
+      openLink = openURL
+      copyCitation = copyFileCitation
+      self.fillsWidth = fillsWidth
+      guard self.document !== document || streaming != isStreaming else { return }
+      let previous = self.document
+      let storage = text.textStorage
+      let prefix =
+        streaming
+        ? previous.map {
+          MessageTextDocument.unchangedPrefix(of: $0, and: document, upTo: storage.length)
+        } ?? 0 : 0
+      let selection = text.selectedRange
+      self.document = document
+      streaming = isStreaming
+      text.linkTextAttributes = [
+        .foregroundColor: document.palette.link, .underlineStyle: NSUnderlineStyle.single.rawValue,
+      ]
+      let tail = NSRange(location: prefix, length: document.text.length - prefix)
+      storage.replaceCharacters(
+        in: NSRange(location: prefix, length: storage.length - prefix),
+        with: document.text.attributedSubstring(from: tail))
+      if selection.length > 0, NSMaxRange(selection) <= prefix {
+        text.selectedRange = selection
       }
+      fragmentFit.keep(through: prefix)
+      measured = nil
+      setNeedsLayout()
+    }
+
+    func fittingSize(for width: CGFloat?) -> CGSize? {
+      guard let document else { return nil }
+      let width = max(1, width ?? Theme.transcriptWidth)
+      guard let fit = measure(document, at: width) else { return nil }
+      var size = fit.size
+      size.width = fillsWidth || document.hasWideBlocks ? width : min(size.width, width)
+      return size
+    }
+
+    private func measure(_ document: MessageTextDocument, at width: CGFloat) -> Measurement? {
+      if let measured, measured.width == width { return measured }
+      guard let manager = text.textLayoutManager else { return nil }
+      let size = CGSize(width: width, height: 10_000_000)
+      if text.textContainer.size != size { text.textContainer.size = size }
+      let fit = fragmentFit.measure(
+        manager, width: width, closedThrough: streaming ? document.tailStart : 0)
+      let height = max(fit.height, fit.collector.bottom) + document.topInset
+      let result = Measurement(
+        width: width, size: CGSize(width: ceil(fit.usedWidth), height: ceil(height)),
+        shapes: fit.collector.shapes)
+      measured = result
+      return result
+    }
+
+    override func layoutSubviews() {
+      super.layoutSubviews()
+      guard let document, bounds.width > 0 else { return }
+      var width = bounds.width
+      if !fillsWidth, !document.hasWideBlocks, let measured, measured.size.width <= width + 0.5,
+        measured.width > width
+      {
+        width = measured.width
+      }
+      guard let fit = measure(document, at: width) else { return }
+      let frame = CGRect(
+        x: 0, y: document.topInset, width: bounds.width,
+        height: max(0, bounds.height - document.topInset))
+      text.place(in: frame)
+      if fit.shapes.isEmpty {
+        decorations?.removeFromSuperview()
+        decorations = nil
+      } else {
+        let layers = decorations ?? MessageTextLayersView()
+        if decorations == nil {
+          insertSubview(layers, belowSubview: text)
+          decorations = layers
+        }
+        layers.place(in: frame)
+        layers.show(fit.shapes, palette: document.palette)
+      }
+    }
+
+    func releaseContent() {
+      text.attributedText = nil
+      openLink = nil
+      copyCitation = nil
+      measured = nil
+      document = nil
+      decorations?.removeFromSuperview()
+      decorations = nil
+      fragmentFit = MessageTextFragmentFit()
+      streaming = false
+    }
+
+    func textView(
+      _ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]
+    ) -> UIMenu? {
+      guard let document, let copyCitation else { return nil }
+      return FileCitationMenu.selection(
+        range, in: document.fileCitations, copy: copyCitation, suggestions: suggestedActions)
+    }
+
+    func textView(
+      _ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction
+    ) -> UIAction? {
+      guard case .link(let url) = textItem.content else { return defaultAction }
+      return UIAction { [weak self] _ in self?.openLink?(url) }
     }
   }
 #endif

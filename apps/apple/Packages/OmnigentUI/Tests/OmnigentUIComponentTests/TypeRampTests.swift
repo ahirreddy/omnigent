@@ -1,9 +1,15 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
 import Testing
 
 @testable import OmnigentUIComponents
 @testable import OmnigentUITestSupport
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 @Suite("Type ramp and transcript rhythm")
 struct TypeRampTests {
@@ -76,11 +82,16 @@ struct TypeRampTests {
     bold.inlinePresentationIntent = [.code, .stronglyEmphasized]
     text.append(code)
     text.append(bold)
-    let sized = TypeRamp(body: 15).sizingCode(in: text, size: 13)
-    let fonts = sized.runs.map { $0.swiftUI.font }
-    #expect(fonts[0] == nil, "prose keeps the environment font")
-    #expect(fonts[1] == .system(size: 13, weight: .regular, design: .monospaced))
-    #expect(fonts[2] == .system(size: 13, weight: .semibold, design: .monospaced))
+    let palette = MessageTextPalette(
+      MessageTextStyle(environment: .init(), code: MessageCodeFont()))
+    let sized = MessageTextBuilder(palette: palette).inline(text, size: 15, color: .primaryText)
+    func font(at index: Int) -> NativeFont? {
+      unsafe sized.attribute(.font, at: index, effectiveRange: nil) as? NativeFont
+    }
+    let size = TypeRamp(body: 15).code
+    #expect(font(at: 0)?.pointSize == 15)
+    #expect(font(at: 4) == .monospacedSystemFont(ofSize: size, weight: .regular))
+    #expect(font(at: 8) == .monospacedSystemFont(ofSize: size, weight: .semibold))
   }
 
   // MARK: Chat text size
@@ -128,7 +139,7 @@ struct TypeRampTests {
   @MainActor
   struct TranscriptRhythmRenderTests {
     /// The rendered height of `view` at `width`, in points.
-    static func height(_ view: some View, width: CGFloat = 600) throws -> CGFloat {
+    static func height(_ view: NSView, width: CGFloat = 600) throws -> CGFloat {
       let rendered = try RenderSupport.render(
         view, width: width, scheme: .light, layout: .regular)
       let scale = CGFloat(rendered.image.pixelsWide) / width
@@ -139,23 +150,24 @@ struct TypeRampTests {
     func proseLineHeight() throws {
       let ramp = TypeRamp(body: TypeRamp.defaultBody)
       let one = try Self.height(
-        MarkdownView("One line").fixedSize(horizontal: false, vertical: true))
+        MarkdownView("One line").makeView())
       let three = try Self.height(
-        MarkdownView("One  \nTwo  \nThree").fixedSize(horizontal: false, vertical: true))
+        MarkdownView("One  \nTwo  \nThree").makeView())
       #expect(abs((three - one) - 2 * ramp.bodyLineHeight) < 1, "\(one) \(three)")
     }
 
     @Test("hidden Mac actions reserve no lane under an answer or a question")
     func noReservedLane() throws {
       let actions = ConversationActions(forkFrom: { _ in })
+      let context = NativeViewContext().setting(\.conversationActions, actions)
       for role in [RowRole.assistant, .user] {
         let row = Row(id: "m1", role: role, text: "Done.", responseId: "resp_1")
         let message = try Self.height(
           MessageRowView(row: row, decoration: MessageDecoration())
-            .environment(\.conversationActions, actions))
+            .makeView(in: context))
         let pinned = try Self.height(
           MessageRowView(row: row, decoration: MessageDecoration(showsActions: true))
-            .environment(\.conversationActions, actions))
+            .makeView(in: context))
         // The row hangs into the transcript's gap: showing it changes nothing in the layout.
         #expect(message == pinned, "\(role): \(message) vs \(pinned)")
         // The gap to the next message: the message's spacing plus the row gap, at most 32 pt.
@@ -167,20 +179,22 @@ struct TypeRampTests {
     @Test("an answer, with or without its footer, sits at most 32 pt above the next question")
     func answerToQuestion() throws {
       let actions = ConversationActions(forkFrom: { _ in })
+      let context = NativeViewContext().setting(\.conversationActions, actions)
       let answer = Row(id: "a1", role: .assistant, text: "Done.", responseId: "resp_1")
       let question = Row(id: "u1", role: .user, text: "Thanks", responseId: "turn_2")
       let questionOnly = try Self.height(
-        MessageRowView(row: question, decoration: MessageDecoration()))
-      let text = try Self.height(MarkdownView("Done."))
-      let footer = try Self.height(WorkedForLabel(duration: 3, finished: nil))
+        MessageRowView(row: question, decoration: MessageDecoration()).makeView(in: context))
+      let text = try Self.height(MarkdownView("Done.").makeView())
+      let footer = try Self.height(WorkedForLabel(duration: 3, finished: nil).makeView(in: context))
       for workedFor in [nil, 3] as [TimeInterval?] {
         let decoration = MessageDecoration(showsActions: true, workedFor: workedFor)
         let pair = try Self.height(
-          VStack(alignment: .leading, spacing: Theme.Spacing.row) {
-            MessageRowView(row: answer, decoration: decoration)
-            MessageRowView(row: question, decoration: MessageDecoration())
-          }
-          .environment(\.conversationActions, actions))
+          NativeStack(
+            spacing: Theme.Spacing.row,
+            views: [
+              MessageRowView(row: answer, decoration: decoration).makeView(in: context),
+              MessageRowView(row: question, decoration: MessageDecoration()).makeView(in: context),
+            ]))
         // The answer's last visible line: its text, or the footer under it.
         let visible = workedFor == nil ? text : text + Theme.Spacing.small + footer
         let gap = pair - questionOnly - visible

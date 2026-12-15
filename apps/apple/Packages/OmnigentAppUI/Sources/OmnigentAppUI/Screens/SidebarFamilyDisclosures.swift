@@ -1,5 +1,7 @@
 import Foundation
 import Observation
+import OmnigentStores
+import OmnigentUIComponents
 
 /// Each account's collapsed family keys, including the section or folder they were closed in.
 @MainActor
@@ -17,7 +19,8 @@ final class SidebarFamilyDisclosures {
       _ = revision
       guard let account else { return [] }
       if let saved = loaded[account] { return saved }
-      let saved = Set(defaults.stringArray(forKey: key(account)) ?? [])
+      let saved = Set(
+        (defaults.stringArray(forKey: key(account)) ?? []).map(SidebarFamilyScope.restoredKey))
       loaded[account] = saved
       return saved
     }
@@ -30,4 +33,14 @@ final class SidebarFamilyDisclosures {
   }
 
   private func key(_ account: String) -> String { "omnigent:sidebar-collapsed-families:\(account)" }
+}
+
+extension ConnectedServerView {
+  /// Older saved lists may only know the server. Keep those choices separate from verified accounts.
+  var disclosureAccount: String? { connection.sessionListAccountID ?? connection.shownServerURL }
+
+  var collapsedFamilies: Set<String> {
+    get { sidebarModel.families[disclosureAccount] }
+    nonmutating set { sidebarModel.families[disclosureAccount] = newValue }
+  }
 }

@@ -1,9 +1,13 @@
-import SwiftUI
+import OmnigentPlatform
+
+#if os(iOS)
+  import UIKit
+#endif
 
 /// A ```` ```mermaid ```` block drawn as its diagram (``RichBlockRenderer``), with copy, show
 /// code and full-size actions, as the web shows it. While the block streams or draws it is code;
 /// when Mermaid rejects it, the code follows a note that says why.
-struct MermaidBlockView: View {
+struct MermaidBlockView {
   struct Presentation {
     let key: String
     let showsCode: Bool
@@ -13,137 +17,128 @@ struct MermaidBlockView: View {
 
   let source: String
   var presentation: Presentation?
-  @Environment(\.colorScheme) private var scheme
-  @Environment(\.markdownBlockIsOpen) private var isOpen
-  @State private var drawn: [RichBlockRequest: RenderedRichBlock] = [:]
-  @State private var failure: String?
-  @State private var showsCode = false
-  #if !os(macOS)
-    @State private var showsLightbox = false
-  #endif
-
-  var body: some View {
-    let request = RichBlockRequest(kind: .mermaid(dark: scheme == .dark), source: source)
-    content(isOpen ? nil : drawn[request] ?? RichBlockRenderer.shared.cached(request))
-      .task(id: isOpen ? nil : request) {
-        guard !isOpen, drawn[request] == nil else { return }
-        do {
-          let diagram = try await RichBlockRenderer.shared.render(request)
-          guard !Task.isCancelled else { return }
-          drawn = [request: diagram]
-          failure = nil
-          if let presentation, !presentation.showsCode { presentation.rendered() }
-        } catch {
-          guard !Task.isCancelled else { return }
-          failure = error.localizedDescription
-        }
-      }
-  }
-
-  @ViewBuilder
-  private func content(_ diagram: RenderedRichBlock?) -> some View {
-    if let diagram, !(presentation?.showsCode ?? showsCode) {
-      #if os(macOS)
-        MacMermaidCard(diagram: diagram, source: source) { setShowsCode(true) }
-      #else
-        diagramCard(diagram)
-      #endif
-    } else if diagram != nil {
-      VStack(alignment: .trailing, spacing: Theme.Spacing.extraSmall) {
-        CodeBlockView(code: source, language: "mermaid")
-        showDiagramButton
-      }
-    } else if let failure, !isOpen {
-      VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-        Label {
-          VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
-            Text("Mermaid couldn\u{2019}t render this diagram")
-            Text(verbatim: failure.split(separator: "\n").first.map(String.init) ?? failure)
-              .foregroundStyle(.secondary)
-          }
-        } icon: {
-          Image(systemName: "exclamationmark.triangle").foregroundStyle(ThemeColor.failure)
-        }
-        .font(.callout)
-        .textSelection(.enabled)
-        CodeBlockView(code: source, language: "mermaid")
-      }
-    } else {
-      CodeBlockView(code: source, language: "mermaid")
-    }
-  }
-
-  #if !os(macOS)
-    private func diagramCard(_ diagram: RenderedRichBlock) -> some View {
-      let image = Image(decorative: diagram.image, scale: diagram.scale)
-      return VStack(alignment: .leading, spacing: 0) {
-        HStack(spacing: Theme.Spacing.small) {
-          Text("Diagram")
-            .font(Theme.Typography.section)
-            .foregroundStyle(.secondary)
-          Spacer(minLength: Theme.Spacing.small)
-          Button("Show Code", systemImage: "chevron.left.forwardslash.chevron.right") {
-            setShowsCode(true)
-          }
-          .labelStyle(.iconOnly)
-          .help("Show the diagram\u{2019}s source")
-          Button("View Full Size", systemImage: "arrow.up.left.and.arrow.down.right") {
-            showsLightbox = true
-          }
-          .labelStyle(.iconOnly)
-          .help("View full size")
-          CopyButton(text: source, label: "Copy code", showsLabel: true)
-        }
-        .buttonStyle(.borderless)
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, Theme.Spacing.medium)
-        .padding(.vertical, Theme.Spacing.extraSmall)
-        .background(ThemeColor.hover)
-        Divider()
-        Button {
-          showsLightbox = true
-        } label: {
-          image.resizable().scaledToFit()
-            .frame(maxWidth: diagram.size.width, maxHeight: min(diagram.size.height, 640))
-            .frame(maxWidth: .infinity)
-            .padding(Theme.Spacing.large)
-        }
-        .buttonStyle(.plain)
-        .help("Click to enlarge")
-        .accessibilityLabel("Mermaid diagram")
-        .accessibilityValue(source)
-        .accessibilityHint("Opens the diagram larger")
-      }
-      .background(ThemeColor.codeSurface)
-      .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.large))
-      .overlay {
-        RoundedRectangle(cornerRadius: Theme.Radius.large).strokeBorder(ThemeColor.border)
-      }
-      .sheet(isPresented: $showsLightbox) {
-        ImageLightbox(image: image, size: diagram.size, title: "Diagram")
-      }
-    }
-
-  #endif
-
-  private func setShowsCode(_ shown: Bool) {
-    if let presentation { presentation.setShowsCode(shown) } else { showsCode = shown }
-  }
-
-  private var showDiagramButton: some View {
-    Button("Show Diagram", systemImage: "point.3.connected.trianglepath.dotted") {
-      setShowsCode(false)
-    }
-    .buttonStyle(.borderless)
-    .font(.callout)
-    .foregroundStyle(.secondary)
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let request = RichBlockRequest(kind: .mermaid(dark: context.isDark), source: source)
+    let result = RichBlockContent(frame: .zero)
+    result.show(
+      request, in: context,
+      onRender: {
+        if let presentation, !presentation.showsCode { presentation.rendered() }
+      },
+      build: { diagram, failure in
+        let card = DiagramContent(frame: .zero)
+        card.show(
+          self, in: context, diagram: diagram, failure: failure,
+          code: presentation?.showsCode ?? false)
+        return card
+      })
+    return result
   }
 }
+
+private final class DiagramContent: NativeSlot {
+  func show(
+    _ block: MermaidBlockView, in context: NativeViewContext, diagram: RenderedRichBlock?,
+    failure: String?, code: Bool
+  ) {
+    let source = block.source
+    let toggle: @MainActor () -> Void = { [weak self] in
+      block.presentation?.setShowsCode(!code)
+      self?.show(block, in: context, diagram: diagram, failure: failure, code: !code)
+    }
+    if let diagram, !code {
+      #if os(macOS)
+        content = MacMermaidCard(diagram: diagram, source: source, showCode: toggle).makeView(
+          in: context)
+      #else
+        content = mobileCard(diagram, source: source, context: context, toggle: toggle)
+      #endif
+    } else {
+      let stack = NativeStack(spacing: Theme.Spacing.small)
+      if let failure {
+        stack.append(
+          contentLabel(
+            "Mermaid couldn’t render this diagram", font: context.font(.callout),
+            color: ThemeColor.failure.resolve(in: context)))
+        stack.append(
+          contentLabel(
+            String(failure.prefix(while: { !$0.isNewline })), font: context.font(.callout),
+            color: .secondaryText, selectable: true))
+      }
+      stack.append(CodeBlockView(code: source, language: "mermaid").makeView(in: context))
+      if diagram != nil {
+        let row = NativeStack(.horizontal)
+        row.appendSpace()
+        row.append(
+          ContentAction(
+            "Show Diagram", symbol: "point.3.connected.trianglepath.dotted",
+            in: context, action: toggle))
+        stack.append(row)
+      }
+      content = stack
+    }
+  }
+
+  #if os(iOS)
+    private func mobileCard(
+      _ diagram: RenderedRichBlock, source: String, context: NativeViewContext,
+      toggle: @escaping @MainActor () -> Void
+    ) -> NativeView {
+      let stack = NativeStack(spacing: 4, insets: ContentInsets(8))
+      stack.backdrop = ThemeBackdrop(
+        .card(tint: .codeSurface, stroke: .border), in: context, radius: Theme.Radius.large)
+      let header = NativeStack(.horizontal, spacing: 4)
+      header.append(
+        contentLabel("Diagram", font: context.font(.caption1), color: .secondaryText), share: 1)
+      header.append(
+        ContentAction(
+          "Show Code", symbol: "chevron.left.forwardslash.chevron.right",
+          iconOnly: true, in: context, action: toggle))
+      let image = UIImage(cgImage: diagram.image, scale: diagram.scale, orientation: .up)
+      let enlarge: @MainActor () -> Void = { [weak self] in
+        let viewer = MobileChatImageViewer(
+          image: image, natural: diagram.size, title: "Diagram", document: nil)
+        self?.containingController?.present(
+          UINavigationController(rootViewController: viewer), animated: true)
+      }
+      header.append(
+        ContentAction(
+          "View Full Size", symbol: "arrow.up.left.and.arrow.down.right",
+          iconOnly: true, in: context, action: enlarge))
+      let copy = MobileToolCopyButton(frame: .zero)
+      copy.show(label: "Copy code", sourceChanged: true) { source }
+      header.append(copy, fixed: 40)
+      stack.append(header)
+      let picture = DiagramButton(frame: .zero)
+      picture.natural = diagram.size
+      picture.accessibilityLabel = "Mermaid diagram"
+      picture.accessibilityValue = source
+      picture.accessibilityHint = "Opens the diagram larger"
+      picture.setImage(image.withRenderingMode(.alwaysOriginal), for: .normal)
+      picture.imageView?.contentMode = .scaleAspectFit
+      picture.addAction(UIAction { _ in enlarge() }, for: .primaryActionTriggered)
+      stack.append(picture)
+      return stack
+    }
+  #endif
+}
+
+#if os(iOS)
+  private final class DiagramButton: TouchPrimaryActionButton, NativeMeasuring {
+    var natural: CGSize = .zero
+    func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+      let width = min(natural.width, limit.width ?? natural.width)
+      return CGSize(width: width, height: min(640, natural.height * width / max(1, natural.width)))
+    }
+  }
+#endif
 
 #if os(macOS)
   import AppKit
 
-  struct MacMermaidCard: NSViewRepresentable {
+  struct MacMermaidCard: NativeControlConfiguration {
+    typealias Control = Card
+    typealias Coordinator = Void
     let diagram: RenderedRichBlock
     let source: String
     let showCode: () -> Void
@@ -171,20 +166,20 @@ struct MermaidBlockView: View {
 
     static func sourceKey(rowID: String, piece: Int) -> String { "mermaid-\(rowID)-\(piece)" }
 
-    func makeNSView(context: Context) -> Card { Card(frame: .zero) }
+    func makeControl(context: Context) -> Card { Card(frame: .zero) }
 
-    func updateNSView(_ view: Card, context: Context) {
+    func refresh(_ view: Card, context: Context) {
       view.show(self, in: context.environment)
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Card, context: Context) -> CGSize? {
+    func measure(_ proposal: ControlSizeLimit, control nsView: Card, context: Context) -> CGSize? {
       let width = proposal.width ?? diagram.size.width + 2 * Theme.Spacing.large
       return Card.size(
         for: diagram.size, width: width, scale: context.environment.displayScale,
         proposedHeight: proposal.height)
     }
 
-    static func dismantleNSView(_ view: Card, coordinator: Void) { view.closePreview() }
+    static func releaseControl(_ view: Card, coordinator: Void) { view.closePreview() }
 
     final class Card: NSView, TranscriptTableBlockSurface {
       var piece = -1
@@ -263,7 +258,7 @@ struct MermaidBlockView: View {
         button.action = action
       }
 
-      func show(_ value: MacMermaidCard, in environment: EnvironmentValues) {
+      func show(_ value: MacMermaidCard, in environment: NativeViewContext) {
         if card?.diagram.image !== value.diagram.image {
           closePreview()
           picture.image = NSImage(cgImage: value.diagram.image, size: value.diagram.size)
@@ -280,11 +275,11 @@ struct MermaidBlockView: View {
         let source = value.source
         copy.show(label: String(localized: "Copy code"), enabled: enabled) { source }
         layer?.backgroundColor =
-          ThemeColor.codeSurface.resolve(in: environment).resolve(in: environment).cgColor
+          ThemeColor.codeSurface.resolve(in: environment).cgColor
         layer?.borderColor =
-          ThemeColor.border.resolve(in: environment).resolve(in: environment).cgColor
+          ThemeColor.border.resolve(in: environment).cgColor
         header.layer?.backgroundColor =
-          ThemeColor.hover.resolve(in: environment).resolve(in: environment).cgColor
+          ThemeColor.hover.resolve(in: environment).cgColor
         needsLayout = true
       }
 

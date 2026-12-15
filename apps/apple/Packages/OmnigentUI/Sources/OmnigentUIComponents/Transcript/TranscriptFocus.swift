@@ -1,5 +1,6 @@
+import Foundation
 public import Observation
-public import SwiftUI
+public import OmnigentPlatform
 
 /// Messages to scroll to and highlight, by session: the web's `?message=<id>` links. A transcript
 /// that shows the session's message clears it, so it is shown once.
@@ -76,62 +77,81 @@ public final class TranscriptFocus {
   }
 }
 
-extension EnvironmentValues {
+extension NativeViewContext {
   /// The window's message focus; `nil` where links can't point at messages.
-  @Entry public var transcriptFocus: TranscriptFocus?
-}
+  public var transcriptFocus: TranscriptFocus? {
+    get { self[TranscriptFocusOption.self] }
+    set { self[TranscriptFocusOption.self] = newValue }
+  }
 
-/// The web's message highlight: a warning-color tint behind the linked message that fades out.
-struct MessageFlash: View {
-  /// A CLI row is a full-width band: square, flush with the row. A chat message gets a rounded
-  /// tint a little larger than itself.
-  var isBand = false
-  @State private var isVisible = true
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @Environment(\.colorScheme) private var colorScheme
-
-  var body: some View {
-    RoundedRectangle(cornerRadius: isBand ? 0 : Theme.Radius.medium)
-      .fill(Theme.warning.opacity(isVisible ? (colorScheme == .dark ? 0.24 : 0.16) : 0))
-      .padding(isBand ? 0 : -Theme.Spacing.small)
-      .allowsHitTesting(false)
-      .accessibilityHidden(true)
-      .task {
-        do {
-          try await Task.sleep(for: Theme.Timing.pause(.seconds(0.6)))
-        } catch {
-          return  // The row scrolled away and the flash ended with it.
-        }
-        withAnimation(reduceMotion ? nil : Theme.Motion.animation(.easeOut(duration: 0.9))) {
-          isVisible = false
-        }
-      }
+  private enum TranscriptFocusOption: NativeContextKey {
+    static let defaultValue: TranscriptFocus? = nil
   }
 }
 
-/// Scrolls a transcript to its session's linked message and flashes it, loading older history
-/// until the message is there. It sits on the row list, so `state` holds the rows the list
-/// shows; the rows read reach the list a tick later. A link lands once it has waited out
-/// `settle`, which lets the transcript frame its latest turn on open.
-struct TranscriptMessageFocus: ViewModifier {
-  /// The conversation with the rows the list shows.
-  let state: ConversationViewState
-  /// The host can load older history.
-  let pages: Bool
-  /// The scroll id of the shown row for a message, if there is one.
-  let locate: (String) -> String?
-  /// The rows read so far, and their revision.
-  let readRows: () -> (rows: [Row], revision: UInt64)
-  let loadOlder: () -> Void
-  /// Scrolls to a row.
-  let show: (String) -> Void
-  /// How long a link waits before scrolling, so a newer link or session replaces it first.
-  var settle: Duration = .milliseconds(150)
-  @Environment(\.transcriptFocus) private var focus
-  /// The link that waited out `settle`; only it lands.
-  @State private var settled: String?
-  /// The first row read when this link asked for older history, until that read ends.
-  @State private var pageRequest: PageRequest?
+/// Links wait until the list has displayed the current page, then request older pages as needed.
+@MainActor final class TranscriptMessageFocus {
+  private var state: ConversationViewState
+  private var pages: Bool
+  private var locate: (String) -> String?
+  private var readRows: () -> (rows: [Row], revision: UInt64)
+  private var loadOlder: () -> Void
+  private var show: (String) -> Void
+  private weak var focus: TranscriptFocus?
+  private var linked: String?
+  private var pending: Task<Void, Never>?
+  private var settled: String?
+  private var pageRequest: PageRequest?
+  private let settle: Duration
+
+  init(
+    state: ConversationViewState, pages: Bool,
+    locate: @escaping (String) -> String?,
+    readRows: @escaping () -> (rows: [Row], revision: UInt64),
+    loadOlder: @escaping () -> Void, show: @escaping (String) -> Void,
+    settle: Duration = .milliseconds(150)
+  ) {
+    self.state = state
+    self.pages = pages
+    self.locate = locate
+    self.readRows = readRows
+    self.loadOlder = loadOlder
+    self.show = show
+    self.settle = settle
+  }
+
+  isolated deinit { pending?.cancel() }
+
+  func update(_ latest: TranscriptMessageFocus, focus: TranscriptFocus?) {
+    let old = state
+    state = latest.state
+    pages = latest.pages
+    locate = latest.locate
+    readRows = latest.readRows
+    loadOlder = latest.loadOlder
+    show = latest.show
+    let request = focus?.messageID(in: sessionID)
+    if old.header.id != sessionID || linked != request || self.focus !== focus {
+      self.focus = focus
+      linked = request
+      pending?.cancel()
+      settled = nil
+      pageRequest = nil
+      guard let request else { return }
+      pending = Task { [weak self, settle] in
+        do { try await Task.sleep(for: Theme.Timing.pause(settle)) } catch { return }
+        guard let self, !Task.isCancelled, messageID == request else { return }
+        settled = request
+        attempt()
+      }
+    } else if !state.isLoadingHistory
+      && (old.isLoadingHistory || old.historyReads != state.historyReads)
+    {
+      readEnded()
+    } else if old.revision != state.revision {
+      attempt()
+    }
+  }
 
   private struct PageRequest: Equatable {
     var topRowID: String?
@@ -139,28 +159,6 @@ struct TranscriptMessageFocus: ViewModifier {
 
   private var sessionID: String { state.header.id }
   private var messageID: String? { focus?.messageID(in: sessionID) }
-
-  func body(content: Content) -> some View {
-    content
-      .task(id: messageID) {
-        // A new link waits out its own settle and asks for pages afresh.
-        if settled != nil { settled = nil }
-        if pageRequest != nil { pageRequest = nil }
-        guard let linked = messageID else { return }
-        do {
-          try await Task.sleep(for: Theme.Timing.pause(settle))
-        } catch {
-          return  // Another link or session replaced it.
-        }
-        settled = linked
-      }
-      .onChange(of: settled) { attempt() }
-      .onChange(of: state.revision) { attempt() }
-      // The count too: a read that starts and ends between two renders never shows as loading.
-      .onChange(of: HistoryRead(isLoading: state.isLoadingHistory, ended: state.historyReads)) {
-        if !$1.isLoading { readEnded() }
-      }
-  }
 
   private func attempt() {
     guard let focus, let messageID, settled == messageID else { return }

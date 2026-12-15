@@ -1,4 +1,10 @@
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Tabs and the palette: the strip, tab items, the overview, the new-tab page, side chats and
 /// the command palette.
@@ -17,13 +23,15 @@ enum TabsCatalog {
           strip("overflow", "Overflow", TabSamples.overflow),
           strip("issue", "Restore issue", TabSamples.issue),
         ],
-        live: { _ in AnyView(TabsPlayground()) }),
+        live: { TabsPlayground().makeView(in: $0.environment) }),
       .component(
         .tabs, "item", "Tab Item",
         summary: "One tab in every status: needs you, running, failed, loading, activity, unread.",
         systemImage: "rectangle.on.rectangle.angled", canvas: .column(width: 260),
         keywords: ["status", "badge", "audio"],
-        states: [CatalogState("statuses", "Every status") { TabItemSample() }]),
+        states: [
+          CatalogState("statuses", "Every status") { TabItemSample().makeView(in: $0.environment) }
+        ]),
       .component(
         .tabs, "overview", "Tab Overview",
         summary: "All tabs as a searchable grid (Show All Tabs).",
@@ -32,7 +40,8 @@ enum TabsCatalog {
         states: [
           CatalogState("all", "All tabs") {
             TabOverviewSheet(
-              state: TabsPlaygroundModel().state, actions: TabActions(), dismiss: {})
+              state: TabsPlaygroundModel().state, actions: TabActions(), dismiss: {}
+            ).makeView(in: $0.environment)
           }
         ]),
       .component(
@@ -44,9 +53,11 @@ enum TabsCatalog {
         states: [
           CatalogState("full", "Every launcher") {
             NewTabPage(state: TabsPlaygroundModel.newTabState, actions: CatalogActions.newTab)
+              .makeView(in: $0.environment)
           },
           CatalogState("empty", "Nothing to open") {
-            NewTabPage(state: NewTabPageState(), actions: NewTabPageActions())
+            NewTabPage(state: NewTabPageState(), actions: NewTabPageActions()).makeView(
+              in: $0.environment)
           },
         ]),
       .component(
@@ -78,16 +89,22 @@ enum TabsCatalog {
         summary: "The Command-/ sheet listing every shortcut.",
         systemImage: "keyboard", canvas: .fixed(width: 520, height: 640),
         keywords: ["shortcuts", "keys"],
-        states: [CatalogState("sheet", "Sheet") { KeyboardShortcutsSheet() }]),
+        states: [
+          CatalogState("sheet", "Sheet") {
+            KeyboardShortcutsSheet(
+              defaults: CatalogSettings.scratchDefaults, context: $0.environment)
+          }
+        ]),
     ]
   }
 
   private static func strip(_ id: String, _ title: String, _ state: TabsState) -> CatalogState {
-    CatalogState(id, title) {
-      TabStrip(state: state, actions: TabActions())
-        .padding(.horizontal, Theme.Spacing.small)
-        .frame(maxHeight: .infinity)
-        .background(.bar)
+    CatalogState(id, title) { context in
+      let row = NativeStack(insets: .init(horizontal: Theme.Spacing.small, vertical: 0))
+      row.backdrop = ThemeBackdrop(.card(tint: .surface), in: context.environment, radius: 0)
+      row.append(
+        TabStrip(state: state, actions: TabActions()).makeView(in: context.environment), share: 1)
+      return row
     }
   }
 
@@ -97,7 +114,8 @@ enum TabsCatalog {
     CatalogState(id, title) {
       SideChatTabView(
         state: SideChatTabState(phase: phase, sessionTitle: "Refactor token refresh and add tests"),
-        openConversation: {})
+        openConversation: {}
+      ).makeView(in: $0.environment)
     }
   }
 
@@ -110,7 +128,7 @@ enum TabsCatalog {
         commands: PaletteCatalog.entries(
           state: state,
           commands: SessionCommandActions(focusComposer: {}, toggleViewMode: {}, openChanges: {})),
-        perform: { _ in })
+        context: $0.environment, perform: { _ in })
     }
   }
 }
@@ -147,22 +165,24 @@ enum PaletteSamples {
   }
 }
 
-private struct TabItemSample: View {
+private struct TabItemSample {
   private let statuses: [TabStatus] = [
     .none, .needsYou, .running, .failed, .loading, .terminalActivity, .unread, .exited,
   ]
 
-  var body: some View {
-    CatalogStack(spacing: Theme.Spacing.small) {
-      ForEach(Array(statuses.enumerated()), id: \.offset) { index, status in
-        TabItemView(
-          tab: TabItemState(
-            id: "t\(index)", kind: index.isMultiple(of: 2) ? .chat : .terminal,
-            title: "Tab with status \(index)", status: status, isPlayingAudio: index == 4),
-          isSelected: index == 0, width: 210, actions: TabActions(), canCloseToRight: false)
-      }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let rows = statuses.enumerated().map { index, status -> NativeView in
+      let tab = TabItemState(
+        id: "t\(index)", kind: index.isMultiple(of: 2) ? .chat : .terminal,
+        title: "Tab with status \(index)", status: status, isPlayingAudio: index == 4)
+      let sample = TabsState(tabs: [tab], selectedID: index == 0 ? tab.id : nil)
+      let row = TabStrip(state: sample, actions: TabActions(), includesControls: false).makeView(
+        in: context)
+      return SizedContent(row, width: 210, height: 44)
     }
+    return catalogStack(rows, spacing: Theme.Spacing.small)
   }
+
 }
 
 /// Settings: the server settings panes.
@@ -187,7 +207,8 @@ enum SettingsCatalog {
   ) -> CatalogState {
     CatalogState(id, title) {
       ServerSettingsView(
-        state: state, selectedServer: .constant("dbx"), actions: ServerSettingsActions())
+        state: state, selectedServer: .local("dbx"), actions: ServerSettingsActions()
+      ).makeView(in: $0.environment)
     }
   }
 }
@@ -221,10 +242,11 @@ enum NewSessionCatalog {
           CatalogState("import", "No sessions yet", note: "Offers importing existing sessions.") {
             NewSessionPage(
               draft: .constant(""), composer: PreviewData.startComposer,
-              actions: GalleryActions.composer, importSessions: {})
+              actions: GalleryActions.composer, importSessions: {}
+            ).makeView(in: $0.environment)
           },
         ],
-        live: { _ in AnyView(NavigationStack { ComposerPlayground() }) }),
+        live: { ComposerPlayground().makeView(in: $0.environment) }),
       .component(
         .newSession, "sheet", "New Session Sheet",
         summary: "The creation sheet: host, agent, workspace and model, with core validation.",
@@ -249,16 +271,18 @@ enum NewSessionCatalog {
         keywords: ["table", "code", "list"],
         states: [
           CatalogState("reply", "Assistant reply") {
-            CatalogStack { MarkdownView(PreviewData.assistantMarkdown) }
+            catalogStack([MarkdownView(PreviewData.assistantMarkdown).makeView(in: $0.environment)])
           },
           CatalogState("code", "Long code") {
-            CatalogStack {
-              CodeBlockView(code: PreviewData.patch, language: "diff")
-              CodeBlockView(code: PreviewData.patch, language: "diff", maxLines: 6)
-            }
+            catalogStack([
+              CodeBlockView(code: PreviewData.patch, language: "diff").makeView(in: $0.environment),
+              CodeBlockView(code: PreviewData.patch, language: "diff", maxLines: 6).makeView(
+                in: $0.environment),
+            ])
+
           },
           CatalogState("long", "Long words") {
-            CatalogStack { MarkdownView(CatalogSamples.longText) }
+            catalogStack([MarkdownView(CatalogSamples.longText).makeView(in: $0.environment)])
           },
         ]),
     ]
@@ -268,7 +292,8 @@ enum NewSessionCatalog {
     -> CatalogState
   {
     CatalogState(id, title) {
-      NewSessionPage(draft: .constant(""), composer: composer, actions: GalleryActions.composer)
+      NewSessionPage(draft: .local(""), composer: composer, actions: GalleryActions.composer)
+        .makeView(in: $0.environment)
     }
   }
 
@@ -276,13 +301,12 @@ enum NewSessionCatalog {
     -> CatalogState
   {
     CatalogState(id, title) {
-      NavigationStack {
-        NewSessionView(
-          state: state,
-          actions: NewSessionActions(
-            unavailableReason: PreviewData.unavailableReason, create: { _, _, _ in },
-            cancel: {}))
-      }
+      NewSessionView(
+        state: state,
+        actions: NewSessionActions(
+          unavailableReason: PreviewData.unavailableReason, create: { _, _, _ in },
+          cancel: {})
+      ).makeView(in: $0.environment)
     }
   }
 }

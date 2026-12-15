@@ -1,4 +1,3 @@
-import SwiftUI
 import Testing
 
 @testable import OmnigentWorkspaceUI
@@ -11,7 +10,7 @@ struct StackedDiffProjectionTests {
       path: path, hunks: [.init(old: 1, new: 1, lines: [.added("Example")])])
     let anchor = DiffLineAnchor(path: path, side: .new, line: 1)
     var content = StackedDiffContent(files: [.init(diff: file)])
-    content.annotations.lines[anchor] = AnyView(Text("Open"))
+    content.annotations.lines[anchor] = { _ in WorkspaceLabel("Open") }
     let projection = StackedDiffProjection()
     let original = projection.layout(content, split: false, expands: false)
     let location = try #require(
@@ -20,7 +19,7 @@ struct StackedDiffProjectionTests {
         return nil
       }.first)
     content.scroll = .init(token: 2, target: .file(path))
-    content.annotations.lines[anchor] = AnyView(Text("Resolved"))
+    content.annotations.lines[anchor] = { _ in WorkspaceLabel("Resolved") }
     content.annotations.selection = .init(path: path, side: .new, start: 1, end: 1, hunk: 0)
     #expect(projection.layout(content, split: false, expands: false) === original)
     content.annotations.lines.removeValue(forKey: anchor)

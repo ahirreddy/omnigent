@@ -1,5 +1,5 @@
+import OmnigentPlatform
 import QuartzCore
-import SwiftUI
 
 #if os(macOS)
   import AppKit
@@ -76,39 +76,44 @@ extension MessageTableBackdrop {
   }
 }
 
-#if os(macOS)
-  /// The layers behind a message's text: code block surfaces, rules and quote bars. They are
-  /// Core Animation layers, so they cost no drawing.
-  final class MessageTextLayersView: NSView {
+/// The surfaces behind a message share the text container’s coordinates.
+final class MessageTextLayersView: NativeView {
+  #if os(macOS)
     private let root = CALayer()
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+  #else
+    private var root: CALayer { layer }
+  #endif
 
-    init() {
-      super.init(frame: .zero)
-      // A layer-hosting view: these layers are this view's own.
+  init() {
+    super.init(frame: .zero)
+    #if os(macOS)
       root.isGeometryFlipped = true
       layer = root
       wantsLayer = true
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-      fatalError("init(coder:) is not supported")
-    }
-
-    override var isFlipped: Bool { true }
-
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-    /// The shapes drawn now, for tests.
-    private(set) var shapes: [MessageTextShape] = []
-
-    func show(_ shapes: [MessageTextShape], palette: MessageTextPalette) {
-      guard shapes != self.shapes else { return }
-      self.shapes = shapes
-      CATransaction.begin()
-      CATransaction.setDisableActions(true)
-      root.sublayers = shapes.map { $0.layer(palette: palette) }
-      CATransaction.commit()
-    }
+    #else
+      isUserInteractionEnabled = false
+      accessibilityElementsHidden = true
+    #endif
   }
-#endif
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) is not supported")
+  }
+
+  private var style: MessageTextStyle?
+  /// The shapes drawn now, for tests.
+  private(set) var shapes: [MessageTextShape] = []
+
+  func show(_ shapes: [MessageTextShape], palette: MessageTextPalette) {
+    guard shapes != self.shapes || palette.style != style else { return }
+    style = palette.style
+    self.shapes = shapes
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    root.sublayers = shapes.map { $0.layer(palette: palette) }
+    CATransaction.commit()
+  }
+}

@@ -2,7 +2,8 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import Observation
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -16,88 +17,83 @@
     var tabs = TabsState(tabs: [TabFixture.tab("a")], selectedID: "a")
     var search = ""
     var showsTabs = true
-    /// Sets the selection a host keeps in its own state.
-    @ObservationIgnored var select: (SidebarDestination?) -> Void = { _ in }
-  }
+    var selection: SidebarDestination?
 
-  /// A shell whose host keeps the selection in its state, as the app's window root does.
-  private struct SelectingShellHarness: View {
-    let content: HostContent
-    let actions: SidebarActions
-    @State private var selection: SidebarDestination?
-
-    var body: some View {
-      AppShell(
-        sidebar: content.sidebar, selection: $selection, searchText: .constant(""),
-        actions: actions
-      ) { destination in
-        Text("detail of \(destination.map { "\($0)" } ?? "nothing")")
-      }
-      .onAppear { content.select = { selection = $0 } }
+    var selectionBinding: NativeValue<SidebarDestination?> {
+      NativeValue(get: { self.selection }, set: { self.selection = $0 })
     }
-  }
 
-  /// Says whether the detail sits under a strip, counting each time it is told.
-  private struct TitlebarProbe: View {
-    @Environment(\.tabsInTitlebar) private var tabsInTitlebar
-
-    var body: some View {
-      Text(tabsInTitlebar ? "under a strip" : "no strip").countsRenders("probe")
-    }
-  }
-
-  /// A shell whose host hands it the sidebar and the tabs to read, as the connected window does.
-  private struct ReadingShellHarness: View {
-    let content: HostContent
-    let spy: SidebarSpy
-
-    var body: some View {
-      AppShell(
-        sidebar: { content.sidebar },
-        selection: Binding(get: { spy.selection }, set: { spy.selection = $0 }),
-        searchText: { Binding(get: { content.search }, set: { content.search = $0 }) },
+    func readingShell() -> NSView {
+      let spy = SidebarSpy(SidebarFixture.state)
+      return AppShell(
+        sidebar: { self.sidebar }, selection: selectionBinding,
+        searchText: { NativeValue(get: { self.search }, set: { self.search = $0 }) },
         actions: spy.actions,
-        tabs: ShellTabs(
-          isShown: { content.showsTabs }, content: { (content.tabs, TabActions()) }),
-        detail: { TitlebarProbe() })
+        tabs: ShellTabs(isShown: { self.showsTabs }, content: { (self.tabs, TabActions()) }),
+        detail: { context in
+          NSTextField(labelWithString: context.tabsInTitlebar ? "under a strip" : "no strip")
+            .countsRenders("probe")
+        }
+      ).makeView()
     }
   }
 
   extension AdaptiveShellTests {
+    private func tabItems(_ screen: OffscreenWindow<NSView>) -> [NSToolbarItem] {
+      toolbarItems(screen).filter {
+        ["workspace.tabs", "workspace.controls"].contains($0.itemIdentifier.rawValue)
+      }
+    }
+  }
+
+  extension AdaptiveShellTests {
+    private func toolbarTitles(_ screen: OffscreenWindow<NSView>) throws -> [String] {
+      // An offscreen window doesn't lay out its titlebar with the content view.
+      for item in toolbarItems(screen) { item.view?.layoutSubtreeIfNeeded() }
+      return try screen.toolbarText()
+    }
+
     @Test("A session's row renders the sidebar and a tab's title the strip, not the shell")
-    func hostStateRendersWhereItShows() throws {
+    func hostStateRendersWhereItShows() async throws {
       let content = HostContent()
-      let screen = titled(
-        ReadingShellHarness(content: content, spy: SidebarSpy(SidebarFixture.state)))
+      let screen = titled(content.readingShell())
       defer { screen.close() }
-      let forRow = RenderTally.recording {
+      await screen.settleTasks()
+      let forRow = await RenderTally.recordingAsync {
         content.sidebar = SidebarViewState(
           list: SessionListViewState(sessions: [SidebarFixture.beta]))
-        screen.settle(0.2)
+        await screen.settleTasks()
       }
       #expect(forRow == ["sidebar": 1, "session row": 1], "\(forRow)")
       #expect(try screen.shows("Beta"))
       #expect(try !screen.shows("Gamma"))
-      #expect(try screen.toolbarText().contains("A"))
-      let forTitle = RenderTally.recording {
+      #expect(try toolbarTitles(screen).contains("A"))
+      let forTitle = await RenderTally.recordingAsync {
         content.tabs = TabsState(tabs: [TabFixture.tab("b")], selectedID: "b")
-        screen.settle(0.2)
+        await screen.settleTasks()
       }
       #expect(forTitle == ["strip": 1, "tab controls": 1], "\(forTitle)")
-      #expect(try screen.toolbarText().contains("B"), "the strip shows the new tab")
-      #expect(try !screen.toolbarText().contains("A"), "and not the one it replaced")
+      #expect(try toolbarTitles(screen).contains("B"), "the strip shows the new tab")
+      #expect(try !toolbarTitles(screen).contains("A"), "and not the one it replaced")
     }
 
     @Test("The selection renders the detail, which shows it, and not the shell")
-    func selectionRendersTheDetail() throws {
+    func selectionRendersTheDetail() async throws {
       let content = HostContent()
       let actions = SidebarSpy(SidebarFixture.state).actions
-      let screen = shell(SelectingShellHarness(content: content, actions: actions))
+      let shell = AppShell(
+        sidebar: content.sidebar, selection: content.selectionBinding, searchText: .constant(""),
+        actions: actions
+      ) { destination, _ in
+        NSTextField(labelWithString: "detail of \(destination.map { "\($0)" } ?? "nothing")")
+      }
+      let screen = OffscreenWindow(shell.makeView(), width: 1100, height: 700)
       defer { screen.close() }
+      await screen.settleTasks()
       #expect(try screen.shows("detail of nothing"))
-      let forSelection = RenderTally.recording {
-        content.select(.session("beta"))
-        screen.settle(0.2)
+      let forSelection = await RenderTally.recordingAsync {
+        content.selection = .session("beta")
+        await screen.settleTasks()
       }
       #expect(forSelection["shell"] == nil, "\(forSelection)")
       #expect(forSelection["sidebar"] == nil, "\(forSelection)")
@@ -105,42 +101,42 @@
     }
 
     @Test("A page takes the strip away without rendering it or the detail under it")
-    func pageHidesTheStrip() throws {
+    func pageHidesTheStrip() async throws {
       let content = HostContent()
-      let screen = titled(
-        ReadingShellHarness(content: content, spy: SidebarSpy(SidebarFixture.state)))
+      let screen = titled(content.readingShell())
       defer { screen.close() }
-      #expect(toolbarItems(screen).compactMap(\.view).count == 2)
-      let forPage = RenderTally.recording {
+      await screen.settleTasks()
+      #expect(tabItems(screen).compactMap(\.view).count == 2)
+      let forPage = await RenderTally.recordingAsync {
         content.showsTabs = false
-        screen.settle(0.3)
+        await screen.settleTasks()
       }
       #expect(forPage.isEmpty, "\(forPage)")
-      #expect(toolbarItems(screen).compactMap(\.view).isEmpty, "the strip and its controls left")
+      #expect(tabItems(screen).compactMap(\.view).isEmpty, "the strip and its controls left")
       #expect(try screen.shows("under a strip"), "what sits under the page is told nothing new")
-      let forBack = RenderTally.recording {
+      let forBack = await RenderTally.recordingAsync {
         content.showsTabs = true
-        screen.settle(0.3)
+        await screen.settleTasks()
       }
       #expect(forBack == ["strip": 1, "tab controls": 1], "\(forBack)")
-      #expect(toolbarItems(screen).compactMap(\.view).count == 2)
-      #expect(try screen.toolbarText().contains("A"), "the strip is back with its tab")
+      #expect(tabItems(screen).compactMap(\.view).count == 2)
+      #expect(try toolbarTitles(screen).contains("A"), "the strip is back with its tab")
     }
 
     @Test("A collapse the split view makes renders the strip, not the shell, sidebar or detail")
-    func splitViewToggleRendersTheStrip() throws {
+    func splitViewToggleRendersTheStrip() async throws {
       let content = HostContent()
-      let screen = titled(
-        ReadingShellHarness(content: content, spy: SidebarSpy(SidebarFixture.state)))
+      let screen = titled(content.readingShell())
       defer { screen.close() }
+      await screen.settleTasks()
       let split = try #require(screen.allViews.lazy.compactMap { $0 as? NSSplitView }.first)
       let controller = try #require(split.delegate as? NSSplitViewController)
       let sidebar = try #require(controller.splitViewItems.first)
       for isHidden in [true, false] {
-        let forToggle = RenderTally.recording {
+        let forToggle = await RenderTally.recordingAsync {
           // As View > Hide Sidebar, Control-Command-S and the toolbar's button send it.
           controller.toggleSidebar(nil)
-          screen.settle(0.5)
+          await screen.settleTasks()
         }
         #expect(sidebar.isCollapsed == isHidden)
         let others = forToggle.filter { $0.key != "strip" }
@@ -150,17 +146,19 @@
     }
 
     @Test("The search text renders the sidebar, which shows it, and not the shell")
-    func searchTextRendersTheSidebar() throws {
+    func searchTextRendersTheSidebar() async throws {
       let content = HostContent()
-      let screen = titled(
-        ReadingShellHarness(content: content, spy: SidebarSpy(SidebarFixture.state)))
+      let screen = titled(content.readingShell())
       defer { screen.close() }
-      let forSearch = RenderTally.recording {
+      await screen.settleTasks()
+      let previous = try #require(screen.allViews.compactMap { $0 as? NSSearchField }.first)
+      let forSearch = await RenderTally.recordingAsync {
         content.search = "zeta"
-        screen.settle(0.2)
+        await screen.settleTasks()
       }
-      #expect(forSearch == ["sidebar": 1, "session row": 3, "search field": 1], "\(forSearch)")
+      #expect(forSearch == ["session row": 3], "\(forSearch)")
       let fields = screen.allViews.compactMap { $0 as? NSSearchField }
+      #expect(fields.first === previous)
       #expect(fields.map(\.stringValue) == ["zeta"], "the search field shows the host's text")
     }
   }

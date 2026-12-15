@@ -1,7 +1,6 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
   @testable import OmnigentWorkspaceUI
 
@@ -20,7 +19,8 @@
       }
       let diff = SampleDiffs.diff(path: "Sources/Example.swift", hunks: hunks)
       let screen = OffscreenWindow(
-        DiffViewerView(diff: diff, source: SampleWorkspaceDataSource()), width: 640, height: 360)
+        DiffViewerView(diff: diff, source: SampleWorkspaceDataSource()).makeView(), width: 640,
+        height: 360)
       defer { screen.close() }
       await flush(screen)
       let scroll = try #require(screen.allViews.compactMap { $0 as? MacFileDiffScroll }.first)

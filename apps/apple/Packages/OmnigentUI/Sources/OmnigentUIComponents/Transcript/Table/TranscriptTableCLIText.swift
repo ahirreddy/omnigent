@@ -1,9 +1,7 @@
 import Foundation
 
-/// A settled CLI block a CLI text cell draws as TextKit text (``TranscriptTableCLICell``): an
-/// answer in Plain or Styled rendering, a user's prompt, the line under a settled turn, or a
-/// turn's tool work. A block holding anything only SwiftUI draws (attachments, most
-/// activities, an interruption, a sub-agent) stays hosted, as does Rich rendering.
+/// A settled CLI answer, prompt, turn footer or tool run that TextKit can draw as one block.
+/// Rich content, attachments, interruptions and sub-agents use the full row layout.
 nonisolated struct TranscriptTableCLIText: Sendable {
   enum Kind: Sendable {
     case answer
@@ -50,7 +48,7 @@ nonisolated struct TranscriptTableCLIText: Sendable {
   )
     -> Self?
   {
-    // The hosted prompt preserves links across CLI quote and command runs.
+    // The full prompt view keeps references linked across CLI quotes and commands.
     guard decoration.promptReferences?.resolve(message.text) == nil, !message.isStreaming,
       !message.text.isEmpty, message.attachments.isEmpty, message.awaitingAgentSince == nil,
       message.activity == nil, !message.interrupted, message.startupDelivery == nil,

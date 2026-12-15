@@ -1,5 +1,10 @@
 #if os(iOS) || os(macOS)
-  import SwiftUI
+  import OmnigentPlatform
+  #if os(macOS)
+    import AppKit
+  #else
+    import UIKit
+  #endif
 
   extension TranscriptTableRow {
     /// Ordinary single tool cards have the same native header whether they were watched live or reopened.
@@ -117,31 +122,27 @@
     var outputToCopy: String? { result.map { $0.activity?.detail("output") ?? $0.text } }
   }
 
-  struct TranscriptShellDetails: View {
+#endif
+
+#if os(iOS)
+  import OmnigentPlatform
+  #if os(macOS)
+    import AppKit
+  #else
+    import UIKit
+  #endif
+
+  struct TranscriptShellDetails: TranscriptTablePieceContent {
     let entry: ToolEntry
     let diff: (summary: DiffSummary, isInput: Bool)?
     let width: CGFloat
     let environment: TranscriptTableEnvironment
     let disclosures: TranscriptDisclosures
 
-    var body: some View {
-      let choice = disclosures.choice("tool-raw-\(entry.id)")
-      ToolRowDetails(
-        entry: entry, found: diff,
-        showsRaw: Binding(
-          get: { choice.isExpanded ?? false },
-          set: {
-            choice.isExpanded = $0
-            disclosures.changed()
-          })
-      )
-      .id(entry.id)
-      .frame(width: width, alignment: .leading)
-      .fixedSize(horizontal: false, vertical: true)
-      .transformEnvironment(\.self) { values in
-        if let current = environment.values { values = current }
-      }
+    func makeView(reusing previous: NativeView?) -> NativeView {
+      let context = environment.values ?? NativeViewContext()
+      return ToolRowDetails(entry: entry, found: diff).makeView(
+        in: context.setting(\.transcriptDisclosures, disclosures))
     }
   }
-
 #endif

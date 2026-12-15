@@ -1,4 +1,5 @@
-import SwiftUI
+import CoreGraphics
+import Foundation
 
 /// Grip placement and input use the same top-left coordinate space as the workspace panes.
 enum WorkspaceDividerLayout: Equatable {
@@ -74,7 +75,7 @@ struct WorkspaceDividerGeometry: Equatable {
       : divider.ratio(at: point)
   }
 
-  func adjusted(_ direction: AccessibilityAdjustmentDirection) -> Double {
+  func adjusted(_ direction: AdjustmentStep) -> Double {
     let ratio = TabSplitLayout.adjusted(
       divider.ratio, direction: direction, width: isClassic ? divider.area.width : nil)
     return isClassic ? ratio : TerminalSplitLayout.clamped(ratio)

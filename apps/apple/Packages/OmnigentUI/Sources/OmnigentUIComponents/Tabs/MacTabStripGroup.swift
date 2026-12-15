@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// A pane's pinned or scrolling group. Tabs keep their buttons through model updates.
   struct MacTabStripGroup {
@@ -39,28 +39,28 @@
     private var strip: MacTabStripGroup?
     private var faceAppearance: Appearance?
     var actions: TabActions? { strip?.actions }
-    private var environment = EnvironmentValues()
+    private var environment = NativeViewContext()
 
     /// Inputs shared by every native face, including resolved colors from custom themes.
     private struct Appearance: Equatable {
-      let colors: [Color.Resolved]
+      let colors: [NativeColor]
       let fontSize: CGFloat
-      let colorScheme: ColorScheme
-      let contrast: ColorSchemeContrast
+      let colorScheme: InterfaceScheme
+      let contrast: InterfaceContrast
       let locale: Locale
-      let layoutDirection: LayoutDirection
+      let layoutDirection: InterfaceDirection
       let reduceMotion: Bool
       let active: Bool
 
-      init(_ values: EnvironmentValues) {
+      init(_ values: NativeViewContext) {
         let roles = [
           ThemeColor.surface, .border, .hover, .accent, Theme.attention, Theme.unread,
           Theme.running,
           Theme.failure,
         ]
         colors =
-          roles.map { $0.resolve(in: values).resolve(in: values) }
-          + [Color.accentColor.resolve(in: values)]
+          roles.map { $0.resolve(in: values) }
+          + [NativeColor.systemAccent.resolved(in: values)]
         fontSize = NSFont.preferredFont(forTextStyle: .callout).pointSize
         colorScheme = values.colorScheme
         contrast = values.colorSchemeContrast
@@ -83,8 +83,15 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func update(_ strip: MacTabStripGroup, environment: EnvironmentValues) {
+    /// Status changes can update a button without repositioning its neighbors.
+    @discardableResult
+    func update(_ strip: MacTabStripGroup, environment: NativeViewContext) -> Bool {
       let nextAppearance = Appearance(environment)
+      let orderChanged = !buttons.elementsEqual(strip.tabs) { $0.tabID == $1.id }
+      let reposition =
+        orderChanged || self.strip?.activeID != strip.activeID || self.strip?.drag != strip.drag
+        || self.strip?.isInTitlebar != strip.isInTitlebar || self.strip?.pinned != strip.pinned
+        || faceAppearance?.layoutDirection != nextAppearance.layoutDirection
       let refresh =
         faceAppearance != nextAppearance || self.strip?.hasSplit != strip.hasSplit
         || (self.strip?.drag != nil) != (strip.drag != nil)
@@ -95,7 +102,7 @@
       }
       self.strip = strip
       self.environment = environment
-      if buttons.map(\.tabID) != strip.tabs.map(\.id) {
+      if orderChanged {
         var previous = Dictionary(uniqueKeysWithValues: buttons.map { ($0.tabID, $0) })
         buttons = strip.tabs.map { tab in
           if let retained = previous.removeValue(forKey: tab.id) { return retained }
@@ -124,7 +131,7 @@
         titlebarMenu.removeFromSuperview()
         self.titlebarMenu = nil
       }
-      needsLayout = true
+      return reposition
     }
 
     func measure(viewportWidth: CGFloat) -> CGFloat {

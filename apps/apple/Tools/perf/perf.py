@@ -13,7 +13,7 @@ permission. See apps/apple/docs/performance.md.
     perf.py shot --app <Omnigent.app> [<file.png>]
     perf.py drive --app <Omnigent.app> scroll-transcript  # or scroll-sidebar, toggle-panel...
     perf.py scroll --app <Omnigent.app> [--runs 3] [--style cli] [--fresh-state]  # the long chat
-    perf.py scroll --app <Omnigent.app> --lists stack,table  # the transcript lists, interleaved
+    perf.py scroll --app <Omnigent.app> --lists table+raster,table+textkit  # rich chat surfaces
     perf.py scroll --app <Omnigent.app> --variant base= --variant "big=-some:flag value"  # A/B
     perf.py suite --app <Omnigent.app> [--runs 3]   # every scenario, medians
     perf.py suite --app <Omnigent.app> --style cli    # the same with the CLI-style transcript
@@ -50,8 +50,6 @@ HANG_MS = 100.0
 LAUNCH_ARGS: list[str] = []
 # Whether each driven scenario also lists its passes over a 120 Hz frame (`--passes`).
 PRINT_PASSES = False
-# The launch argument that picks the transcript's list (TranscriptListKind in the app).
-LIST_KEY = "-omnigent:transcript-list"
 # What the Mac UI tests launch with (MacLiveUITestSupport.freshStateArguments): no This Mac
 # server, no notification prompt, the right panel closed and a 1440 x 900 window.
 FRESH_STATE_ARGS = [
@@ -65,15 +63,8 @@ FRESH_STATE_ARGS = [
     "/var/empty/no-omnigent-cli",
     "-desktop.localServer.dataDirectory",
     "/var/empty/no-omnigent-data",
-    *[
-        word
-        for module in ("OmnigentMac", "OmnigentMacAppStore")
-        for word in (
-            "-NSWindow Frame SwiftUI.PresentedWindowContent<OmnigentDesktop.ServerWindowID, "
-            f"OmnigentDesktop.WindowMinimumSize<{module}.ServerWindowRoot>>-1-AppWindow-1",
-            "0 0 1440 900 0 0 1440 900 ",
-        )
-    ],
+    "-NSWindow Frame OmnigentServerWindow",
+    "0 0 1440 900 0 0 1440 900 ",
 ]
 # A main run-loop pass over this misses a 120 Hz frame; over the next, a 60 Hz one.
 FRAME_120_MS = 1000 / 120
@@ -845,38 +836,41 @@ def open_link(app: Path, link: str) -> None:
     print(f"open {link.split('/c/')[-1][:40]}: settled {wait_settled(start, 120):.0f}ms")
 
 
-# Launch arguments a list name's `+` parts add: `table+textkit` also draws messages with TextKit.
+# AppKit table options shared by the native message surfaces.
 LIST_EXTRAS = {
-    "textkit": ["-omnigent:message-text", "textkit"],
     "full": ["-omnigent:message-text-viewport", "full"],
-    "raster": ["-omnigent:message-text-surface", "raster"],
-    # Cursor rects rebuilt at every step of a reader's scroll, not paused until it ends.
     "livecursor": ["-omnigent:transcript-cursor-rects", "live"],
-    # Worked folds and an empty header or footer hosted in SwiftUI, not AppKit cells.
-    "hosted": ["-omnigent:transcript-cells", "hosted"],
-    # SwiftUI rows sized by a hosting controller's fitting size, with no constraints.
-    "fitted": ["-omnigent:transcript-hosting", "fitted"],
-    # A drawn run's controls made as views at once, not drawn at rest.
     "chromeviews": ["-omnigent:message-text-chrome", "views"],
-    # One prewarm worker.
     "oneworker": ["-omnigent:message-text-prewarm-workers", "1"],
-    # CLI-style rows hosted in SwiftUI, not drawn in CLI text cells.
-    "clihosted": ["-omnigent:transcript-cli-text", "hosted"],
 }
 
 
-def list_args(name: str | None) -> list[str]:
-    """The launch arguments that pick transcript list ``name`` (none for the app's default), and
-    those of its ``+`` parts (``LIST_EXTRAS``)."""
-    if not name:
+def list_args(name: str | None, style: str | None = None) -> list[str]:
+    """Choose a rich chat surface and optional table settings for this launch."""
+    if name is None:
         return []
     kind, *extras = name.split("+")
-    unknown = [extra for extra in extras if extra not in LIST_EXTRAS]
-    if unknown:
-        raise ValueError(f"unknown list extras in {name!r}: {', '.join(unknown)}")
-    return ([LIST_KEY, kind] if kind else []) + [
-        word for extra in extras for word in LIST_EXTRAS[extra]
-    ]
+    options = set(extras)
+    unknown = options - LIST_EXTRAS.keys() - {"raster", "textkit"}
+    if not name or kind not in ("", "table") or unknown:
+        raise ValueError(
+            f"unsupported transcript preset {name!r}: stack and hosted rows were removed. "
+            "Use table+raster or table+textkit."
+        )
+    live = bool(options & {"textkit", "full"})
+    drawn = bool(options & {"raster", "chromeviews"})
+    if live and drawn:
+        raise ValueError(f"{name!r} combines incompatible raster and live TextKit options")
+    if style == "cli" and (live or drawn):
+        raise ValueError(f"{name!r} requires --style chat because CLI uses its own text cells")
+    args = []
+    if live or drawn:
+        # The table only uses these surfaces for rich chat. Override saved preferences.
+        if style is None:
+            args.extend(["-omnigent:transcript-style", "chat"])
+        args.extend(["-omnigent:chat-output-rendering", "rich"])
+        args.extend(["-omnigent:message-text-surface", "textkit" if live else "raster"])
+    return args + [word for extra in extras if extra in LIST_EXTRAS for word in LIST_EXTRAS[extra]]
 
 
 Launched = TypeVar("Launched")
@@ -926,10 +920,12 @@ class Variant:
         return Variant(name, args.split())
 
 
-def bench_variants(lists: list[str], variants: list[Variant]) -> list[Variant]:
+def bench_variants(
+    lists: list[str], variants: list[Variant], style: str | None = None
+) -> list[Variant]:
     """What each run launches: every transcript list with every variant, named ``list-variant``;
     the build as it is when there are neither."""
-    listed = [Variant(name, list_args(name)) for name in lists] or [Variant("", [])]
+    listed = [Variant(name, list_args(name, style)) for name in lists] or [Variant("", [])]
     extras = variants or [Variant("", [])]
     return [
         Variant("-".join(part for part in (kind.name, extra.name) if part), kind.args + extra.args)
@@ -1070,8 +1066,8 @@ def main() -> None:
     )
     parser.add_argument(
         "--lists",
-        help="scroll: transcript lists to compare, comma-separated (stack, table, table+textkit), "
-        "each run launching once per list",
+        help="scroll: native table presets to compare, comma-separated "
+        "(table uses current settings, table+raster and table+textkit select rich chat surfaces)",
     )
     parser.add_argument(
         "--variant",
@@ -1122,7 +1118,9 @@ def main() -> None:
             raise SystemExit(f"unknown scenarios: {', '.join(unknown)}")
         try:
             lists = args.lists.split(",") if args.lists else []
-            variants = bench_variants(lists, [Variant.parse(text) for text in args.variant])
+            variants = bench_variants(
+                lists, [Variant.parse(text) for text in args.variant], args.style
+            )
         except ValueError as error:
             raise SystemExit(str(error)) from error
         scroll_bench(app, args.runs, names, args.sample, variants)

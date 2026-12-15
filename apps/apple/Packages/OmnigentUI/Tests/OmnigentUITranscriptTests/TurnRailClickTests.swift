@@ -2,12 +2,33 @@
   import AppKit
   import Observation
   import OmnigentViewTesting
-  import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
+
+  extension OffscreenWindow {
+    func railShows(_ text: String) -> Bool {
+      guard let surface = allViews.compactMap({ $0 as? TurnRailSurface }).first else {
+        return false
+      }
+      return drawnViews.compactMap { $0 as? NSTextField }.contains {
+        $0.isDescendant(of: surface) && !$0.isHiddenOrHasHiddenAncestor && !$0.visibleRect.isEmpty
+          && $0.stringValue.contains(text)
+      }
+    }
+
+    func hoverRail(_ point: CGPoint?) throws {
+      let surface = try #require(allViews.compactMap { $0 as? TurnRailSurface }.first)
+      let location = point.map {
+        let fromTop = CGPoint(x: $0.x, y: host.isFlipped ? $0.y : host.bounds.height - $0.y)
+        return surface.convert(fromTop, from: host)
+      }
+      try surface.hoveredByPointer(location != nil, at: location)
+      settle()
+    }
+  }
 
   /// What the rail's host captures in the jump it hands the rail, and the jumps it heard.
   @MainActor
@@ -20,17 +41,32 @@
 
   /// A transcript's stand-in: it gives the rail a new jump whenever `name` changes, and nothing
   /// else about the ticks changes with it.
-  private struct RailHost: View {
-    let target: RailJumpTarget
-    let model: TurnRailModel
+  private final class RailHost: NativeLayoutView {
+    private let observation = NativeObservation()
+    private let surface = TurnRailSurface(frame: .zero)
+    private var railHeight: CGFloat = 0
 
-    var body: some View {
-      let name = target.name
-      TurnRail(
-        model: model, jump: { target.jumps.append("\(name) \($0)") }, preview: { "Reply to " + $0 },
-        loadOlder: { target.olderLoads += 1 }
-      )
-      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    init(target: RailJumpTarget, model: TurnRailModel) {
+      super.init(frame: .zero)
+      addSubview(surface)
+      observation.start {
+        target.name
+      } deliver: { [weak self] name in
+        guard let self else { return }
+        let rail = TurnRail(
+          model: model, jump: { target.jumps.append("\(name) \($0)") },
+          preview: { "Reply to " + $0 }, loadOlder: { target.olderLoads += 1 })
+        railHeight = rail.height
+        surface.show(rail, environment: NativeViewContext(view: self))
+        requestLayout()
+      }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override func arrange(in rect: CGRect) {
+      surface.place(in: CGRect(x: 0, y: 0, width: rect.width, height: railHeight))
     }
   }
 
@@ -45,7 +81,7 @@
     }
 
     @Test("a tick jumps with the transcript's latest jump, not the one it was built with")
-    func tickUsesTheLatestJump() throws {
+    func tickUsesTheLatestJump() async throws {
       let target = RailJumpTarget()
       let model = TurnRailModel()
       model.setTurns([
@@ -61,7 +97,7 @@
 
       // Only the jump is new: the ticks' turns, hover and active turn are as they were.
       target.name = "second"
-      screen.settle()
+      try await letTasksRun(screen)
       try screen.click(tick(1))
       try screen.click(tick(2))
       #expect(target.jumps == ["first u2", "second u2", "second u3"])
@@ -92,7 +128,7 @@
     @Test(
       "Older and newly appended turns are named, selected, and operable by keyboard or accessibility"
     )
-    func turnButtonsThroughPaging() throws {
+    func turnButtonsThroughPaging() async throws {
       let target = RailJumpTarget()
       let model = TurnRailModel()
       model.setTurns((0..<80).map { TranscriptTurn(id: "u\($0)", text: "Turn \($0)") })
@@ -123,7 +159,7 @@
       model.setTurns(model.turns + [TranscriptTurn(id: "newest", text: "New turn")])
       model.setActive("newest")
       target.name = "updated"
-      screen.settle()
+      try await letTasksRun(screen)
       let newest = try button("newest")
       #expect(newest.accessibilityLabel() == "Jump to: New turn")
       #expect(newest.isAccessibilitySelected())
@@ -258,7 +294,7 @@
     }
 
     /// The top and bottom, in points, of what draws right of the ticks.
-    private func drawnRows(in screen: OffscreenWindow<RailHost>) throws -> ClosedRange<CGFloat> {
+    private func drawnRows(in screen: OffscreenWindow<NSView>) throws -> ClosedRange<CGFloat> {
       let rendered = try RenderSupport.capture(screen.host)
       let pixels = try #require(RenderSupport.Pixels(rendered.image))
       let scale = CGFloat(pixels.width) / screen.host.bounds.width
@@ -276,6 +312,34 @@
       return CGFloat(top) / scale...CGFloat(drawn.last ?? top) / scale
     }
 
+    @Test("The rail releases hidden turns and leaves content outside the gutter interactive")
+    func hideAndRestore() throws {
+      let model = TurnRailModel()
+      let turns = (0..<4).map { TranscriptTurn(id: "u\($0)", text: "Turn \($0)") }
+      let navigation = MacTranscriptNavigation.Buttons(
+        frame: CGRect(x: 0, y: 0, width: 540, height: 320))
+      let surface = navigation.turns
+      let rail = TurnRail(model: model, jump: { _ in }, preview: { $0 }, loadOlder: {})
+      var environment = NativeViewContext()
+      environment.layoutWidth = .regular
+      environment.layoutDirection = .rightToLeft
+      surface.mount(rail, in: navigation, environment: environment)
+      #expect(surface.isHidden)
+      model.setTurns(turns)
+      let scroll = try #require(surface.subviews.compactMap { $0 as? TurnRailMacScroll }.first)
+      #expect(scroll.frame.maxX == navigation.bounds.maxX)
+      #expect(scroll.frame.midY == navigation.bounds.midY)
+      #expect(surface.hitTest(CGPoint(x: 200, y: scroll.frame.midY)) == nil)
+      model.setTurns([turns[0]])
+      #expect(surface.isHidden && surface.subviews.isEmpty)
+      model.setTurns(turns)
+      #expect(!surface.isHidden && surface.subviews.count == 1)
+      environment.layoutWidth = .compact
+      surface.mount(rail, in: navigation, environment: environment)
+      #expect(model.surface == nil)
+      #expect(surface.isHidden && surface.subviews.isEmpty)
+    }
+
     @Test("Scrolling the native rail updates the answer beneath a stationary pointer")
     func scrollingUnderPointer() async throws {
       let model = TurnRailModel()
@@ -284,17 +348,17 @@
         RailHost(target: RailJumpTarget(), model: model), width: 400, height: 320)
       defer { screen.close() }
       let rail = try #require(screen.allViews.compactMap { $0 as? TurnRailMacScroll }.first)
-      try screen.hover(tick(5))
-      #expect(try screen.shows("Reply to u5"))
+      try screen.hoverRail(tick(5))
+      #expect(screen.railShows("Reply to u5"))
       rail.contentView.scroll(to: CGPoint(x: 0, y: 10 * TurnRail.pitch))
       rail.reflectScrolledClipView(rail.contentView)
       #expect(rail.contentView.bounds.minY == 10 * TurnRail.pitch)
-      #expect(await screen.waitUntil { (try? screen.shows("Reply to u15")) == true })
-      #expect(try !screen.shows("Reply to u5"))
-      try screen.endHover()
+      #expect(await screen.waitUntil { screen.railShows("Reply to u15") })
+      #expect(!screen.railShows("Reply to u5"))
+      try screen.hoverRail(nil)
       rail.contentView.scroll(to: .zero)
       screen.settle()
-      #expect(try !screen.shows("Reply to u5"))
+      #expect(!screen.railShows("Reply to u5"))
     }
 
     @Test("a tick's preview is centered on the tick, beside the rail, and follows the pointer")
@@ -306,12 +370,12 @@
       defer { screen.close() }
 
       for index in [20, 5] {
-        try screen.hover(tick(index))
+        try screen.hoverRail(tick(index))
         let rows = try drawnRows(in: screen)
         let middle = (rows.lowerBound + rows.upperBound) / 2
         #expect(abs(middle - tick(index).y) < 12, "tick \(index) at \(tick(index).y): \(rows)")
       }
-      try screen.endHover()
+      try screen.hoverRail(nil)
     }
   }
 #endif

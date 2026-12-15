@@ -1,13 +1,15 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
-  extension PaletteSurface: UIViewControllerRepresentable {
-    func makeUIViewController(context: Context) -> MobileCommandPalette {
+  extension PaletteSurface: NativeControlConfiguration {
+    typealias Coordinator = Void
+    typealias Control = MobileCommandPalette
+    func makeControl(context: Context) -> MobileCommandPalette {
       MobileCommandPalette(surface: self)
     }
 
-    func updateUIViewController(_ controller: MobileCommandPalette, context: Context) {
+    func refresh(_ controller: MobileCommandPalette, context: Context) {
       controller.update(self, environment: context.environment)
     }
   }
@@ -40,6 +42,30 @@
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var keyCommands: [UIKeyCommand] {
+      var keys: [AppShortcut] = [
+        .init(.upArrow, modifiers: []), .init(.downArrow, modifiers: []),
+        .init(.escape, modifiers: []),
+      ]
+      if surface.showActions != nil {
+        keys += [.init(.return), .init(.return, modifiers: .control)]
+      }
+      if surface.switchRecent != nil {
+        keys += [.init("[", modifiers: .control), .init("]", modifiers: .control)]
+      }
+      return keys.map { shortcut in
+        let command = UIKeyCommand(
+          input: shortcut.key.input, modifierFlags: shortcut.modifiers,
+          action: #selector(pressed(_:)))
+        command.wantsPriorityOverSystemBehavior = true
+        return command
+      }
+    }
+
+    @objc private func pressed(_ key: UIKeyCommand) {
+      if let input = key.input { _ = surface.handle(input, modifiers: key.modifierFlags) }
+    }
 
     override func viewDidLoad() {
       super.viewDidLoad()
@@ -167,7 +193,7 @@
       }
     }
 
-    func update(_ next: PaletteSurface, environment: EnvironmentValues) {
+    func update(_ next: PaletteSurface, environment: NativeViewContext) {
       let previousEmpty = surface.empty
       surface = next
       loadViewIfNeeded()
@@ -188,7 +214,7 @@
       shortcut.isHidden = next.showActions != nil
       actions.setTitle(next.actionsTitle, for: .normal)
       actions.isHidden = next.showActions == nil
-      results.update(next.list, color: UIColor(ThemeColor.selection.resolve(in: environment)))
+      results.update(next.list, color: ThemeColor.selection.resolve(in: environment))
       if previousEmpty != next.empty || (next.empty != nil && placeholder == nil) {
         showEmpty(next.empty)
       }

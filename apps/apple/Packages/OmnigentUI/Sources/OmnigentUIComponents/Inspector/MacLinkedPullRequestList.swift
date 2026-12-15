@@ -1,13 +1,14 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
-  struct MacLinkedPullRequestList: NSViewRepresentable {
+  struct MacLinkedPullRequestList: NativeControlConfiguration {
     let source: PullRequestList
     let now: Date
     func makeCoordinator() -> Coordinator { Coordinator() }
-    func makeNSView(context: Context) -> NSScrollView { context.coordinator.scroll }
-    func updateNSView(_ view: NSScrollView, context: Context) {
+    typealias Control = NSScrollView
+    func makeControl(context: Context) -> NSScrollView { context.coordinator.scroll }
+    func refresh(_ view: NSScrollView, context: Context) {
       context.coordinator.update(source, appearance: .init(context.environment), now: now)
     }
 

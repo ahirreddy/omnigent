@@ -1,7 +1,7 @@
 #if os(macOS) && DEBUG
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -66,8 +66,8 @@
 
     /// A conversation of `turns` open in a narrow pane over `list`, with its reader where
     /// `reader` says.
-    private func pane(_ width: PaneWidth, reader: ResizedReader, list: TranscriptListKind)
-      async throws -> OffscreenWindow<AnyView>
+    private func pane(_ width: PaneWidth, reader: ResizedReader)
+      async throws -> OffscreenWindow<NSView>
     {
       // These start from where the opening leaves the reader; its framing wait runs a tenth as long.
       Theme.Timing.scale = 0.1
@@ -76,8 +76,9 @@
         ConversationViewState(
           header: TranscriptFixture.header, rows: TranscriptFixture.turns(Self.turns)))
       let window = transcriptScreen(
-        ResizedTranscriptHost(conversation: conversation, width: width)
-          .messageRenderer(for: list),
+        { context in
+          ResizedTranscriptHost(conversation: conversation, width: width).makeView(in: context)
+        },
         width: WidthDrive.wide + 120, height: Self.height)
       try await letOpeningEnd(window)
       if reader == .midConversation {
@@ -131,7 +132,7 @@
     /// when there is one: a live resize of `scrollView`, or a column's slide, which ends by
     /// itself once the widths stop.
     private func run(
-      _ drive: WidthDrive, _ width: PaneWidth, in window: OffscreenWindow<AnyView>,
+      _ drive: WidthDrive, _ width: PaneWidth, in window: OffscreenWindow<NSView>,
       hold: WidthChangeHold?, of scrollView: NSScrollView
     ) {
       switch hold {
@@ -158,7 +159,7 @@
       hold: WidthChangeHold? = nil
     ) async throws {
       let width = PaneWidth(WidthDrive.narrow)
-      let window = try await pane(width, reader: reader, list: list)
+      let window = try await pane(width, reader: reader)
       defer { window.close() }
       let recorder = try CommittedFrames(window)
       let settled = recorder.settled

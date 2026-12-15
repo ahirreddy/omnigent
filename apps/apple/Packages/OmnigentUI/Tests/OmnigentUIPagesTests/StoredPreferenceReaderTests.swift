@@ -2,7 +2,6 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentUIComponents
@@ -15,7 +14,7 @@
   struct StoredPreferenceReaderTests {
     private let bed: InboxTestBed
 
-    /// A key no view reads, with a dot in it as the keys `@AppStorage` cannot watch singly have.
+    /// An unrelated key using the same dotted convention as the settings keys.
     private static let unreadKey = "omnigent.tests.unread-preference"
 
     /// The keys for a new line while Return sends, which the sheet lists until the setting is on.
@@ -25,7 +24,7 @@
       bed = try InboxTestBed()
     }
 
-    private func inbox() -> OffscreenWindow<some View> {
+    private func inbox() -> OffscreenWindow<NSView> {
       bed.screen(items: [bed.item("u", age: 20), bed.item("x", age: 30, unread: false)])
     }
 
@@ -83,7 +82,7 @@
       let settings = settingsForm(store: bed.store) { ComposerSettingsSection() }
       defer { settings.close() }
       let sheet = OffscreenWindow(
-        KeyboardShortcutsSheet().defaultAppStorage(bed.store), width: 560, height: 700)
+        KeyboardShortcutsSheet(defaults: bed.store), width: 560, height: 700)
       defer { sheet.close() }
       #expect(try settings.shows("Return sends; Shift-Return"))
       #expect(try sheet.shows(Self.newlineWhileReturnSends))

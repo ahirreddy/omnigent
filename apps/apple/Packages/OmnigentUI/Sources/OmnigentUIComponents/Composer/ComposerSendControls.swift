@@ -1,4 +1,11 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// What Send does in the composer's current state, and why it cannot.
 struct ComposerSendRules {
@@ -93,18 +100,24 @@ struct ComposerSendRules {
   /// The placeholder, in the web's words: what needs the user first, why sending waits, or what
   /// a send does while a turn runs. The Mac's default one also names the keys ("↵ to send now,
   /// ⌥⌘↵ to queue for later", ⌘↵ with the Command-Return setting) and Esc while running.
-  var placeholder: String {
-    if let status = state.statusPlaceholder { return status }
-    if state.purpose == .session, let reason = state.availability.reason { return reason }
-    guard state.placeholder == ComposerViewState().placeholder else { return state.placeholder }
+  var placeholder: String { prompts.full }
+
+  var prompts: (full: String, compact: String?) {
+    if let status = state.statusPlaceholder { return (status, nil) }
+    if state.purpose == .session, let reason = state.availability.reason { return (reason, nil) }
+    guard state.placeholder == ComposerViewState().placeholder else {
+      return (state.placeholder, nil)
+    }
     let lead =
       switch state.isRunning ? intent : .send {
       case .steer: "Steer the agent"
       case .queue: "Send a follow-up (queued)"
       case .send: "Send a message"
       }
-    guard layout != .touch else { return lead + "\u{2026}" }
-    return "\(lead) \u{2014} \(keyHints)" + (state.isRunning ? ", Esc to stop" : "")
+    let compact = lead + "\u{2026}"
+    guard layout != .touch else { return (compact, nil) }
+    let full = "\(lead) \u{2014} \(keyHints)" + (state.isRunning ? ", Esc to stop" : "")
+    return (full, compact)
   }
 
   /// What Return does, then Option-Command-Return's alternative (or the newline key while idle).
@@ -152,68 +165,41 @@ extension DeliveryState {
 /// Stop and Send. While the agent works Stop is always there, and Send says what it will do
 /// ("Send now · steer" or "Queued · after this turn"); its menu offers the other choice. The
 /// Mac's pill keeps Send in place as the draft crosses the empty boundary.
-struct ComposerSendControls: View {
+struct ComposerSendControls {
   let state: ComposerViewState
   let rules: ComposerSendRules
   let hasDraft: Bool
   let perform: (ComposerSendIntent) -> Void
   let interrupt: (@MainActor () -> Void)?
   var editor: ComposerEditorActions?
-  @Environment(\.commandReturnOwner) private var commandReturnOwner
-  @Environment(\.composerLayoutStyle) private var layout
 
-  /// A pending request's Approve has Command-Return; Send gives it up and says so.
-  private var approveOwnsCommandReturn: Bool { commandReturnOwner == .approve }
-
-  var body: some View {
-    let intent = rules.intent
-    let send =
-      layout == .card || !state.isRunning || hasDraft
-      ? sendFace(intent) : nil
-    let group = ComposerActionGroup(
-      stop: state.isRunning ? stopFace : nil, send: send,
-      caption: layout == .card && state.isRunning ? intent.label : nil,
-      perform: perform, interrupt: interrupt, editor: editor)
-    group
-      #if os(iOS)
-        .background {
-          // Let the window arbitrate shortcuts with a pending approval and the focused text editor.
-          ZStack {
-            if let dictate = editor?.dictate {
-              ComposerEditorShortcut(command: dictate.command, action: dictate.action)
-              .disabled(editor?.dictateEnabled == false)
-            }
-            if let expand = editor?.expand {
-              ComposerEditorShortcut(command: expand.command, action: expand.action)
-            }
-            if let stop = group.stop {
-              Button(stop.title) { interrupt?() }
-              .keyboardShortcut(".", modifiers: .command)
-              .disabled(!stop.enabled)
-            }
-            if let send, !approveOwnsCommandReturn {
-              Button(send.title) { perform(intent) }
-              .keyboardShortcut(.return, modifiers: .command)
-              .disabled(!send.enabled)
-            }
-          }
-          .buttonStyle(.plain)
-          .frame(width: 0, height: 0)
-          .opacity(0)
-          .accessibilityHidden(true)
-          .allowsHitTesting(false)
-        }
-      #endif
+  func makeView(in context: NativeViewContext) -> NativeView {
+    group(in: context).makeView(in: context)
   }
 
-  private var stopFace: ComposerActionFace {
+  func group(in context: NativeViewContext) -> ComposerActionGroup {
+    let layout = context.composerLayoutStyle
+    let intent = rules.intent
+    let showSend = layout == .card || !state.isRunning || hasDraft
+    let send =
+      showSend
+      ? sendFace(intent, approveOwnsCommandReturn: context.commandReturnOwner == .approve) : nil
+    return ComposerActionGroup(
+      stop: state.isRunning ? stopFace(layout: layout) : nil, send: send,
+      caption: layout == .card && state.isRunning ? intent.label : nil,
+      perform: perform, interrupt: interrupt, editor: editor)
+  }
+
+  private func stopFace(layout: ComposerLayoutStyle) -> ComposerActionFace {
     ComposerActionFace(
       kind: .stop, title: "Stop", help: layout == .touch ? "Stop" : "Stop (Esc)",
       hint: "Stops the agent's current turn", busy: state.isStopping,
       enabled: interrupt != nil && !state.isStopping)
   }
 
-  private func sendFace(_ intent: ComposerSendIntent) -> ComposerActionFace {
+  private func sendFace(_ intent: ComposerSendIntent, approveOwnsCommandReturn: Bool)
+    -> ComposerActionFace
+  {
     let blocked = rules.blockedReason(for: intent)
     let alternative = rules.alternative.map {
       ComposerActionFace.Alternative(

@@ -1,4 +1,4 @@
-import SwiftUI
+import OmnigentPlatform
 import Testing
 
 @testable import OmnigentUIComponents
@@ -13,7 +13,7 @@ import Testing
 @Suite("Expanded plan steps")
 struct PlanChecklistTests {
   private let scroll = PlanChecklistScroll(frame: CGRect(x: 0, y: 0, width: 240, height: 150))
-  private let style = PlanChecklistStyle(EnvironmentValues())
+  private let style = PlanChecklistStyle(NativeViewContext())
 
   private func show(_ todos: [SectionReading.Todo]) {
     let checklist = PlanChecklist(
@@ -86,7 +86,7 @@ struct PlanChecklistTests {
     "Completed steps are struck through and active steps keep their emphasis in right-to-left layouts"
   )
   func stepAppearance() {
-    var environment = EnvironmentValues()
+    var environment = NativeViewContext()
     environment.layoutDirection = .rightToLeft
     let style = PlanChecklistStyle(environment)
     let done = PlanStepAppearance(.completed, style: style)

@@ -2,15 +2,13 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
-  /// What a text cell offers around a settled message, as the SwiftUI row does: its menu with
-  /// Share, its actions on keyboard focus and to VoiceOver, the linked-message flash, and text
-  /// drawn ahead that reads as what it shows.
+  /// Message menus, keyboard and VoiceOver actions, linked-message highlights and rasterized text.
   @Suite("Transcript table text cell chrome", .serialized)
   @MainActor
   struct TranscriptTableTextCellChromeTests {
@@ -65,8 +63,8 @@
 
     // MARK: Menu
 
-    @Test("The menu runs each action, in SwiftUI's order, with Share and Copy Message ID last")
-    func menuMatchesSwiftUI() throws {
+    @Test("The menu runs each action, in the reference order, with Share and Copy Message ID last")
+    func menuActionsAndOrder() throws {
       var forked: [String] = []
       let cell = cell(
         Fixture.answer("a1", "Body"), actions: everyAction { forked.append($0) })
@@ -75,7 +73,7 @@
         menu.items.map(\.title).filter { !$0.isEmpty } == [
           "Copy", "Fork from Here\u{2026}", "Copy Link", "Share", "Copy Message ID",
         ])
-      // Each with its symbol, as SwiftUI's labels show them.
+      // Each with its symbol, as the reference labels show them.
       #expect(menu.items.filter { !$0.isSeparatorItem }.allSatisfy { $0.image != nil })
       let share = try #require(menu.items.first { $0.title == "Share" })
       #expect(share.isEnabled)
@@ -123,7 +121,7 @@
       Fixture.user("u2", "Second"), Fixture.answer("a2", "The latest answer", responseID: "r2"),
     ]
 
-    @Test("Keyboard focus on a message rings it and reveals its actions, as SwiftUI's row does")
+    @Test("Keyboard focus on a message rings it and reveals its actions, as the reference row does")
     func focusRevealsActions() async throws {
       let saved = TranscriptTableTextCell.assistive
       defer { TranscriptTableTextCell.assistive = saved }
@@ -147,7 +145,7 @@
       screen.window.makeFirstResponder(nil)
       try await letTasksRun(screen)
       #expect(cell.actionsView?.isHidden == true, "focus gone, they hide again")
-      // Without keyboard navigation a message takes no focus, as SwiftUI's doesn't.
+      // Without keyboard navigation a message takes no focus, as the reference doesn't.
       TranscriptTableTextCell.assistive.keyboardNavigates = { false }
       #expect(!cell.acceptsFirstResponder)
     }
@@ -163,7 +161,8 @@
     }
 
     @Test(
-      "An action button under the pointer takes SwiftUI's hover highlight; a disabled one doesn't")
+      "An action button under the pointer takes the reference hover highlight; a disabled one doesn't"
+    )
     func actionHoverHighlight() throws {
       var actions = ConversationActions()
       actions.forkUnavailableReason = "Only the owner can fork"
@@ -188,7 +187,7 @@
       #expect(buttons[1].layer?.backgroundColor?.alpha ?? 0 == 0, "a disabled action takes none")
     }
 
-    @Test("Hover fades a message's actions in and out, as SwiftUI's row animates them")
+    @Test("Hover fades a message's actions in and out, as the reference row animates them")
     func actionsFade() async throws {
       let wasEnabled = Theme.Motion.isEnabled
       defer { Theme.Motion.isEnabled = wasEnabled }
@@ -228,7 +227,7 @@
       #expect(refusedCell.accessibilityCustomActions()?.map(\.name) == ["Copy"])
     }
 
-    @Test("With VoiceOver on, every message shows its actions, as a SwiftUI row's do")
+    @Test("With VoiceOver on, every message shows its actions")
     func voiceOverRevealsActions() async throws {
       let saved = TranscriptTableTextCell.assistive
       defer { TranscriptTableTextCell.assistive = saved }
@@ -247,7 +246,7 @@
 
     // MARK: Linked-message flash
 
-    @Test("A linked message's text cell tints around it for a moment, as SwiftUI's row does")
+    @Test("A linked message's text cell tints around it for a moment, as the reference row does")
     func linkedMessageFlashes() async throws {
       let focus = TranscriptFocus()
       focus.flashDuration = .seconds(1)
@@ -268,12 +267,110 @@
       // It fades after a moment, and goes once the flash ends.
       #expect(try await waitUntil(screen) { tint.alphaValue == 0 })
       #expect(try await waitUntil(screen) { tint.isHidden })
-      // A prompt tints its whole row in the column, as its SwiftUI row's frame is.
+      // A prompt tints its whole row in the column.
       focus.flash("u2")
       #expect(try await waitUntil(screen) { prompt.flashView?.isHidden == false })
       let bubble = try #require(prompt.subviews.first { $0 is TranscriptTableBubbleView })
       #expect(prompt.contentFrame.width > bubble.frame.width)
       #expect(prompt.contentFrame.contains(bubble.frame))
+    }
+  }
+
+  extension TranscriptTableTextCellChromeTests {
+    @Test("A queued follow-up shows its wrapping note without hover, then settles in place")
+    func awaitingPrompt() throws {
+      var prompt = TranscriptFixture.user("pending", "Follow up")
+      let sent = Date()
+      prompt.awaitingAgentSince = sent
+      let row = textCellRow(prompt)
+      let cell = try shownMatchingReference(row, textCellEnvironment())
+      let pendingHeight = cell.idealHeight
+      let text = try #require(cell.runs.first?.view)
+      #expect(text.alphaValue == 0.7 && cell.bubbleView.alphaValue == 0.7)
+      #expect(!cell.isHovered)
+      let actions = try #require(cell.actionsView)
+      #expect(actions.isShown && !actions.isHidden)
+      let labels = actions.subviews.compactMap { $0 as? NSTextField }
+      let note = try #require(
+        labels.first { $0.accessibilityIdentifier() == "awaiting-agent-pending" })
+      #expect(note.stringValue == String(localized: MessageActionRow.awaitingTitle))
+      #expect(labels.contains { $0.stringValue == MessageTimestamp.format(sent, now: sent) })
+      #expect(cell.idealHeight == pendingHeight && actions.isShown)
+      #expect(actions.frame.maxY == cell.contentFrame.maxY)
+      let singleLine = note.frame.height
+      cell.show(row, version: 0, width: 210)
+      #expect(note.frame.height > singleLine)
+      #expect(note.frame.maxY < (actions.buttons.first?.frame.minY ?? 0))
+      prompt.awaitingAgentSince = nil
+      cell.show(textCellRow(prompt), version: 1, width: textCellWidth)
+      #expect(cell.idealHeight < pendingHeight && note.isHidden)
+      #expect(cell.runs.first?.view.alphaValue == 1 && cell.bubbleView.alphaValue == 1)
+    }
+
+    @Observable final class Receipt { var offer: PendingSubmission? }
+
+    @Test("An already visible follow-up gains Submit now as the harness confirms it")
+    func lateConfirmation() async throws {
+      var prompt = Fixture.user("waiting", "Follow up")
+      prompt.awaitingAgentSince = Date()
+      let receipt = Receipt()
+      var actions = ConversationActions()
+      actions.pendingSubmission = { _ in receipt.offer }
+      let screen = try await textTableScreen([prompt], actions: actions)
+      defer { screen.close() }
+      let cell = try textCell("waiting", in: screen)
+      let identifier = "message-submit-now-waiting"
+      #expect(!cell.isHovered && cell.actionsView?.isShown == true)
+      #expect(screen.visibleTranscriptButton(identifier) == nil)
+      receipt.offer = PendingSubmission { Issue.record("unexpected submission") }
+      #expect(try await waitUntil(screen) { screen.visibleTranscriptButton(identifier) != nil })
+      receipt.offer = PendingSubmission(startsAll: true) { Issue.record("unexpected submission") }
+      #expect(
+        try await waitUntil(screen) {
+          screen.visibleTranscriptButton(identifier)?.title == String(localized: "Submit all now")
+        })
+      receipt.offer = nil
+      #expect(try await waitUntil(screen) { screen.visibleTranscriptButton(identifier) == nil })
+      #expect(cell.actionsView?.isShown == true)
+    }
+
+    @Test("Submit now stays beside the waiting note and rechecks the shown prompt")
+    func submitAwaitingPrompt() throws {
+      var prompt = Fixture.user("queued", "Follow up")
+      prompt.awaitingAgentSince = Date()
+      var reason: String?
+      var submitted: [String] = []
+      let environment = textCellEnvironment { values in
+        values.conversationActions.pendingSubmission = { id in
+          PendingSubmission(unavailableReason: reason) { submitted.append(id) }
+        }
+      }
+      let row = textCellRow(prompt)
+      let cell = try shownMatchingReference(row, environment)
+      let actions = try #require(cell.actionsView)
+      let button = try #require(
+        actions.subviews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "message-submit-now-queued"
+        })
+      let note = try #require(
+        actions.subviews.first { $0.accessibilityIdentifier() == "awaiting-agent-queued" }
+          as? NSTextField)
+      #expect(actions.isShown && !cell.isHovered && !button.isHidden)
+      #expect(button.title == String(localized: "Submit now"))
+      #expect(button.frame.minX > note.frame.maxX && button.frame.intersects(actions.bounds))
+      button.performClick(nil)
+      #expect(submitted == ["queued"])
+      reason = "Waiting for an empty terminal prompt"
+      button.performClick(nil)
+      #expect(submitted == ["queued"])
+      cell.show(row, version: 0, width: 185)
+      #expect(!button.isEnabled && button.toolTip == reason)
+      #expect(note.stringValue.contains("Waiting for an empty terminal prompt"))
+      #expect(actions.bounds.contains(note.frame))
+      #expect(button.frame.minY >= note.frame.maxY && actions.bounds.contains(button.frame))
+      cell.isHovered = true
+      cell.show(textCellRow(Fixture.user("other", "Next")), version: 1, width: textCellWidth)
+      #expect(button.isHidden && note.isHidden)
     }
   }
 #endif

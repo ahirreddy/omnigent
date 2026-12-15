@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   final class MacInspectorTaskCell: NSTableCellView {
     private let text = MacTaskRowTextView()
@@ -52,7 +52,7 @@
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     func show(
-      _ row: TaskRowState, expanded: Bool, flashed: Bool, environment: EnvironmentValues,
+      _ row: TaskRowState, expanded: Bool, flashed: Bool, environment: NativeViewContext,
       width: CGFloat
     ) {
       let nextAppearance = InspectorTaskAppearance(
@@ -65,9 +65,9 @@
       self.row = row
       measuredWidth = nil
       text.show(row, emphasized: row.emphasized, environment: environment, now: .now)
-      background = NSColor(row.tint(flashed: flashed).resolve(in: environment))
+      background = row.tint(flashed: flashed).resolve(in: environment)
       let glyphInfo = row.glyph
-      let color = NSColor(glyphInfo.tint.resolve(in: environment))
+      let color = glyphInfo.tint.resolve(in: environment)
       glyph.image = glyphInfo.symbol.flatMap {
         NSImage(systemSymbolName: $0, accessibilityDescription: nil)
       }
@@ -151,12 +151,35 @@
     @objc private func toggleHistory() { if let id = row?.id { toggle(id) } }
 
     @objc private func showMenu() {
-      guard let row, let item = row.action else { return }
-      let menu = NSHostingMenu(
-        rootView: Button(item.title, systemImage: TaskStyle.symbol(item.kind)) { [weak self] in
-          self?.perform(row.id, item.kind)
-        }.accessibilityIdentifier("tasks-row-\(item.kind.rawValue)-\(row.id)"))
-      menu.popUp(positioning: nil, at: NSPoint(x: 0, y: actions.bounds.maxY), in: actions)
+      actionMenu()?.popUp(positioning: nil, at: NSPoint(x: 0, y: actions.bounds.maxY), in: actions)
+    }
+
+    func actionMenu() -> NSMenu? {
+      guard let row, let action = row.action else { return nil }
+      let menu = action.menu(for: row.id, target: self, selector: #selector(choose(_:)))
+      menu.items.first?.setAccessibilityIdentifier("tasks-row-\(action.kind.rawValue)-\(row.id)")
+      return menu
+    }
+
+    @objc private func choose(_ sender: NSMenuItem) {
+      guard let row, let action = row.action, sender.representedObject as? String == row.id,
+        sender.identifier?.rawValue == action.kind.rawValue
+      else { return }
+      perform(row.id, action.kind)
+    }
+  }
+
+  extension TaskMenuItem {
+    func menu(for identifier: String?, target: AnyObject, selector: Selector) -> NSMenu {
+      let menu = NSMenu()
+      let item = NSMenuItem(title: title, action: selector, keyEquivalent: "")
+      item.image = NSImage(
+        systemSymbolName: TaskStyle.symbol(kind), accessibilityDescription: nil)
+      item.identifier = .init(kind.rawValue)
+      item.representedObject = identifier
+      item.target = target
+      menu.addItem(item)
+      return menu
     }
   }
 

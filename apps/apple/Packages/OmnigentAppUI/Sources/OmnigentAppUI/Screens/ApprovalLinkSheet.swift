@@ -2,9 +2,9 @@ import Foundation
 import Observation
 import OmnigentCoreFFI
 public import OmnigentDeepLinks
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
 
 /// An approval link to show: `…/approve/<session>/<request>`, the page a policy's URL-mode
 /// approval names.
@@ -93,45 +93,71 @@ final class ApprovalLinkModel {
 }
 
 /// Shows ``ServerSession/approvalLink`` as a sheet over the window.
-struct ApprovalLinkPresentation: ViewModifier {
+@MainActor
+final class ApprovalLinkPresentation {
   let session: ServerSession
   let openSession: @MainActor (String) -> Void
+  private var context = NativeViewContext()
+  private var shown: ApprovalLinkRequest?
+  private var sheet: NativeSheet?
+  private var load: Task<Void, Never>?
+  private let observation = NativeObservation()
 
-  func body(content: Content) -> some View {
-    content.sheet(
-      item: Binding(get: { session.approvalLink }, set: { session.approvalLink = $0 })
-    ) { request in
-      ApprovalLinkSheet(
-        model: ApprovalLinkModel(request: request, source: session.connection),
-        openSession: {
-          session.approvalLink = nil
-          openSession(request.sessionID)
-        },
-        done: { session.approvalLink = nil })
+  init(session: ServerSession, openSession: @escaping @MainActor (String) -> Void) {
+    self.session = session
+    self.openSession = openSession
+  }
+
+  isolated deinit { load?.cancel() }
+
+  func update(in context: NativeViewContext) {
+    self.context = context
+    observation.bind { [session] in
+      session.approvalLink
+    } update: { [weak self] request in
+      self?.present(request)
     }
   }
-}
 
-/// The sheet: the request read once it opens.
-private struct ApprovalLinkSheet: View {
-  @State private var model: ApprovalLinkModel
-  let openSession: @MainActor () -> Void
-  let done: @MainActor () -> Void
-
-  init(
-    model: ApprovalLinkModel, openSession: @escaping @MainActor () -> Void,
-    done: @escaping @MainActor () -> Void
-  ) {
-    _model = State(initialValue: model)
-    self.openSession = openSession
-    self.done = done
+  private func present(_ request: ApprovalLinkRequest?) {
+    guard request != shown else { return }
+    if let sheet {
+      sheet.dismiss()
+      return
+    }
+    guard let request else { return }
+    let model = ApprovalLinkModel(request: request, source: session.connection)
+    sheet = context.presentSheet(
+      "Approval", showsDone: false, onDismiss: { [weak self] in self?.closed(request) },
+      content: { [session, openSession] values in
+        ObservedContent(
+          reading: { model.state },
+          render: { state in
+            ApprovalLinkView(
+              state: state,
+              respond: { response in Task { await model.respond(response) } },
+              openSession: {
+                session.approvalLink = nil
+                values.dismiss()
+                openSession(request.sessionID)
+              }, done: values.dismiss
+            ).makeView(in: values)
+          })
+      })
+    guard sheet != nil else { return }
+    shown = request
+    load = Task { await model.load() }
   }
 
-  var body: some View {
-    ApprovalLinkView(
-      state: model.state, respond: { response in Task { await model.respond(response) } },
-      openSession: openSession, done: done
-    )
-    .task { await model.load() }
+  private func closed(_ request: ApprovalLinkRequest) {
+    load?.cancel()
+    load = nil
+    sheet = nil
+    shown = nil
+    if session.approvalLink == request {
+      session.approvalLink = nil
+    } else {
+      present(session.approvalLink)
+    }
   }
 }

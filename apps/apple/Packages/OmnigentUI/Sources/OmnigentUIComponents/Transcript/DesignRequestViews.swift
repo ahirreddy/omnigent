@@ -1,26 +1,28 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
 
-/// What a design-tool message was about, under its words: the element or page beside the
-/// tool's symbol, and a note when it went without its screenshot.
-struct DesignRequestSubject: View {
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+struct DesignRequestSubject {
   let request: DesignRequest
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
-      Label {
-        // Wraps rather than clips: its fields are capped, and long selectors need reading.
-        Text(request.subject).fixedSize(horizontal: false, vertical: true)
-      } icon: {
-        Image(
-          systemName: request.kind == .element ? "cursorarrow.click.2" : "pencil.and.scribble")
-      }
-      .font(.callout)
-      if request.noScreenshot {
-        Text(DesignRequest.noScreenshotNote).font(.caption)
-      }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let stack = NativeStack(.vertical, spacing: Theme.Spacing.tiny)
+    let row = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .start)
+    row.append(
+      contentIcon(request.kind == .element ? "cursorarrow.click.2" : "pencil.and.scribble"))
+    row.append(
+      contentLabel(request.subject, font: context.font(.callout), color: .secondaryText), share: 1)
+    stack.append(row)
+    if request.noScreenshot {
+      stack.append(
+        contentLabel(
+          DesignRequest.noScreenshotNote, font: context.font(.caption1), color: .secondaryText))
     }
-    .foregroundStyle(.secondary)
-    .accessibilityElement(children: .combine)
-    .accessibilityIdentifier("design-request-subject")
+    return stack.named("design-request-subject")
   }
 }

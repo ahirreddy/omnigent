@@ -1,5 +1,6 @@
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentTestSupport
 import OmnigentUIComponents
@@ -17,7 +18,8 @@ extension ChildTabsTests {
     window.server.route("/v1/sessions/conv_a/side_chats", .json(#"{"data":[{"id":"conv_side"}]}"#))
     let screen = OffscreenWindow(
       DiscoverSideChats(
-        session: window.session, conversation: window.conversation, ownerID: "conv_a"),
+        session: window.session, conversation: window.conversation, ownerID: "conv_a"
+      ).makeView(in: .init()),
       width: 200, height: 100)
     defer { screen.close() }
     try await eventually("the server's side chat") { group.tabs.count == 2 }

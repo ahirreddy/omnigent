@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -10,12 +10,15 @@
   extension TranscriptTableFoldCellTests {
     @Test(
       "The initial conversation read hands its progress cell to populated history",
-      arguments: [DynamicTypeSize.large, .accessibility3], [CGFloat(120), 360])
-    func initialHistoryRead(size: DynamicTypeSize, width: CGFloat) async throws {
+      arguments: [InterfaceTextSize.large, .init(scale: 40.0 / 17)], [CGFloat(120), 360])
+    func initialHistoryRead(size: InterfaceTextSize, width: CGFloat) async throws {
       let conversation = LiveConversation.rowless(hasMore: false)
       conversation.state.isHydrating = true
       let window = transcriptScreen(
-        Host(conversation: conversation).dynamicTypeSize(size), width: width)
+        { context in
+          TableTranscriptHost(conversation: conversation, actions: ConversationActions()).makeView(
+            in: context.setting(\.dynamicTypeSize, size))
+        }, width: width)
       defer { window.close() }
       try await letTasksRun(window)
       let controller = try #require(TranscriptScrollDriver(screen: window).tableController)
@@ -29,11 +32,15 @@
       #expect(
         caption.stringValue == EmptyTranscriptView.loadingTitle && !caption.isAccessibilityElement()
       )
-      let reference = TranscriptTableHostingCell.make(environment: controller.environment)
-      reference.show(controller.model.rows[0], version: 0, width: controller.model.width)
+      let context = try #require(controller.environment.values)
+      #expect(caption.font?.pointSize == context.font(.body).pointSize)
+      #expect(caption.frame.maxY < cell.idealHeight && caption.frame.minY > spinner.frame.maxY)
+      #expect(caption.frame.width <= width)
+      let reference = hostedRowHeight(
+        controller.model.rows[0], controller.environment, width: controller.model.width)
       #expect(
-        abs(cell.idealHeight - reference.idealHeight) <= 1,
-        "native progress height \(cell.idealHeight), hosted \(reference.idealHeight)")
+        abs(cell.idealHeight - reference) <= 1,
+        "native progress height \(cell.idealHeight), standalone \(reference)")
 
       conversation.state.isHydrating = false
       conversation.append(TranscriptFixture.user("first", "Hello"))

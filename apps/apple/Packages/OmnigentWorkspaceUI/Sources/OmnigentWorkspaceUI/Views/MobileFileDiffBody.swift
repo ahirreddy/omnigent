@@ -1,24 +1,6 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
-
-  struct MobileFileDiffBody: UIViewRepresentable {
-    let diff: FileDiff
-    let split: Bool
-    let width: CGFloat
-    let current: Int?
-    let navigation: Int
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.layoutDirection) private var direction
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func makeUIView(context: Context) -> MobileFileDiffCollection { MobileFileDiffCollection() }
-    func updateUIView(_ view: MobileFileDiffCollection, context: Context) {
-      view.show(
-        self, scheme: scheme, rtl: direction == .rightToLeft,
-        animated: WorkspaceTheme.animates && !reduceMotion)
-    }
-  }
 
   final class MobileFileDiffCollection: UICollectionView, UICollectionViewDataSource {
     private let geometry = MobileSourceLayout()
@@ -30,7 +12,7 @@
     private var current: Int?
     private var navigation = 0
     private var rightToLeft = false
-    private var scheme = ColorScheme.light
+    private var scheme = InterfaceScheme.light
     private var font: UIFont?
     private var sourceWidth: CGFloat = 0
     private var pendingOrigin: (width: CGFloat, top: CGFloat)?
@@ -51,7 +33,7 @@
     }
     required init?(coder: NSCoder) { nil }
 
-    func show(_ body: MobileFileDiffBody, scheme: ColorScheme, rtl: Bool, animated: Bool) {
+    func show(_ body: FileDiffBody, scheme: InterfaceScheme, rtl: Bool, animated: Bool) {
       guard body.width > 0 else { return }
       let directionChanged = rightToLeft != rtl
       let nextFont = CodeTypography.shared.nativeFont(size: 12)

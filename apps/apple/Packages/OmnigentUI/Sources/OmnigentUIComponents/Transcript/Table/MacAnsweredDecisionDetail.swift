@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// Literal answers use selectable AppKit fields. Only an opened plan or tagged answer needs rich content.
   final class MacAnsweredDecisionDetail: NSView {
@@ -119,13 +119,12 @@
         return richBottom(
           detail, leading: indent, top: bottom + Theme.Spacing.tiny, width: width - indent)
       }
-      let fieldWidth = width + 4
-      let height = RoutingText.height(label, width: fieldWidth)
-      label.frame = CGRect(x: -2, y: 0, width: fieldWidth, height: height)
-      let top = height + Theme.Spacing.tiny
+      let height = label.contentSizeThatFits(width: width).height
+      label.place(in: CGRect(x: 0, y: 0, width: width, height: height))
+      let top = height + Theme.Spacing.small
       if tagged { return richBottom(detail, leading: 0, top: top, width: width) }
-      let answerHeight = RoutingText.height(value, width: fieldWidth)
-      value.frame = CGRect(x: -2, y: top, width: fieldWidth, height: answerHeight)
+      let answerHeight = value.contentSizeThatFits(width: width).height
+      value.place(in: CGRect(x: 0, y: top, width: width, height: answerHeight))
       return top + answerHeight
     }
 
@@ -138,7 +137,6 @@
         piece = rich
       } else {
         piece = TranscriptTablePieceView(rootView: root)
-        piece.configure()
         rich = piece
         addSubview(piece)
         piece.sizeChanged = { [weak self] in self?.sizeChanged?() }
@@ -150,23 +148,14 @@
       return top + height
     }
 
-    private struct RichDetail: View {
+    private struct RichDetail: TranscriptTablePieceContent {
       let detail: DetailSection
       let width: CGFloat
       let environment: TranscriptTableEnvironment
-      var body: some View {
-        Group {
-          if detail.id == "plan" {
-            MarkdownView(detail.text)
-          } else {
-            SubmittedAnswerText(values: [detail.text])
-          }
-        }
-        .frame(width: max(0, width), alignment: .leading)
-        .fixedSize(horizontal: false, vertical: true)
-        .transformEnvironment(\.self) { own in
-          if let values = environment.values { own = values }
-        }
+      func makeView(reusing previous: NativeView?) -> NativeView {
+        let context = environment.values ?? NativeViewContext()
+        if detail.id == "plan" { return MarkdownView(detail.text).reusing(previous, in: context) }
+        return SubmittedAnswerText(values: [detail.text]).makeView(in: context)
       }
     }
   }

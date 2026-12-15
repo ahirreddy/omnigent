@@ -1,5 +1,3 @@
-public import SwiftUI
-
 /// Whether a managed sandbox can currently serve workspace lists.
 public enum WorkspaceListSandbox: Sendable {
   /// Reads can proceed.
@@ -12,35 +10,46 @@ public enum WorkspaceListSandbox: Sendable {
   func showsHint(loaded: Bool, failure: WorkspaceFailure?) -> Bool {
     self != .available && !loaded && (failure == nil || failure?.kind == .runnerOffline)
   }
+}
 
-  @ViewBuilder var hint: some View {
-    switch self {
-    case .starting:
-      ProgressView("Starting sandbox…").frame(maxWidth: .infinity, maxHeight: .infinity)
-    case .asleep:
-      ContentUnavailableView(
-        "Sandbox Is Asleep", systemImage: "powersleep",
-        description: Text("Send a message in the chat to wake the sandbox."))
-    case .available: EmptyView()
+/// Starts a single list read per appearance and supersedes reads from a previous runner.
+final class WorkspaceListLoader {
+  private weak var model: AnyObject?
+  private var sandbox: WorkspaceListSandbox?
+  private var task: Task<Void, Never>?
+
+  func update(
+    _ next: WorkspaceListSandbox, model: AnyObject, load: @escaping @MainActor (Bool) async -> Void
+  ) {
+    guard sandbox != next || self.model !== model else { return }
+    let resumed = self.model === model && sandbox != nil && sandbox != .available
+    task?.cancel()
+    self.model = model
+    sandbox = next
+    if next == .available {
+      task = Task {
+        guard !Task.isCancelled else { return }
+        await load(resumed)
+      }
     }
+  }
+
+  func cancel() {
+    sandbox = nil
+    task?.cancel()
+    task = nil
   }
 }
 
-/// A ready runner supersedes reads started before its sandbox launched.
-struct WorkspaceListLoad: ViewModifier {
-  let sandbox: WorkspaceListSandbox
-  let load: @MainActor (Bool) async -> Void
-  @State private var waiting = false
-
-  func body(content: Content) -> some View {
-    content.task(id: sandbox) {
-      guard sandbox == .available else {
-        waiting = true
-        return
-      }
-      let resumed = waiting
-      waiting = false
-      await load(resumed)
+extension WorkspaceStatus {
+  func sandbox(_ state: WorkspaceListSandbox) {
+    switch state {
+    case .starting: loading("Starting sandbox…")
+    case .asleep:
+      show(
+        "Sandbox Is Asleep", symbol: "powersleep",
+        detail: "Send a message in the chat to wake the sandbox.")
+    case .available: break
     }
   }
 }

@@ -1,5 +1,4 @@
 import Foundation
-import SwiftUI
 
 // The playground model's actions, which mutate the sample state like a store would.
 extension PlaygroundModel {

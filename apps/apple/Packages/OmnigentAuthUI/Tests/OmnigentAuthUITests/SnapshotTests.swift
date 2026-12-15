@@ -3,7 +3,7 @@
   import CoreGraphics
   import Foundation
   import ImageIO
-  import SwiftUI
+  import OmnigentViewTesting
   import Testing
   import UniformTypeIdentifiers
 
@@ -13,10 +13,7 @@
   /// width. With `OMNIGENT_AUTH_RENDER_DIR` set, the images are written there as
   /// `auth-<sample>-<mac|compact>-<light|dark>.png`; otherwise they are checked in memory only.
   ///
-  /// The screens render through an `NSHostingView` in an offscreen window. `ImageRenderer` draws
-  /// SwiftUI's own shapes and text but replaces AppKit-backed controls (text fields, secure
-  /// fields, menus) with a placeholder, so it is used only for the pure-SwiftUI account chip,
-  /// where it is checked against the hosting-view path.
+  /// A native offscreen window exercises the same controls as the app.
   @Suite(.serialized)
   struct SnapshotTests {
     enum Width: String, CaseIterable {
@@ -30,13 +27,9 @@
         }
       }
 
-      var sizeClass: UserInterfaceSizeClass {
-        switch self {
-        case .mac: .regular
-        case .compact: .compact
-        }
-      }
     }
+
+    enum Appearance { case light, dark }
 
     enum RenderError: Error, CustomStringConvertible {
       case noImage(String)
@@ -60,7 +53,7 @@
     func rendersSample(_ id: String) throws {
       let sample = try #require(AuthSamples.sample(id))
       for width in Width.allCases {
-        for scheme in [ColorScheme.light, .dark] {
+        for scheme in [Appearance.light, .dark] {
           let view = AuthFlowView(
             state: sample.state, actions: .inert, validator: .preview, presentation: .sheet)
           let name = "auth-\(id)-\(width.rawValue)-\(scheme == .dark ? "dark" : "light")"
@@ -141,10 +134,8 @@
         start: {}, recheckCLI: {}, hostAfterSignIn: { _ in }, installCLI: {})
       for shot in steps {
         let (id, step, setup) = (shot.id, shot.step, shot.setup)
-        let view = AuthContainer(presentation: .sheet) {
-          OnboardingFlowView(
-            step: step, directory: AuthSamples.directory, localSetup: setup, actions: actions)
-        }
+        let view = OnboardingFlowView(
+          step: step, directory: AuthSamples.directory, localSetup: setup, actions: actions)
         let name = "auth-onboarding-\(id)-mac-light"
         let image = try Self.hostRender(view, width: .mac, scheme: .light)
         try Self.write(image, name: name)
@@ -152,70 +143,48 @@
       }
     }
 
-    @Test func rendersAccountChipWithImageRenderer() throws {
-      for scheme in [ColorScheme.light, .dark] {
-        let chip = AccountChipLabel(account: AuthSamples.account)
-          .padding(16)
-          .background(Self.background(scheme))
-          .environment(\.colorScheme, scheme)
-        let renderer = ImageRenderer(content: chip)
-        renderer.scale = 2
+    @Test func rendersAccountChip() throws {
+      for scheme in [Appearance.light, .dark] {
+        let chip = AccountChip(account: AuthSamples.account, actions: .inert)
+        let image = try Self.hostRender(chip, width: nil, scheme: scheme)
         let name = "auth-account-chip-\(scheme == .dark ? "dark" : "light")"
-        guard let image = renderer.cgImage else { throw RenderError.noImage(name) }
         try Self.write(image, name: name)
         #expect(image.width > 200)
         #expect(Self.inkCoverage(image) > 0.05)
       }
     }
 
-    /// The gallery hosts every sample in a split view. Offscreen, AppKit leaves the sidebar list
-    /// undrawn, so this checks that it lays out rather than writing a misleading PNG.
     @Test func galleryLaysOut() {
-      _ = NSApplication.shared
-      let host = NSHostingView(rootView: AuthGalleryView().frame(width: 900, height: 640))
-      host.frame = CGRect(x: 0, y: 0, width: 900, height: 640)
-      host.layoutSubtreeIfNeeded()
-      #expect(host.fittingSize.width > 0)
+      let view = AuthGalleryView().makeView()
+      let screen = OffscreenWindow(view, width: 900, height: 640)
+      defer { screen.close() }
+      screen.settle()
+      #expect(view.intrinsicContentSize.width > 0)
+      #expect(screen.allViews.compactMap { $0 as? AuthView }.count >= 4)
     }
 
-    static func background(_ scheme: ColorScheme) -> Color {
-      scheme == .dark ? Color(white: 0.13) : Color(white: 0.98)
-    }
-
-    /// Renders `view` through a real `NSHostingView`, so AppKit-backed controls draw.
     static func hostRender(
-      _ view: some View, width: Width?, scheme: ColorScheme, height: CGFloat? = nil
+      _ screen: some AuthContent, width: Width?, scheme: Appearance
     ) throws -> CGImage {
-      _ = NSApplication.shared
-      let content =
-        view
-        .frame(width: width?.points)
-        .fixedSize(horizontal: width == nil, vertical: height == nil)
-        .background(background(scheme))
-        .environment(\.colorScheme, scheme)
-        .environment(\.horizontalSizeClass, width?.sizeClass ?? .regular)
-        // Render as the key window, so the default button shows its accent as it does in use.
-        .environment(\.controlActiveState, .key)
-      let host = NSHostingView(rootView: content)
-      host.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
-      let fitting = host.fittingSize
-      let size = CGSize(
-        width: width?.points ?? fitting.width, height: height ?? max(fitting.height, 40))
-      let window = NSWindow(
-        contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless],
-        backing: .buffered, defer: false)
-      window.appearance = host.appearance
-      window.contentView = host
-      host.frame = CGRect(origin: .zero, size: size)
-      host.layoutSubtreeIfNeeded()
-      RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-      host.layoutSubtreeIfNeeded()
-      defer { window.orderOut(nil) }
+      var options = AuthViewOptions()
+      options.width = width == .compact ? .compact : .regular
+      let view = screen.makeView(options: options)
+      if width != nil { view.presentation = .sheet }
+      let fitting = view.sizeThatFits(width: width?.points)
+      let window = OffscreenWindow(
+        view, width: width?.points ?? fitting.width + 32,
+        height: max(fitting.height + (width == nil ? 32 : 0), 40),
+        appearance: scheme == .dark ? .darkAqua : .aqua)
+      defer { window.close() }
+      let host = window.host
+      host.wantsLayer = true
+      host.layer?.backgroundColor = NSColor(white: scheme == .dark ? 0.13 : 0.98, alpha: 1).cgColor
+      window.settle()
       guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
-        throw RenderError.noImage("hosting view")
+        throw RenderError.noImage("auth view")
       }
       host.cacheDisplay(in: host.bounds, to: bitmap)
-      guard let image = bitmap.cgImage else { throw RenderError.noImage("hosting view") }
+      guard let image = bitmap.cgImage else { throw RenderError.noImage("auth view") }
       return image
     }
 

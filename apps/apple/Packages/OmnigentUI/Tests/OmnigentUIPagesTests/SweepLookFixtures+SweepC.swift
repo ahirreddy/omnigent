@@ -1,14 +1,20 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
 
 @testable import OmnigentUIComponents
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Generic data for the third parity sweep's screens: Switch Host into a sandbox, the execution
 /// logs' live stream, the session overview, agent cost tags and the Canvas beside a session.
 @MainActor
 extension SweepLookFixtures {
   /// Switch Host with only a new sandbox on offer, so its repository fields show.
-  static var switchHostSandbox: some View {
+  static func switchHostSandbox(in values: NativeViewContext) -> NativeView {
     let actions = HostMoveActions(
       loadHosts: {
         .success([
@@ -23,11 +29,12 @@ extension SweepLookFixtures {
         branch.isEmpty
           ? nil : HostMoveRepoProblem(isBranch: false, message: "Add the repository.")
       })
-    return HostMoveSheet(kind: .switchHost(currentHostID: "old"), actions: actions) {}
+    return HostMoveSheet(kind: .switchHost(currentHostID: "old"), actions: actions) {}.makeView(
+      in: values)
   }
 
   /// The execution logs' SSE view with a few events.
-  static var executionStream: some View {
+  static func executionStream(in values: NativeViewContext) -> NativeView {
     let events = [
       #"{"type":"response.created","response":{"id":"resp_1"}}"#,
       #"{"type":"response.output_text.delta","delta":"Reading the upload retry"}"#,
@@ -41,11 +48,12 @@ extension SweepLookFixtures {
       sessionID: "conv_a",
       read: { _, after in
         after == nil ? events : []
-      })
+      }
+    ).makeView(in: values)
   }
 
   /// The session overview with two models and two sub-agents.
-  static var sessionOverview: some View {
+  static func sessionOverview(in values: NativeViewContext) -> NativeView {
     var state = PreviewData.conversation
     state.sections = [
       EventSection(
@@ -63,11 +71,11 @@ extension SweepLookFixtures {
         id: "child-b", title: "Write the retry test", summary: "Working", sessionId: "b"),
     ]
     let costs = AgentCostSource { .success(["a": "$0.31", "b": "~$0.12"]) }
-    return SessionOverviewView(state: state, costs: costs) {}
+    return SessionOverviewView(state: state, costs: costs) {}.makeView(in: values)
   }
 
   /// The Agents tab with each agent's cost.
-  static var agentCosts: some View {
+  static func agentCosts(in values: NativeViewContext) -> NativeView {
     var main = AgentTreeNode(id: "root", name: "Main chat", activity: .working, childCount: 2)
     main.costLabel = "$1.27"
     var explore = AgentTreeNode(
@@ -80,12 +88,13 @@ extension SweepLookFixtures {
     test.costLabel = "~$0.12"
     return AgentTreePanel(
       state: AgentTreeState(nodes: [main, explore, test], currentID: "root"),
-      actions: AgentTreeActions(open: { _ in }))
+      actions: AgentTreeActions(open: { _ in })
+    ).makeView(in: values)
   }
 
   /// The import review after onboarding hosts on this Mac.
-  static var importReview: some View {
-    ImportReviewView(
+  static func importReview(in values: NativeViewContext) -> NativeView {
+    return ImportReviewView(
       phase: .loaded(
         hostName: "Work Mac",
         harnesses: [
@@ -97,11 +106,12 @@ extension SweepLookFixtures {
             id: "codex-native", label: "Codex", credential: nil, mcpServers: [],
             skills: ["$plan"], plugins: []),
         ]),
-      seeMore: {}, confirm: {})
+      seeMore: {}, confirm: {}
+    ).makeView(in: values)
   }
 
   /// The Canvas with a session open beside the board and a card's PR.
-  static var canvasQuickView: some View {
+  static func canvasQuickView(in values: NativeViewContext) -> NativeView {
     var first = CanvasCard(
       id: "a", title: "Retry uploads on timeout", state: .running, workspace: "/repo/app",
       branch: "feature/retry", left: 0, top: 0)
@@ -125,9 +135,8 @@ extension SweepLookFixtures {
     return CanvasView(
       state: state, actions: actions,
       quickView: { _ in
-        AnyView(
-          Text("The session's chat").foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, maxHeight: .infinity))
-      })
+        contentLabel("The session's chat", font: values.font(.body), color: .secondaryText)
+      }
+    ).makeView(in: values)
   }
 }

@@ -1,7 +1,8 @@
 #if os(macOS)
+  import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -34,7 +35,7 @@
 
     @Test("Code, rules, raw HTML, images and math all draw as terminal text")
     func settledBlocks() throws {
-      let screen = transcriptScreen(CLIStyledMarkdown(text: Self.source), height: 700)
+      let screen = transcriptScreen(CLIStyledMarkdown(text: Self.source).makeView(in:), height: 700)
       defer { screen.close() }
       for text in [
         "let answer", "plain block", "raw html", "[Image: a chart]",
@@ -69,16 +70,22 @@
 
         ---
         """
-      let screen = transcriptScreen(CLIStyledMarkdown(text: source), width: 420, height: 700)
+      let screen = transcriptScreen(
+        CLIStyledMarkdown(text: source).makeView(in:), width: 420, height: 700)
       defer { screen.close() }
       let shown = try screen.shownText()
       let expected = [
-        "# Title", "#### Minor", "first line\nsecond line", "\u{2022}", "\u{2611}", "\u{2610}",
-        "1. ", "2. \u{2611}", "quoted\nmore", "again", "\u{2014}\u{2014}\u{2014}",
+        "# Title", "#### Minor", "first line", "second line", "\u{2022}", "\u{2611}", "\u{2610}",
+        "1.", "2. \u{2611}", "quoted", "more", "again", "\u{2014}\u{2014}\u{2014}",
       ]
       for text in expected { #expect(shown.contains(text), "\(text) in \(shown)") }
       // A quote has its marker before every line, not only its first.
-      #expect(shown.contains { $0.hasPrefix(">\n>\n>\n>") })
+      #expect(shown.count { $0 == ">" } == 4)
+      let document = try #require(
+        screen.allViews.compactMap { $0 as? MessageTextContentView }.first)
+      let text = document.textView.string
+      #expect(text.contains("first line\nsecond line"))
+      #expect(text.contains("quoted\nmore"))
     }
 
     @Test("While streaming, the cursor follows the last block whatever kind it is")
@@ -89,7 +96,8 @@
       ]
       let expected = ["let answer", "raw html", "[Image: a chart]", "x\u{00B2}"]
       for (tail, text) in zip(tails, expected) {
-        let screen = transcriptScreen(CLIStyledMarkdown(text: tail, isStreaming: true))
+        let screen = transcriptScreen(
+          CLIStyledMarkdown(text: tail, isStreaming: true).makeView(in:))
         defer { screen.close() }
         #expect(try screen.shows(text), "\(text)")
       }

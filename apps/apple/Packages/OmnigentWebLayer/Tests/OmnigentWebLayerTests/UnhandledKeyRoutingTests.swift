@@ -153,7 +153,7 @@ struct UnhandledKeyRoutingTests {
   private func modifierKeyIsNotAKeyDown(key: PressedKey) throws {
     let host = HostedSurface()
     let target = MenuActionRecorder()
-    // The app menu's About as SwiftUI builds it: no key equivalent, so NSMenu runs it for a key
+    // The app menu's About item: no key equivalent, so NSMenu runs it for a key
     // without characters whose modifiers, Shift and Caps Lock aside, are the item's.
     let item = NSMenuItem(
       title: "About", action: #selector(MenuActionRecorder.act), keyEquivalent: "")
@@ -267,7 +267,7 @@ struct UnhandledKeyRoutingTests {
   }
 }
 
-/// A window that takes every key equivalent, as one with a matching SwiftUI shortcut does.
+/// A window that takes every key equivalent, as one with a matching toolbar shortcut does.
 private final class ShortcutWindow: NSWindow {
   var shortcuts = 0
   var shortcut: (NSEvent) -> Void = { _ in }

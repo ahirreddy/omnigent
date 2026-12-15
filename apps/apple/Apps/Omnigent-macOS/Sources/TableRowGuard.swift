@@ -1,13 +1,13 @@
 import AppKit
 import ObjectiveC
 
-/// A SwiftUI list's table keeps row numbers from a mouse-down: the rows a drag picked, the row
+/// A table keeps row numbers from a mouse-down: the rows a drag picked, the row
 /// a context menu opened on. When the list shrinks meanwhile (a refresh, a filter, a page
 /// loading), AppKit asks for rows past its end, and the throw quits the app. The guard drags
 /// only the rows the table still has, no drag at all when the clicked row is gone, and draws no
 /// menu highlight for a row that is gone.
 ///
-/// The replacements are nonisolated for the same reason as ``ToolbarSwapGuard``'s.
+/// The replacements are nonisolated for calls inside AppKit's animation blocks.
 enum TableRowGuard {
   nonisolated(unsafe) private static var isInstalled = false
 

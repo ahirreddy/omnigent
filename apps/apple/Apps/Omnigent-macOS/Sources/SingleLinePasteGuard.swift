@@ -7,7 +7,7 @@ import ObjectiveC
 /// right-to-left text crashes CoreText instead. The guard joins the pasted lines with spaces, as a
 /// browser's text input does, and keeps the field under ``maximumLength``.
 ///
-/// The replacement is nonisolated for the same reason as ``ToolbarSwapGuard``'s.
+/// The replacement is nonisolated for calls inside AppKit's animation blocks.
 enum SingleLinePasteGuard {
   nonisolated(unsafe) private static var isInstalled = false
 

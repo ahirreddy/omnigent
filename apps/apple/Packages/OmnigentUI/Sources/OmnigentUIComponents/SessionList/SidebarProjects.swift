@@ -1,17 +1,15 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
 
-/// One project folder, as the web's: the label with New session in project and the project
-/// menu on hover (and in the context menu), then its sessions, five until Show more. A box drawn
-/// around the folder's rows groups them; they sit where sessions outside a folder do.
-struct ProjectFolder<Row: View>: View {
+/// The visible entries and shared actions for a project in either native sidebar.
+struct ProjectFolder {
   let project: SessionProject
   let sessions: [SessionSummary]
-  @Binding var isExpanded: Bool
+  let expansion: NativeValue<Bool>
+  var isExpanded: Bool { expansion.wrappedValue }
   let pages: ProjectFolderPages
   let menu: ProjectMenu
   let drop: (SidebarDragItem) -> Bool
-  /// A session's row, with its part of the folder's box.
-  @ViewBuilder let row: (SessionSummary, SidebarBoxPart) -> Row
   /// The strongest state of its sessions, while it is collapsed.
   var folderMarker: SidebarHiddenMarker?
   /// The strongest state of the sessions under Show more.
@@ -23,26 +21,6 @@ struct ProjectFolder<Row: View>: View {
   var isComposing = false
 
   var boardsEnabled = false
-  var entry: ProjectFolderEntry?
-
-  @State private var isHovered = false
-  @Environment(\.defaultMinListRowHeight) var rowHeight
-
-  var body: some View {
-    if let entry {
-      content(entry)
-    } else {
-      ForEach(entries) { entry in
-        content(entry)
-      }
-    }
-  }
-
-  func showing(_ entry: ProjectFolderEntry) -> Self {
-    var folder = self
-    folder.entry = entry
-    return folder
-  }
 
   var entries: [ProjectFolderEntry] {
     var result = ProjectFolderEntry.collapsed(isComposing: isComposing)
@@ -57,114 +35,13 @@ struct ProjectFolder<Row: View>: View {
     session.id == listed.last?.id && !showsMore ? .bottom : .middle
   }
 
-  @ViewBuilder private func content(_ entry: ProjectFolderEntry) -> some View {
-    switch entry {
-    case .folder: folderRow
-    case .composing: composingRow
-    case .notice:
-      Group {
-        if pages.waitsForSessions {
-          ProgressView().controlSize(.small)
-        } else {
-          Text("No sessions").foregroundStyle(.secondary)
-        }
-      }
-      .padding(.leading, SessionFamilyMetrics.folderNoteIndent)
-      .sidebarProjectBackground(.bottom)
-    case .session(let session):
-      row(session, boxPart(for: session))
-    case .more: showMore.sidebarProjectBackground(.bottom)
-    }
-  }
-
-  /// The folder's own row: its name, its hover buttons or hidden marker, and its expand button.
-  private var folderRow: some View {
-    folderLabel(
-      hovered: $isHovered,
-      placement: ProjectFolderClick(
-        project: project, opensBoard: boardsEnabled, isBoardShown: pages.isBoardShown,
-        box: isExpanded || isComposing ? .top : .single, toggle: toggle))
-  }
-
-  func folderLabel(
-    hovered: Binding<Bool>, placement: some ViewModifier
-  ) -> some View {
-    HStack(spacing: Theme.Spacing.tiny) {
-      HStack(spacing: Theme.Spacing.small) {
-        folderIcon.frame(width: SessionFamilyMetrics.markWidth)
-        Text(project.name).lineLimit(1)
-        if project.isMuted {
-          Image(systemName: "bell.slash").foregroundStyle(.secondary).accessibilityLabel(
-            "Muted project")
-        }
-      }
-      Spacer(minLength: 4)
-      if hovered.wrappedValue, !project.isPlaceholder {
-        hoverButtons
-      } else {
-        #if os(iOS)
-          if let folderMarker {
-            MobileProjectActivity(projectID: project.id, hidden: folderMarker).fixedSize()
-          }
-        #else
-          folderMarker
-        #endif
-      }
-      expandButton
-    }
-    // Flush left, where a family's chevron starts, so a folder reads apart from its sessions.
-    .contentShape(Rectangle())
-    .modifier(placement)
-    .onHover { hovered.wrappedValue = $0 }
-    .modifier(ProjectFolderChrome(project: project, menu: folderMenu, drop: drop))
-    // One element for the folder, around its name, hover buttons and expand button.
-    .accessibilityElement(children: .contain)
-    .accessibilityActions {
-      if let newSession = menu.actions.newSessionInProject, !project.isPlaceholder {
-        Button("New session in project") { newSession(project) }
-      }
-    }
-    .accessibilityIdentifier("sidebar-project-\(project.id)")
-    // An expanded folder reads its own first page, as the web's (collapsed ones cost nothing).
-    .task(id: isExpanded && !pages.isLoaded) {
-      if isExpanded, !pages.isLoaded { pages.load?() }
-    }
-    // Show all reads the folder's remaining pages, one after another.
-    .task(
-      id: "\(isExpanded) \(pages.showsAll) \(pages.hasMore) \(pages.isLoading) \(sessions.count)"
-    ) {
-      if isExpanded, pages.showsAll, pages.hasMore, !pages.isLoading { pages.load?() }
-    }
-  }
-
   func toggle() {
-    withAnimation { isExpanded.toggle() }
+    expansion.wrappedValue.toggle()
   }
 
-  /// Shows or hides the folder's sessions: an expand or collapse symbol at the row's end, not a
-  /// chevron, so it reads apart from the chevron that leads a session family.
-  private var expandButton: some View {
-    let label = isExpanded ? "Collapse project" : "Expand project"
-    return Button(action: toggle) {
-      Image(
-        systemName: isExpanded ? "rectangle.compress.vertical" : "rectangle.expand.vertical"
-      )
-      .contentTransition(.symbolEffect(.replace))
-      .frame(width: SessionFamilyMetrics.markWidth, height: SessionFamilyMetrics.markWidth)
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.borderless)
-    .foregroundStyle(.secondary)
-    .help(label)
-    .accessibilityLabel(label)
-    .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
-    .accessibilityIdentifier("sidebar-project-toggle-\(project.id)")
-  }
-
-  /// The project menu, with Show All Sessions for this folder.
   var folderMenu: ProjectMenu {
     var menu = menu
-    menu.showAll = Binding(get: { pages.showsAll }, set: pages.setShowsAll)
+    menu.showAll = NativeValue(get: { pages.showsAll }, set: { pages.setShowsAll($0) })
     return menu
   }
 
@@ -173,110 +50,22 @@ struct ProjectFolder<Row: View>: View {
     pages.visibleCount < sessions.count || (pages.hasMore && !sessions.isEmpty)
   }
 
-  /// The folder's emoji, else a folder; decorative, as its name says which folder it is.
-  @ViewBuilder private var folderIcon: some View {
-    if let icon = project.icon {
-      Text(icon).accessibilityHidden(true)
-    } else {
-      // The window's accent: the theme's, or the system's under Use system accent.
-      Image(systemName: "folder").foregroundStyle(ThemeColor.controlTint)
-        .accessibilityHidden(true)
-    }
-  }
-
   var isWaitingForMore: Bool { pages.isLoading && pages.visibleCount >= sessions.count }
   var moreTitle: String { isWaitingForMore ? "Loading\u{2026}" : "Show more" }
-
-  /// The folder's open New session page, as the web's ghost row: italic, drawn selected, with
-  /// no menu or drag; a click stays on the page.
-  private var composingRow: some View {
-    Label("New session", systemImage: "plus.bubble")
-      .italic()
-      .neutralSidebarIcon()
-      .padding(.leading, SessionFamilyMetrics.folderNoteIndent)
-      .tag(SidebarDestination.newSession)
-      .sidebarSelection(true, box: isExpanded && !listed.isEmpty ? .middle : .bottom)
-      .accessibilityIdentifier("sidebar-project-new-session-\(project.id)")
-  }
-
-  @ViewBuilder private var hoverButtons: some View {
-    HStack(spacing: Theme.Spacing.tiny) {
-      if let newSession = menu.actions.newSessionInProject {
-        Button("New session in \(project.name)", systemImage: "plus.bubble") {
-          newSession(project)
-        }
-        .help("New session in project")
-        .accessibilityIdentifier("project-new-session")
-      }
-      Menu {
-        folderMenu.items
-      } label: {
-        Label("Project actions", systemImage: "ellipsis")
-      }
-      .menuIndicator(.hidden)
-      .fixedSize()
-      .help("Project actions")
-    }
-    .labelStyle(.iconOnly)
-    .buttonStyle(.borderless)
-    .foregroundStyle(.secondary)
-  }
-}
-
-/// A folder's menu, drag and drop; a placeholder takes none.
-private struct ProjectFolderChrome: ViewModifier {
-  let project: SessionProject
-  let menu: ProjectMenu
-  let drop: (SidebarDragItem) -> Bool
-
-  func body(content: Content) -> some View {
-    if project.isPlaceholder {
-      content
-    } else {
-      content
-        .contextMenu { menu.items }
-        .draggable(SidebarDragItem.project(project.id).payload)
-        .sidebarDropTarget(drop)
-    }
-  }
-}
-
-/// What a click on a folder's row does: without boards it shows or hides the folder's sessions,
-/// as the web's project header; with them the row is the list's selection for the project's
-/// board, drawn selected while the board shows.
-struct ProjectFolderClick: ViewModifier {
-  let project: SessionProject
-  let opensBoard: Bool
-  let isBoardShown: Bool
-  let box: SidebarBoxPart
-  let toggle: () -> Void
-
-  func body(content: Content) -> some View {
-    if opensBoard {
-      content
-        .tag(SidebarDestination.project(project.id))
-        .sidebarSelection(isBoardShown, box: box)
-    } else {
-      content
-        .onTapGesture(perform: toggle)
-        .accessibilityAddTraits(.isButton)
-        .sidebarProjectBackground(box)
-    }
-  }
 }
 
 /// The Projects header's "…" menu: Sort projects by, Expand all, Collapse all and Select
 /// sessions, each shown only when it would do something.
-struct ProjectsHeaderMenu: View {
+struct ProjectsHeaderMenu {
   let state: SidebarViewState
   let actions: SidebarActions
   let expanded: Set<String>
   let setExpanded: (Set<String>) -> Void
   let selectSessions: () -> Void
 
-  var sortSelection: Binding<ProjectSort>? {
+  var sortSelection: NativeValue<ProjectSort>? {
     actions.setProjectSort.map { setSort in
-      Binding(
+      NativeValue(
         get: { state.projectSort ?? .alphabetical },
         set: { sort in if sort != state.projectSort { setSort(sort) } })
     }
@@ -304,29 +93,4 @@ struct ProjectsHeaderMenu: View {
     return commands
   }
 
-  @ViewBuilder var items: some View {
-    if let sortSelection {
-      Picker("Sort projects by", selection: sortSelection) {
-        ForEach(ProjectSort.allCases, id: \.self) { Text($0.title).tag($0) }
-      }
-      .disabled(state.projectSort == nil)
-    }
-    ForEach(listActions, id: \.id) { command in
-      Button(LocalizedStringKey(command.title), systemImage: command.symbol, action: command.run)
-    }
-  }
-
-  var body: some View {
-    if !state.projects.isEmpty {
-      Menu {
-        items
-      } label: {
-        Label("Project list actions", systemImage: "ellipsis")
-      }
-      .menuIndicator(.hidden)
-      .fixedSize()
-      .help("Project list actions")
-      .accessibilityIdentifier("project-list-actions")
-    }
-  }
 }

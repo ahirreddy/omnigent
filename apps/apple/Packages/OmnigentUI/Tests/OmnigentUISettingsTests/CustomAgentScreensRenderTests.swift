@@ -1,6 +1,5 @@
 #if os(macOS)
   import Foundation
-  import SwiftUI
   import Testing
 
   @testable import OmnigentUIComponents
@@ -146,25 +145,29 @@
           server: serverEdit(transport: "stdio", text: HostileData.bidirectional), taken: [],
           save: { _ in }, cancel: {})
       },
-      ScreenCase("create-agent-realistic", realistic: true) {
+      ScreenCase("create-agent-realistic", realistic: true) { context in
         CreateAgentSheet(
           harnesses: harnesses, notice: "Agents are saved on this server.",
-          problem: { _ in "Name the agent." }, save: { _ in }, importBundle: {}, cancel: {})
+          problem: { _ in "Name the agent." }, save: { _ in }, importBundle: {}, cancel: {}
+        ).makeView(in: context)
       },
-      ScreenCase("create-agent-no-harnesses", narrowOnly: true) {
-        CreateAgentSheet(harnesses: [], problem: { _ in nil }, save: { _ in }, cancel: {})
+      ScreenCase("create-agent-no-harnesses", narrowOnly: true) { context in
+        CreateAgentSheet(harnesses: [], problem: { _ in nil }, save: { _ in }, cancel: {}).makeView(
+          in: context)
       },
-      ScreenCase("create-agent-hostile") {
+      ScreenCase("create-agent-hostile") { context in
         CreateAgentSheet(
           harnesses: hostileHarnesses, title: HostileData.unbroken,
           saveLabel: HostileData.bidirectional, notice: HostileData.bidirectional, isSaving: true,
           errorMessage: HostileData.bidirectional, problem: { _ in HostileData.controlCharacters },
-          save: { _ in }, cancel: {})
+          save: { _ in }, cancel: {}
+        ).makeView(in: context)
       },
-      ScreenCase("create-agent-long-text", narrowOnly: true) {
+      ScreenCase("create-agent-long-text", narrowOnly: true) { context in
         CreateAgentSheet(
           harnesses: harnesses, notice: HostileData.unbroken, errorMessage: HostileData.unbroken,
-          problem: { _ in HostileData.unbroken }, save: { _ in }, cancel: {})
+          problem: { _ in HostileData.unbroken }, save: { _ in }, cancel: {}
+        ).makeView(in: context)
       },
     ]
 

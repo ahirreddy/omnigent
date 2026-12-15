@@ -1,10 +1,10 @@
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
 import OmnigentViewTextReading
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -148,7 +148,7 @@ struct AdapterActionWiringTests {
       ))
     let connection = try await signedInStore(server)
     let screen = OffscreenWindow(
-      UsageAdapter(connection: connection) { _ in }, width: 900, height: 700)
+      UsageAdapter(connection: connection) { _ in }.makeView(in: .init()), width: 900, height: 700)
     defer { screen.close() }
     try await settle(screen, untilShowing: "$2.00")
     try chooseSegment(3, on: screen)
@@ -170,8 +170,8 @@ struct AdapterActionWiringTests {
       baseURL: connection.connectedServer?.baseUrl, userID: connection.connectedServer?.userId)
     defaults.set(true, forKey: try #require(key))
     let screen = OffscreenWindow(
-      AutomationsAdapter(connection: connection, open: { _ in }, defaults: defaults),
-      width: 900, height: 1100)
+      AutomationsAdapter(connection: connection, open: { _ in }, defaults: defaults).makeView(
+        in: .init()), width: 900, height: 1100)
     defer { screen.close() }
     try await settle(screen, untilShowing: "Standup")
     let paused = try #require(AutomationsFilter.allCases.firstIndex(of: .paused))

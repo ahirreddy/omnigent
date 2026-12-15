@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -12,7 +12,7 @@
     func headingWidths(rightToLeft: Bool) throws {
       _ = NSApplication.shared
       let cell = MacSidebarHeadingCell(frame: .zero)
-      var environment = EnvironmentValues()
+      var environment = NativeViewContext()
       environment.layoutDirection = rightToLeft ? .rightToLeft : .leftToRight
       var selected = false
       var source = MacSidebarHeadingSource(title: "Sessions", expansion: .constant(true))

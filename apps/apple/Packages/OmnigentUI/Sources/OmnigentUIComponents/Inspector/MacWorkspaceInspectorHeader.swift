@@ -1,6 +1,7 @@
+import OmnigentPlatform
+
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
   final class MacWorkspaceInspectorHeader: NSView {
     private let row = NSView()
@@ -41,7 +42,7 @@
       return NSSize(width: NSView.noIntrinsicMetric, height: rowHeight + strip + title + 1)
     }
 
-    func show<Panel: View>(_ model: MacWorkspaceInspector<Panel>, environment: EnvironmentValues) {
+    func show(_ model: InspectorHeader, environment: NativeViewContext) {
       let priorHeight = intrinsicContentSize.height
       let priorTabsWidth = tabs.intrinsicContentSize.width
       let priorCommandWidth = commands.intrinsicContentSize.width
@@ -65,7 +66,7 @@
       }
       if heading.stringValue != model.heading ?? "" { heading.stringValue = model.heading ?? "" }
       heading.isHidden = model.heading == nil
-      heading.textColor = NSColor(ThemeColor.primary.resolve(in: environment))
+      heading.textColor = ThemeColor.primary.resolve(in: environment)
       if priorHeight != intrinsicContentSize.height {
         invalidateIntrinsicContentSize()
         unsafe superview?.needsLayout = true

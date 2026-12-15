@@ -1,4 +1,4 @@
-import SwiftUI
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
@@ -21,20 +21,20 @@ final class PullRequestCommitCard: CommitCardView {
     let rightToLeft: Bool
     let borderWidth: CGFloat
 
-    init(_ environment: EnvironmentValues) {
+    init(_ environment: NativeViewContext) {
       #if os(iOS)
         let traits = UITraitCollection(
-          preferredContentSizeCategory: UIContentSizeCategory(environment.dynamicTypeSize))
+          preferredContentSizeCategory: environment.dynamicTypeSize.category)
         titleFont = .preferredFont(forTextStyle: .callout, compatibleWith: traits)
         detailFont = .preferredFont(forTextStyle: .caption1, compatibleWith: traits)
       #else
         titleFont = .preferredFont(forTextStyle: .callout)
         detailFont = .preferredFont(forTextStyle: .caption1)
       #endif
-      surface = PlatformColor(ThemeColor.surface.resolve(in: environment))
-      border = PlatformColor(ThemeColor.border.resolve(in: environment))
-      text = PlatformColor(ThemeColor.primary.resolve(in: environment))
-      secondary = PlatformColor(ThemeColor.secondary.resolve(in: environment))
+      surface = ThemeColor.surface.resolve(in: environment)
+      border = ThemeColor.border.resolve(in: environment)
+      text = ThemeColor.primary.resolve(in: environment)
+      secondary = ThemeColor.secondary.resolve(in: environment)
       line = text.withAlphaComponent(0.13)
       rightToLeft = environment.layoutDirection == .rightToLeft
       borderWidth = environment.colorSchemeContrast == .increased ? 1.5 : 0.5

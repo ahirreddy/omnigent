@@ -1,4 +1,10 @@
-public import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// A theme's terminal colors: the background, foreground and accent slots a terminal theme
 /// defines. The CLI roles map onto these slots, as terminal UIs map onto ANSI colors.
@@ -308,33 +314,20 @@ nonisolated public struct CLIPalette: Hashable, Sendable {
   }
 }
 
-extension EnvironmentValues {
-  /// The CLI colors for the active theme. Set by ``SwiftUICore/View/cliPalette()``.
-  @Entry var cliPalette = CLIPalette.fallback
-}
+extension NativeViewContext {
+  private enum CLIKey: NativeContextKey {
+    static let defaultValue = CLIPalette.fallback
+  }
 
-extension View {
-  /// Derives the CLI colors from the theme, scheme and contrast, once per screen. In CLI style,
-  /// native cards, the dock and the canvas sit on the CLI canvas.
-  func cliPalette() -> some View { modifier(CLIPaletteProvider()) }
-}
+  var cliPalette: CLIPalette {
+    get { self[CLIKey.self] }
+    set { self[CLIKey.self] = newValue }
+  }
 
-private struct CLIPaletteProvider: ViewModifier {
-  @Environment(\.cliPalette) private var inheritedPalette
-  @Environment(\.omnigentTheme) private var theme
-  @Environment(\.colorScheme) private var colorScheme
-  @Environment(\.colorSchemeContrast) private var contrast
-  @Environment(\.transcriptAppearance) private var appearance
-
-  func body(content: Content) -> some View {
-    let dark = colorScheme == .dark
-    let palette =
-      appearance.isCLI
-      ? CLIPaletteCache.palette(theme: theme, dark: dark, increasedContrast: contrast == .increased)
-      : inheritedPalette
-    let canvas =
-      appearance.isCLI ? CLIPaletteCache.canvasTheme(theme, palette: palette, dark: dark) : theme
-    return content.environment(\.cliPalette, palette).environment(\.omnigentTheme, canvas)
+  mutating func applyCLIPalette() {
+    cliPalette = CLIPaletteCache.palette(
+      theme: omnigentTheme, dark: isDark, increasedContrast: colorSchemeContrast == .increased)
+    omnigentTheme = CLIPaletteCache.canvasTheme(omnigentTheme, palette: cliPalette, dark: isDark)
   }
 }
 
@@ -384,14 +377,5 @@ extension CLIPalette {
     copy[keyPath: keyPath].canvas = canvas.color
     copy[keyPath: keyPath].canvasGlow = false
     return copy
-  }
-}
-
-/// The CLI canvas behind the transcript, dock and composer.
-struct CLICanvas: View {
-  @Environment(\.cliPalette) private var palette
-
-  var body: some View {
-    palette.canvas.color.ignoresSafeArea().accessibilityHidden(true)
   }
 }

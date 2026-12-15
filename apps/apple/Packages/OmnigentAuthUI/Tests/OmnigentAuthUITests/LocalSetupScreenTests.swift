@@ -3,7 +3,6 @@
   import Foundation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentAuthUI
@@ -67,8 +66,9 @@
       let state = LocalSetupState(cli: .found, server: .stopped, log: ["one"])
       let screen = OffscreenWindow(progress(state, spy: spy), width: 620, height: 620)
       defer { screen.close() }
-      screen.host.rootView = progress(
-        LocalSetupState(cli: .found, server: .stopped, log: ["one", "two"]), spy: spy)
+      try screen.show(
+        progress(
+          LocalSetupState(cli: .found, server: .stopped, log: ["one", "two"]), spy: spy))
       await flush(screen)
       #expect(try screen.allText().contains("two"))
     }
@@ -78,7 +78,7 @@
       let spy = AuthSpy()
       let state = LocalSetupState(cli: .missing("not found"), server: .stopped)
       let screen = OffscreenWindow(
-        install(state, spy: spy).environment(\.openURL, spy.openURL), width: 620, height: 620)
+        install(state, spy: spy), options: spy.options, width: 620, height: 620)
       defer { screen.close() }
       let guide = try #require(screen.controlFrames.first)
       try screen.click(guide)
@@ -99,8 +99,9 @@
       await flush(screen)
       #expect(spy.log == ["setup recheck"])
       #expect(try screen.allText().contains("omnigent isn't on your PATH."))
-      screen.host.rootView = install(
-        LocalSetupState(cli: .found, server: .stopped), spy: spy, canInstall: false)
+      try screen.show(
+        install(
+          LocalSetupState(cli: .found, server: .stopped), spy: spy, canInstall: false))
       await flush(screen)
       #expect(spy.log == ["setup recheck", "started"])
     }
@@ -112,7 +113,7 @@
         install(LocalSetupState(cli: .missing("x"), server: .stopped), spy: spy),
         width: 620, height: 620)
       defer { screen.close() }
-      screen.host.rootView = install(LocalSetupState(cli: .found, server: .stopped), spy: spy)
+      try screen.show(install(LocalSetupState(cli: .found, server: .stopped), spy: spy))
       await flush(screen)
       #expect(spy.log.isEmpty)
     }
@@ -127,9 +128,10 @@
       let installButton = try #require(screen.controlFrames.last)
       try screen.click(installButton)
       #expect(spy.log == ["setup install"])
-      screen.host.rootView = install(
-        LocalSetupState(cli: .missing("x"), server: .stopped, log: ["uv"], install: .installing),
-        spy: spy)
+      try screen.show(
+        install(
+          LocalSetupState(cli: .missing("x"), server: .stopped, log: ["uv"], install: .installing),
+          spy: spy))
       await flush(screen)
       let text = try screen.allText()
       #expect(text.contains("Installing uv and the Omnigent CLI."))

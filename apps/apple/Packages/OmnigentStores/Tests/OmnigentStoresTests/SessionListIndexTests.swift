@@ -24,6 +24,8 @@ struct SessionListIndexTests {
   /// Fails unless every kept value is what the core computes from all the sessions at once.
   private func expectKeptValuesMatchTheCore(_ store: SessionListStore, _ step: String) {
     let all = Array(store.sessionsByID.values)
+    #expect(
+      store.archivedByID == store.sessionsByID.mapValues(\.isArchived), "membership after \(step)")
     let unread = Array(store.unreadIDs)
     #expect(
       store.visible == filterSessions(sessions: all, text: store.searchText, filter: store.filter),
@@ -84,6 +86,10 @@ struct SessionListIndexTests {
     return [
       ("a search", { store.searchText = "session b" }),
       ("a filter", { store.filter = .archived }),
+      (
+        "an archive",
+        { store.apply(.upsert(sessions: [self.summary("b", updatedAt: 2, archived: true)])) }
+      ),
       ("a row under a filter", { store.apply(.upsert(sessions: [archived])) }),
       ("the search cleared", { store.searchText = "" }),
       ("every session again", { store.filter = .all }),
@@ -92,6 +98,19 @@ struct SessionListIndexTests {
       ("the same reload", { store.apply(.reset(sessions: reload)) }),
       ("signing out", { store.clear() }),
     ]
+  }
+
+  @Test("tab membership ignores streaming activity but observes archive and removal")
+  func tabMembership() {
+    let store = SessionListStore()
+    let read = { _ = store.archivedByID }
+    #expect(
+      observationNotifies(read) { store.apply(.reset(sessions: [summary("a", updatedAt: 1)])) })
+    let active = summary("a", updatedAt: 2, status: .running)
+    #expect(!observationNotifies(read) { store.apply(.upsert(sessions: [active])) })
+    let archived = summary("a", updatedAt: 3, archived: true)
+    #expect(observationNotifies(read) { store.apply(.upsert(sessions: [archived])) })
+    #expect(observationNotifies(read) { store.apply(.remove(ids: ["a"])) })
   }
 
   @Test("what the list keeps is what the core gives for all the sessions, after every change")

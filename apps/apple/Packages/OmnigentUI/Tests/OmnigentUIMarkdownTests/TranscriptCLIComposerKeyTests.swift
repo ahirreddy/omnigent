@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -25,7 +25,7 @@
     /// The composer with the keyboard in its editor, as it is once it has come on screen.
     private func composer(
       _ state: ComposerViewState, draft: String = ""
-    ) async throws -> OffscreenWindow<AnyView> {
+    ) async throws -> OffscreenWindow<NSView> {
       let screen = try cliComposerScreen(state, actions: log.actions, draft: draft)
       try #require(
         await screen.waitUntil { screen.window.firstResponder is NSTextView },
@@ -61,6 +61,7 @@
       #expect(try screen.shows("Compact the context"))
       try screen.pressEscape()
       #expect(log.events.isEmpty)
+      await screen.settleTasks()
       #expect(try !screen.shows("Compact the context"))
       try screen.pressEscape()
       #expect(log.events == ["stop"])
@@ -71,6 +72,7 @@
       let screen = try await composer(suggesting(), draft: "/cl")
       defer { screen.close() }
       try screen.pressTab()
+      await screen.settleTasks()
       #expect(screen.textView?.string == "/clear ")
       #expect(log.events.isEmpty)
     }
@@ -81,6 +83,7 @@
       defer { screen.close() }
       try screen.pressDown()
       try screen.pressReturn()
+      await screen.settleTasks()
       #expect(screen.textView?.string == "/clear ")
       #expect(log.events.isEmpty, "the command is filled in, not sent")
     }
@@ -99,8 +102,8 @@
       #expect(log.events == ["mode:full-access"])
     }
 
-    // The app's own event path, where the editor's watcher takes the key before focus moves.
-    @Test("Shift-Tab on its way into the app cycles the mode whatever character it carries")
+    // Route the key through the window so AppKit gets its usual chance to move focus.
+    @Test("Shift-Tab routed through the window cycles the mode whatever character it carries")
     func shiftTabThroughTheApplication() async throws {
       let screen = try await composer(
         ComposerViewState(approvalModes: ComposerSamples.codexModes()))
@@ -110,7 +113,7 @@
         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: screen.window.windowNumber,
         context: nil, characters: "q", charactersIgnoringModifiers: "q", isARepeat: false,
         keyCode: ComposerKey.tab)
-      NSApp.sendEvent(try #require(event))
+      screen.window.sendEvent(try #require(event))
       screen.settle(0.05)
       #expect(log.events == ["mode:full-access"])
       #expect(screen.textView?.string.isEmpty == true, "the key is used up, not typed")

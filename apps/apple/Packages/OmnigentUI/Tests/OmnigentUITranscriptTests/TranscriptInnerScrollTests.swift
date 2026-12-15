@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -14,7 +14,7 @@
   @MainActor
   struct TranscriptInnerScrollTests {
     /// A block that scrolls sideways: a CLI table drawn as TextKit text in a copy that scrolls,
-    /// and a chat table too wide to draw as text, hosted in SwiftUI.
+    /// and a chat table too wide to draw as text, hosted in a horizontal scroll view.
     enum Block: String, CaseIterable, Sendable {
       case cliTable
       case chatTable
@@ -22,20 +22,6 @@
 
     init() {
       SystemSideEffects.reset()
-    }
-
-    private struct Host: View {
-      let conversation: LiveConversation
-      let style: TranscriptStyle
-
-      var body: some View {
-        TableTranscriptView(
-          state: conversation.state, liveRows: nil, actions: ConversationActions(),
-          scrollToLatestRequest: conversation.scrollRequest
-        )
-        .environment(\.messageTextRenderer, .textKit)
-        .transcriptAppearance(TranscriptAppearance(style: style))
-      }
     }
 
     /// A table of `columns` columns, each cell `cell` wide in words.
@@ -49,7 +35,7 @@
     /// The transcript in a window, turns around an answer holding `block`, the block in the
     /// middle of the viewport.
     private struct Screen {
-      let window: OffscreenWindow<AnyView>
+      let window: OffscreenWindow<NSView>
       let transcript: NSScrollView
       let controller: TranscriptTableController
       let block: NSScrollView
@@ -99,7 +85,10 @@
       let conversation = LiveConversation(
         ConversationViewState(header: TranscriptFixture.header, rows: rows))
       let window = transcriptScreen(
-        Host(conversation: conversation, style: style), width: 900, height: 700)
+        { context in
+          TableTranscriptHost(conversation: conversation, actions: ConversationActions()).makeView(
+            in: context.setting(\.transcriptAppearance, TranscriptAppearance(style: style)))
+        }, width: 900, height: 700)
       try await letTasksRun(window, milliseconds: 200)
       let driver = TranscriptScrollDriver(screen: window)
       let transcript = try #require(driver.scrollView)
@@ -131,7 +120,7 @@
     }
 
     /// The view AppKit sends a scroll at `point`, in window coordinates, to.
-    private func view(under point: CGPoint, in window: OffscreenWindow<AnyView>) throws -> NSView {
+    private func view(under point: CGPoint, in window: OffscreenWindow<NSView>) throws -> NSView {
       let content = try #require(window.window.contentView)
       // AppKit declares `superview` unowned(unsafe); it is only read here.
       let local = unsafe content.superview?.convert(point, from: nil) ?? point

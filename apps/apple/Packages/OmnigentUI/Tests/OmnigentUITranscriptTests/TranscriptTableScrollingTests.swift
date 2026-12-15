@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -22,20 +22,6 @@
     }
 
     /// With `rows`, the table reads its rows from them, as the app's does.
-    private struct Host: View {
-      let conversation: LiveConversation
-      let actions: ConversationActions
-      var rows: LiveTranscriptRows?
-      var renderer = MessageTextRenderer.swiftUI
-
-      var body: some View {
-        TableTranscriptView(
-          state: conversation.state, liveRows: rows, actions: actions,
-          scrollToLatestRequest: conversation.scrollRequest
-        )
-        .environment(\.messageTextRenderer, renderer)
-      }
-    }
 
     var pagingActions: ConversationActions {
       var actions = ConversationActions()
@@ -60,26 +46,29 @@
     func screen(
       _ conversation: LiveConversation, rows: LiveRowsSource? = nil,
       actions: ConversationActions = ConversationActions(), focus: TranscriptFocus? = nil,
-      renderer: MessageTextRenderer = .swiftUI
+      surface: MessageTextSurface = .launchValue
     ) async throws -> (TranscriptScrollDriver, TranscriptTableController) {
       let window = transcriptScreen(
-        Host(conversation: conversation, actions: actions, rows: rows?.reader, renderer: renderer)
-          .environment(\.transcriptFocus, focus),
+        { context in
+          TableTranscriptHost(conversation: conversation, actions: actions, rows: rows?.reader)
+            .makeView(in: context.setting(\.transcriptFocus, focus))
+        },
         width: Self.width, height: Self.height)
       try await letTasksRun(window, milliseconds: 200)
       let driver = TranscriptScrollDriver(screen: window)
       let table = try #require(driver.scrollView?.documentView as? NSTableView)
       let controller = try #require(table.delegate as? TranscriptTableController)
+      controller.textStyle.surface = surface
       return (driver, controller)
     }
 
-    private func rest(_ window: OffscreenWindow<AnyView>) {
+    private func rest(_ window: OffscreenWindow<NSView>) {
       window.run(for: TranscriptTableController.prefetchDelay + 0.3)
     }
 
     /// Moves the viewport to `offset` as a reader's trackpad scroll does.
     func scroll(
-      _ window: OffscreenWindow<AnyView>, _ driver: TranscriptScrollDriver, to offset: CGFloat
+      _ window: OffscreenWindow<NSView>, _ driver: TranscriptScrollDriver, to offset: CGFloat
     ) throws {
       let scrollView = try #require(driver.scrollView)
       window.liveScroll(scrollView, began: true)
@@ -117,7 +106,7 @@
       for step in 0..<6 {
         reply += "\n\nParagraph \(step) of a reply that keeps growing while it streams in."
         conversation.stream("streamed", reply)
-        window.settle(0.05)
+        try await letTasksRun(window)
         #expect(isAtEnd(driver), "step \(step): \(driver.offset) of \(driver.maximumOffset)")
       }
       let row = try #require(controller.model.index(of: "streamed"))
@@ -135,14 +124,14 @@
       let anchor = try #require(controller.readingAnchor())
       let offset = driver.offset
       conversation.stream("streamed", "A reply\n\nwith\n\nseveral\n\nparagraphs")
-      window.settle(0.1)
+      try await letTasksRun(window)
       conversation.append(TranscriptFixture.user("u-next", "And then?"))
-      window.settle(0.1)
+      try await letTasksRun(window)
       #expect(abs(driver.offset - offset) < 1)
       #expect(isReading(anchor, controller))
       #expect(controller.follow.pill.isShown)
       controller.jumpToLatest()
-      window.settle()
+      try await letTasksRun(window)
       #expect(isAtEnd(driver))
       #expect(controller.follow.follows)
     }
@@ -150,7 +139,7 @@
     @Test("A corrected answer stays under the reader while the newest answer changes")
     func simultaneousSameIDEditsKeepReader() async throws {
       let conversation = session(turns: 20)
-      let (driver, controller) = try await screen(conversation, renderer: .textKit)
+      let (driver, controller) = try await screen(conversation, surface: .textKit)
       let window = driver.screen
       defer { window.close() }
       let row = try #require(controller.model.index(of: "a18"))
@@ -164,7 +153,7 @@
       conversation.state.rows[raw].text += "\n\nA correction"
       conversation.state.rows[conversation.state.rows.count - 1].text += " More output."
       conversation.state.revision += 1
-      window.settle(0.1)
+      try await letTasksRun(window)
       #expect(isReading(anchor, controller))
       #expect(cell.message?.markdown.contains("A correction") == true)
       #expect(controller.model.version(at: tail) == version + 1)
@@ -178,21 +167,21 @@
       let scrollView = try #require(driver.scrollView)
       let end = driver.offset
       var showed = false
-      let renders = RenderTally.recording {
+      let renders = try await RenderTally.recordingAsync {
         window.liveScroll(scrollView, began: true)
         driver.move(to: end - 300)
         window.liveScroll(scrollView, began: false)
-        window.settle()
-        showed = (try? window.shows("Jump to latest")) ?? false
+        try await letTasksRun(window)
+        let latest = window.visibleTranscriptButton("jump-to-latest")
+        showed = latest?.attributedTitle.string == "Jump to latest"
         window.liveScroll(scrollView, began: true)
         driver.move(to: end)
         window.liveScroll(scrollView, began: false)
-        window.settle()
+        try await letTasksRun(window)
       }
       #expect(showed)
       #expect(!controller.follow.pill.isShown)
-      #expect(try !window.shows("Jump to latest"))
-      // The pill is the only view that reads it: not the transcript, nor its rows.
+      #expect(window.visibleTranscriptButton("jump-to-latest") == nil)
       #expect(renders["transcript", default: 0] == 0, "\(renders)")
       #expect(renders["rows", default: 0] == 0, "\(renders)")
     }
@@ -235,18 +224,18 @@
   extension TranscriptTableScrollingTests {
     @Test(
       "Older rows landing above keep the reader on the row they were reading",
-      arguments: [MessageTextRenderer.swiftUI, .textKit])
-    func pagingKeepsPosition(_ renderer: MessageTextRenderer) async throws {
+      arguments: [MessageTextSurface.raster, .textKit])
+    func pagingKeepsPosition(_ surface: MessageTextSurface) async throws {
       let conversation = session(hasMore: true)
       let (driver, controller) = try await screen(
-        conversation, actions: pagingActions, renderer: renderer)
+        conversation, actions: pagingActions, surface: surface)
       let window = driver.screen
       defer { window.close() }
       try scroll(window, driver, to: 120)
       #expect(log.entries.contains("older"))
       let anchor = try #require(controller.readingAnchor())
       conversation.state.isLoadingHistory = true
-      window.settle()
+      try await letTasksRun(window)
       #expect(
         isReading(anchor, controller),
         "expected \(anchor), got \(String(describing: controller.readingAnchor()))")
@@ -254,7 +243,7 @@
       conversation.state.revision += 1
       conversation.state.isLoadingHistory = false
       conversation.state.historyReads += 1
-      window.settle()
+      try await letTasksRun(window)
       #expect(
         isReading(anchor, controller),
         "expected \(anchor), got \(String(describing: controller.readingAnchor()))")
@@ -279,20 +268,20 @@
       #expect(log.entries == ["older"])
       let anchor = try #require(controller.readingAnchor())
       conversation.state.isLoadingHistory = true
-      window.settle()
+      try await letTasksRun(window)
       conversation.state.rows.insert(TranscriptFixture.user("earlier", "Earlier"), at: 0)
       conversation.state.revision += 1
       conversation.state.isLoadingHistory = false
       conversation.state.historyReads += 1
-      window.settle()
+      try await letTasksRun(window)
       #expect(isReading(anchor, controller))
       #expect(log.entries == ["older", "older"])
       // A failed or nonadvancing page stops the refill until another deliberate attempt.
       conversation.state.isLoadingHistory = true
-      window.settle()
+      try await letTasksRun(window)
       conversation.state.isLoadingHistory = false
       conversation.state.historyReads += 1
-      window.settle()
+      try await letTasksRun(window)
       controller.checkOlderHistory()
       #expect(log.entries == ["older", "older"])
       controller.requestOlder()
@@ -308,14 +297,14 @@
       try scroll(window, driver, to: controller.minimumOffset)
       let first = try #require(controller.model.rows.dropFirst().first?.id)
       conversation.state.isLoadingHistory = true
-      window.settle()
+      try await letTasksRun(window)
       // Where the first row is under the header's loading line, as the reader last sees it.
       let below = controller.tableView.rect(ofRow: 1).minY - driver.offset
       conversation.state.rows.insert(contentsOf: TranscriptFixture.turns(4), at: 0)
       conversation.state.revision += 1
       conversation.state.isLoadingHistory = false
       conversation.state.historyReads += 1
-      window.settle()
+      try await letTasksRun(window)
       // The page is above the reader, who still sees the rows they were reading: the page's
       // last row, partly in view above them, only takes its measured height.
       let index = try #require(controller.model.index(of: first))
@@ -352,9 +341,9 @@
       #expect(controller.measurements == measured, "\(controller.measurements - measured) more")
       controller.jumpToLatest()
       conversation.stream("streamed", "One line")
-      window.settle(0.05)
+      try await letTasksRun(window)
       conversation.stream("streamed", "One line\n\nand another")
-      window.settle(0.05)
+      try await letTasksRun(window)
       // The streamed row each time, and the footer once its working line goes.
       #expect(controller.measurements - measured <= 4, "\(controller.measurements - measured)")
       #expect(isAtEnd(driver))

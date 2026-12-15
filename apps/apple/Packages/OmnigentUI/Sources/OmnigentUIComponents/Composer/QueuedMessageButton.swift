@@ -1,4 +1,4 @@
-import SwiftUI
+import OmnigentPlatform
 
 enum QueuedMessageAction: Hashable {
   case edit, sendNow, retry, remove, save, cancel
@@ -64,8 +64,9 @@ struct QueuedMessageButton {
 #if os(macOS)
   import AppKit
 
-  extension QueuedMessageButton: NSViewRepresentable {
-    func makeNSView(context: Context) -> MacDecisionButton {
+  extension QueuedMessageButton: NativeControlConfiguration {
+    typealias Control = MacDecisionButton
+    func makeControl(context: Context) -> MacDecisionButton {
       let button = MacDecisionButton(frame: .zero)
       button.secondary = true
       button.controlSize = .small
@@ -75,7 +76,7 @@ struct QueuedMessageButton {
       return button
     }
 
-    func updateNSView(_ button: MacDecisionButton, context: Context) {
+    func refresh(_ button: MacDecisionButton, context: Context) {
       let locale = context.environment.locale
       let title = kind.title(in: locale)
       let help = kind.help(running: running, locale: locale)
@@ -99,7 +100,7 @@ struct QueuedMessageButton {
       if button.accessibilityLabel() != title { button.setAccessibilityLabel(title) }
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: MacDecisionButton, context: Context)
+    func measure(_ proposal: ControlSizeLimit, control nsView: MacDecisionButton, context: Context)
       -> CGSize?
     {
       let size = nsView.intrinsicContentSize
@@ -110,8 +111,9 @@ struct QueuedMessageButton {
 #else
   import UIKit
 
-  extension QueuedMessageButton: UIViewRepresentable {
-    func makeUIView(context: Context) -> UIButton {
+  extension QueuedMessageButton: NativeControlConfiguration {
+    typealias Control = UIButton
+    func makeControl(context: Context) -> UIButton {
       let button = UIButton(type: .system)
       button.tintColor = .secondaryLabel
       button.addTarget(
@@ -119,13 +121,13 @@ struct QueuedMessageButton {
       return button
     }
 
-    func updateUIView(_ button: UIButton, context: Context) {
+    func refresh(_ button: UIButton, context: Context) {
       let locale = context.environment.locale
       let title = kind.title(in: locale)
       let coordinator = context.coordinator
       coordinator.press = press
       let traits = UITraitCollection(
-        preferredContentSizeCategory: UIContentSizeCategory(context.environment.dynamicTypeSize))
+        preferredContentSizeCategory: context.environment.dynamicTypeSize.category)
       let size = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traits).pointSize
       if coordinator.kind != kind || coordinator.fontSize != size
         || button.configuration?.title != title
@@ -155,7 +157,9 @@ struct QueuedMessageButton {
       }
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIButton, context: Context) -> CGSize? {
+    func measure(_ proposal: ControlSizeLimit, control uiView: UIButton, context: Context)
+      -> CGSize?
+    {
       let size = uiView.intrinsicContentSize
       return CGSize(
         width: min(size.width + 4, proposal.width ?? .infinity), height: max(44, size.height))

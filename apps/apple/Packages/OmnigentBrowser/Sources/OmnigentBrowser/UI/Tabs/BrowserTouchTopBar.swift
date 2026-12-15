@@ -1,134 +1,95 @@
-public import SwiftUI
+#if os(iOS)
+  import OmnigentPlatform
+  import UIKit
 
-/// The browser tab's address row on iPhone and iPad: one row, sized for touch, around Safari's
-/// address pill. On iPad (regular width) it holds back, forward, the pill, share, the profile
-/// and the tab menu. On iPhone it stands in for the app's navigation bar: back to the session
-/// list, the pill and the tab overview; the rest is in the bottom toolbar within thumb reach.
-/// While the address is edited the pill takes the row.
-struct BrowserTouchTopBar: View {
-  let model: BrowserTabModel
-  let environment: BrowserEnvironment
-  @Binding var sheet: BrowserTabSheet?
-  let isCompact: Bool
-  /// Shows the app's session list (iPhone); `nil` where the app's navigation bar stays.
-  var showSessions: (@MainActor () -> Void)?
-  /// The app's tab overview button (iPhone).
-  var tabsButton: AnyView?
-  @State private var editingAddress = false
+  /// The phone uses its own session and tab controls. A tablet keeps history and page tools here.
+  final class BrowserTouchTopBar: NativeLayoutView {
+    let omnibox: BrowserOmniboxField
+    private let session = BrowserButton(
+      "Sessions", icon: "chevron.backward", identifier: "browser.sessions", style: .plain)
+    private let overview: UIView?
+    private let history: [BrowserNavigationButton]
+    private let design: BrowserDesignToolButtons
+    private let share: BrowserShareButton
+    private let profiles: BrowserProfileMenu
+    private let menu: BrowserPageMenu
+    private let model: BrowserTabModel
+    private var editing = false
 
-  var body: some View {
-    HStack(spacing: isCompact ? 8 : 14) {
-      if !editingAddress { leading }
-      BrowserOmniboxField(
-        model: model, environment: environment, style: .pill, isEditing: $editingAddress)
-      if !editingAddress { trailing }
-    }
-    .labelStyle(.iconOnly)
-    .padding(.horizontal, isCompact ? 12 : 16)
-    .padding(.vertical, 6)
-    .animation(.smooth(duration: 0.25), value: editingAddress)
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("browser.addressBar")
-  }
-
-  @ViewBuilder private var leading: some View {
-    if isCompact {
-      if let showSessions {
-        Button("Sessions", systemImage: "chevron.backward", action: showSessions)
-          .buttonStyle(BrowserCircleButtonStyle())
-          .accessibilityIdentifier("browser.sessions")
+    init(
+      model: BrowserTabModel, environment: BrowserEnvironment,
+      showSessions: (@MainActor () -> Void)? = nil, tabsButton: UIView? = nil,
+      sheet: @escaping (BrowserTabSheet) -> Void
+    ) {
+      self.model = model
+      history = [.back, .forward].map { BrowserNavigationButton(model: model, action: $0) }
+      omnibox = BrowserOmniboxField(model: model, environment: environment)
+      overview = tabsButton
+      design = BrowserDesignToolButtons(tools: model.designTools)
+      share = BrowserShareButton(model: model)
+      profiles = BrowserProfileMenu(model: model, environment: environment, sheet: sheet)
+      menu = BrowserPageMenu(model: model, environment: environment, sheet: sheet)
+      super.init(frame: .zero)
+      identify("browser.addressBar")
+      session.pressed = showSessions
+      session.configuration?.baseForegroundColor = .label
+      for button in history { addSubview(button) }
+      for child in [omnibox, design, share, profiles, menu, session] as [UIView] {
+        addSubview(child)
       }
-    } else {
-      HStack(spacing: 14) {
-        BrowserNavigationButton(model: model, action: .back)
-        BrowserNavigationButton(model: model, action: .forward)
+      if let overview { addSubview(overview) }
+      for item in [session, overview].compactMap({ $0 }) {
+        item.backgroundColor = .tertiarySystemFill
+        item.cornerConfiguration = .capsule()
       }
-      .buttonStyle(.borderless)
-      .tint(.primary)
-      .font(.title3)
-    }
-  }
-
-  @ViewBuilder private var trailing: some View {
-    if isCompact {
-      tabsButton?.buttonStyle(BrowserCircleButtonStyle())
-    } else {
-      HStack(spacing: 14) {
-        if model.offersDesignTools {
-          BrowserDesignToolButtons(tools: model.designTools)
+      omnibox.editingChanged = { [weak self] active in
+        guard let self else { return }
+        editing = active
+        requestLayout()
+        UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.25) {
+          self.layoutIfNeeded()
         }
-        BrowserShareButton(model: model)
-        BrowserProfileMenu(model: model, environment: environment, sheet: $sheet)
-        BrowserTabMenu(model: model, environment: environment, sheet: $sheet)
-      }
-      .buttonStyle(.borderless)
-      .tint(.primary)
-      .font(.title3)
-    }
-  }
-}
-
-/// A round button the pill's height on the system fill, like the pill itself.
-private struct BrowserCircleButtonStyle: ButtonStyle {
-  func makeBody(configuration: Configuration) -> some View {
-    configuration.label
-      .labelStyle(.iconOnly)
-      .font(.body.weight(.medium))
-      .foregroundStyle(.primary)
-      .frame(width: BrowserOmniboxField.pillHeight, height: BrowserOmniboxField.pillHeight)
-      .background(.fill.tertiary, in: Circle())
-      .contentShape(Circle())
-      .opacity(configuration.isPressed ? 0.6 : 1)
-  }
-}
-
-/// The pill's label while it is not being edited: the domain with a lock for HTTPS, or "Search
-/// or enter website". The field underneath carries the full address for accessibility.
-struct BrowserDomainLabel: View {
-  let url: URL?
-
-  var body: some View {
-    let display = BrowserAddressDisplay(url: url)
-    HStack(spacing: 4) {
-      if display.isEmpty {
-        Image(systemName: "magnifyingglass")
-        Text("Search or enter website")
-      } else {
-        if display.isSecure {
-          Image(systemName: "lock.fill").font(.caption).foregroundStyle(.secondary)
-        }
-        Text(display.domain)
       }
     }
-    .foregroundStyle(display.isEmpty ? .secondary : .primary)
-    .lineLimit(1)
-    .truncationMode(.middle)
-    .accessibilityHidden(true)
-  }
-}
 
-/// A thin line along the pill's bottom edge while the page loads, in the system blue as in
-/// Safari (the theme's pink is kept for what needs the user).
-struct BrowserPillProgress: View {
-  let model: BrowserTabModel
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
 
-  var body: some View {
-    let fraction = model.isLoading ? max(0.05, min(model.estimatedProgress, 1)) : 0
-    GeometryReader { proxy in
-      Capsule()
-        .fill(Color.blue)
-        .frame(width: max(0, proxy.size.width - 40) * fraction, height: 2.5)
-        .padding(.leading, 20)
-        .frame(maxHeight: .infinity, alignment: .bottom)
+    override func arrange(in rect: CGRect) {
+      let compact = traitCollection.horizontalSizeClass == .compact
+      let appControls = compact && session.pressed != nil && overview != nil && !editing
+      let tablet = !compact && !editing
+      session.isHidden = !appControls
+      overview?.isHidden = !appControls
+      for item in history { item.isHidden = !tablet }
+      for item in [share, profiles, menu] as [UIView] { item.isHidden = !tablet }
+      design.isHidden = !tablet || !model.offersDesignTools
+      var offset: CGFloat = compact ? 12 : 16
+      let inset = offset
+      let gap: CGFloat = compact ? 8 : 4
+      let rtl = isLayoutRightToLeft
+      func item(_ control: UIView, width: CGFloat = 44) {
+        control.place(
+          in: CGRect(x: rtl ? rect.width - offset - width : offset, y: 6, width: width, height: 44))
+        offset += width + gap
+      }
+      if appControls { item(session) }
+      if tablet { for button in history { item(button) } }
+      let profileWidth = min(100, profiles.intrinsicContentSize.width)
+      var remaining = appControls ? 44 + gap : 0
+      if tablet {
+        remaining += 88 + profileWidth + 3 * gap
+        if !design.isHidden { remaining += 88 + gap }
+      }
+      item(omnibox, width: max(0, rect.width - offset - inset - remaining))
+      if appControls, let overview { item(overview) }
+      if tablet {
+        if !design.isHidden { item(design, width: 88) }
+        item(share)
+        item(profiles, width: profileWidth)
+        item(menu)
+      }
+      omnibox.positionSuggestions()
     }
-    .animation(.easeOut(duration: 0.2), value: fraction)
-    .opacity(model.isLoading ? 1 : 0)
-    .allowsHitTesting(false)
-    .accessibilityElement()
-    .accessibilityLabel("Loading")
-    .accessibilityValue(
-      Text(model.estimatedProgress, format: .percent.precision(.fractionLength(0)))
-    )
-    .accessibilityIdentifier("browser.progress")
   }
-}
+#endif

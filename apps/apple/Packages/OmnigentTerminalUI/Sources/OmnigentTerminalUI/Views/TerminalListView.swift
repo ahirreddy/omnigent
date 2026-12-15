@@ -1,4 +1,10 @@
-public import SwiftUI
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// A terminal's badge in the list. Mirrors the core's `TerminalStatus`.
 public enum TerminalListStatus: Hashable, Sendable {
@@ -34,15 +40,20 @@ public struct TerminalListItem: Identifiable, Hashable, Sendable {
 }
 
 /// The session's terminals with create, close and attach actions.
-public struct TerminalListView: View {
-  private let items: [TerminalListItem]
-  private let shellChoices: [String]
-  private let canEdit: Bool
-  private let errorMessage: String?
-  @Binding private var selection: TerminalListItem.ID?
+public final class TerminalListView: NativeView {
+  private let table = TerminalTable(frame: .zero)
+  private let message = TerminalText.terminalLabel()
+  private let empty = TerminalText.terminalLabel()
+  private let create = NewTerminalMenu(shellChoices: [], onCreate: { _ in })
+  private let selection: NativeValue<TerminalListItem.ID?>
+  private let selectionObserver = NativeObservation()
   private let onCreate: (String) -> Void
   private let onClose: (TerminalListItem.ID) -> Void
-  @State private var confirmClose: TerminalListItem?
+  private var canEdit = false
+  private var shellChoices: [String] = []
+  private var errorMessage: String?
+  private(set) var items: [TerminalListItem] = []
+  private var syncingSelection = false
 
   /// A list.
   ///
@@ -57,143 +68,208 @@ public struct TerminalListView: View {
   ///   - onClose: Close (kill) this terminal, after the user confirmed.
   public init(
     items: [TerminalListItem], shellChoices: [String], canEdit: Bool, errorMessage: String?,
-    selection: Binding<TerminalListItem.ID?>, onCreate: @escaping (String) -> Void,
+    selection: NativeValue<TerminalListItem.ID?>, onCreate: @escaping (String) -> Void,
     onClose: @escaping (TerminalListItem.ID) -> Void
   ) {
-    self.items = items
-    self.shellChoices = shellChoices
-    self.canEdit = canEdit
-    self.errorMessage = errorMessage
-    _selection = selection
+    self.selection = selection
     self.onCreate = onCreate
     self.onClose = onClose
-  }
-
-  /// The view's content.
-  public var body: some View {
-    List(selection: $selection) {
-      if let errorMessage {
-        Label(errorMessage, systemImage: "exclamationmark.triangle")
-          .foregroundStyle(.orange)
-          .font(.callout)
-      }
-      if items.isEmpty {
-        Text("No terminals yet.")
-          .foregroundStyle(.secondary)
-      }
-      ForEach(items) { item in
-        TerminalListRow(item: item)
-          .tag(item.id)
-          .contextMenu {
-            if canEdit, !item.isAgentTerminal {
-              Button("Close Terminal", systemImage: "xmark.circle", role: .destructive) {
-                confirmClose = item
-              }
-            }
-          }
-          .swipeActions {
-            if canEdit, !item.isAgentTerminal {
-              Button("Close", systemImage: "xmark", role: .destructive) { confirmClose = item }
-            }
-          }
-      }
-    }
-    .toolbar {
-      if canEdit, !shellChoices.isEmpty {
-        NewTerminalMenu(shellChoices: shellChoices, onCreate: onCreate)
-      }
-    }
-    .confirmationDialog(
-      "Close \(confirmClose?.title ?? "terminal")?", isPresented: closeBinding,
-      titleVisibility: .visible
-    ) {
-      Button("Close Terminal", role: .destructive) {
-        if let item = confirmClose { onClose(item.id) }
-        confirmClose = nil
-      }
-    } message: {
-      Text("Its program is stopped and its output is lost.")
+    super.init(frame: .zero)
+    table.owner = self
+    for view in [table, empty, message, create] as [NativeView] { addSubview(view) }
+    message.textColor = .systemOrange
+    empty.setTerminalText("No terminals yet.")
+    message.font = .preferredFont(forTextStyle: .callout)
+    #if os(macOS)
+      empty.textColor = .secondaryLabelColor
+    #else
+      empty.textColor = .secondaryLabel
+    #endif
+    update(items: items, shellChoices: shellChoices, canEdit: canEdit, errorMessage: errorMessage)
+    selectionObserver.bind {
+      selection.value
+    } update: { [weak self] _ in
+      self?.refreshSelection()
     }
   }
 
-  private var closeBinding: Binding<Bool> {
-    Binding(get: { confirmClose != nil }, set: { if !$0 { confirmClose = nil } })
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  /// Refreshes the inventory and edit access without replacing the list or scrolling to the top.
+  public func update(
+    items: [TerminalListItem], shellChoices: [String], canEdit: Bool,
+    errorMessage: String?
+  ) {
+    let changed = self.items != items
+    self.items = items
+    self.canEdit = canEdit
+    self.shellChoices = shellChoices
+    self.errorMessage = errorMessage
+    message.isHidden = errorMessage == nil
+    message.setTerminalText(errorMessage ?? "")
+    empty.isHidden = !items.isEmpty
+    table.isHidden = items.isEmpty
+    create.isHidden = !canEdit || shellChoices.isEmpty
+    create.update(shellChoices) { [weak self] name in
+      guard let self, self.canEdit, self.shellChoices.contains(name) else { return }
+      onCreate(name)
+    }
+    if changed {
+      syncingSelection = true
+      table.reload()
+      syncingSelection = false
+    }
+    refreshSelection()
+    #if os(macOS)
+      needsLayout = true
+    #else
+      setNeedsLayout()
+    #endif
+  }
+
+  /// Synchronizes a selection from a nonobservable owner.
+  public func refreshSelection() {
+    let index = items.firstIndex { $0.id == selection.value }
+    syncingSelection = true
+    table.select(index)
+    syncingSelection = false
+  }
+
+  func select(_ index: Int) {
+    guard !syncingSelection, items.indices.contains(index) else { return }
+    selection.value = items[index].id
+  }
+
+  func closable(_ index: Int) -> TerminalListItem? {
+    guard canEdit, items.indices.contains(index), !items[index].isAgentTerminal else { return nil }
+    return items[index]
+  }
+
+  func confirmClose(_ item: TerminalListItem) {
+    guard mayClose(item) else { return }
+    let title = "Close \(item.title)?"
+    let detail = "Its program is stopped and its output is lost."
+    #if os(macOS)
+      guard let window = unsafe window else { return }
+      let alert = NSAlert()
+      alert.messageText = title
+      alert.informativeText = detail
+      alert.addButton(withTitle: "Close Terminal").hasDestructiveAction = true
+      alert.addButton(withTitle: "Cancel")
+      alert.beginSheetModal(for: window) { [weak self] answer in
+        guard answer == .alertFirstButtonReturn else { return }
+        self?.close(item)
+      }
+    #else
+      guard let controller = containingController, controller.presentedViewController == nil else {
+        return
+      }
+      let alert = UIAlertController(title: title, message: detail, preferredStyle: .actionSheet)
+      alert.addAction(
+        UIAlertAction(title: "Close Terminal", style: .destructive) { [weak self] _ in
+          self?.close(item)
+        })
+      alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+      alert.popoverPresentationController?.sourceView = table
+      alert.popoverPresentationController?.sourceRect = table.frameForItem(item)
+      controller.present(alert, animated: true)
+    #endif
+  }
+
+  private func mayClose(_ item: TerminalListItem) -> Bool {
+    canEdit && !item.isAgentTerminal && items.contains { $0.id == item.id && !$0.isAgentTerminal }
+  }
+
+  private func close(_ item: TerminalListItem) {
+    if mayClose(item) { onClose(item.id) }
+  }
+
+  #if os(macOS)
+    public override var isFlipped: Bool { true }
+    public override func layout() {
+      super.layout()
+      arrange()
+    }
+  #else
+    public override func layoutSubviews() {
+      super.layoutSubviews()
+      arrange()
+    }
+  #endif
+
+  private func arrange() {
+    let width = max(0, bounds.width - 24)
+    var top: CGFloat = 8
+    if !create.isHidden {
+      let size = create.intrinsicContentSize
+      let height = max(28, size.height)
+      let leading =
+        NativeViewContext(view: self).isRightToLeft ? 12 : max(12, bounds.width - size.width - 12)
+      create.frame = CGRect(x: leading, y: top, width: min(width, size.width), height: height)
+      top += height + 8
+    }
+    if !message.isHidden {
+      let maximum = max(24, (bounds.height - top) / 3)
+      let height = min(maximum, message.height(for: width))
+      message.frame = CGRect(x: 12, y: top, width: width, height: height)
+      top += height + 8
+    }
+    if !empty.isHidden {
+      empty.frame = CGRect(x: 12, y: top, width: width, height: empty.height(for: width))
+    }
+    table.frame = CGRect(x: 0, y: top, width: bounds.width, height: max(0, bounds.height - top))
   }
 }
 
-/// One row: icon, label and badge.
-struct TerminalListRow: View {
-  let item: TerminalListItem
+#if os(macOS)
+  final class NewTerminalMenu: NSPopUpButton {
+    private var create: ((String) -> Void)?
 
-  var body: some View {
-    HStack(spacing: 10) {
-      Image(systemName: item.isAgentTerminal ? "sparkles.rectangle.stack" : "terminal")
-        .foregroundStyle(.secondary)
-        .accessibilityHidden(true)
-      VStack(alignment: .leading, spacing: 2) {
-        Text(item.title).font(.body.monospaced())
-        if item.isAgentTerminal {
-          Text("Agent terminal").font(.caption).foregroundStyle(.secondary)
-        }
+    init(shellChoices: [String], onCreate: @escaping (String) -> Void) {
+      super.init(frame: .zero, pullsDown: true)
+      setAccessibilityLabel("New Terminal")
+      update(shellChoices, onCreate: onCreate)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    func update(_ names: [String], onCreate: @escaping (String) -> Void) {
+      create = onCreate
+      let menu = NSMenu()
+      let title = menu.addItem(withTitle: "New Terminal", action: nil, keyEquivalent: "")
+      title.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)
+      for name in names {
+        let item = menu.addItem(withTitle: name, action: #selector(choose(_:)), keyEquivalent: "")
+        item.target = self
       }
-      Spacer(minLength: 8)
-      TerminalStatusBadge(status: item.status)
+      self.menu = menu
     }
-    .accessibilityElement(children: .combine)
+
+    @objc private func choose(_ item: NSMenuItem) { create?(item.title) }
   }
-}
-
-/// The colored status capsule.
-public struct TerminalStatusBadge: View {
-  private let status: TerminalListStatus
-
-  /// A badge.
-  public init(status: TerminalListStatus) {
-    self.status = status
-  }
-
-  /// The view's content.
-  public var body: some View {
-    HStack(spacing: 4) {
-      Circle().fill(color).frame(width: 7, height: 7)
-        .accessibilityHidden(true)
-      Text(label).font(.caption.weight(.medium))
+#else
+  final class NewTerminalMenu: UIButton {
+    init(shellChoices: [String], onCreate: @escaping (String) -> Void) {
+      super.init(frame: .zero)
+      var style = UIButton.Configuration.bordered()
+      style.title = "New Terminal"
+      style.image = UIImage(systemName: "plus")
+      style.imagePadding = 6
+      configuration = style
+      showsMenuAsPrimaryAction = true
+      update(shellChoices, onCreate: onCreate)
     }
-    .padding(.horizontal, 7)
-    .padding(.vertical, 3)
-    .background(color.opacity(0.12), in: Capsule())
-    .accessibilityLabel("Status: \(label)")
-  }
 
-  private var label: String {
-    switch status {
-    case .active: "Active"
-    case .idle: "Idle"
-    case .exited: "Exited"
-    case .unknown: "Unknown"
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    func update(_ names: [String], onCreate: @escaping (String) -> Void) {
+      menu = UIMenu(
+        children: names.map { name in
+          UIAction(title: name) { _ in onCreate(name) }
+        })
     }
   }
-
-  private var color: Color {
-    switch status {
-    case .active: .green
-    case .idle: .blue
-    case .exited: .secondary
-    case .unknown: .orange
-    }
-  }
-}
-
-/// Launches one of the shells the agent declares.
-struct NewTerminalMenu: View {
-  let shellChoices: [String]
-  let onCreate: (String) -> Void
-
-  var body: some View {
-    Menu("New Terminal", systemImage: "plus") {
-      ForEach(shellChoices, id: \.self) { shell in
-        Button(shell) { onCreate(shell) }
-      }
-    }
-  }
-}
+#endif

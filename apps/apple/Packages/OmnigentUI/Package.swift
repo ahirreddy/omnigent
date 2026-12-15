@@ -79,6 +79,7 @@ let package = Package(
       name: "OmnigentPlayground",
       dependencies: [
         "OmnigentUIComponents",
+        .product(name: "OmnigentPlatform", package: "OmnigentPlatform"),
         .product(name: "OmnigentWorkspaceUI", package: "OmnigentWorkspaceUI"),
         .product(name: "OmnigentTerminalUI", package: "OmnigentTerminalUI"),
         .product(name: "OmnigentRemoteBrowser", package: "OmnigentRemoteBrowser"),
@@ -90,6 +91,7 @@ let package = Package(
     .target(
       name: "OmnigentUITestSupport",
       dependencies: [
+        .product(name: "OmnigentPlatform", package: "OmnigentPlatform"),
         .product(name: "OmnigentViewTesting", package: "OmnigentViewTesting"),
         .product(name: "OmnigentViewTextReading", package: "OmnigentViewTesting"),
         "OmnigentUIComponents",

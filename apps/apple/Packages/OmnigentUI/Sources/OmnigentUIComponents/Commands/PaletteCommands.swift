@@ -1,5 +1,11 @@
-import OmnigentPlatform
-public import SwiftUI
+import Foundation
+public import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Palette presentation actions for the focused window or iPad scene.
 public struct PaletteCommandActions {
@@ -21,9 +27,16 @@ public struct PaletteCommandActions {
   }
 }
 
-extension FocusedValues {
+extension NativeViewContext {
   /// The focused scene's palette and shortcut help.
-  @Entry public var paletteCommands: PaletteCommandActions?
+  public var paletteCommands: PaletteCommandActions? {
+    get { self[PaletteCommandsOption.self] }
+    set { self[PaletteCommandsOption.self] = newValue }
+  }
+
+  private enum PaletteCommandsOption: NativeContextKey {
+    static let defaultValue: PaletteCommandActions? = nil
+  }
 }
 
 /// Opens the window's command palette (the sidebar's Search). It holds no closure, so it stays
@@ -43,117 +56,97 @@ public struct OpenCommandPaletteAction: Equatable {
   public static func == (lhs: Self, rhs: Self) -> Bool { lhs.presenter === rhs.presenter }
 }
 
-/// Presents a window's palette; the modifier refreshes ``open`` on each update.
+/// Presents a window's palette; the window refreshes ``open`` on each update.
 @MainActor
 final class PalettePresenter {
   var open: (@MainActor (String) -> Void)?
 }
 
-extension EnvironmentValues {
+extension NativeViewContext {
   /// Opens the command palette; `nil` outside a window with one.
-  @Entry public var openCommandPalette: OpenCommandPaletteAction?
-}
-
-extension View {
-  /// Adds the palette and shortcut sheet to a window's root.
-  /// - Parameters:
-  ///   - state: Loaded sessions and configured servers.
-  ///   - actions: Window-local navigation.
-  ///   - initiallyPresented: Show the palette immediately, for component scenarios.
-  /// - Returns: The root with scene commands and presentation attached.
-  public func commandPalette(
-    state: PaletteViewState, actions: PaletteActions, initiallyPresented: Bool = false
-  ) -> some View {
-    commandPalette(
-      state: { state }, actions: actions, initiallyPresented: initiallyPresented)
+  public var openCommandPalette: OpenCommandPaletteAction? {
+    get { self[OpenCommandPaletteOption.self] }
+    set { self[OpenCommandPaletteOption.self] = newValue }
   }
 
-  /// Adds the palette and shortcut sheet to a window's root, making its state only while the
-  /// palette shows, so the root does not rebuild every session's entry on each list change.
-  /// - Parameters:
-  ///   - state: Makes the loaded sessions and configured servers.
-  ///   - actions: Window-local navigation.
-  ///   - initiallyPresented: Show the palette immediately, for component scenarios.
-  /// - Returns: The root with scene commands and presentation attached.
-  public func commandPalette(
-    state: @escaping @MainActor () -> PaletteViewState, actions: PaletteActions,
-    initiallyPresented: Bool = false
-  ) -> some View {
-    modifier(
-      PalettePresentation(state: state, actions: actions, initiallyPresented: initiallyPresented))
+  private enum OpenCommandPaletteOption: NativeContextKey {
+    static let defaultValue: OpenCommandPaletteAction? = nil
   }
 }
 
-/// One showing of the palette: its starting scope and the commands focused when it opened. An
-/// item, so the sheet is built from these rather than from state written just before it.
-private struct PaletteOpening: Identifiable {
-  let scope: PaletteScope
-  let query: String
-  let commands: SessionCommandActions
+/// Owns the palette and guide for one window. Commands are captured before presenting the sheet.
+@MainActor
+public final class PalettePresentation {
+  private let pageCommands = PagePaletteSources()
+  private let presenter = PalettePresenter()
+  private var capturedCommands = SessionCommandActions()
+  private var pendingTarget: PaletteTarget?
+  private var sheet: NativeSheet?
+  private var context = NativeViewContext()
+  private var state: (@MainActor () -> PaletteViewState)?
+  private var actions: PaletteActions?
+  private var initiallyPresented = false
+  private var recentSwitch: RecentSessionsAction? { context.paletteRecentSessions }
+  #if DEBUG
+    private lazy var hooks = PerformanceHooks(["palette", "palette.close"]) { [weak self] hook in
+      if hook == "palette" { self?.open(.all) } else { self?.sheet?.dismiss() }
+    }
+  #endif
 
-  var id: PaletteScope { scope }
-}
+  /// Creates a palette presenter ready to receive the window's commands.
+  public init() {}
 
-private struct PalettePresentation: ViewModifier {
-  let state: @MainActor () -> PaletteViewState
-  let actions: PaletteActions
-  let initiallyPresented: Bool
-  @Environment(\.paletteRecentSessions) private var recentSwitch
-  @State private var palette: PaletteOpening?
-  @State private var showsShortcuts = false
-  @State private var focusedCommands = FocusedSessionCommandsBox()
-  @State private var pageCommands = PagePaletteSources()
-  @State private var capturedCommands = SessionCommandActions()
-  @State private var pendingTarget: PaletteTarget?
-  @State private var paletteRelay = FocusedActionsRelay<PaletteCommandActions>()
-  @State private var presenter = PalettePresenter()
+  /// Captures actions from the focused pane when opening the palette.
+  public func updateWorkspace(_ workspace: NativeViewContext?) {
+    context.sessionCommands = workspace?.sessionCommands
+  }
 
-  func body(content: Content) -> some View {
-    presenter.open = { open(.all, query: $0) }
-    return
-      content
-      .environment(\.openCommandPalette, OpenCommandPaletteAction(presenter: presenter))
-      // Reading the focused session commands here would re-render this modifier whenever it
-      // republishes its own focused value, which never settles; a leaf view records them instead.
-      .background { FocusedSessionCommandsReader(box: focusedCommands) }
-      .onPreferenceChange(PagePalettePreference.self) { pageCommands.visible = $0 }
-      .background { ShortcutAliases(perform: actions.perform) }
-      #if DEBUG
-        .perfHooks(["palette", "palette.close"]) { hook in
-          if hook == "palette" { open(.all) } else { palette = nil }
-        }
+  /// Supplies native commands to the window. The session list is collected only when needed.
+  public func update(
+    context: inout NativeViewContext, state: @escaping @MainActor () -> PaletteViewState,
+    actions: PaletteActions, initiallyPresented: Bool = false
+  ) {
+    self.state = state
+    self.actions = actions
+    presenter.open = { [weak self] in self?.open(.all, query: $0) }
+    context.openCommandPalette = OpenCommandPaletteAction(presenter: presenter)
+    context.pagePaletteSources = pageCommands
+    context.paletteCommands = PaletteCommandActions(
+      openPalette: { [weak self] in self?.open(.all) },
+      openShortcuts: { [weak self] in self?.help() },
+      findSession: { [weak self] in self?.open(.sessions) })
+    context.paletteToggleSidebar = { [weak self] in self?.actions?.perform(.toggleSidebar) }
+    self.context = context
+    #if DEBUG
+      installHooks(on: context.presentationAnchor)
+    #endif
+    if initiallyPresented && !self.initiallyPresented {
+      Task { @MainActor [weak self] in
+        if self?.initiallyPresented == true { self?.open(.all) }
+      }
+    }
+    self.initiallyPresented = initiallyPresented
+  }
+
+  #if DEBUG
+    private func installHooks(on view: NativeView?) {
+      #if os(macOS)
+        let previous = unsafe hooks.superview
+      #else
+        let previous = hooks.superview
       #endif
-      .focusedSceneValue(
-        \.paletteCommands,
-        paletteRelay.publish(
-          PaletteCommandActions(
-            openPalette: { open(.all) }, openShortcuts: { showsShortcuts = true },
-            findSession: { open(.sessions) }))
-      )
-      .sheet(item: $palette, onDismiss: executePending) { opening in
-        let state = state()
-        CommandPalette(
-          state: state,
-          commands: PaletteCatalog.entries(state: state, commands: opening.commands)
-            + pageCommands.entries(for: state) + recentEntry(state),
-          findsSessions: opening.scope == .sessions, initialQuery: opening.query,
-          search: actions.search, recent: actions.recent,
-          sessionActions: state.quickPickAvailable && state.usesFuzzySearch
-            && pageCommands.visible.contains(where: { $0.sessionActions != nil })
-            ? { @MainActor id in pageCommands.sessionEntries(id, state: state) } : nil
-        ) { target in
-          pendingTarget = target
-          palette = nil
-        }
-      }
-      .keyboardShortcutSheet(isPresented: $showsShortcuts) {
-        let state = state()
-        return KeyboardShortcutsSheet(
-          nestedAgents: state.offersNestedAgents, terminalSplit: state.offersTerminalSplit,
-          quickPick: state.quickPickAvailable && state.usesFuzzySearch)
-      }
-      .onAppear { if initiallyPresented { open(.all) } }
-      .onChange(of: initiallyPresented) { _, presented in if presented { open(.all) } }
+      guard previous !== view else { return }
+      hooks.removeFromSuperview()
+      view?.addSubview(hooks)
+    }
+  #endif
+
+  private func help() {
+    guard let state = state?() else { return }
+    KeyboardShortcutsSheet(
+      nestedAgents: state.offersNestedAgents, terminalSplit: state.offersTerminalSplit,
+      quickPick: state.quickPickAvailable && state.usesFuzzySearch
+    ).present(in: context)
   }
 
   private func recentEntry(_ state: PaletteViewState) -> [PaletteEntry] {
@@ -170,18 +163,45 @@ private struct PalettePresentation: ViewModifier {
   }
 
   private func open(_ scope: PaletteScope, query: String = "") {
-    capturedCommands = focusedCommands.commands ?? SessionCommandActions()
+    guard sheet == nil, let state = state?(), let actions else { return }
+    capturedCommands = context.sessionCommands ?? SessionCommandActions()
     if recentSwitch?.canStepSidebar() == true,
       let step = recentSwitch?.stepSidebar
     {
       if capturedCommands.previousSession == nil { capturedCommands.previousSession = { step(-1) } }
       if capturedCommands.nextSession == nil { capturedCommands.nextSession = { step(1) } }
     }
-    palette = PaletteOpening(scope: scope, query: query, commands: capturedCommands)
+    sheet = context.presentSheet(
+      "Command Palette", size: CGSize(width: 620, height: 480),
+      onDismiss: { [weak self] in
+        self?.sheet = nil
+        self?.executePending()
+      },
+      content: { environment in
+        let choices: (@MainActor (String) -> [PaletteEntry])?
+        if state.quickPickAvailable, state.usesFuzzySearch,
+          pageCommands.visible.contains(where: { $0.sessionActions != nil })
+        {
+          choices = { [pageCommands] id in pageCommands.sessionEntries(id, state: state) }
+        } else {
+          choices = nil
+        }
+        return CommandPalette(
+          state: state,
+          commands: PaletteCatalog.entries(state: state, commands: capturedCommands)
+            + pageCommands.entries(for: state) + recentEntry(state),
+          findsSessions: scope == .sessions, initialQuery: query, search: actions.search,
+          recent: actions.recent, sessionActions: choices, context: environment
+        ) { [weak self] target in
+          self?.pendingTarget = target
+          environment.dismiss()
+        }
+      })
   }
 
   private func executePending() {
-    guard let target = pendingTarget else { return }
+    defer { capturedCommands = SessionCommandActions() }
+    guard let target = pendingTarget, let state, let actions else { return }
     pendingTarget = nil
     switch target {
     case .recentSessions(let direction): recentSwitch?.open(holdingDirection: direction)
@@ -196,58 +216,5 @@ private struct PalettePresentation: ViewModifier {
     case .toggleInspector: capturedCommands.toggleInspector?()
     default: actions.perform(target)
     }
-  }
-}
-
-/// The latest focused session commands, deliberately unobserved so updates don't re-render the root.
-@MainActor
-private final class FocusedSessionCommandsBox {
-  var commands: SessionCommandActions?
-}
-
-private struct FocusedSessionCommandsReader: View {
-  let box: FocusedSessionCommandsBox
-  @FocusedValue(\.sessionCommands) private var sessionCommands
-
-  var body: some View {
-    box.commands = sessionCommands
-    return Color.clear.accessibilityHidden(true)
-  }
-}
-
-/// The web's keys for actions whose menu items keep the Mac's own keys: Option-Command-[ for the
-/// sidebar and Option-Shift-Command-[ and ] for the split view's panes. A leaf, so reading the
-/// focused tab commands re-renders only it.
-private struct ShortcutAliases: View {
-  let perform: @MainActor (PaletteTarget) -> Void
-  @FocusedValue(\.tabCommands) private var tabs
-
-  var body: some View {
-    // iPad binds them too, for a hardware keyboard.
-    Group {
-      Button("Toggle Sidebar") { perform(.toggleSidebar) }
-        .keyboardShortcut(AppShortcuts.toggleSidebarAlias)
-      // Shift turns [ into {, and a binding on [ itself also takes Option-Command-[, which would
-      // leave a split window with no way to toggle its sidebar.
-      focus(.leading, KeyboardShortcut("{", modifiers: [.command, .option]))
-      focus(.trailing, KeyboardShortcut("}", modifiers: [.command, .option]))
-      Button("Show Next Tab") { tabs?.selectNextTab?() }
-        .keyboardShortcut(AppShortcuts.nextTab)
-        .disabled(tabs?.selectNextTab == nil)
-      Button("Show Previous Tab") { tabs?.selectPreviousTab?() }
-        .keyboardShortcut(AppShortcuts.previousTab)
-        .disabled(tabs?.selectPreviousTab == nil)
-    }
-    .opacity(0)
-    .frame(width: 0, height: 0)
-    .accessibilityHidden(true)
-  }
-
-  private func focus(_ pane: TabPane, _ shortcut: KeyboardShortcut) -> some View {
-    Button(pane == .leading ? "Focus Previous Pane" : "Focus Next Pane") {
-      tabs?.focusPane?(pane)
-    }
-    .keyboardShortcut(shortcut)
-    .disabled(tabs?.focusPane == nil)
   }
 }

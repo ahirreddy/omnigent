@@ -1,5 +1,10 @@
-import OmnigentPlatform
-public import SwiftUI
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// Whether a session shows its chat transcript or its harness's terminal (TUI).
 nonisolated public enum SessionViewMode: String, Hashable, Sendable, CaseIterable {
@@ -13,37 +18,20 @@ nonisolated public enum SessionViewMode: String, Hashable, Sendable, CaseIterabl
 /// viewers, Info, Chat/Terminal, Share, right-panel toggle), the transcript or the harness's
 /// terminal on the theme canvas, pending decisions docked above the composer, and the right
 /// panel with Files, Changes, Pull Requests, Agents and Info.
-public struct ConversationScreen<Terminal: View>: View {
+public struct ConversationScreen {
   let state: ConversationViewState
   let composer: ComposerViewState
-  private let draft: ComposerDraft
-  @Binding private var showsInspector: Bool
-  @Binding private var mode: SessionViewMode
-  @Binding private var fork: ForkViewState?
-  private let actions: ConversationActions
+  let draft: ComposerDraft
+  @NativeValue var showsInspector: Bool
+  @NativeValue var mode: SessionViewMode
+  @NativeValue var fork: ForkViewState?
+  let actions: ConversationActions
   let composerActions: ComposerActions
   let extras: ConversationExtras
-  private let liveRows: LiveTranscriptRows?
-  private let terminal: Terminal
-
-  @State private var scrollRequest = 0
-  @Environment(\.gridComposerFocusRequest) private var gridFocusRequest
-  @State private var focusRequest = 0
-  @State private var draftPresence = DraftPresence()
-  @State private var modelPickerRequest = 0
-  @State private var localInspectorTab: InspectorTab = .files
-  private let externalInspectorTab: Binding<InspectorTab>?
-  /// The session the Rename Session command is renaming.
-  @State private var renaming: SessionSummary?
-  @State private var renameText = ""
-  @State private var drafts = DecisionDrafts()
-  @State private var approveCandidate: DecisionShortcutTarget?
-  @State private var decisionSurfaces = DecisionSurfaces()
-  @State private var commandRelay = FocusedActionsRelay<SessionCommandActions>()
-  @Environment(\.offersTerminalView) private var offersTerminalView
-  #if os(iOS)
-    @Environment(\.hasDeviceHinge) private var hasDeviceHinge
-  #endif
+  fileprivate let liveRows: LiveTranscriptRows?
+  fileprivate let terminal: @MainActor (NativeViewContext) -> NativeView
+  fileprivate let updateTerminal: @MainActor (NativeView, NativeViewContext) -> Void
+  let externalInspectorTab: NativeValue<InspectorTab>?
 
   /// Creates the screen.
   /// - Parameters:
@@ -59,14 +47,16 @@ public struct ConversationScreen<Terminal: View>: View {
   ///   - extras: Title menu, right-panel content, Share and navigation.
   ///   - liveRows: Reads the rows inside the transcript, so streaming re-renders only the
   ///     transcript; `nil` uses `state.rows`.
+  ///   - updateTerminal: Refreshes a mounted terminal without rebuilding it.
   ///   - terminal: The terminal surface the app supplies (for example the libghostty view).
   public init(
     state: ConversationViewState, composer: ComposerViewState, draft: ComposerDraft,
-    showsInspector: Binding<Bool>, inspectorTab: Binding<InspectorTab>? = nil,
-    mode: Binding<SessionViewMode>, fork: Binding<ForkViewState?> = .constant(nil),
+    showsInspector: NativeValue<Bool>, inspectorTab: NativeValue<InspectorTab>? = nil,
+    mode: NativeValue<SessionViewMode>, fork: NativeValue<ForkViewState?> = .constant(nil),
     actions: ConversationActions, composerActions: ComposerActions,
     extras: ConversationExtras = ConversationExtras(), liveRows: LiveTranscriptRows? = nil,
-    @ViewBuilder terminal: () -> Terminal
+    updateTerminal: @escaping @MainActor (NativeView, NativeViewContext) -> Void = { _, _ in },
+    terminal: @escaping @MainActor (NativeViewContext) -> NativeView
   ) {
     self.state = state
     self.composer = composer
@@ -79,248 +69,260 @@ public struct ConversationScreen<Terminal: View>: View {
     self.composerActions = composerActions
     self.extras = extras
     self.liveRows = liveRows
-    self.terminal = terminal()
+    self.terminal = terminal
+    self.updateTerminal = updateTerminal
   }
 
-  private var showsTerminal: Bool { mode == .terminal && offersTerminal }
-
-  /// Only a chat whose harness has a terminal offers the terminal view; other tabs do not.
-  private var offersTerminal: Bool { state.terminalAvailable && offersTerminalView }
-
-  private var inspectorTab: Binding<InspectorTab> { externalInspectorTab ?? $localInspectorTab }
-
-  /// The screen.
-  public var body: some View {
-    ZStack {
-      // A request answers inline while its card is on screen, else in the dock. The transcript
-      // stays built under the terminal, so going back to Chat shows it where it was.
-      LiveTranscript(
-        state: state, liveRows: liveRows, actions: transcriptActions,
-        scrollToLatestRequest: scrollRequest
-      )
-      .modifier(InlineApproveShortcut(target: approveCandidate))
-      // A sent prompt's leading command is tinted as the composer tints it.
-      .environment(\.promptCommands, composerState.slashCommands)
-      .chatDropTarget(
-        isEnabled: composerState.acceptsAttachments && composerState.availability == .available,
-        add: composerActions.addAttachments
-      )
-      .modifier(HiddenUnderTerminal(showsTerminal: showsTerminal))
-      // A hidden tab lets go of the terminal surface, as a terminal tab does.
-      if showsTerminal {
-        ShownTabOnly {
-          TerminalPane(
-            status: state.terminal, keepsPanes: state.terminalKeepsPanes, resume: actions.resume
-          ) { terminal }
-        }
-      }
-    }
-    .countsRenders("screen")
-    // A bar: the transcript fades under the dock and composer, its inset following them.
-    .safeAreaBar(edge: .bottom, spacing: 0) {
-      VStack(spacing: 0) {
-        // Under the terminal no card is on screen, so every request answers in the dock.
-        DecisionDock(state: state, actions: actions)
-          .environment(\.conversationActions, actions)
-          .environment(showsTerminal ? nil : decisionSurfaces)
-        if !showsTerminal {
-          TranscriptComposer(
-            draft: draft, state: composerState, actions: composerActions,
-            // A sent message loaded to edit focuses the editor, as a menu command does.
-            focusRequest: focusRequest + composer.editLoads
-          ) { [draftPresence] in draftPresence.report($0) }
-        } else if !state.decisions.isEmpty {
-          Spacer().frame(height: 10)
-        }
-      }
-      .onPreferenceChange(ApproveShortcutCandidate.self) { approveCandidate = $0 }
-      // No minimum width: wrapping banners would push their ideal width into the split view's.
-      .frame(minWidth: 0, maxWidth: .infinity)
-      // Clicks and taps in the bar's gaps stop here instead of reaching the rows beneath.
-      .background { BarHitShield() }
-    }
-    #if os(macOS)
-      .modifier(
-        TranscriptFindPresentation(
-          state: state, liveRows: liveRows, loadOlder: actions.loadOlder,
-          showsTerminal: showsTerminal))
-    #endif
-    .scrollEdgeEffectStyle(.soft, for: .bottom)
-    .onChange(of: gridFocusRequest) { _, request in if request > 0 { focusRequest += 1 } }
-    .safeAreaInset(edge: .top, spacing: 0) {
-      if let read = extras.tasksPreview, let show = extras.showTasks, !showsTerminal {
-        ChatTasksPreviewBar(read: read, open: show)
-      }
-    }
-    .safeAreaInset(edge: .top, spacing: 0) {
-      if let open = actions.openSession {
-        if let sourceID = state.sideChatSourceID {
-          let parent = extras.menuContext.parent
-          SessionOriginBar(
-            relation: .sideChatOf,
-            origin: CreatingSession(
-              id: sourceID, title: parent?.id == sourceID ? parent?.title : nil),
-            open: open)
-        } else if let parentID = state.parentSessionID {
-          let parent = extras.menuContext.parent
-          SessionOriginBar(
-            relation: .subagentOf,
-            origin: CreatingSession(
-              id: parentID, title: parent?.id == parentID ? parent?.title : nil),
-            open: open)
-        } else if let creator = extras.menuContext.createdBy {
-          SessionOriginBar(relation: .createdBy, origin: creator, open: open)
-        }
-      }
-    }
-    .modifier(MeasuredLayoutWidth())
-    .themeCanvas()
-    .cliPalette()
-    .environment(drafts).environment(decisionSurfaces)
-    .modifier(CommandReturnOwnership(arbitration: commandReturn))
-    // The toolbar controls and the right panel, unless the window shows its session's.
-    .modifier(OwnSessionChrome(chrome: chrome))
-    .sheet(item: ForkSheetID.binding($fork)) { _ in
-      if let fork, let forkActions = extras.forkActions {
-        ForkSheet(state: fork, actions: forkActions)
-      }
-    }
-    .sessionRenamePrompt($renaming, text: $renameText, rename: extras.sessionActions.rename)
-    .modifier(
-      ReplaceDraftPrompt(
-        isAsking: composer.asksToReplaceDraft,
-        replace: composerActions.extras.replaceDraftWithEdit,
-        keep: composerActions.extras.keepDraftOverEdit)
-    )
-    // In a split window only the focused pane's conversation drives the menus.
-    .modifier(
-      ActivePaneCommands(commands: commands, commandReturn: commandReturn, relay: commandRelay))
+  /// Builds the retained conversation.
+  /// - Parameter context: The host pane's state and actions.
+  /// - Returns: The mounted conversation, including its transcript and controls.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    ConversationBody(self, in: context)
   }
 
-  /// The toolbar controls and the right panel, over this conversation.
-  private var chrome: SessionChrome {
-    let chrome = SessionChrome(
-      state: state, extras: extras, actions: actions, mode: $mode,
-      showsInspector: $showsInspector, inspectorTab: inspectorTab, fork: $fork)
-    #if os(iOS)
-      if hasDeviceHinge {
-        var phoneChrome = chrome
-        phoneChrome.harnessMenus = SessionHarnessMenus(state: composer, actions: composerActions)
-        return phoneChrome
-      }
-    #endif
-    return chrome
+  /// Applies the current session to its mounted conversation.
+  /// - Parameters:
+  ///   - view: The conversation returned by ``makeView(in:)``.
+  ///   - context: The host pane's state and actions.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? ConversationBody)?.apply(self, in: context)
   }
 }
 
-extension ConversationScreen {
-  /// Who answers Command-Return, resolved where it is used: the draft gaining or losing its
-  /// text reaches Send and Approve without running this screen's body.
-  private var commandReturn: CommandReturnArbitration {
-    CommandReturnArbitration(
-      presence: draftPresence,
-      sendIsOpen: !showsTerminal && composer.availability == .available
-        && composer.delivery.acceptsSend(canQueue: composerActions.extras.queueDraft != nil),
-      hasAttachedContent: !composer.attachments.isEmpty || !composer.mentions.isEmpty,
-      approvableCardID: approveCandidate?.cardID)
+/// Reports the width remaining after the inspector and overview take their space.
+private final class ConversationViewport: NativeSlot {
+  var measureWidth: ((CGFloat) -> Void)?
+
+  override func arrange(in rect: CGRect) {
+    super.arrange(in: rect)
+    measureWidth?(rect.width)
+  }
+}
+
+/// The scrolling surface stays mounted under a terminal, with independent updates for live rows.
+private final class ConversationBody: NativeSlot {
+  private let observation = NativeObservation()
+  private var screen: ConversationScreen
+  private var context: NativeViewContext
+  private var memory = ConversationMemory()
+  private let viewport = ConversationViewport(frame: .zero)
+  private let column = NativeStack(.vertical)
+  private let origin = NativeSlot(frame: .zero)
+  private let tasks = NativeSlot(frame: .zero)
+  private let search = NativeSlot(frame: .zero)
+  private let drop = ChatDropTarget(frame: .zero)
+  private let terminal = NativeSlot(frame: .zero)
+  private let terminalBand = NativeSlot(frame: .zero)
+  private let dock = NativeSlot(frame: .zero)
+  private let composer = NativeSlot(frame: .zero)
+  private let terminalGap = NativeView(frame: .zero)
+  private var mountedPanes = false
+  private var chrome: SessionChromeView?
+  private var lastGridFocus: Int
+  private var presentedReplace = false
+  private var measured: LayoutWidth = .regular
+
+  init(_ screen: ConversationScreen, in context: NativeViewContext) {
+    self.screen = screen
+    self.context = context
+    lastGridFocus = context.gridComposerFocusRequest
+    super.init(frame: .zero)
+    viewport.content = column
+    viewport.measureWidth = { [weak self] in self?.measure($0) }
+    column.append(origin)
+    column.append(tasks)
+    column.append(search)
+    column.append(drop, share: 1)
+    column.append(terminalBand)
+    column.append(terminal, share: 1)
+    column.append(dock)
+    column.append(composer)
+    column.append(terminalGap, fixed: 10)
+    attachmentDidChange = { [weak self] attached in
+      guard let self else { return }
+      if attached { self.refresh() } else { self.observation.cancel() }
+    }
+    apply(screen, in: context)
   }
 
-  /// A reply to selected text lands in the composer, focused for typing, as does a key typed
-  /// in the transcript (the web's `useTypeToComposer`).
-  private var transcriptActions: ConversationActions {
-    var actions = actions
-    if !showsTerminal, composerState.availability == .available {
-      actions.typeIntoComposer = { [draft] characters in
-        draft.set(draft.get() + characters)
-        focusRequest += 1
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  func apply(_ screen: ConversationScreen, in context: NativeViewContext) {
+    if self.screen.state.header.id != screen.state.header.id {
+      memory = ConversationMemory()
+      presentedReplace = false
+      search.content = nil
+      terminal.content = nil
+      mountedPanes = false
+      composer.content = nil
+      dock.content = nil
+    }
+    if context.gridComposerFocusRequest != lastGridFocus {
+      lastGridFocus = context.gridComposerFocusRequest
+      if lastGridFocus > 0 { memory.focusRequest += 1 }
+    }
+    if self.context.isTabContentHidden && !context.isTabContentHidden { viewport.requestLayout() }
+    self.screen = screen
+    self.context = context
+    self.context.presentationAnchor = self
+    self.context.applyCLIPalette()
+    if context.hostsSessionChrome {
+      chrome = nil
+      content = viewport
+    } else if chrome == nil {
+      let host = SessionChromeView(content: viewport, ownsSession: true)
+      chrome = host
+      content = host
+    }
+    refresh()
+  }
+
+  private func measure(_ width: CGFloat) {
+    guard !context.isTabContentHidden, width > 0 else { return }
+    let result = LayoutWidth.measuring(width, compactBelow: 560, previous: measured)
+    if measured != result {
+      measured = result
+      Task { @MainActor [weak self] in self?.refresh() }
+    }
+  }
+
+  private func refresh() {
+    let render = ConversationRender(screen: screen, memory: memory, context: context)
+    // Track only changes that affect the containing regions or keyboard ownership.
+    observation.bind({ render.signals }, update: { [weak self] _ in self?.display(render) })
+  }
+
+  private func display(_ render: ConversationRender) {
+    _ = countsRenders("screen")
+    var values = context
+    let active = values.isShownTabPane
+    let chat = !render.showsTerminal
+    if let chrome {
+      chrome.update(render.chrome, in: values)
+      values = chrome.childContext
+    }
+    if measured == .compact { values.layoutWidth = .compact }
+    values.decisionDrafts = memory.drafts
+    values.decisionSurfaces = memory.surfaces
+    values.conversationActions = screen.actions
+    values.commandReturnOwner = render.commandReturn.owner
+    values.promptCommands = screen.composer.slashCommands
+    #if os(macOS)
+      values.transcriptFind = active && chat ? memory.find : nil
+      showFindBar(chat: chat, in: values)
+    #endif
+    origin.content = render.originBar?.makeView(in: values)
+    if chat, let read = screen.extras.tasksPreview, let show = screen.extras.showTasks {
+      tasks.content = ChatTasksPreviewBar(read: read, open: show).makeView(in: values)
+    } else {
+      tasks.content = nil
+    }
+    showTranscript(render, chat: chat, in: values)
+    showTerminal(!chat, in: values)
+    showDock(render, chat: chat, in: values)
+    if !screen.composer.asksToReplaceDraft { presentedReplace = false }
+    if active, contentIsAttached, !presentedReplace, screen.composer.asksToReplaceDraft {
+      presentedReplace = ReplaceDraftPrompt(
+        isAsking: true, replace: screen.composerActions.extras.replaceDraftWithEdit,
+        keep: screen.composerActions.extras.keepDraftOverEdit
+      ).present(in: values)
+    }
+    ActivePaneCommands(
+      commands: render.commands, commandReturn: render.commandReturn,
+      relay: memory.commandRelay
+    ).publish(in: values)
+    column.requestLayout()
+  }
+
+  #if os(macOS)
+    private func showFindBar(chat: Bool, in values: NativeViewContext) {
+      if memory.find.isPresented && chat && !values.isTabContentHidden {
+        let bar = TranscriptFindBar(
+          find: memory.find, state: screen.state,
+          liveRows: screen.liveRows, loadOlder: screen.actions.loadOlder)
+        if let view = search.content {
+          bar.update(view, in: values)
+        } else {
+          search.content = bar.makeView(in: values)
+        }
+      } else {
+        search.content = nil
       }
     }
-    if let reply = actions.replyWithSelection {
-      actions.replyWithSelection = { text in
-        reply(text)
-        focusRequest += 1
-      }
-    }
-    return actions
-  }
+  #endif
 
-  private var commands: SessionCommandActions {
-    let chat = !showsTerminal
-    var jump: (@MainActor () -> Void)?
-    var focus: (@MainActor () -> Void)?
-    if chat {
-      jump = { scrollRequest += 1 }
-      focus = { focusRequest += 1 }
-    }
-    var toggleMode: (@MainActor () -> Void)?
-    if offersTerminal {
-      let binding = $mode
-      toggleMode = { binding.wrappedValue = binding.wrappedValue == .chat ? .terminal : .chat }
-    }
-    var openChanges: (@MainActor () -> Void)?
-    if extras.slots.showsWorkspaceFiles { openChanges = { chrome.showPanel(.changes) } }
-    var actions = SessionCommandActions(
-      send: sendCommand,
-      interrupt: composer.isRunning ? composerActions.interrupt : nil,
-      jumpToLatest: jump, focusComposer: focus,
-      toggleInspector: extras.togglePanel ?? { showsInspector.toggle() },
-      previousSession: extras.navigation.previousSession,
-      nextSession: extras.navigation.nextSession,
-      toggleViewMode: toggleMode,
-      openChanges: openChanges)
-    if chat, let configuration = composer.configuration, configuration.acceptsChanges {
-      addModelCommands(to: &actions, configuration: configuration)
-    }
-    if let summary = state.summary, summary.canRename, extras.sessionActions.rename != nil {
-      actions.rename = {
-        renameText = summary.title
-        renaming = summary
-      }
-    }
-    // As the web's Option-Command-U: an unread session reads again, any other is marked unread.
-    if let summary = state.summary, let setUnread = extras.sessionActions.setUnread {
-      let isUnread = extras.sessionActions.isUnread
-      actions.toggleUnread = { setUnread(summary, !(isUnread?(summary.id) ?? false)) }
-    }
-    actions.addNestedAgent = chrome.addNestedAgentCommand
-    if offersTerminal {
-      extras.terminalSplit?.addCommands(to: &actions, isShown: showsTerminal)
-    }
-    if let summary = state.summary { addRowCommands(to: &actions, summary: summary) }
-    return actions
-  }
-
-  /// Pin, Archive and Fork, as the session's menus offer them (the web's desktop commands).
-  private func addRowCommands(to actions: inout SessionCommandActions, summary: SessionSummary) {
-    let sessionActions = extras.sessionActions
-    if let setPinned = sessionActions.setPinned, summary.canPin, !summary.isArchived {
-      actions.togglePin = { setPinned(summary, !summary.isPinned) }
-    }
-    if let setArchived = sessionActions.setArchived, summary.canArchive, !summary.isArchived {
-      actions.archive = { setArchived(summary, true) }
-    }
-    if let fork = sessionActions.fork, sessionActions.forkUnavailableReason?(summary) == nil {
-      actions.fork = { fork(summary) }
-    }
-  }
-
-  /// The composer with this screen's picker requests.
-  private var composerState: ComposerViewState {
-    var state = composer
-    state.modelPickerRequest = modelPickerRequest
-    return state
-  }
-
-  /// Choose Model, Next Model and Next Reasoning Effort, where the session offers them.
-  private func addModelCommands(
-    to actions: inout SessionCommandActions, configuration: ComposerConfiguration
+  private func showTranscript(
+    _ render: ConversationRender, chat: Bool, in values: NativeViewContext
   ) {
-    if let selectModel = composerActions.selectModel, !configuration.visibleModels.isEmpty {
-      actions.chooseModel = { modelPickerRequest += 1 }
-      if let next = configuration.nextModelID { actions.cycleModel = { selectModel(next) } }
+    drop.isHidden = !chat
+    drop.configure(
+      isEnabled: chat && screen.composer.acceptsAttachments
+        && screen.composer.availability == .available,
+      in: values, add: screen.composerActions.addAttachments)
+    let transcript = TranscriptView(
+      state: screen.state, liveRows: screen.liveRows, actions: render.transcriptActions,
+      scrollToLatestRequest: memory.scrollRequest)
+    var rows = values.decisionApproveShortcut(
+      memory.approveCandidate, on: .inline, owner: values.commandReturnOwner)
+    rows.isTabContentHidden = values.isTabContentHidden || !chat
+    if let mounted = drop.content {
+      transcript.update(mounted, in: rows)
+    } else {
+      drop.content = transcript.makeView(in: rows)
     }
-    if let selectEffort = composerActions.selectEffort, let next = configuration.nextEffort {
-      actions.cycleEffort = { selectEffort(next) }
+  }
+
+  private func showDock(_ render: ConversationRender, chat: Bool, in values: NativeViewContext) {
+    let state = screen.state
+    var dockValues = values
+    if !chat { dockValues.decisionSurfaces = nil }
+    var decisionDock = DecisionDock(state: state, actions: screen.actions)
+    decisionDock.onShortcutChange = { [memory] in memory.approveCandidate = $0 }
+    if let view = dock.content {
+      decisionDock.update(view, in: dockValues)
+    } else {
+      dock.content = decisionDock.makeView(in: dockValues)
     }
+    terminalGap.isHidden = chat || state.decisions.isEmpty
+    if chat {
+      let input = TranscriptComposer(
+        draft: screen.draft, state: render.composerState, actions: screen.composerActions,
+        focusRequest: memory.focusRequest + screen.composer.editLoads
+      ) { [memory] in memory.draftPresence.report($0) }
+      if let mounted = composer.content {
+        input.update(mounted, in: values)
+      } else {
+        composer.content = input.makeView(in: values)
+      }
+    } else {
+      composer.content = nil
+    }
+  }
+
+  private func showTerminal(_ showing: Bool, in context: NativeViewContext) {
+    terminal.isHidden = !showing
+    guard showing && !context.isTabContentHidden else {
+      terminal.content = nil
+      terminalBand.content = nil
+      mountedPanes = false
+      return
+    }
+    let pane = TerminalPane(
+      status: screen.state.terminal, keepsPanes: screen.state.terminalKeepsPanes,
+      resume: screen.actions.resume)
+    terminalBand.content = pane.band(in: context)
+    if pane.showsPanes {
+      terminal.identify("session-terminal")
+      if mountedPanes, let mounted = terminal.content {
+        screen.updateTerminal(mounted, context)
+      } else {
+        terminal.content = screen.terminal(context)
+      }
+    } else {
+      terminal.identify(nil)
+      terminal.content = pane.stateView(in: context)
+    }
+    mountedPanes = pane.showsPanes
   }
 }

@@ -1,13 +1,15 @@
-public import SwiftUI
+public import OmnigentPlatform
 
 #if os(macOS)
-  import AppKit
+  public import AppKit
+#else
+  public import UIKit
 #endif
 
 /// A window's tabs: one shown, or two side by side in panes with a draggable divider, and the
 /// rest kept built out of sight (``KeptAliveTabs``). Both panes look the same; the strip marks
 /// the focused pane's tab. The focused pane publishes its menu commands
-/// (``EnvironmentValues/isActiveTabPane``); a click or tap in the other pane focuses it.
+/// (``NativeViewContext/isActiveTabPane``); a click or tap in the other pane focuses it.
 ///
 /// A tab is the same view shown whole, in a pane or hidden, so splitting, unsplitting and
 /// showing another session's tabs build nothing that was built.
@@ -18,38 +20,22 @@ public import SwiftUI
 ///
 /// While a tab is dragged out of the strip (``TabDragTracker``), the content previews where it
 /// would land: the other pane of a split, or either edge of a single pane.
-public struct TabSplitView<Item: Identifiable, Content: View>: View {
-  private let items: [Item]
-  private let shownID: Item.ID
-  private let paneOf: (Item) -> TabPane?
-  private let split: TabSplitState?
-  private let layout: PaneLayout<String>?
-  @State private var tileDrag: (path: [Int], ratio: Double)?
-  private let actions: TabActions
-  private let content: (Item) -> Content
+public struct TabSplitView<Item: Identifiable> {
+  fileprivate let items: [Item]
+  fileprivate let shownID: Item.ID
+  fileprivate let paneOf: (Item) -> TabPane?
+  fileprivate let split: TabSplitState?
+  fileprivate let layout: PaneLayout<String>?
+  fileprivate let actions: TabActions
+  private let updateContent: (NativeView, Item, NativeViewContext) -> Void
+  private let content: (Item, NativeViewContext) -> NativeView
 
-  /// Whether the content is wide enough for both panes; assumed so until measured, so a split
-  /// never starts single. A flag, not the width, so resizing re-renders only when it flips.
-  @State private var fitsBoth = true
-  @State private var measured = MeasuredWidth()
-  @State private var liveFraction: Double?
-  /// An unfolded Duo's hinge, in the content's coordinates.
-  @State private var hinge: CGRect?
-  @Environment(\.horizontalSizeClass) private var sizeClass
-  @Environment(TabDragTracker.self) private var tracker: TabDragTracker?
-
-  /// Creates the view over tabs that stay built.
-  /// - Parameters:
-  ///   - tabs: The tabs to keep built, the shown ones among them, in a stable order.
-  ///   - shownID: The tab on screen, or the focused pane's when split.
-  ///   - split: The panes and their tabs; `nil` shows one pane.
-  ///   - layout: The recursive workspace layout, when active.
-  ///   - actions: Focus, divider and drop actions.
-  ///   - content: A tab's content.
+  /// Shows the selected tabs in the saved pane layout.
   public init(
     _ tabs: [Item], shownID: String, split: TabSplitState?, layout: PaneLayout<String>? = nil,
     actions: TabActions,
-    @ViewBuilder content: @escaping (Item) -> Content
+    updateContent: @escaping (NativeView, Item, NativeViewContext) -> Void = { _, _, _ in },
+    content: @escaping (Item, NativeViewContext) -> NativeView
   ) where Item.ID == String {
     items = tabs
     self.shownID = shownID
@@ -57,17 +43,15 @@ public struct TabSplitView<Item: Identifiable, Content: View>: View {
     paneOf = { tab in TabPane.allCases.first { split?.activeID($0) == tab.id } }
     self.split = split
     self.actions = actions
+    self.updateContent = updateContent
     self.content = content
   }
 
-  /// Creates the view over one tab per pane, with nothing kept beside them.
-  /// - Parameters:
-  ///   - split: The panes; `nil` shows one pane.
-  ///   - actions: Focus, divider and drop actions.
-  ///   - content: A pane's content: its tab.
+  /// Provides one native view for each side of a two-pane split.
   public init(
     split: TabSplitState?, actions: TabActions,
-    @ViewBuilder content: @escaping (TabPane) -> Content
+    updateContent: @escaping (NativeView, TabPane, NativeViewContext) -> Void = { _, _, _ in },
+    content: @escaping (TabPane, NativeViewContext) -> NativeView
   ) where Item == TabPane {
     layout = nil
     items = split == nil ? [.leading] : TabPane.allCases
@@ -75,205 +59,45 @@ public struct TabSplitView<Item: Identifiable, Content: View>: View {
     paneOf = { $0 }
     self.split = split
     self.actions = actions
+    self.updateContent = updateContent
     self.content = content
   }
 
-  /// Whether both panes show: split, not compact, and wide enough for both.
-  var showsBoth: Bool {
-    split != nil && sizeClass != .compact && fitsBoth
+  /// Builds a tab region with its divider and drop targets.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let view = TabSplitSurface<Item>()
+    view.show(self, in: context)
+    return view
   }
 
-  private var visibleLayout: PaneLayout<String>? {
-    guard sizeClass != .compact, let layout else { return nil }
-    if let tileDrag { return layout.resizing(at: tileDrag.path, to: tileDrag.ratio) }
-    return layout
+  /// Reconciles panes and actions on the existing tab region.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? TabSplitSurface<Item>)?.show(self, in: context)
   }
 
-  private var dropLayout: PaneLayout<String>? {
-    guard actions.showTabInPane != nil, sizeClass != .compact else { return visibleLayout }
-    if let visibleLayout { return visibleLayout }
-    if showsBoth, let split, let left = split.leadingID, let right = split.trailingID {
-      return .split(axis: .columns, ratio: split.fraction, first: .pane(left), second: .pane(right))
+  fileprivate func keptTabs(in region: TabSplitRegion) -> KeptAliveTabs<Item> {
+    let tileIDs = region.tree.map { Set($0.keys) } ?? []
+    return KeptAliveTabs(
+      items, fraction: region.fraction, hinge: region.hinge, layout: region.tree,
+      place: { item in
+        if !tileIDs.isEmpty, let key = item.id as? String {
+          return tileIDs.contains(key) ? .tile(key, isFocused: item.id == shownID) : .hidden
+        }
+        if let split = region.classic {
+          return paneOf(item).map { .pane($0, isFocused: $0 == split.focused) } ?? .hidden
+        }
+        return item.id == shownID ? .whole : .hidden
+      }, updateContent: updateContent, content: content)
+  }
+
+  fileprivate func dropLayout(in region: TabSplitRegion) -> PaneLayout<String>? {
+    if let tree = region.tree { return tree }
+    guard actions.showTabInPane != nil, !region.compact else { return nil }
+    if let split = region.classic, let left = split.leadingID, let right = split.trailingID {
+      return .split(
+        axis: .columns, ratio: region.fraction, first: .pane(left), second: .pane(right))
     }
     return (shownID as? String).map { .pane($0) }
-  }
-
-  /// The left pane's share, following the divider while it is dragged.
-  private var fraction: Double {
-    liveFraction ?? split?.fraction ?? 0.5
-  }
-
-  /// Where a tab goes: its pane while both show, else the whole content for the shown one.
-  private func place(_ item: Item, tileIDs: Set<String>) -> KeptTabPlace {
-    if !tileIDs.isEmpty, let id = item.id as? String {
-      return tileIDs.contains(id) ? .tile(id, isFocused: item.id == shownID) : .hidden
-    }
-    if let split, showsBoth {
-      return paneOf(item).map { .pane($0, isFocused: $0 == split.focused) } ?? .hidden
-    }
-    return item.id == shownID ? .whole : .hidden
-  }
-
-  /// The view.
-  public var body: some View {
-    // The panes share the safe area; the outer panes' backgrounds and scroll views still
-    // reach under a floating sidebar or inspector, as one pane's do.
-    let tree = visibleLayout
-    let controls = dividerControls
-    let tileIDs = tree.map { Set($0.keys) } ?? []
-    KeptAliveTabs(
-      items, fraction: fraction, hinge: hinge, layout: tree,
-      place: { place($0, tileIDs: tileIDs) }, content: content
-    )
-    .environment(\.isActiveTabPane, true)
-    #if os(macOS)
-      .overlay {
-        MacWorkspacePaneHost(
-          controls: controls, classic: showsBoth ? split : nil, fraction: fraction,
-          isTiled: tree != nil, tracker: tracker, focus: focusPane)
-      }
-      .onChange(of: controls?.source) { _, _ in cancelDivider() }
-      .onDisappear(perform: cancelDivider)
-    #else
-      .modifier(PaneFocusOnClick(isActive: showsBoth || tree != nil) { focusPane(at: $0) })
-      // Markers beside the content, so the content keeps its own accessibility elements.
-      .background { if let split, showsBoth { paneMarkers(split) } }
-      .overlay { workspaceDividers(controls) }
-      .overlay {
-        if let target = tracker?.tileTarget {
-          GeometryReader { _ in
-            let frame = target.highlight
-            RoundedRectangle(cornerRadius: Theme.Radius.medium)
-            .fill(ThemeColor.focus.opacity(0.18))
-            .frame(width: frame.width, height: frame.height)
-            .position(x: frame.midX, y: frame.midY)
-          }
-          .allowsHitTesting(false)
-        } else if visibleLayout == nil {
-          TabDropPreview(isSplit: showsBoth, fraction: split?.fraction ?? 0.5)
-        }
-      }
-    #endif
-    .onChange(of: dropLayout, initial: true) { _, tree in tracker?.tileLayout = tree }
-
-    #if os(iOS)
-      .dropDestination(for: String.self) { items, location in
-        guard let showInPane = actions.showInPane,
-          let id = items.lazy.compactMap(TabDropPayload.tabID(in:)).first
-        else { return false }
-        if let tree = dropLayout,
-          let target = TabTileDrop.find(in: tree, size: measured.size, at: location)
-        {
-          return target.perform(id, actions: actions)
-        }
-        if dropLayout != nil { return false }
-        showInPane(id, location.x < measured.value / 2 ? .leading : .trailing)
-        return true
-      }
-    #endif
-    .onGeometryChange(for: CGSize.self) {
-      $0.size
-    } action: { size in
-      measured.size = size
-      let width = size.width
-      LoopProbe.record("tab split width", "\(width)")
-      measured.value = width
-      let fits = TabSplitState.fits(width: width)
-      if fitsBoth != fits { fitsBoth = fits }
-    }
-    #if os(iOS)
-      .onGeometryChange(for: CGRect?.self) {
-        TabSplitLayout.hinge(in: $0)
-      } action: {
-        hinge = $0
-      }
-    #endif
-    .onGeometryChange(for: WorkspaceDropFrame.self) { proxy in
-      let frame = proxy.frame(in: .global)
-      let dividerX: CGFloat?
-      if case .classic(let fraction, let hinge) = controls?.layout {
-        let panes = TabSplitLayout(width: frame.width, fraction: fraction, hinge: hinge)
-        dividerX = frame.minX + panes.leading + panes.gap / 2
-      } else {
-        dividerX = nil
-      }
-      return WorkspaceDropFrame(content: frame, dividerX: dividerX)
-    } action: {
-      tracker?.contentFrame = $0.content
-      tracker?.dividerX = $0.dividerX
-    }
-    .onChange(of: showsBoth, initial: true) { _, both in
-      tracker?.isSplit = both
-      if !both { tracker?.dividerX = nil }
-    }
-  }
-
-  /// Focuses the pane a click or tap at `position` landed in, when the other has focus.
-  private func focusPane(at position: CGPoint) {
-    if let tree = visibleLayout {
-      if let pane = tree.pane(at: position, in: CGRect(origin: .zero, size: measured.size)),
-        pane.key != shownID as? String
-      {
-        actions.select(pane.key)
-      }
-      return
-    }
-    let frames = TabSplitLayout(width: measured.value, fraction: fraction, hinge: hinge)
-    guard let pane = frames.pane(at: position.x), pane != split?.focused else { return }
-    actions.focusPane?(pane)
-  }
-
-  #if os(iOS)
-    private func paneMarkers(_ split: TabSplitState) -> some View {
-      GeometryReader { proxy in
-        let frames = TabSplitLayout(width: proxy.size.width, fraction: fraction, hinge: hinge)
-        HStack(spacing: frames.gap) {
-          ForEach(TabPane.allCases, id: \.self) { pane in
-            let isFocused = split.focused == pane
-            Color.clear
-              .accessibilityElement(children: .ignore)
-              .accessibilityLabel(isFocused ? "\(pane.label) pane, focused" : "\(pane.label) pane")
-              .accessibilityIdentifier("tab-pane-\(pane.rawValue)")
-              .frame(width: pane == .leading ? frames.leading : frames.trailing)
-          }
-        }
-      }
-    }
-
-    @ViewBuilder private func workspaceDividers(_ controls: WorkspacePaneDividers?) -> some View {
-      if let controls {
-        workspaceDividerOverlay(
-          controls.layout, source: controls.source, drag: controls.drag, commit: controls.commit,
-          cancel: cancelDivider
-        )
-      }
-    }
-  #endif
-
-  private var dividerControls: WorkspacePaneDividers? {
-    if let tree = visibleLayout, let layout {
-      return WorkspacePaneDividers(
-        layout: .tiled(tree), source: .tiled(layout),
-        drag: { path, ratio in tileDrag = (path, ratio) },
-        commit: { path, ratio in
-          tileDrag = nil
-          actions.resizePane?(path, ratio)
-        })
-    }
-    guard showsBoth else { return nil }
-    return WorkspacePaneDividers(
-      layout: .classic(fraction, hinge: hinge),
-      source: .classic(split?.fraction ?? 0.5, hinge: hinge),
-      drag: { _, ratio in liveFraction = ratio },
-      commit: { _, ratio in
-        liveFraction = nil
-        actions.setSplitFraction?(ratio)
-      })
-  }
-
-  private func cancelDivider() {
-    if tileDrag != nil { tileDrag = nil }
-    if liveFraction != nil { liveFraction = nil }
   }
 }
 
@@ -282,54 +106,173 @@ nonisolated extension TabPane: Identifiable {
   public var id: Self { self }
 }
 
-/// The highlight over the pane a dragged tab would land in.
-struct TabDropPreview: View {
-  let isSplit: Bool
-  let fraction: Double
-  @Environment(TabDragTracker.self) private var tracker: TabDragTracker?
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+private struct TabSplitRegion: Equatable {
+  var classic: TabSplitState?
+  var tree: PaneLayout<String>?
+  var fraction: Double
+  var hinge: CGRect?
+  var compact: Bool
 
-  var body: some View {
-    Group {
-      if let target = tracker?.target {
-        GeometryReader { proxy in
-          let share = isSplit ? (target == .leading ? fraction : 1 - fraction) : 0.5
-          let width = proxy.size.width * share
-          RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous)
-            .fill(ThemeColor.focus.opacity(0.12))
-            .overlay {
-              RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous)
-                .strokeBorder(ThemeColor.focus.opacity(0.6), lineWidth: 2)
-            }
-            .overlay {
-              Label("\(target.label) Pane", systemImage: "rectangle.split.2x1")
-                .font(.callout.weight(.medium))
-                .padding(.horizontal, Theme.Spacing.medium)
-                .padding(.vertical, Theme.Spacing.small)
-                .glassSurface(in: Capsule())
-            }
-            .padding(Theme.Spacing.small)
-            .frame(width: width)
-            .offset(x: target == .leading ? 0 : proxy.size.width - width)
-            .transition(.opacity)
-            .accessibilityIdentifier("tab-drop-\(target.rawValue)")
-        }
-        .allowsHitTesting(false)
-      }
+  var layout: WorkspaceDividerLayout? {
+    if let tree { return .tiled(tree) }
+    return classic == nil ? nil : .classic(fraction, hinge: hinge)
+  }
+
+  func preview(path: [Int], ratio: Double) -> Self {
+    var next = self
+    if let tree {
+      next.tree = tree.resizing(at: path, to: ratio)
+    } else {
+      next.fraction = ratio
     }
-    .animation(reduceMotion ? nil : Theme.Motion.feedback, value: tracker?.target)
+    return next
   }
 }
 
-nonisolated private struct WorkspaceDropFrame: Equatable, Sendable {
-  var content: CGRect
-  var dividerX: CGFloat?
+private final class TabSplitSurface<Item: Identifiable>: NativeLayoutView {
+  private let tabs = KeptTabsSurface<Item>()
+  private var model: TabSplitView<Item>?
+  private var context = NativeViewContext()
+  private var source: TabSplitRegion?
+  private var preview: TabSplitRegion?
+  private var refresh = false
+  #if os(macOS)
+    private let overlay = MacWorkspacePaneView()
+  #else
+    private let overlay = MobileWorkspacePaneView()
+  #endif
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    addSubview(tabs)
+    addSubview(overlay)
+    attachmentDidChange = { [weak self] attached in
+      if !attached { self?.preview = nil }
+      self?.requestLayout()
+    }
+    #if os(iOS)
+      overlay.observeInteractions(on: self)
+      registerForTraitChanges([UITraitHorizontalSizeClass.self]) { (view: Self, _) in
+        view.requestLayout()
+      }
+    #endif
+  }
+
+  func show(_ next: TabSplitView<Item>, in context: NativeViewContext) {
+    self.context = context
+    model = next
+    refresh = true
+    arrange(in: bounds)
+  }
+
+  override func arrange(in rect: CGRect) {
+    guard let model, !rect.isEmpty else { return }
+    let saved = region(for: model, width: rect.width)
+    let placementChanged = source?.classic != saved.classic || source?.tree != saved.tree
+    if source != saved { preview = nil }
+    source = saved
+    let current = preview ?? saved
+    let update = refresh || placementChanged
+    refresh = false
+    tabs.place(in: rect)
+    tabs.show(model.keptTabs(in: current), in: context, refresh: update)
+    overlay.place(in: rect)
+    let tracker = context.isTabContentHidden ? nil : context.tabDragTracker
+    let drop = model.dropLayout(in: current)
+    if let tracker { track(current, drop: drop, in: tracker) }
+    let dividers = controls(for: current, source: saved)
+    #if os(macOS)
+      let host = MacWorkspacePaneHost(
+        controls: dividers, classic: current.classic, fraction: current.fraction,
+        isTiled: current.tree != nil, tracker: tracker,
+        focus: { [weak self] in self?.focusPane(at: $0) })
+      host.refresh(overlay, context: .init(coordinator: (), environment: context))
+    #else
+      overlay.show(
+        .init(dividers: dividers, classic: current.classic, drop: drop, actions: model.actions),
+        in: context,
+        focus: { [weak self] in self?.focusPane(at: $0) },
+        cancel: { [weak self] in self?.setPreview(nil) })
+    #endif
+  }
+
+  private func region(for model: TabSplitView<Item>, width: CGFloat) -> TabSplitRegion {
+    #if os(macOS)
+      let compact = false
+      let tree = model.layout
+      let hinge: CGRect? = nil
+    #else
+      let compact = traitCollection.horizontalSizeClass == .compact
+      let hinge = sideBySideHinge()
+      let tree = compact ? nil : model.layout
+    #endif
+    let classic = !compact && tree == nil && TabSplitState.fits(width: width) ? model.split : nil
+    return TabSplitRegion(
+      classic: classic, tree: tree, fraction: classic?.fraction ?? 0.5, hinge: hinge,
+      compact: compact)
+  }
+
+  private func track(
+    _ region: TabSplitRegion, drop: PaneLayout<String>?, in tracker: TabDragTracker
+  ) {
+    let frame = tabCoordinates
+    tracker.contentFrame = frame
+    tracker.tileLayout = drop
+    tracker.isSplit = region.classic != nil
+    var position: CGFloat?
+    if region.classic != nil {
+      let panes = TabSplitLayout(width: frame.width, fraction: region.fraction, hinge: region.hinge)
+      position = frame.minX + panes.leading + panes.gap / 2
+    }
+    if tracker.dividerX != position { tracker.dividerX = position }
+  }
+
+  private func focusPane(at point: CGPoint) {
+    guard let model, let region = preview ?? source, !context.isTabContentHidden else { return }
+    if let tree = region.tree {
+      if let pane = tree.pane(at: point, in: bounds), pane.key != model.shownID as? String {
+        model.actions.select(pane.key)
+      }
+      return
+    }
+    let layout = TabSplitLayout(width: bounds.width, fraction: region.fraction, hinge: region.hinge)
+    guard let pane = layout.pane(at: point.x), let classic = region.classic, pane != classic.focused
+    else { return }
+    model.actions.focusPane?(pane)
+  }
+
+  private func setPreview(_ value: TabSplitRegion?) {
+    guard value != preview else { return }
+    preview = value
+    requestLayout()
+  }
+
+  private func controls(for current: TabSplitRegion, source: TabSplitRegion)
+    -> WorkspacePaneDividers?
+  {
+    guard let layout = current.layout, let saved = source.layout else { return nil }
+    return WorkspacePaneDividers(
+      layout: layout, source: saved,
+      drag: { [weak self] path, ratio in self?.setPreview(source.preview(path: path, ratio: ratio))
+      },
+      commit: { [weak self] path, ratio in
+        self?.setPreview(nil)
+        if source.tree != nil {
+          self?.model?.actions.resizePane?(path, ratio)
+        } else {
+          self?.model?.actions.setSplitFraction?(ratio)
+        }
+      })
+  }
 }
 
-/// The content's latest width, read only when a tab drops or a pane is clicked, so it never
-/// re-renders the view.
-@MainActor
-private final class MeasuredWidth {
-  var size: CGSize = .zero
-  var value = CGFloat.greatestFiniteMagnitude
+extension NativeView {
+  /// Window coordinates with a top-left origin for strip and pane drag targets.
+  var tabCoordinates: CGRect {
+    var frame = convert(bounds, to: nil)
+    #if os(macOS)
+      frame.origin.y = (unsafe window?.contentLayoutRect.maxY ?? 0) - frame.maxY
+    #endif
+    return frame
+  }
 }

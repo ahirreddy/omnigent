@@ -1,6 +1,5 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
   /// A view filled with one color: a prompt's band.
   final class TranscriptTableCLIFillView: NSView {

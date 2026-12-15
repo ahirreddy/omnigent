@@ -1,84 +1,46 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
 
-  /// While a window resizes, a frame holds layout passes that disagree by a point. Reporting
-  /// positions flips them within the frame: SwiftUI logs "Geometry action is cycling between
-  /// duplicate values" and the dock's state updates for nothing.
+  /// Layout passes can disagree by a point while resizing. Visibility should stay stable.
   @Suite("Decision surfaces in a window being resized", .serialized)
   @MainActor
   struct DecisionSurfaceGeometryTests {
     /// A card under a spacer of `above` points, in a scroll view over a bar.
-    private struct Column: View {
+    private struct Column {
       let surfaces: DecisionSurfaces
       let above: CGFloat
       let bar: CGFloat
 
-      var body: some View {
-        ScrollView {
-          VStack(spacing: 0) {
-            Color.gray.frame(height: above)
-            Color.red.frame(height: 200).reportsInlineDecision("card", showsApprove: true)
-          }
-        }
-        .safeAreaBar(edge: .bottom, spacing: 0) { Color.blue.frame(height: bar) }
-        .environment(surfaces)
+      func makeView() -> NSView {
+        let values = NativeViewContext().setting(\.decisionSurfaces, surfaces)
+        let card = InlineDecisionReporter(
+          SizedContent(NSView(), height: 200), id: "card", showsApprove: true, in: values)
+        let column = NativeStack(views: [SizedContent(NSView(), height: above), card])
+        let stack = NativeStack()
+        stack.append(NativeScrollPane(content: column), share: 1)
+        stack.append(NSView(), fixed: bar)
+        return stack
       }
     }
 
-    /// The real conversation with a decision, the state chaos runs saw the fault in.
-    private struct Conversation: View {
-      var body: some View {
-        GalleryConversation(state: Self.state, composer: PreviewData.composerRunning)
-      }
-
-      private static var state: ConversationViewState {
-        var state = PreviewData.conversation
-        state.decisions = [PreviewData.codexCommand]
-        return state
-      }
-    }
-
-    /// A following transcript with two requests waiting inline above the dock, at a fixed size
-    /// as a gallery page draws it.
-    private struct TwoRequests: View {
-      static let pane = CGSize(width: 1_007, height: 775)
-
-      var body: some View {
-        GalleryConversation(
-          state: PreviewData.shellConversation, composer: PreviewData.sessionComposer
-        )
-        .frame(width: Self.pane.width, height: Self.pane.height)
-      }
-    }
-
-    /// Counts its layout passes and drops its content past ``limit``: a dock and its cards
-    /// answering each other inside one pass would never give the test its thread back.
-    private final class BoundedHost: NSHostingView<AnyView> {
-      /// Several times the passes a settling conversation takes.
+    /// Stops a runaway layout before it can hang the test process.
+    private final class BoundedHost: NativeSlot {
       static let limit = 100
       private(set) var layoutPasses = 0
       private(set) var gaveUp = false
 
-      override func updateConstraints() {
-        giveUpPastLimit()
-        super.updateConstraints()
-      }
-
-      override func layout() {
+      override func arrange(in rect: CGRect) {
         layoutPasses += 1
-        giveUpPastLimit()
-        super.layout()
-      }
-
-      private func giveUpPastLimit() {
-        guard layoutPasses > Self.limit, !gaveUp else { return }
-        gaveUp = true
-        rootView = AnyView(EmptyView())
+        if layoutPasses > Self.limit && !gaveUp {
+          gaveUp = true
+          content = nil
+        }
+        super.arrange(in: rect)
       }
     }
 
@@ -90,17 +52,18 @@
         LoopProbe.sink = nil
         HangTrace.isEnabled = false
       }
-      let screen = OffscreenWindow(EmptyView(), width: TwoRequests.pane.width, height: 100)
+      let pane = CGSize(width: 1_007, height: 775)
+      let screen = OffscreenWindow(NSView(), width: pane.width, height: 100)
       defer { screen.close() }
-      let host = BoundedHost(rootView: AnyView(TwoRequests()))
-      host.sizingOptions = []
-      // The navigation bar stays in the content, over the transcript, as an exported page's.
-      host.sceneBridgingOptions = []
+      let host = BoundedHost(frame: .zero)
+      host.content = GalleryConversation(
+        state: PreviewData.shellConversation, composer: PreviewData.sessionComposer
+      ).makeView()
       screen.window.contentView = host
       // Laid out in a window too short for it, which has its size before the run loop is back.
       host.layoutSubtreeIfNeeded()
-      screen.window.setContentSize(TwoRequests.pane)
-      host.frame = CGRect(origin: .zero, size: TwoRequests.pane)
+      screen.window.setContentSize(pane)
+      host.frame = CGRect(origin: .zero, size: pane)
       host.layoutSubtreeIfNeeded()
       screen.settle(2)
       #expect(!host.gaveUp, "layout was still running after \(host.layoutPasses) passes")
@@ -111,11 +74,70 @@
         "the requests still change surface")
     }
 
+    @Test("An inline question keeps its editor when the viewport or the draft changes")
+    func inlineQuestionStaysMounted() async throws {
+      let surfaces = DecisionSurfaces()
+      let viewport = TranscriptTableViewport()
+      let drafts = DecisionDrafts()
+      var values = NativeViewContext()
+      values.decisionSurfaces = surfaces
+      values.transcriptTableViewport = viewport
+      values.decisionDrafts = drafts
+      values.answerSessionDirectory = AnswerSessionDirectory(loaded: { [] }, search: { _ in [] })
+      values.conversationActions = GalleryActions.conversation
+      let environment = TranscriptTableEnvironment()
+      environment.values = values
+      let question = PreviewData.claudeQuestion
+      var state = PreviewData.conversation
+      state.decisions = [question]
+      let row = TranscriptTableRow(.footer(TranscriptTableFooter(decisions: state)))
+      let cell = TranscriptTableFittedCell(environment: environment)
+      let frame = CGRect(x: 0, y: 0, width: 820, height: 960)
+      viewport.setFooter(frame)
+      let screen = OffscreenWindow(cell, width: frame.width, height: frame.height)
+      defer { screen.close() }
+      cell.show(row, version: 1, width: frame.width)
+      await screen.settleTasks()
+      let editor = try #require(screen.allViews.compactMap { $0 as? AnswerSessionField }.first)
+      #expect(surfaces.visibility.onScreen == [question.id])
+      viewport.setFooter(frame.offsetBy(dx: 0, dy: 1))
+      await screen.settleTasks()
+      #expect(editor.isDescendant(of: cell))
+      guard case .form(let fields) = question.kind else {
+        Issue.record("Expected a question with form fields")
+        return
+      }
+      let field = try #require(fields.first { $0.allowsCustom })
+      drafts.binding(question.id).value.custom[field.key] = "Other"
+      await screen.settleTasks()
+      #expect(editor.isDescendant(of: cell))
+      viewport.setFooter(frame.offsetBy(dx: 0, dy: -frame.height))
+      await screen.settleTasks()
+      #expect(surfaces.visibility.onScreen.isEmpty)
+      viewport.setFooter(frame)
+      await screen.settleTasks()
+      #expect(surfaces.visibility.onScreen == [question.id])
+      #expect(editor.isDescendant(of: cell))
+      #expect(try cancelButton(for: question.id, in: screen).isEnabled)
+      values.conversationActions.respond = nil
+      environment.values = values
+      await screen.settleTasks()
+      #expect(try !cancelButton(for: question.id, in: screen).isEnabled)
+    }
+
+    private func cancelButton(for id: String, in screen: OffscreenWindow<NSView>) throws -> NSButton
+    {
+      try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "decision-cancel-\(id)"
+        })
+    }
+
     @Test("A card under the bar isn't on screen, and one above it is")
     func viewportEndsAtTheBar() {
       let surfaces = DecisionSurfaces()
       let screen = OffscreenWindow(
-        Column(surfaces: surfaces, above: 20, bar: 100), width: 400, height: 400)
+        Column(surfaces: surfaces, above: 20, bar: 100).makeView(), width: 400, height: 400)
       defer { screen.close() }
       screen.settle()
       #expect(surfaces.visibility.onScreen == ["card"])
@@ -123,7 +145,7 @@
 
       let covered = DecisionSurfaces()
       let coveredScreen = OffscreenWindow(
-        Column(surfaces: covered, above: 305, bar: 100), width: 400, height: 400)
+        Column(surfaces: covered, above: 305, bar: 100).makeView(), width: 400, height: 400)
       defer { coveredScreen.close() }
       coveredScreen.settle()
       #expect(covered.visibility.onScreen.isEmpty, "the bar covers all but a sliver of it")
@@ -137,7 +159,10 @@
         LoopProbe.sink = nil
         HangTrace.isEnabled = false
       }
-      let screen = OffscreenWindow(Conversation(), width: 800, height: 600)
+      var state = PreviewData.conversation
+      state.decisions = [PreviewData.codexCommand]
+      let screen = OffscreenWindow(
+        GalleryConversation(state: state).makeView(), width: 800, height: 600)
       defer { screen.close() }
       screen.settle()
       let settled = HangTrace.tallies()

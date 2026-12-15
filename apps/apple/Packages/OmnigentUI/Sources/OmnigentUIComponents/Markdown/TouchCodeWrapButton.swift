@@ -1,5 +1,5 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
   /// The same wrap control in a drawn header and in a horizontally scrolling code block.
@@ -34,17 +34,20 @@
     }
   }
 
-  struct CodeWrapControl: UIViewRepresentable {
-    @Binding var wraps: Bool
-    @Environment(\.typeRamp) private var ramp
+  struct CodeWrapControl: NativeControlConfiguration {
+    @NativeValue var wraps: Bool
 
-    func makeUIView(context: Context) -> TouchCodeWrapButton {
+    typealias Coordinator = Void
+    typealias Control = TouchCodeWrapButton
+    func makeControl(context: Context) -> TouchCodeWrapButton {
       TouchCodeWrapButton(type: .system)
     }
 
-    func updateUIView(_ button: TouchCodeWrapButton, context: Context) {
+    func refresh(_ button: TouchCodeWrapButton, context: Context) {
       button.tintColor = .secondaryLabel
-      button.show(wrapped: wraps, symbol: .init(pointSize: ramp.body)) { wraps = $0 }
+      button.show(wrapped: wraps, symbol: .init(pointSize: context.environment.typeRamp.body)) {
+        wraps = $0
+      }
     }
   }
 #endif

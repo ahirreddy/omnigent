@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -33,15 +33,15 @@
       search.open = { _ in spy.calls.append("search") }
       let settings = SettingsScreenPresenter()
       settings.open = { spy.calls.append("settings") }
+      var context = NativeViewContext()
+      context.locale = Locale(identifier: rightToLeft ? "ar" : "fr")
+      context.isDark = rightToLeft
+      context.appBranding = AppBranding(appName: "Résumé")
+      context.isRightToLeft = rightToLeft
+      context.openCommandPalette = OpenCommandPaletteAction(presenter: search)
+      context.openSettingsPage = OpenSettingsScreenAction(presenter: settings)
       let screen = OffscreenWindow(
-        SidebarHeader(state: state, actions: actions)
-          .environment(\.usesAppKitSidebarRows, true)
-          .environment(\.locale, Locale(identifier: rightToLeft ? "ar" : "fr"))
-          .environment(\.colorScheme, rightToLeft ? .dark : .light)
-          .environment(\.appBranding, AppBranding(appName: "Résumé"))
-          .environment(\.layoutDirection, rightToLeft ? .rightToLeft : .leftToRight)
-          .environment(\.openCommandPalette, OpenCommandPaletteAction(presenter: search))
-          .environment(\.openSettingsPage, OpenSettingsScreenAction(presenter: settings)),
+        SidebarHeader(state: state, actions: actions).makeView(in: context),
         width: 143, height: 100, appearance: rightToLeft ? .darkAqua : .aqua)
       defer { screen.close() }
       let brand = try control("sidebar-brand", in: screen)
@@ -70,7 +70,7 @@
       #expect(spy.calls.last == "server settings")
     }
 
-    func control<Content: View>(_ id: String, in screen: OffscreenWindow<Content>) throws
+    func control(_ id: String, in screen: OffscreenWindow<NSView>) throws
       -> NSButton
     {
       _ = try screen.withAccessibilityTree { try screen.accessibilityElement(id) }
@@ -86,10 +86,10 @@
         id: "search", label: "Search here", icon: "search", extensionID: "tools", route: "/search")
       var state = state
       state.extensionEntries = [entry]
-      let items = SidebarNavigationItem.rows(state, gadgets: true, filters: true)
+      let items = SidebarNavigationItem.rows(state, gadgets: nil, filters: true)
       for item in items where item.destination != nil {
         let face = try #require(
-          MacSidebarNavigationSource(
+          SidebarNavigationSource(
             item, state: state, selection: item.destination, actions: actions))
         #expect(face.selected && face.label.title == item.title)
         #expect(face.toggle == nil)
@@ -99,7 +99,7 @@
       #expect(page.labelInfo?.symbol == entry.systemImage)
       for item in [SidebarNavigationItem.gadgets, .pagesFailure] {
         #expect(
-          MacSidebarNavigationSource(item, state: state, selection: nil, actions: actions) == nil)
+          SidebarNavigationSource(item, state: state, selection: nil, actions: actions) == nil)
       }
       state.projects = [SessionProject(id: "tools", name: "Tools", sessionIds: [])]
       state.composingFolderID = "tools"
@@ -112,18 +112,18 @@
       var actions = actions
       var received: [SessionFilter?] = []
       #expect(
-        MacSidebarNavigationSource(
+        SidebarNavigationSource(
           .filter(.running), state: state, selection: .inbox, actions: actions) == nil)
       actions.setQuickFilter = { received.append($0) }
       let inactive = try #require(
-        MacSidebarNavigationSource(
+        SidebarNavigationSource(
           .filter(.running), state: state, selection: .inbox, actions: actions))
       #expect(!inactive.selected && inactive.item.destination == nil)
       #expect(inactive.label.identifier == "quick-filter-running")
       inactive.toggle?()
       state.quickFilter = .running
       let active = try #require(
-        MacSidebarNavigationSource(
+        SidebarNavigationSource(
           .filter(.running), state: state, selection: .inbox, actions: actions))
       #expect(active.selected && active.help == "Show all sessions")
       active.toggle?()
@@ -137,9 +137,9 @@
       state.list.filterCounts = [.running: 8]
       var actions = actions
       actions.setQuickFilter = { _ in }
-      func face(_ item: SidebarNavigationItem) throws -> MacSidebarNavigationSource {
+      func face(_ item: SidebarNavigationItem) throws -> SidebarNavigationSource {
         try #require(
-          MacSidebarNavigationSource(item, state: state, selection: nil, actions: actions))
+          SidebarNavigationSource(item, state: state, selection: nil, actions: actions))
       }
       #expect(try face(.inbox).snapshotBadge == "21")
       #expect(try face(.filter(.running)).snapshotBadge == "8")
@@ -169,7 +169,7 @@
       let button = cell.button
       func show(_ item: SidebarNavigationItem) throws {
         let source = try #require(
-          MacSidebarNavigationSource(item, state: state, selection: .inbox, actions: actions))
+          SidebarNavigationSource(item, state: state, selection: .inbox, actions: actions))
         cell.show(source, environment: .init(), fonts: .init()) { opened += 1 }
       }
       try show(.inbox)
@@ -192,7 +192,7 @@
       var actions = spy.actions
       actions.live = live.live
       let screen = OffscreenWindow(
-        SidebarHarness(spy: spy, actions: actions).environment(\.usesAppKitSidebarRows, true),
+        SidebarHarness(spy: spy, actions: actions),
         width: 320, height: 820)
       defer { screen.close() }
       let table = try #require(screen.list as? MacSidebarListView)
@@ -242,9 +242,10 @@
       var state = state
       state.grids = [SidebarGrid(id: "review", title: "Review grid")]
       let spy = SidebarSpy(state)
+      var context = NativeViewContext()
+      context.isRightToLeft = true
       let screen = OffscreenWindow(
-        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, true)
-          .environment(\.layoutDirection, .rightToLeft), width: 320, height: 520)
+        SidebarHarness(spy: spy, in: context), width: 320, height: 520)
       defer { screen.close() }
       let table = try #require(screen.list as? MacSidebarListView)
       await screen.settleTasks()
@@ -261,9 +262,9 @@
       #expect(await screen.waitUntil { table.numberOfRows == count })
     }
 
-    private func checkMenus<Content: View>(
+    private func checkMenus(
       _ sort: NSButton, projects: NSButton, display: NSButton,
-      screen: OffscreenWindow<Content>, spy: SidebarSpy
+      screen: OffscreenWindow<NSView>, spy: SidebarSpy
     ) throws {
       defer { SystemSideEffects.reset() }
       SystemSideEffects.chooseFromMenus(SessionGroupSort.name.title)
@@ -334,8 +335,7 @@
         choose: { filters = $0 }, save: { events.append("save") },
         apply: { events.append("apply \($0)") }, delete: { events.append("delete \($0)") })
       let screen = OffscreenWindow(
-        SidebarHarness(spy: spy, actions: actions)
-          .environment(\.usesAppKitSidebarRows, true), width: 340, height: 920)
+        SidebarHarness(spy: spy, actions: actions), width: 340, height: 920)
       defer { screen.close() }
       await screen.settleTasks()
       let button = try #require(

@@ -1,4 +1,11 @@
-import SwiftUI
+import Foundation
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// A review comment's body in parts: Markdown, and the ```` ```suggestion ```` blocks that
 /// replace the lines the conversation is on.
@@ -106,7 +113,7 @@ nonisolated public struct PullRequestSuggestionSource: Hashable, Sendable {
 
 /// A suggested change drawn as the lines it removes over the ones it adds, as the web's
 /// `ReviewSuggestion`; without the original lines, the replacement alone.
-struct PullRequestSuggestionView: View {
+struct PullRequestSuggestionView {
   let source: PullRequestSuggestionSource?
   let replacement: String
 
@@ -114,62 +121,95 @@ struct PullRequestSuggestionView: View {
     replacement.isEmpty ? [] : replacement.components(separatedBy: "\n")
   }
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      HStack(spacing: Theme.Spacing.small) {
-        Text("Suggested change")
-        if source?.original == true {
-          Text("Original context").font(.caption2)
-        }
-      }
-      .font(.caption)
-      .foregroundStyle(.secondary)
-      .padding(.horizontal, Theme.Spacing.small)
-      .padding(.vertical, Theme.Spacing.extraSmall)
-      Divider()
-      if let source {
-        VStack(alignment: .leading, spacing: 0) {
-          ForEach(Array(source.lines.enumerated()), id: \.offset) { index, line in
-            row("-", line, number: source.line + UInt64(index), color: .prRed)
-          }
-          ForEach(Array(added.enumerated()), id: \.offset) { index, line in
-            row("+", line, number: source.line + UInt64(index), color: .prGreen)
-          }
-        }
-        .padding(.vertical, Theme.Spacing.tiny)
-      } else {
-        Text("Original lines are unavailable for comparison.")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .padding(.horizontal, Theme.Spacing.small)
-          .padding(.top, Theme.Spacing.extraSmall)
-        Text(replacement.isEmpty ? "(Empty replacement)" : replacement)
-          .font(.caption.monospaced())
-          .textSelection(.enabled)
-          .padding(Theme.Spacing.small)
-      }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let card = NativeStack()
+    card.backdrop = ThemeBackdrop(.card(), in: context, radius: Theme.Radius.small)
+    card.describeContent("Suggested change")
+    let title = NativeStack(
+      .horizontal, spacing: Theme.Spacing.small,
+      insets: .init(horizontal: Theme.Spacing.small, vertical: Theme.Spacing.extraSmall),
+      alignment: .center)
+    title.append(
+      contentLabel("Suggested change", font: context.font(.caption1), color: .secondaryText))
+    if source?.original == true {
+      title.append(
+        contentLabel("Original context", font: context.font(.caption2), color: .secondaryText))
     }
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .cardSurface(cornerRadius: Theme.Radius.small)
-    .accessibilityElement(children: .contain)
-    .accessibilityLabel("Suggested change")
+    card.append(title)
+    card.append(contentDivider())
+    let font = NativeFont.monospacedSystemFont(
+      ofSize: context.font(.caption1).pointSize, weight: .regular)
+    if let source {
+      card.append(comparison(source, font: font, in: context))
+    } else {
+      let lines = NativeStack(spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.small))
+      lines.append(
+        contentLabel(
+          "Original lines are unavailable for comparison.",
+          font: context.font(.caption1), color: .secondaryText))
+      lines.append(
+        reviewText(replacement.isEmpty ? "(Empty replacement)" : replacement, font: font))
+      card.append(lines)
+    }
+    return card
   }
 
-  private func row(_ sign: String, _ text: String, number: UInt64, color: ThemeColor)
-    -> some View
-  {
-    HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.small) {
-      Text(String(number))
-        .foregroundStyle(.secondary)
-        .frame(minWidth: 28, alignment: .trailing)
-      Text(sign).foregroundStyle(color)
-      Text(text.isEmpty ? " " : text)
-        .textSelection(.enabled)
-        .frame(maxWidth: .infinity, alignment: .leading)
+  private func comparison(
+    _ source: PullRequestSuggestionSource, font: NativeFont,
+    in context: NativeViewContext
+  ) -> NativeView {
+    let lines = NativeStack(insets: .init(horizontal: 0, vertical: Theme.Spacing.tiny))
+    func append(_ text: [String], sign: String, color: ThemeColor) {
+      for (index, line) in text.enumerated() {
+        let row = NativeStack(
+          .horizontal, spacing: Theme.Spacing.small,
+          insets: .init(horizontal: Theme.Spacing.small, vertical: 0), alignment: .start)
+        row.backdrop = ThemeBackdrop(.card(tint: color.opacity(0.1)), in: context, radius: 0)
+        let number = contentLabel(
+          String(source.line + UInt64(index)), font: font, color: .secondaryText)
+        #if os(macOS)
+          number.alignment = .right
+        #else
+          number.textAlignment = .right
+        #endif
+        row.append(number, fixed: max(28, number.contentSizeThatFits().width))
+        row.append(contentLabel(sign, font: font, color: color.resolve(in: context)))
+        row.append(reviewText(line.isEmpty ? " " : line, font: font), share: 1)
+        lines.append(row)
+      }
     }
-    .font(.caption.monospaced())
-    .padding(.horizontal, Theme.Spacing.small)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .background(color.opacity(0.1))
+    append(source.lines, sign: "-", color: .prRed)
+    append(added, sign: "+", color: .prGreen)
+    return lines
   }
 }
+
+/// Creates selectable, read-only text for a review comment or suggested change.
+public func reviewText(_ text: String, font: NativeFont, color: NativeColor = .primaryText)
+  -> NativeView
+{
+  #if os(macOS)
+    return contentLabel(text, font: font, color: color, selectable: true)
+  #else
+    let view = RequestSelectableText(frame: .zero, textContainer: nil)
+    view.isEditable = false
+    view.isSelectable = true
+    view.isScrollEnabled = false
+    view.textContainerInset = .zero
+    view.textContainer.lineFragmentPadding = 0
+    view.backgroundColor = .clear
+    view.textColor = color
+    view.text = text
+    view.font = font
+    return view
+  #endif
+}
+
+#if os(iOS)
+  private final class RequestSelectableText: UITextView, NativeMeasuring {
+    func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+      sizeThatFits(
+        CGSize(width: limit.width ?? .greatestFiniteMagnitude, height: .greatestFiniteMagnitude))
+    }
+  }
+#endif

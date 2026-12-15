@@ -1,6 +1,12 @@
 public import Foundation
+public import OmnigentPlatform
 public import OmnigentWorkspaceUI
-public import SwiftUI
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// One commit as the Commits view and the "Changes since" picker list it.
 nonisolated public struct PullRequestCommitRow: Hashable, Sendable, Identifiable {
@@ -191,15 +197,15 @@ public struct PullRequestUnavailableComments: Identifiable {
   /// The file.
   public var path: String
   /// File actions (show earlier comments).
-  public var actions: AnyView?
+  public var actions: NativeView?
   /// The comments.
-  public var comments: AnyView
+  public var comments: NativeView
 
   /// The path.
   public var id: String { path }
 
   /// Creates a group.
-  public init(path: String, actions: AnyView?, comments: AnyView) {
+  public init(path: String, actions: NativeView?, comments: NativeView) {
     self.path = path
     self.actions = actions
     self.comments = comments

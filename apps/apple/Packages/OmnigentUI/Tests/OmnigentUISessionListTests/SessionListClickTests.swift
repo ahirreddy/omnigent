@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -13,7 +13,8 @@
     @Test("clicking a session row opens that session")
     func clickOpensSession() throws {
       let spy = SidebarSpy(SidebarFixture.state)
-      let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 700)
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy), width: 300, height: 700)
       defer { screen.close() }
       try screen.clickRow(SidebarFixture.betaRow)
       #expect(spy.selection == .session("beta"))
@@ -32,7 +33,7 @@
       state.grids = [SidebarGrid(id: "review", title: "Review grid")]
       let spy = SidebarSpy(state)
       let screen = OffscreenWindow(
-        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, true), width: 350, height: 850
+        SidebarHarness(spy: spy), width: 350, height: 850
       )
       defer { screen.close() }
       let table = try #require(screen.list as? MacSidebarListView)
@@ -72,9 +73,10 @@
       let spy = SidebarSpy(state)
       var actions = spy.actions
       if canDelete { actions.deleteGrid = { spy.calls.append("delete \($0)") } }
+      var context = NativeViewContext()
+      context.isRightToLeft = true
       let screen = OffscreenWindow(
-        SidebarHarness(spy: spy, actions: actions)
-          .environment(\.usesAppKitSidebarRows, true).environment(\.layoutDirection, .rightToLeft),
+        SidebarHarness(spy: spy, actions: actions, in: context),
         width: 340, height: 800)
       defer { screen.close() }
       let table = try #require(screen.list as? MacSidebarListView)
@@ -109,7 +111,8 @@
       state.showsAutomations = true
       state.showsUsage = true
       let spy = SidebarSpy(state)
-      let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 800)
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy), width: 300, height: 800)
       defer { screen.close() }
       let destinations: [SidebarDestination] = [.newSession, .automations, .inbox, .canvas, .usage]
       for (row, destination) in destinations.enumerated() {
@@ -127,7 +130,8 @@
     @Test("a quick filter row turns on, and clicking it again turns it off")
     func quickFilters() throws {
       let spy = SidebarSpy(SidebarFixture.state)
-      let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 700)
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy), width: 300, height: 700)
       defer { screen.close() }
       try screen.clickRow(3)
       try screen.clickRow(4)
@@ -162,7 +166,8 @@
         var state = SidebarViewState(list: SessionListViewState(sessions: []))
         state.quickFilter = filter
         let spy = SidebarSpy(state)
-        let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 700)
+        let screen = OffscreenWindow(
+          SidebarHarness(spy: spy), width: 300, height: 700)
         defer { screen.close() }
         let list = try #require(screen.list)
         let last = list.numberOfRows - 1
@@ -178,17 +183,18 @@
       var state = SidebarFixture.state
       state.list.phase = .failed(message: "No route to host")
       let spy = SidebarSpy(state)
-      let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 700)
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy), width: 300, height: 700)
       defer { screen.close() }
-      // The error bar's button is the last control in the window.
-      try screen.clickControl(at: screen.controlFrames.count - 1)
+      try screen.clickSidebarBarButton("session-list-retry")
       #expect(spy.calls == ["retry"])
     }
 
     @Test("typing in the peek's search field reaches the host")
     func searchField() throws {
       let spy = SidebarSpy(SidebarFixture.state)
-      let screen = OffscreenWindow(SidebarHarness(spy: spy, isPeek: true), width: 300, height: 700)
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy, isPeek: true), width: 300, height: 700)
       defer { screen.close() }
       let field = try #require(
         screen.allViews.first { $0 is NSTextField && ($0 as? NSTextField)?.isEditable == true })
@@ -200,7 +206,8 @@
     @Test("the section's Hide button collapses it, and the choice survives")
     func collapseSection() throws {
       let spy = SidebarSpy(SidebarFixture.state)
-      let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 700)
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy), width: 300, height: 700)
       defer { screen.close() }
       let rows = try #require(screen.list).numberOfRows
       // Pinned, Projects, Sessions.
@@ -223,7 +230,8 @@
     func newPinOpensPinned() throws {
       let spy = SidebarSpy(SidebarFixture.state)
       UserDefaults.standard.set("Pinned", forKey: SidebarNavigationOrder.collapsedSectionsKey)
-      let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 700)
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy), width: 300, height: 700)
       defer { screen.close() }
       spy.state.list.sessions[1].isPinned = true
       screen.settle(0.3)
@@ -232,14 +240,18 @@
           == true)
     }
 
+  }
+
+  extension SessionListClickTests {
     @Test("Load more reads a page as it appears, up to three per scope, then on a click")
-    func loadMore() throws {
+    func loadMore() async throws {
       var state = SidebarFixture.state
       state.paging = SidebarPaging(hasMore: true)
       let spy = SidebarSpy(state)
-      let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 700)
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy), width: 300, height: 700)
       defer { screen.close() }
-      #expect(spy.calls == ["load more"])
+      #expect(await screen.waitUntil { spy.calls == ["load more"] })
       let autoLoads = SidebarAutoLoads()
       #expect((0..<4).map { _ in autoLoads.take(in: "a") } == [true, true, true, false])
       #expect(autoLoads.take(in: "b"))
@@ -253,7 +265,8 @@
       var state = SidebarFixture.state
       state.paging = SidebarPaging(hasMore: true, isLoading: true)
       let spy = SidebarSpy(state)
-      let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 700)
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy), width: 300, height: 700)
       defer { screen.close() }
       let list = try #require(screen.list)
       try screen.click(try screen.center(ofRow: list.numberOfRows - 1))
@@ -266,7 +279,8 @@
       state.paging = SidebarPaging(hasMore: true)
       let spy = SidebarSpy(state)
       UserDefaults.standard.set("Sessions", forKey: SidebarNavigationOrder.collapsedSectionsKey)
-      let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 700)
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy), width: 300, height: 700)
       defer { screen.close() }
       #expect(spy.calls.isEmpty)
     }

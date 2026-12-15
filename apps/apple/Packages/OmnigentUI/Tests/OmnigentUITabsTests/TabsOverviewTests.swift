@@ -2,30 +2,30 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
   /// A window presenting the overview sheet, as the strip's controls do.
-  private struct OverviewHost: View {
-    let state: TabsState
-    let actions: TabActions
-    let spy: TabSpy
-    @State private var isPresented = true
-
-    var body: some View {
-      Color.clear
-        .tabOverview(isPresented: $isPresented, state: state, actions: actions)
-        .onChange(of: isPresented) { _, shows in if !shows { spy.calls.append("dismissed") } }
-    }
+  private func overviewHost(state: TabsState, actions: TabActions, spy: TabSpy)
+    -> TabOverviewPresentation
+  {
+    let visible = NativeValue<Bool>.local(true)
+    let presented = NativeValue(
+      get: { visible.value },
+      set: { show in
+        if !show && visible.value { spy.calls.append("dismissed") }
+        visible.value = show
+      })
+    return TabOverviewPresentation(isPresented: presented, state: state, actions: actions)
   }
 
   @Suite("Tabs: the overview sheet", .serialized)
   @MainActor
   struct TabsOverviewSheetTests {
-    private func overviewRow(_ id: String, in screen: OffscreenWindow<AnyView>) throws -> NSView {
+    private func overviewRow(_ id: String, in screen: OffscreenWindow<NSView>) throws -> NSView {
       try #require(
         screen.allViews.first {
           $0.accessibilityIdentifier() == id && !$0.isHiddenOrHasHiddenAncestor
@@ -34,17 +34,17 @@
     }
 
     private func sheet(_ state: TabsState, spy: TabSpy, actions: TabActions? = nil)
-      -> OffscreenWindow<AnyView>
+      -> OffscreenWindow<NSView>
     {
       OffscreenWindow(
-        AnyView(OverviewHost(state: state, actions: actions ?? spy.actions, spy: spy)),
+        overviewHost(state: state, actions: actions ?? spy.actions, spy: spy).makeView(),
         width: 600, height: 600)
     }
 
     /// The sheet's content as a window's root, where context menus can be read.
-    private func rootSheet(_ state: TabsState, spy: TabSpy) -> OffscreenWindow<AnyView> {
+    private func rootSheet(_ state: TabsState, spy: TabSpy) -> OffscreenWindow<NSView> {
       let view = TabOverviewSheet(state: state, actions: spy.actions) {}
-      return OffscreenWindow(AnyView(view), width: 600, height: 600)
+      return OffscreenWindow(view.makeView(), width: 600, height: 600)
     }
 
     @Test("It lists each tab with its detail, and marks pinned and selected")
@@ -69,13 +69,13 @@
     }
 
     @Test("Return and Escape each close the sheet, selecting nothing")
-    func keysClose() throws {
+    func keysClose() async throws {
       let keys: [(code: UInt16, characters: String)] = [(36, "\r"), (53, "\u{1B}")]
       for key in keys {
         let spy = TabSpy()
         let screen = sheet(TabFixture.pair, spy: spy)
         defer { screen.close() }
-        #expect(screen.window.attachedSheet != nil)
+        #expect(await screen.waitUntil { screen.window.attachedSheet != nil })
         try screen.press(keyCode: key.code, characters: key.characters)
         screen.settle(0.2)
         #expect(spy.calls == ["dismissed"], "key \(key.code)")
@@ -185,8 +185,9 @@
       old.subtitle = "updated"
       var new = TabFixture.tab("two")
       new.subtitle = "needle"
-      screen.host.rootView = AnyView(
-        OverviewHost(state: TabsState(tabs: [old, new]), actions: next.actions, spy: next))
+      let root = try #require(screen.host.subviews.first)
+      overviewHost(state: TabsState(tabs: [old, new]), actions: next.actions, spy: next).update(
+        root, in: .init())
       screen.settle()
       #expect(field.stringValue == "needle")
       #expect(!screen.allViews.contains { $0.accessibilityIdentifier() == "tab-overview-row-one" })
@@ -270,13 +271,13 @@
     }
 
     @Test("It opens its own sheet")
-    func ownSheet() throws {
+    func ownSheet() async throws {
       let view = TabSwitcherButton(state: TabFixture.pair, actions: TabSpy().actions)
-        .frame(width: 400, height: 400)
+        .makeView()
       let screen = OffscreenWindow(view, width: 400, height: 400)
       defer { screen.close() }
       try screen.clickControl(at: 0)
-      #expect(screen.window.attachedSheet != nil)
+      #expect(await screen.waitUntil { screen.window.attachedSheet != nil })
     }
 
     @Test("A window's presenter takes the click instead")
@@ -284,9 +285,10 @@
       let presenter = TabOverviewPresenter()
       var opened = 0
       presenter.open = { opened += 1 }
-      let view = TabSwitcherButton(state: TabFixture.pair, actions: TabSpy().actions)
-        .environment(\.tabOverviewPresenter, presenter)
-        .frame(width: 400, height: 400)
+      var context = NativeViewContext()
+      context.tabOverviewPresenter = presenter
+      let view = TabSwitcherButton(state: TabFixture.pair, actions: TabSpy().actions).makeView(
+        in: context)
       let screen = OffscreenWindow(view, width: 400, height: 400)
       defer { screen.close() }
       try screen.clickControl(at: 0)

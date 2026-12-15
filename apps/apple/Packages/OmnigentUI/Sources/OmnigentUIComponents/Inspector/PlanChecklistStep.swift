@@ -1,4 +1,4 @@
-import SwiftUI
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
@@ -37,21 +37,21 @@ struct PlanChecklistStyle: Equatable {
   let completed: PlatformColor
   let rtl: Bool
 
-  init(_ environment: EnvironmentValues) {
+  init(_ environment: NativeViewContext) {
     #if os(macOS)
       let size = NSFont.preferredFont(forTextStyle: .callout).pointSize
     #else
       let traits = UITraitCollection(
-        preferredContentSizeCategory: UIContentSizeCategory(environment.dynamicTypeSize))
+        preferredContentSizeCategory: environment.dynamicTypeSize.category)
       let size = UIFont.preferredFont(forTextStyle: .callout, compatibleWith: traits).pointSize
     #endif
     let bold = environment.legibilityWeight == .bold
     font = .systemFont(ofSize: size, weight: bold ? .semibold : .regular)
     activeFont = .systemFont(ofSize: size, weight: bold ? .bold : .medium)
-    primary = PlatformColor(Color(Color.primary.resolve(in: environment)))
-    secondary = PlatformColor(Color(Color.secondary.resolve(in: environment)))
+    primary = NativeColor.primaryText.resolved(in: environment)
+    secondary = NativeColor.secondaryText.resolved(in: environment)
     tertiary = MessageTextPlatform.labelColors(isDark: environment.colorScheme == .dark).tertiary
-    completed = PlatformColor(Theme.running.resolve(in: environment))
+    completed = Theme.running.resolve(in: environment)
     rtl = environment.layoutDirection == .rightToLeft
   }
 }

@@ -3,7 +3,6 @@
   import Foundation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
 
   @testable import OmnigentWorkspaceUI
 
@@ -89,7 +88,7 @@
   /// Waits for a condition while tasks and the run loop proceed. A task on the main actor runs only
   /// once the test suspends, which a nested run loop alone never lets it do.
   @MainActor
-  func settle<Content: View>(
+  func settle<Content>(
     _ screen: OffscreenWindow<Content>, until condition: () -> Bool
   ) async -> Bool {
     await screen.waitUntil(timeout: .seconds(5), condition)
@@ -97,19 +96,19 @@
 
   /// Lets started tasks run and the view update, until the window is at rest.
   @MainActor
-  func flush<Content: View>(_ screen: OffscreenWindow<Content>) async {
+  func flush<Content>(_ screen: OffscreenWindow<Content>) async {
     await screen.settleTasks()
   }
 
   /// All the text a window draws, as one string to search.
   @MainActor
-  func shownString<Content: View>(_ screen: OffscreenWindow<Content>) throws -> String {
+  func shownString<Content>(_ screen: OffscreenWindow<Content>) throws -> String {
     try screen.shownText().joined(separator: "\n")
   }
 
   /// Everything a window shows as text selectable or static in AppKit views.
   @MainActor
-  func textViews<Content: View>(in screen: OffscreenWindow<Content>) -> [NSTextView] {
+  func textViews<Content>(in screen: OffscreenWindow<Content>) -> [NSTextView] {
     screen.allViews.compactMap { $0 as? NSTextView }
   }
 
@@ -178,7 +177,7 @@
     }
 
     /// The context menu at a point, from whichever view under it holds one: inside a scroll view
-    /// the deepest view may not be the one SwiftUI gave it to.
+    /// the menu may belong to an ancestor of the deepest hit.
     func contextMenuUnder(_ point: CGPoint) throws -> NSMenu? {
       if let menu = try contextMenu(at: point) { return menu }
       let location = host.convert(point, to: nil)
@@ -233,7 +232,11 @@
 
     /// The menu a `Menu` opens: its popup's by position.
     func menu(ofPopUp index: Int) throws -> NSMenu {
-      let frame = popUps[index].convert(popUps[index].bounds, to: host)
+      let buttons = popUps
+      guard buttons.indices.contains(index) else {
+        throw OffscreenWindowError.notFound("pop-up \(index) of \(buttons.count)")
+      }
+      let frame = buttons[index].convert(buttons[index].bounds, to: host)
       return try openMenu(CGPoint(x: frame.midX, y: frame.midY))
     }
   }

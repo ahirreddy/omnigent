@@ -1,17 +1,24 @@
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// The CLI transcript style: the transcript, the composer, the settings section and the screen.
 enum CLICatalog {
   private static var transcriptStates: [CatalogState] {
     let samples = CLIPreviewScenario.allCases.map { scenario in
       CatalogState(scenario.rawValue, scenario.title) { context in
-        AnyView(CLIPreviews.transcript(scenario, theme: context.preferences.theme))
+        CLIPreviews.transcript(scenario, theme: context.preferences.theme, in: context.environment)
       }
     }
     let renderings = OutputRendering.allCases.filter { $0 != .styled }.map { rendering in
       CatalogState("markdown-\(rendering.rawValue)", "Markdown, \(rendering.title)") { context in
-        AnyView(
-          CLIPreviews.transcript(.markdown, rendering: rendering, theme: context.preferences.theme))
+        CLIPreviews.transcript(
+          .markdown, rendering: rendering, theme: context.preferences.theme, in: context.environment
+        )
       }
     }
     return samples + renderings
@@ -32,7 +39,8 @@ enum CLICatalog {
         keywords: ["cli", "prompt", "status line"],
         states: CLIPreviewScenario.allCases.map { scenario in
           CatalogState(scenario.rawValue, scenario.title) { context in
-            AnyView(CLIPreviews.composer(scenario, theme: context.preferences.theme))
+            CLIPreviews.composer(
+              scenario, theme: context.preferences.theme, in: context.environment)
           }
         }),
       .component(
@@ -41,12 +49,12 @@ enum CLICatalog {
         systemImage: "textformat.alt", canvas: .fixed(width: 560, height: 420),
         keywords: ["cli", "chat", "style", "font size"],
         states: [
-          CatalogState("section", "Section", note: "Writes to the gallery's scratch defaults.") {
-            Form {
-              TranscriptSettingsSection(
-                preferences: TranscriptPreferences(defaults: CatalogSettings.scratchDefaults))
-            }
-            .formStyle(.grouped)
+          CatalogState(
+            "section", "Section", note: "Writes to the gallery's scratch defaults."
+          ) { context in
+            let preferences = TranscriptPreferences(defaults: CatalogSettings.scratchDefaults)
+            let section = TranscriptSettingsSection(preferences: preferences)
+            return NativeScrollPane(content: section.makeView(in: context.environment))
           }
         ]),
       .page(
@@ -55,13 +63,12 @@ enum CLICatalog {
         systemImage: "terminal.fill", keywords: ["cli", "terminal style"],
         states: CLIPreviewScenario.allCases.map { scenario in
           CatalogState(scenario.rawValue, scenario.title) { context in
-            AnyView(
-              CLIPreviews.screen(
-                scenario, width: context.screen.layoutWidth == .compact ? .edgeToEdge : .reading,
-                theme: context.preferences.theme))
+            CLIPreviews.screen(
+              scenario, width: context.screen.layoutWidth == .compact ? .edgeToEdge : .reading,
+              theme: context.preferences.theme, in: context.environment)
           }
         },
-        live: { _ in AnyView(CLIPlayground()) }),
+        live: { context in CLIPlayground().makeView(in: context.environment) }),
     ]
   }
 }

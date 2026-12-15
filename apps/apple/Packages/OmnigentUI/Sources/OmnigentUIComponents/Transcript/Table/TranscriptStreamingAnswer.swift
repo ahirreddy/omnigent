@@ -1,5 +1,17 @@
 #if os(macOS) || os(iOS)
-  import SwiftUI
+  import Foundation
+
+  extension MarkdownBlock {
+    /// Selectable prose without the controls and layers required by richer blocks.
+    nonisolated var isTranscriptProse: Bool {
+      switch self {
+      case .paragraph, .heading: true
+      case .list(_, _, let items):
+        items.allSatisfy { $0.task == .none && $0.blocks.allSatisfy(\.isTranscriptProse) }
+      default: false
+      }
+    }
+  }
 
   /// Each streaming answer's incremental parse and most recent TextKit document.
   @MainActor
@@ -33,10 +45,16 @@
     {
       guard case .segment(let entry) = row.content,
         case .item(.message(let message)) = entry.segment, message.role == .assistant,
-        message.isStreaming, !message.text.isEmpty, !message.interrupted,
+        message.isStreaming, !message.interrupted,
         message.awaitingAgentSince == nil, message.activity == nil, message.attachments.isEmpty
       else { return nil }
       let decoration = entry.decorations[message.id] ?? MessageDecoration()
+      if message.text.isEmpty {
+        streams[row.id] = nil
+        return TranscriptTableTextMessage(
+          role: .answer, row: message, decoration: decoration, markdown: "",
+          split: MessageTextSplit([], ramp: ramp), entries: [.accessory(.preparing)])
+      }
       let text = decoration.linkedText?.markdown ?? message.text
       let stream: Stream
       if let current = streams[row.id] {
@@ -80,9 +98,9 @@
 
     #if os(iOS)
       func document(for message: TranscriptTableTextMessage, palette: MessageTextPalette)
-        -> MessageTextDocument
+        -> MessageTextDocument?
       {
-        let run = message.runs[0]
+        guard let run = message.runs.first else { return nil }
         return document(for: run.blocks, piece: run.id, in: message, palette: palette)
       }
     #endif

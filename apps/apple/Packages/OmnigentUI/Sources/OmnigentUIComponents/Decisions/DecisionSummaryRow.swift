@@ -1,9 +1,15 @@
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// One request in one line, plus the agent or session: "Run `cargo test -p omnigent-core auth`"
 /// · "Codex". When the whole payload fits, the row answers directly (Reject and Approve, or the
 /// answers); anything substantial shows "Review", which opens the full card.
-struct DecisionSummaryRow: View {
+struct DecisionSummaryRow {
   let card: DecisionCard
   let phase: DecisionPhase
   let context: String?
@@ -12,178 +18,133 @@ struct DecisionSummaryRow: View {
   let showsActions: Bool
   var isSelected = false
   let act: (DecisionResponse) -> Void
-  let open: () -> Void
-  @Environment(\.decisionIDPrefix) private var idPrefix
-  @Environment(\.decisionShortcutCardID) private var shortcutCardID
-  @Environment(\.decisionShortcutIsLive) private var shortcutIsLive
-  @Environment(\.layoutWidth) private var layoutWidth
-
-  #if os(macOS)
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-  #endif
-
-  private var summary: DecisionSummary { DecisionSummary(card) }
-
-  var body: some View {
-    let summary = summary
-    VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
-      #if os(macOS)
-        if showsActions, summary.answersInline, case .approval = card.kind, !card.needsBrowser,
-          phase == .pending || isFailed, dynamicTypeSize == .large, layoutWidth != .compact
-        {
-          MacApprovalSummaryRow(row: self, summary: summary, codeFont: MessageCodeFont())
-        } else {
-          adaptiveRow(summary)
-        }
-      #else
-        if showsActions, summary.answersInline, case .choice(_, let options) = card.kind,
-          phase == .pending || isFailed
-        {
-          MobileDecisionChoiceRow(row: self, summary: summary, options: options)
-        } else {
-          adaptiveRow(summary)
-        }
-      #endif
-      DecisionRequesterLine(card: card)
-    }
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("\(idPrefix)decision-row-\(card.id)")
+  let open: @MainActor () -> Void
+  func makeView(in values: NativeViewContext) -> NativeView {
+    let summary = DecisionSummary(card)
+    let row: NativeView
+    #if os(macOS)
+      if showsActions, summary.answersInline, case .approval = card.kind, !card.needsBrowser,
+        phase == .pending || isFailed, values.dynamicTypeSize == .large,
+        values.layoutWidth != .compact
+      {
+        row = MacApprovalSummaryRow(row: self, summary: summary, codeFont: MessageCodeFont())
+          .makeView(in: values)
+      } else {
+        row = adaptiveRow(summary, in: values)
+      }
+    #else
+      if showsActions, summary.answersInline, case .choice(_, let options) = card.kind,
+        phase == .pending || isFailed
+      {
+        row = MobileDecisionChoiceRow(row: self, summary: summary, options: options).makeView(
+          in: values)
+      } else {
+        row = adaptiveRow(summary, in: values)
+      }
+    #endif
+    let stack = NativeStack(spacing: Theme.Spacing.tiny, views: [row])
+    if card.isMirrored { stack.append(DecisionRequesterLine(card: card).makeView(in: values)) }
+    return stack.named("\(values.decisionIDPrefix)decision-row-\(card.id)")
   }
 
-  private func adaptiveRow(_ summary: DecisionSummary) -> some View {
-    ViewThatFits(in: .horizontal) {
-      HStack(spacing: Theme.Spacing.medium) {
-        lead(summary)
-        trailing(summary)
-          .fixedSize(horizontal: true, vertical: false)
-      }
-      VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-        lead(summary)
-        HStack(spacing: Theme.Spacing.small) {
-          Spacer(minLength: 0)
-          trailing(summary)
-        }
-      }
+  private func adaptiveRow(_ summary: DecisionSummary, in values: NativeViewContext) -> NativeView {
+    let row = NativeStack(
+      .horizontal, spacing: Theme.Spacing.small,
+      insets: .init(horizontal: Theme.Spacing.extraSmall, vertical: Theme.Spacing.tiny))
+    if isSelected {
+      row.backdrop = ThemeBackdrop(.card(tint: .selection), in: values, radius: Theme.Radius.small)
     }
+    row.append(DecisionStateGlyph(card: card, phase: phase).makeView(in: values))
+    let titles = NativeStack(spacing: Theme.Spacing.tiny)
+    titles.append(SummaryText(summary: summary).makeView(in: values))
+    let subtitle = summary.subtitle(context: context, phase: phase)
+    if let subtitle {
+      titles.append(
+        contentLabel(
+          subtitle, font: values.font(.caption1),
+          color: isFailed ? Theme.failure.resolve(in: values) : .secondaryText,
+          lines: values.layoutWidth == .compact ? 2 : 1))
+    }
+    row.append(titles, share: 1)
+    let label = [summary.plain, subtitle].compactMap(\.self).joined(separator: ", ")
+    let target = PressableContent(row, label: label, in: values, action: open)
+    target.button.explain(showsActions ? "Shows the full request" : "Selects this request")
+    let id = showsActions ? "decision-open" : "decision-select"
+    target.button.identify("\(values.decisionIDPrefix)\(id)-\(card.id)")
+    #if os(macOS)
+      target.button.setAccessibilitySelected(isSelected)
+    #else
+      if isSelected { target.button.accessibilityTraits.insert(.selected) }
+    #endif
+    guard let actions = trailing(summary, in: values) else { return target }
+    return ContentPair(target, actions)
   }
 
-  private func lead(_ summary: DecisionSummary) -> some View {
-    Button(action: open) {
-      HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.small) {
-        DecisionStateGlyph(card: card, phase: phase)
-        VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
-          SummaryText(summary: summary)
-            .lineLimit(1)
-            .truncationMode(.middle)
-          if let secondary = summary.subtitle(context: context, phase: phase) {
-            Text(secondary)
-              .font(.caption)
-              .foregroundStyle(isFailed ? AnyShapeStyle(Theme.failure) : AnyShapeStyle(.secondary))
-              .lineLimit(layoutWidth == .compact ? 2 : 1)
-          }
-        }
-        Spacer(minLength: 0)
-      }
-      .frame(minHeight: Theme.Control.target)
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .padding(.horizontal, Theme.Spacing.extraSmall)
-    .background(
-      RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous)
-        .fill(isSelected ? AnyShapeStyle(ThemeColor.selection) : AnyShapeStyle(.clear))
-    )
-    .hoverHighlight()
-    .accessibilityLabel(
-      [summary.plain, summary.subtitle(context: context, phase: phase)].compactMap(\.self).joined(
-        separator: ", ")
-    )
-    .accessibilityHint(showsActions ? "Shows the full request" : "Selects this request")
-    .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-    .accessibilityIdentifier(
-      showsActions
-        ? "\(idPrefix)decision-open-\(card.id)" : "\(idPrefix)decision-select-\(card.id)")
-  }
-
-  @ViewBuilder private func trailing(_ summary: DecisionSummary) -> some View {
+  private func trailing(_ summary: DecisionSummary, in values: NativeViewContext) -> NativeView? {
+    let prefix = values.decisionIDPrefix
     switch phase {
-    case .resolving:
-      ProgressView().controlSize(.small).accessibilityLabel("Sending your response")
+    case .resolving: return LoadingCaptionView(title: "Sending your response")
     case .answered(let text, _):
-      Text(text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-    case .pending, .failed:
-      if showsActions {
-        if summary.answersInline { inlineActions } else { reviewButton }
+      return contentLabel(text, font: values.font(.caption1), color: .secondaryText, lines: 1)
+    case .pending, .failed: break
+    }
+    guard showsActions else { return nil }
+    if summary.answersInline {
+      switch card.kind {
+      case .approval where card.needsBrowser:
+        return BrowserHandoffControls(card: card, canRespond: canRespond, act: act).makeView(
+          in: values)
+      case .approval:
+        let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+        let reject = ContentAction("Reject", in: values) { act(.decline) }
+        reject.isEnabled = values.isEnabled && canRespond
+        row.append(reject.named("\(prefix)approval-decline-\(card.id)"))
+        let shortcut = values.decisionShortcutCardID
+        row.append(
+          ApproveButton(
+            title: "Approve", cardID: card.id, isEnabled: canRespond,
+            ownsShortcut: values.decisionShortcutIsLive && shortcut == card.id,
+            identifier: "\(prefix)approval-approve-\(card.id)", controlSize: .regular,
+            isProminent: shortcut == nil || shortcut == card.id
+          ) { act(.approve) }.makeView(in: values))
+        return row
+      case .choice(_, let options):
+        return DecisionOptions(
+          options: options, cardID: card.id, expanded: false, enabled: canRespond,
+          act: act
+        ).makeView(in: values)
+      case .form, .externalPage, .unsupported: break
       }
     }
-  }
-
-  @ViewBuilder private var inlineActions: some View {
-    switch card.kind {
-    case .approval where card.needsBrowser:
-      BrowserHandoffControls(card: card, canRespond: canRespond, act: act)
-    case .approval:
-      HStack(spacing: Theme.Spacing.small) {
-        Button("Reject") { act(.decline) }
-          .buttonStyle(.bordered)
-          .tint(.primary)
-          .disabled(!canRespond)
-          .accessibilityIdentifier("\(idPrefix)approval-decline-\(card.id)")
-        ApproveButton(
-          title: "Approve", cardID: card.id, isEnabled: canRespond,
-          ownsShortcut: shortcutIsLive && shortcutCardID == card.id,
-          identifier: "\(idPrefix)approval-approve-\(card.id)", controlSize: .regular,
-          isProminent: shortcutCardID == nil || shortcutCardID == card.id
-        ) { act(.approve) }
-      }
-      .fixedSize()
-    case .choice(_, let options):
-      DecisionOptions(
-        options: options, cardID: card.id, expanded: false, enabled: canRespond, act: act)
-    case .form, .externalPage, .unsupported:
-      reviewButton
-    }
-  }
-
-  private var reviewButton: some View {
-    Button(action: open) {
-      Label("Review", systemImage: "chevron.right")
-        .labelStyle(TrailingIconLabelStyle())
-    }
-    .buttonStyle(.bordered)
-    .tint(.primary)
-    .accessibilityHint("Shows the full request")
-    .accessibilityIdentifier("\(idPrefix)decision-review-\(card.id)")
+    let review = ContentAction("Review", symbol: "chevron.right", in: values, action: open)
+    review.explain("Shows the full request")
+    return review.named("\(prefix)decision-review-\(card.id)")
   }
 
   private var isFailed: Bool {
     if case .failed = phase { return true }
     return false
   }
-
 }
 
-/// The summary with its command or file name monospaced.
-struct SummaryText: View {
+struct SummaryText {
   let summary: DecisionSummary
-  @Environment(\.layoutWidth) private var layoutWidth
 
-  var body: some View {
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let label = contentLabel(summary.lead, font: Theme.Typography.label, lines: 1)
+    label.lineBreakMode = .byTruncatingMiddle
     if let code = summary.code {
-      Text("\(summary.lead) \(Text(verbatim: code).font(DecisionCode.font(layoutWidth)))")
-        .font(Theme.Typography.label)
-    } else {
-      Text(summary.lead).font(Theme.Typography.label)
+      let text = NSMutableAttributedString(
+        string: summary.lead + " ", attributes: [.font: Theme.Typography.label])
+      text.append(
+        NSAttributedString(
+          string: code, attributes: [.font: DecisionCode.font(context.layoutWidth)]))
+      #if os(macOS)
+        label.attributedStringValue = text
+      #else
+        label.attributedText = text
+      #endif
     }
-  }
-}
-
-/// Title first, then the icon ("Review ›").
-struct TrailingIconLabelStyle: LabelStyle {
-  func makeBody(configuration: Configuration) -> some View {
-    HStack(spacing: Theme.Spacing.extraSmall) {
-      configuration.title
-      configuration.icon.imageScale(.small)
-    }
+    return label
   }
 }

@@ -1,4 +1,11 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 extension RemoteHostInventory {
   /// A previously assigned local port for a remote service.
@@ -15,56 +22,58 @@ extension RemoteHostInventory {
   }
 }
 
-struct RemoteHostPortHistory: View {
+struct RemoteHostPortHistory {
   let name: String
   let load: @Sendable (String) async throws -> [RemoteHostInventory.PortMapping]
   let forward: (UInt16, UInt16) -> Void
-  @State private var expanded = false
-  @State private var values: [RemoteHostInventory.PortMapping] = []
-  @State private var loaded = false
-  @State private var error: String?
-  @State private var query = ""
-  @State private var limit = 8
 
-  var body: some View {
-    DisclosureGroup("Port History", isExpanded: $expanded) {
-      if let error {
-        Text(error).foregroundStyle(.secondary)
-      } else if loaded {
-        if values.isEmpty {
-          Text("No saved port mappings.")
-        } else {
-          TextField("Filter by port", text: $query).onChange(of: query) { limit = 8 }
-          let matches = values.filter {
-            query.isEmpty || String($0.local).contains(query) || String($0.id).contains(query)
-          }
-          if matches.isEmpty { Text("No matching ports.") }
-          ForEach(matches.prefix(limit)) { item in
-            HStack {
-              Text("Local \(String(item.local)) → remote \(String(item.id))")
-              Spacer()
-              Button("Forward") { forward(item.local, item.id) }.buttonStyle(.borderless)
-            }
-          }
-          if matches.count > limit { Button("Show more") { limit += 16 }.buttonStyle(.borderless) }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    contentDisclosure("Port History", expanded: .local(false), in: context) {
+      ContentLoad(LoadingCaptionView(title: "Reading port history…")) { present in
+        do {
+          let values = try await load(name)
+          guard !Task.isCancelled else { return }
+          present(
+            values.isEmpty
+              ? context.formDetail("No saved port mappings.") : rows(values, in: context))
+        } catch {
+          if !Task.isCancelled { present(context.formDetail(error.localizedDescription)) }
         }
-      } else {
-        ProgressView().controlSize(.small)
       }
     }
-    .font(.caption)
-    .task(id: expanded) {
-      guard expanded else { return }
-      error = nil
-      do {
-        let mappings = try await load(name)
-        if !Task.isCancelled {
-          values = mappings
-          loaded = true
-        }
-      } catch {
-        if !Task.isCancelled { self.error = error.localizedDescription }
+  }
+
+  private func rows(_ values: [RemoteHostInventory.PortMapping], in context: NativeViewContext)
+    -> NativeView
+  {
+    let query = NativeValue.local("")
+    let limit = NativeValue.local(8)
+    let search = ContentField(
+      "Filter by port",
+      text: NativeValue(
+        get: { query.value },
+        set: {
+          query.value = $0
+          limit.value = 8
+        }), in: context)
+    let results = ObservedContent {
+      let term = query.value
+      let matches = values.filter {
+        term.isEmpty || String($0.local).contains(term) || String($0.id).contains(term)
       }
+      if matches.isEmpty { return context.formDetail("No matching ports.") }
+      let stack = NativeStack(.vertical, spacing: Theme.Spacing.extraSmall)
+      for item in matches.prefix(limit.value) {
+        let title = context.formDetail("Local \(item.local) → remote \(item.id)")
+        stack.append(
+          ContentPair(title, ContentAction("Forward", in: context) { forward(item.local, item.id) })
+        )
+      }
+      if matches.count > limit.value {
+        stack.append(ContentAction("Show more", in: context) { limit.value += 16 })
+      }
+      return stack
     }
+    return NativeStack(.vertical, views: [search, results])
   }
 }

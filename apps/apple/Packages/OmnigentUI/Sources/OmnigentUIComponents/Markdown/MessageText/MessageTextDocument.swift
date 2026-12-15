@@ -23,7 +23,7 @@ nonisolated extension NSAttributedString.Key {
   static let messageAccessibility = NSAttributedString.Key("omnigent.messageAccessibility")
 }
 
-/// What accessibility makes of a heading or a list marker, as SwiftUI exposes them.
+/// The heading or list marker that VoiceOver announces.
 nonisolated final class MessageAccessibilityMark: NSObject {
   enum Kind: Equatable {
     case heading(level: Int)
@@ -69,8 +69,7 @@ nonisolated final class MessageCopyText: NSObject {
 }
 
 nonisolated extension NSAttributedString {
-  /// The plain text a copy of `range` gives, as the SwiftUI renderer's texts would: no list
-  /// markers or placeholder lines, and typeset math as its Unicode form.
+  /// Plain text without list markers or placeholder lines, with math converted to Unicode.
   func messageCopyText(in range: NSRange) -> String {
     let range = NSIntersectionRange(range, NSRange(location: 0, length: length))
     var copied = ""
@@ -229,12 +228,15 @@ nonisolated struct MessageTextDocumentKey: Hashable, Sendable {
   var linked: [URL?]
   /// The inline math typeset into it, by TeX; none in a document laid out ahead.
   var math: [String] = []
+  /// A standalone text piece can exclude code or a table drawn inline in the transcript.
+  var separatesControls = false
 }
 
 /// Which piece of which message a text view shows.
 nonisolated struct MessageTextSource: Hashable, Sendable {
   var text: String
   var piece: Int
+  var separatesControls = false
 }
 
 /// Built documents, so a row scrolled back into view finds its text already built.

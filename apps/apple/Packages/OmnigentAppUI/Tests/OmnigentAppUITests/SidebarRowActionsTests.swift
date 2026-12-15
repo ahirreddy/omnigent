@@ -1,11 +1,12 @@
+import AppKit
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
 import OmnigentViewTextReading
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -280,6 +281,18 @@ extension SidebarRowActionsTests {
     try await eventually("the page") { server.requests("GET", "/v1/sessions").count > before }
   }
 
+  private func settingsWindow(
+    _ view: ConnectedServerView, flow: ProjectSettingsFlow
+  ) -> OffscreenWindow<NSView> {
+    let screen = OffscreenWindow(NSView(), width: 700, height: 700)
+    let context = NativeViewContext(view: screen.host)
+    let sheet = context.presentSheet("Project Settings", showsDone: false) {
+      view.projectSettingsSheet(flow).makeView(in: $0)
+    }
+    #expect(sheet != nil)
+    return screen
+  }
+
   @Test("Project settings opens, Cancel closes it, Save writes and rereads the projects")
   func projectSettings() async throws {
     let server = threeSessionServer()
@@ -288,9 +301,7 @@ extension SidebarRowActionsTests {
     let (view, _) = try await opened(server)
     view.sidebarActions.openProjectSettings?(project)
     let flow = try #require(view.sidebarModel.projectSettings)
-    let screen = OffscreenWindow(
-      Color.clear.sheet(isPresented: .constant(true)) { view.projectSettingsSheet(flow) },
-      width: 700, height: 700)
+    let screen = settingsWindow(view, flow: flow)
     defer { screen.close() }
     try await pause(screen, .milliseconds(150))
     try pressShortcut(screen, keyCode: 53, characters: "\u{1b}", modifiers: [])
@@ -298,9 +309,7 @@ extension SidebarRowActionsTests {
 
     view.sidebarActions.openProjectSettings?(project)
     let next = try #require(view.sidebarModel.projectSettings)
-    let saving = OffscreenWindow(
-      Color.clear.sheet(isPresented: .constant(true)) { view.projectSettingsSheet(next) },
-      width: 700, height: 700)
+    let saving = settingsWindow(view, flow: next)
     defer { saving.close() }
     try await pause(saving, .milliseconds(150))
     let before = server.requests("GET", "/v1/sessions/projects").count
@@ -326,7 +335,7 @@ extension SidebarRowActionsTests {
     let share = try #require(view.shareAction)
     share(try summary(session))
     #expect(view.sidebarSharePresented.wrappedValue)
-    let screen = OffscreenWindow(view.sidebarShareSheet, width: 500, height: 500)
+    let screen = OffscreenWindow(view.makeView(in: .init()), width: 1100, height: 760)
     defer { screen.close() }
     try await settle(screen, untilShowing: "Restricted")
     view.sidebarSharePresented.wrappedValue = false

@@ -1,5 +1,6 @@
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
@@ -60,7 +61,8 @@ extension PullRequestPanelTests {
     #expect(try await panel.readPullRequestImage(image, on: url, scope: scope) == pixel)
     let extras = PullRequestPanelSlots.extras(panel, canEdit: false)
     let screen = OffscreenWindow(
-      PullRequestsPanel(state: .loading, extras: extras, open: nil, refresh: nil), width: 700,
+      PullRequestsPanel(state: .loading, extras: extras, open: nil, refresh: nil).makeView(),
+      width: 700,
       height: 850)
     defer { screen.close() }
     try await eventually("the PR description's image request") {

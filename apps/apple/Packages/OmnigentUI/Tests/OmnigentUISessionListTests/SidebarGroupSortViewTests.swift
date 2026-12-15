@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -139,7 +139,7 @@
   @Suite("Sidebar group sort: the sidebar's menus and rows", .serialized)
   @MainActor
   struct SidebarGroupSortViewTests {
-    private func sidebar(_ spy: SidebarSpy) -> OffscreenWindow<SidebarHarness> {
+    private func sidebar(_ spy: SidebarSpy) -> OffscreenWindow<NSView> {
       OffscreenWindow(SidebarHarness(spy: spy), width: 320, height: 900)
     }
 
@@ -148,13 +148,21 @@
       spy.calls.filter { !$0.hasPrefix("load project") }
     }
 
+    private func pinnedSortButton(in screen: OffscreenWindow<NSView>)
+      -> MacSidebarHeadingButton?
+    {
+      screen.allViews.compactMap { $0 as? MacSidebarHeadingButton }.first {
+        $0.accessibilityIdentifier() == "sidebar-sort-pinned"
+          && screen.list?.row(for: $0) == GroupSortFixture.pinnedHeader
+      }
+    }
+
     @Test("The Pinned header's menu checks the sort in effect and chooses another")
     func pinnedHeaderMenu() throws {
       let spy = GroupSortFixture.openSpy()
       let screen = sidebar(spy)
       defer { screen.close() }
-      let popUp = try #require(try screen.popUps(inRow: GroupSortFixture.pinnedHeader).first)
-      let menu = try screen.openMenu(popUp)
+      let menu = try screen.openMenu(try #require(pinnedSortButton(in: screen)))
       for sort in SessionGroupSort.allCases {
         #expect(menu.item(named: sort.title)?.state == (sort == .custom ? .on : .off), "\(sort)")
       }
@@ -163,23 +171,18 @@
 
       spy.state.groupSorts.chosen[SessionGroup.pinned.key] = .name
       screen.settle()
-      let again = try screen.openMenu(
-        try #require(try screen.popUps(inRow: GroupSortFixture.pinnedHeader).first))
+      let again = try screen.openMenu(try #require(pinnedSortButton(in: screen)))
       #expect(again.item(named: SessionGroupSort.name.title)?.state == .on)
       try screen.choose(SessionGroupSort.name.title, in: again)
       #expect(asked(spy) == ["sort pinned name"], "choosing the sort in effect asks nothing")
     }
 
-    @Test(
-      "A project's menu sorts that project's sessions, and no other group's",
-      arguments: [false, true])
-    func projectMenu(native: Bool) throws {
+    @Test("A project's menu sorts that project's sessions, and no other group's")
+    func projectMenu() throws {
       let spy = GroupSortFixture.openSpy {
         $0.groupSorts.chosen[SessionGroup.project("home").key] = .name
       }
-      let screen = OffscreenWindow(
-        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, native), width: 320,
-        height: 900)
+      let screen = sidebar(spy)
       defer { screen.close() }
       let menu = try #require(try screen.menu(ofRow: GroupSortFixture.workFolder))
       let sorts = try #require(menu.item(named: "Sort sessions by")?.submenu)
@@ -258,9 +261,9 @@
       let spy = GroupSortFixture.openSpy()
       let screen = sidebar(spy)
       defer { screen.close() }
-      #expect(try screen.popUps(inRow: GroupSortFixture.pinnedHeader).count == 1)
-      try screen.click(try screen.plainButtons(inRow: 15)[1])
-      #expect(try screen.popUps(inRow: GroupSortFixture.pinnedHeader).isEmpty)
+      #expect(pinnedSortButton(in: screen) != nil)
+      try screen.clickListElement("toggle-selection-mode")
+      #expect(pinnedSortButton(in: screen) == nil)
     }
   }
 #endif

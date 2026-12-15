@@ -1,4 +1,4 @@
-import SwiftUI
+import OmnigentPlatform
 import Testing
 
 @testable import OmnigentUIComponents
@@ -21,11 +21,8 @@ import Testing
 
     private func open(
       _ queue: [QueuedMessage], running: Bool = true, canSteer: Bool = true
-    ) -> OffscreenWindow<ComposerScreen> {
-      var state = ComposerViewState()
-      state.queue = queue
-      state.isRunning = running
-      state.canSteer = canSteer
+    ) -> OffscreenWindow<NSView> {
+      let state = ComposerViewState(isRunning: running, queue: queue, canSteer: canSteer)
       return openComposer(ComposerScreenModel(state: state), log.actions)
     }
 
@@ -46,7 +43,8 @@ import Testing
       var actions = ComposerExtraActions()
       actions.startHarnessQueue = { invoked.append($0) }
       let screen = OffscreenWindow(
-        HarnessInputStatus(state: state, actions: actions), width: CGFloat(width), height: 230)
+        HarnessInputStatus(state: state, actions: actions).makeView(in: .init()),
+        width: CGFloat(width), height: 230)
       defer { screen.close() }
       let nativeRows = screen.allViews.compactMap { $0 as? HarnessInputRowView }
       #expect(nativeRows.map(\.title.stringValue) == ["Active", "Queued", "Queued"])
@@ -88,7 +86,8 @@ import Testing
       var removed: UUID?
       let screen = OffscreenWindow(
         DesignRequestStrip(
-          rows: [row], actions: .init(retry: { retried = $0 }, remove: { removed = $0 })),
+          rows: [row], actions: .init(retry: { retried = $0 }, remove: { removed = $0 })
+        ).makeView(in: .init()),
         width: CGFloat(width), height: 300)
       defer { screen.close() }
       try screen.withAccessibilityTree {
@@ -112,7 +111,8 @@ import Testing
         id: "bad", text: "Check the release notes before sending the update.",
         state: .failed(message: "Host unavailable"))
       let screen = OffscreenWindow(
-        QueueStrip(queue: [message], isRunning: true, canSteer: true, actions: log.actions.extras),
+        QueueStrip(queue: [message], isRunning: true, canSteer: true, actions: log.actions.extras)
+          .makeView(in: .init()),
         width: CGFloat(width), height: 320)
       defer { screen.close() }
       try screen.withAccessibilityTree {
@@ -253,8 +253,7 @@ import Testing
     func noMove() throws {
       var actions = log.actions
       actions.extras.moveQueued = nil
-      var state = ComposerViewState()
-      state.queue = Self.two
+      let state = ComposerViewState(queue: Self.two)
       let screen = openComposer(ComposerScreenModel(state: state), actions)
       defer { screen.close() }
       let menu = try #require(try screen.contextMenu(at: center(screen.buttons[0])))
@@ -338,7 +337,7 @@ struct HarnessInputStatusTests {
     state.harnessQueue = [first]
     let content = HarnessInputQueueContent()
     let native = HarnessInputRowView(frame: .zero)
-    let style = HarnessInputStyle(EnvironmentValues())
+    let style = HarnessInputStyle(NativeViewContext())
     var calls: [String] = []
     func press() {
       #if os(macOS)
@@ -378,7 +377,7 @@ struct HarnessInputStatusTests {
   @Test("The overflow table mounts, appends and removes receipts in order")
   func receiptOverflowUpdates() {
     let view = HarnessInputQueueView(frame: CGRect(x: 0, y: 0, width: 240, height: 100))
-    let style = HarnessInputStyle(EnvironmentValues())
+    let style = HarnessInputStyle(NativeViewContext())
     var state = ComposerViewState()
     state.harnessQueue = (0..<4).map {
       .init(id: String($0), text: "Message " + String($0), action: nil)

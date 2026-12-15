@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -12,14 +12,14 @@
   private func summary(
     _ edit: (inout PullRequestDetailViewState) -> Void = { _ in }, spy: PullRequestSpy,
     extras editExtras: (inout PullRequestPanelExtras) -> Void = { _ in }
-  ) -> OffscreenWindow<AnyView> {
+  ) -> OffscreenWindow<NSView> {
     SystemSideEffects.reset()
     var state = PullRequestFixture.detail
     edit(&state)
     var extras = spy.extras
     editExtras(&extras)
     let view = PullRequestSummaryView(state: state, extras: extras, open: spy.open)
-    return OffscreenWindow(AnyView(view), width: 600, height: 500)
+    return OffscreenWindow(view.makeView(in: .init()), width: 600, height: 500)
   }
 
   @Suite("Inspector: a pull request's summary", .serialized)
@@ -266,7 +266,7 @@
       let spy = PullRequestSpy()
       let section = PullRequestReviewersSection(
         reviewers: [sam], requested: ["sam"], editable: true, extras: spy.extras)
-      let screen = OffscreenWindow(AnyView(section), width: 400, height: 200)
+      let screen = OffscreenWindow(section.makeView(in: .init()), width: 400, height: 200)
       defer { screen.close() }
       let rowMiddle = try chipCenter(in: screen, x: 30)
       let menu = try #require(try screen.contextMenu(at: rowMiddle))
@@ -275,7 +275,8 @@
       #expect(spy.calls == ["reviewer sam false"])
 
       let reviewed = OffscreenWindow(
-        AnyView(PullRequestReviewersSection(reviewers: [sam], editable: true, extras: spy.extras)),
+        PullRequestReviewersSection(reviewers: [sam], editable: true, extras: spy.extras).makeView(
+          in: .init()),
         width: 400, height: 200)
       defer { reviewed.close() }
       // The plus, then the row's re-request button.
@@ -287,7 +288,7 @@
     func removeLabel() throws {
       let spy = PullRequestSpy()
       let section = PullRequestLabelsSection(labels: [bug], editable: true, extras: spy.extras)
-      let screen = OffscreenWindow(AnyView(section), width: 400, height: 200)
+      let screen = OffscreenWindow(section.makeView(in: .init()), width: 400, height: 200)
       defer { screen.close() }
       let chip = try chipCenter(in: screen)
       let menu = try #require(try screen.contextMenu(at: chip))
@@ -300,7 +301,8 @@
     func notEditable() throws {
       let spy = PullRequestSpy()
       let labels = OffscreenWindow(
-        AnyView(PullRequestLabelsSection(labels: [bug], editable: false, extras: spy.extras)),
+        PullRequestLabelsSection(labels: [bug], editable: false, extras: spy.extras).makeView(
+          in: .init()),
         width: 400, height: 200)
       defer { labels.close() }
       #expect(labels.controlFrames.isEmpty)
@@ -308,16 +310,16 @@
       #expect(try labels.contextMenu(at: chip)?.titles.isEmpty != false)
 
       let noAction = OffscreenWindow(
-        AnyView(
-          PullRequestReviewersSection(
-            reviewers: [sam], editable: true, extras: PullRequestPanelExtras())),
+        PullRequestReviewersSection(
+          reviewers: [sam], editable: true, extras: PullRequestPanelExtras()
+        ).makeView(in: .init()),
         width: 400, height: 200)
       defer { noAction.close() }
       #expect(noAction.controlFrames.isEmpty)
     }
 
     /// A chip sits at the section's leading edge, below its heading, in the window's middle.
-    private func chipCenter(in screen: OffscreenWindow<AnyView>, x left: CGFloat = 20) throws
+    private func chipCenter(in screen: OffscreenWindow<NSView>, x left: CGFloat = 20) throws
       -> CGPoint
     {
       CGPoint(x: left, y: screen.host.frame.midY + 10)
@@ -325,10 +327,10 @@
 
     @Test("The choice list spins until it's read, and says when the read failed")
     func choicesStates() throws {
-      func list(_ choices: PullRequestChoices) -> OffscreenWindow<AnyView> {
+      func list(_ choices: PullRequestChoices) -> OffscreenWindow<NSView> {
         OffscreenWindow(
-          AnyView(
-            PullRequestChoiceList(title: "Labels", choices: choices, selected: []) { _, _ in }),
+          PullRequestChoiceList(title: "Labels", choices: choices, selected: []) { _, _ in }
+            .makeView(in: .init()),
           width: 300, height: 340)
       }
       let idle = list(.idle)
@@ -343,10 +345,10 @@
       #expect(try failed.shows("boom"))
       // The provider had more labels than were read.
       let truncated = OffscreenWindow(
-        AnyView(
-          PullRequestChoiceList(
-            title: "Labels", choices: .loaded([PullRequestChip(id: "bug", title: "bug")]),
-            selected: [], toggle: { _, _ in }, truncatedNoun: "labels")),
+        PullRequestChoiceList(
+          title: "Labels", choices: .loaded([PullRequestChip(id: "bug", title: "bug")]),
+          selected: [], toggle: { _, _ in }, truncatedNoun: "labels"
+        ).makeView(in: .init()),
         width: 300, height: 340)
       defer { truncated.close() }
       #expect(try truncated.shows("Showing the first 1 labels."))
@@ -362,7 +364,7 @@
           PullRequestChip(id: "kim", title: "Kim"),
         ]),
         selected: ["sam"], toggle: { toggled.append("\($0) \($1)") })
-      let screen = OffscreenWindow(AnyView(list), width: 300, height: 340)
+      let screen = OffscreenWindow(list.makeView(in: .init()), width: 300, height: 340)
       defer { screen.close() }
       #expect(try screen.shows("Sam"))
       #expect(try screen.shows("Maintainer"))

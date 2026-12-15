@@ -6,7 +6,7 @@ import Testing
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
 
   @testable import OmnigentUITestSupport
 #endif
@@ -49,7 +49,7 @@ struct HostMoveSandboxTests {
     }
 
     private func screen(_ log: Log, outcome: HostMoveOutcome = .moved)
-      -> OffscreenWindow<ComposerSheetHost<HostMoveSheet>>
+      -> OffscreenWindow<NSView>
     {
       let actions = HostMoveActions(
         loadHosts: { .success([HostMoveTarget.sandbox("modal", name: "Modal Sandbox")]) },
@@ -69,8 +69,10 @@ struct HostMoveSandboxTests {
             : nil
         })
       let screen = OffscreenWindow(
-        ComposerSheetHost(
-          sheet: HostMoveSheet(kind: .switchHost(currentHostID: "old"), actions: actions) {}))
+        ComposerSheetHost { context in
+          HostMoveSheet(kind: .switchHost(currentHostID: "old"), actions: actions) {}.makeView(
+            in: context)
+        })
       _ = MainLoop.settle(until: { screen.window.attachedSheet != nil })
       return screen
     }

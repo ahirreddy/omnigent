@@ -197,9 +197,7 @@
 
     override func isAccessibilityElement() -> Bool { false }
 
-    // The live text's elements, as SwiftUI exposes the message's: an assistive client reads
-    // the text the drawing shows, laid over it while the run shows. AppKit's signature makes
-    // them optional.
+    // Assistive clients read the live text overlaid on the drawing.
     // swiftlint:disable:next discouraged_optional_collection
     override func accessibilityChildren() -> [Any]? {
       activate().accessibilityChildren()

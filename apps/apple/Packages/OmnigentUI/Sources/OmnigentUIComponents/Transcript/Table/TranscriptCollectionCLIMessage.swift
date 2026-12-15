@@ -1,5 +1,4 @@
 #if os(iOS)
-  import SwiftUI
   import UIKit
 
   /// A settled CLI message in the collection. TextKit keeps its formatted text selectable.

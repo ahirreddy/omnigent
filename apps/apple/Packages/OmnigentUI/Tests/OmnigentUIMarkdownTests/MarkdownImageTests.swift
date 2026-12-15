@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -38,21 +38,24 @@
 
     private func imageScreen(
       _ source: String, alt: String = "A chart", links: WorkspaceFileLinks? = nil,
-      viewer: WorkspaceFileLinks? = nil, direction: LayoutDirection = .leftToRight
+      viewer: WorkspaceFileLinks? = nil, direction: InterfaceDirection = .leftToRight
     )
-      -> OffscreenWindow<AnyView>
+      -> OffscreenWindow<NSView>
     {
-      transcriptScreen(
-        MarkdownImageView(source: source, alt: alt)
-          .environment(\.workspaceImageLinks, links)
-          .environment(\.workspaceFileLinks, viewer ?? links)
-          .environment(\.layoutDirection, direction))
+      transcriptScreen { context in
+        MarkdownImageView(source: source, alt: alt).makeView(
+          in:
+            context
+            .setting(\.workspaceImageLinks, links)
+            .setting(\.workspaceFileLinks, viewer ?? links)
+            .setting(\.layoutDirection, direction))
+      }
     }
 
     @Test(
       "Embedded Markdown and attached images can be enlarged and saved", arguments: [false, true])
     func dataImage(attachment: Bool) async throws {
-      let screen: OffscreenWindow<AnyView>
+      let screen: OffscreenWindow<NSView>
       if attachment {
         let reference = "message-image/item/0"
         let part = Attachment(
@@ -62,7 +65,10 @@
           return pixel
         }
         screen = transcriptScreen(
-          AttachmentStrip(attachments: [part]).environment(\.attachmentPreviews, previews))
+          {
+            AttachmentStrip(attachments: [part]).makeView(
+              in: $0.setting(\.attachmentPreviews, previews))
+          })
       } else {
         screen = imageScreen("data:image/png;base64,\(Self.pixelBase64)")
       }
@@ -203,20 +209,20 @@
           return bytes
         }
       }
-      let screen = transcriptScreen(
-        MarkdownView(markdown).environment(\.pullRequestImageReader, reader(denied: false)))
+      let context = NativeViewContext().setting(\.pullRequestImageReader, reader(denied: false))
+      let screen = transcriptScreen(MarkdownView(markdown).makeView(in: context))
       defer { screen.close() }
       try await letTasksRun(screen)
       #expect(reads == [address])
       #expect(control("chat-image-preview", on: screen) != nil)
-      let refused = transcriptScreen(
-        MarkdownView(html).environment(\.pullRequestImageReader, reader(denied: true)))
+      let denied = context.setting(\.pullRequestImageReader, reader(denied: true))
+      let refused = transcriptScreen(MarkdownView(html).makeView(in: denied))
       defer { refused.close() }
       try await letTasksRun(refused)
       #expect(reads == [address, address])
       #expect(try refused.shows("Try Again"))
       #expect(try refused.shows("A chart"))
-      let outside = transcriptScreen(MarkdownView("![A chart](\(address))"))
+      let outside = transcriptScreen { MarkdownView("![A chart](\(address))").makeView(in: $0) }
       defer { outside.close() }
       try await letTasksRun(outside)
       #expect(control("chat-image-preview", on: outside) == nil)
@@ -243,7 +249,7 @@
       #expect(save.x < preview.x)
     }
 
-    private func control(_ id: String, on screen: OffscreenWindow<AnyView>) -> CGPoint? {
+    private func control(_ id: String, on screen: OffscreenWindow<NSView>) -> CGPoint? {
       guard let content = screen.activeWindow.contentView,
         let button = screen.allViews.compactMap({ $0 as? NSButton }).first(where: {
           $0.accessibilityIdentifier() == id && !$0.isHiddenOrHasHiddenAncestor
@@ -258,24 +264,24 @@
       let bytes = pixel
       var resume: CheckedContinuation<Data, Never>?
       defer { resume?.resume(returning: bytes) }
-      func content(_ id: String) -> AnyView {
-        AnyView(
-          LoadedImageView(id: id, alt: id) {
-            if id == "pending" { return await withCheckedContinuation { resume = $0 } }
-            return bytes
-          } unavailable: {
-            Text($0)
-          })
+      func content(_ id: String) -> LoadedImageView {
+        LoadedImageView(id: id, alt: id) {
+          if id == "pending" { return await withCheckedContinuation { resume = $0 } }
+          return bytes
+        } unavailable: {
+          contentLabel($0, font: .systemFont(ofSize: 14))
+        }
       }
-      let screen = OffscreenWindow(content("first"), width: 320, height: 160)
+      let root = content("first").makeView(in: .init())
+      let screen = OffscreenWindow(root, width: 320, height: 160)
       defer { screen.close() }
       #expect(await screen.waitUntil { control("chat-image-preview", on: screen) != nil })
       try screen.click(try #require(control("chat-image-preview", on: screen)))
       #expect(screen.window.attachedSheet?.title == "first")
-      screen.host.rootView = content("pending")
+      #expect(content("pending").makeView(in: .init(), reusing: root) === root)
       #expect(await screen.waitUntil { resume != nil && screen.window.attachedSheet == nil })
       #expect(control("chat-image-save", on: screen) == nil)
-      screen.host.rootView = content("latest")
+      #expect(content("latest").makeView(in: .init(), reusing: root) === root)
       #expect(await screen.waitUntil { control("chat-image-preview", on: screen) != nil })
       resume?.resume(returning: Data())
       resume = nil
@@ -293,61 +299,13 @@
             try await Task.sleep(for: .seconds(30))
             return Data()
           },
-          unavailable: { Text($0) }))
+          unavailable: { contentLabel($0, font: .systemFont(ofSize: 14)) }
+        ).makeView(in: .init()))
       defer { screen.close() }
-      #expect(try !screen.shows("Slow"))
+      #expect(try screen.shows("Loading image Slow"))
       #expect(screen.controlFrames.isEmpty)
     }
 
-    @Test("A diagram offers its code and copies it, and Show Diagram comes back")
-    func mermaidDiagram() async throws {
-      SystemSideEffects.reset()
-      let screen = transcriptScreen(MermaidBlockView(source: "graph TD; A-->B"))
-      defer { screen.close() }
-      let drawn = try await screen.waitUntil { try screen.shows("Diagram") }
-      #expect(drawn)
-      let frames = screen.diagramControls
-      #expect(frames.count == 4)
-      try screen.clickDiagramControl(at: 2)
-      #expect(copiedText() == "graph TD; A-->B")
-      try screen.clickDiagramControl(at: 0)
-      #expect(try screen.shows("graph TD; A-->B"))
-      #expect(try screen.shows("Show Diagram"))
-      try screen.clickDiagramControl(at: screen.diagramControls.count - 1)
-      #expect(try !screen.shows("Show Diagram"))
-      try screen.clickDiagramControl(at: 1)
-      #expect(screen.window.attachedSheet != nil)
-    }
-
-    @Test("Clicking a drawn diagram opens it full size")
-    func mermaidDiagramEnlarges() async throws {
-      let screen = transcriptScreen(MermaidBlockView(source: "graph TD; C-->D"))
-      defer { screen.close() }
-      let drawn = try await screen.waitUntil { try screen.shows("Diagram") }
-      #expect(drawn)
-      #expect(screen.window.attachedSheet == nil)
-      try screen.clickDiagramControl(at: screen.diagramControls.count - 1)
-      #expect(screen.window.attachedSheet != nil)
-    }
-
-    @Test("A diagram Mermaid rejects says so, above its code; an open block stays code")
-    func mermaidFailure() async throws {
-      let source = "graph TD; A--"
-      let screen = transcriptScreen(MermaidBlockView(source: source))
-      defer { screen.close() }
-      let failed = try await screen.waitUntil {
-        try screen.shows("Mermaid couldn\u{2019}t render this diagram")
-      }
-      #expect(failed)
-      #expect(try screen.shows(source))
-
-      let open = transcriptScreen(
-        MermaidBlockView(source: "graph TD; X-->Y").environment(\.markdownBlockIsOpen, true))
-      defer { open.close() }
-      try await letTasksRun(open)
-      #expect(try open.shows("graph TD; X-->Y"))
-      #expect(try !open.shows("Diagram"))
-    }
   }
   extension MarkdownImageTests {
     @Test("Two PR pages share the loaded image until the last page closes")
@@ -358,9 +316,7 @@
       let bytes = pixel
       var reads: [String] = []
       func opened(user: String = "owner", session: String = "a", route: String = "") async
-        -> OffscreenWindow<
-          AnyView
-        >
+        -> OffscreenWindow<NSView>
       {
         let reader = PullRequestImageReader(
           server: "https://example.org", user: user, session: session,
@@ -369,9 +325,13 @@
           reads.append(user + "/" + session)
           return bytes
         }
-        let screen = transcriptScreen(
-          MarkdownView("![Chart](\(address))").modifier(
-            PullRequestImagePage(reader: reader, cache: cache)))
+        let page = PullRequestImagePage(reader: reader, cache: cache)
+        let root = NativeSlot(
+          content: MarkdownView("![Chart](\(address))").makeView(in: page.context(.init())))
+        root.attachmentDidChange = { attached in
+          if !attached { page.update(reader: nil) }
+        }
+        let screen = transcriptScreen(root)
         let drawn = await screen.waitUntil { control("chat-image-preview", on: screen) != nil }
         #expect(drawn)
         return screen

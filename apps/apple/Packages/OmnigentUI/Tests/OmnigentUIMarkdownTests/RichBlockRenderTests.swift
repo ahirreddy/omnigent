@@ -1,6 +1,11 @@
 #if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+#if os(macOS)
   import Foundation
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -51,14 +56,17 @@
       }
     }
 
-    @Test("rendered math and diagrams show in a reply", arguments: [ColorScheme.light, .dark])
-    func reply(scheme: ColorScheme) async throws {
+    @Test("rendered math and diagrams show in a reply", arguments: [InterfaceScheme.light, .dark])
+    func reply(scheme: InterfaceScheme) async throws {
       let size = TypeRamp.defaultBody
       for request in Self.requests(size: size, dark: scheme == .dark) {
         _ = try await renderer.render(request)
       }
       let rendered = try RenderSupport.render(
-        MarkdownView(Self.reply).padding(), width: 720, scheme: scheme, layout: .regular)
+        width: 720, scheme: scheme, layout: .regular
+      ) { context in
+        NativeStack(insets: .init(16), views: [MarkdownView(Self.reply).makeView(in: context)])
+      }
       try RenderSupport.write(rendered, name: "rich-blocks-\(scheme == .dark ? "dark" : "light")")
       #expect(rendered.size.height > 600)
     }

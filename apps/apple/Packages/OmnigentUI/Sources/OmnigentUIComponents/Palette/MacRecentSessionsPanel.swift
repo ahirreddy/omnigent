@@ -1,17 +1,21 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
-  struct MacRecentSessionsPanel: NSViewRepresentable {
+  struct MacRecentSessionsPanel: NativeControlConfiguration {
     let source: RecentSessionsSwitcherView
 
-    func makeNSView(context: Context) -> RecentSessionsPanel { RecentSessionsPanel() }
+    typealias Coordinator = Void
+    typealias Control = RecentSessionsPanel
+    func makeControl(context: Context) -> RecentSessionsPanel { RecentSessionsPanel() }
 
-    func updateNSView(_ panel: RecentSessionsPanel, context: Context) {
+    func refresh(_ panel: RecentSessionsPanel, context: Context) {
       panel.show(source, direction: context.environment.layoutDirection)
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: RecentSessionsPanel, context: Context)
+    func measure(
+      _ proposal: ControlSizeLimit, control nsView: RecentSessionsPanel, context: Context
+    )
       -> CGSize?
     {
       let width = max(0, min(proposal.width ?? 480, 480))
@@ -75,7 +79,7 @@
       }
     }
 
-    func show(_ source: RecentSessionsSwitcherView, direction: LayoutDirection) {
+    func show(_ source: RecentSessionsSwitcherView, direction: InterfaceDirection) {
       let alignment: NSTextAlignment = direction == .rightToLeft ? .right : .left
       if heading.alignment != alignment {
         heading.alignment = alignment

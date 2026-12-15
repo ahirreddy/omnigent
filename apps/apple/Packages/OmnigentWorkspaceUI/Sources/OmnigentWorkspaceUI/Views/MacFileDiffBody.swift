@@ -1,29 +1,12 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
-
-  /// The single-file diff scrolls one native table in both layout modes.
-  struct MacFileDiffBody: NSViewRepresentable {
-    let diff: FileDiff
-    let split: Bool
-    let width: CGFloat
-    let current: Int?
-    let navigation: Int
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.layoutDirection) private var direction
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func makeNSView(context: Context) -> MacFileDiffScroll { MacFileDiffScroll() }
-
-    func updateNSView(_ scroll: MacFileDiffScroll, context: Context) {
-      scroll.show(
-        self, scheme: scheme, rightToLeft: direction == .rightToLeft,
-        animateNavigation: WorkspaceTheme.animates && !reduceMotion)
-    }
-  }
+  import OmnigentPlatform
 
   final class MacFileDiffScroll: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
     private let table = PatchTable()
+    var navigate: ((NSEvent) -> Bool)? {
+      didSet { table.navigate = navigate }
+    }
     private let column = NSTableColumn(identifier: .init("patch"))
     private var diff: FileDiff?
     private var projection = FileDiffRows()
@@ -33,7 +16,7 @@
     private var navigation = 0
     private var split = false
     private var compact = false
-    private var scheme = ColorScheme.light
+    private var scheme = InterfaceScheme.light
     private var rightToLeft = false
     private var codeFont: NSFont?
     private var sourceWidth: CGFloat = 0
@@ -65,7 +48,7 @@
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
     func show(
-      _ body: MacFileDiffBody, scheme: ColorScheme, rightToLeft: Bool, animateNavigation: Bool
+      _ body: FileDiffBody, scheme: InterfaceScheme, rightToLeft: Bool, animateNavigation: Bool
     ) {
       let font = CodeTypography.shared.nativeFont(size: 12)
       let changed = diff != body.diff
@@ -190,6 +173,12 @@
   }
 
   private final class PatchTable: NSTableView {
+    var navigate: ((NSEvent) -> Bool)?
+
+    override func keyDown(with event: NSEvent) {
+      if navigate?(event) != true { super.keyDown(with: event) }
+    }
+
     override func validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?)
       -> Bool
     {
@@ -216,7 +205,7 @@
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
     func show(
-      _ leftCell: SplitCell?, _ rightCell: SplitCell?, scheme: ColorScheme, rightToLeft: Bool,
+      _ leftCell: SplitCell?, _ rightCell: SplitCell?, scheme: InterfaceScheme, rightToLeft: Bool,
       highlight: SplitHighlight? = nil
     ) {
       self.rightToLeft = rightToLeft

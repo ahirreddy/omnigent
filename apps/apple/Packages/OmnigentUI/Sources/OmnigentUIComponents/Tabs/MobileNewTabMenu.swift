@@ -1,11 +1,13 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
-  struct MobileNewTabMenu: UIViewRepresentable {
+  struct MobileNewTabMenu: NativeControlConfiguration {
     let entries: () -> [TabMenuEntry]
 
-    func makeUIView(context: Context) -> Button {
+    typealias Coordinator = Void
+    typealias Control = Button
+    func makeControl(context: Context) -> Button {
       let button = Button(type: .system)
       button.setImage(
         UIImage(
@@ -24,11 +26,12 @@
       return button
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: Button, context: Context) -> CGSize? {
+    func measure(_ proposal: ControlSizeLimit, control uiView: Button, context: Context) -> CGSize?
+    {
       CGSize(width: TabMetrics.touchTarget, height: TabMetrics.touchTarget)
     }
 
-    func updateUIView(_ button: Button, context: Context) {
+    func refresh(_ button: Button, context: Context) {
       button.entries = entries
       button.isEnabled = context.environment.isEnabled
       button.accessibilityLabel = String(localized: "New tab", locale: context.environment.locale)

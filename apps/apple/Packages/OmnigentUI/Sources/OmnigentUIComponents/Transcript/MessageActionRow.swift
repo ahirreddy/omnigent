@@ -1,11 +1,22 @@
+import Foundation
 import OmnigentPlatform
-import SwiftUI
 
-extension EnvironmentValues {
-  /// Whether ``MessageActionRow``s below render their controls. Set by
-  /// ``View/messageActionsHost(row:actions:pinned:showsOnTouch:focus:)``; a row outside a host
-  /// shows them.
-  @Entry var messageActionsRevealed = true
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+extension NativeViewContext {
+  /// Controls outside a message host are visible by default.
+  var messageActionsRevealed: Bool {
+    get { self[MessageActionsRevealedOption.self] }
+    set { self[MessageActionsRevealedOption.self] = newValue }
+  }
+
+  private enum MessageActionsRevealedOption: NativeContextKey {
+    static let defaultValue: Bool = true
+  }
 }
 
 /// One action on a message, shared by the action row, the context menu and VoiceOver.
@@ -107,227 +118,229 @@ struct MessageActionItem: Identifiable {
   }
 }
 
-/// A message's action buttons (Copy, Fork from here, Copy link) and its timestamp. While a
-/// ``View/messageActionsHost(row:actions:pinned:showsOnTouch:focus:)`` hides them, it renders no
-/// controls. With `overlaysGap` on Mac it takes no space at all: the controls hang into the gap
-/// below the message at its trailing edge, so a hidden row leaves no blank lane and revealing it
-/// moves nothing. An answer with a "Worked for" footer overlays the row on that line instead.
-struct MessageActionRow: View {
+/// Message actions and timestamp. The host controls visibility without moving the text.
+struct MessageActionRow {
+  static let awaitingTitle: LocalizedStringResource =
+    "The agent will read this after its current step"
+
+  static func awaitingCaption(locale: Locale, reason: String?) -> String {
+    var resource = awaitingTitle
+    resource.locale = locale
+    let caption = String(localized: resource)
+    return reason.map { "\(caption) · \($0)" } ?? caption
+  }
+
   let row: Row
   let actions: ConversationActions
   var timestamp: Date?
-  /// The host's focus, so moving focus from the message into a button keeps the row shown.
-  var focus: FocusState<Bool>.Binding
-  /// Hang the controls into the transcript's row gap below the message (Mac chat style); off,
-  /// the row sizes to its controls (the CLI's floating cluster, touch).
-  var overlaysGap = false
+  var focus: NativeValue<Bool>
 
-  @Environment(\.messageActionsRevealed) private var revealed
-  @Environment(\.copyWithConfirmation) private var copy
-
-  /// How far the controls rise into the message's spacing above the row (4 pt under a bubble,
-  /// 8 under an answer), so they start at the message's edge and fit the 24 pt row gap.
-  private var gapLift: CGFloat {
-    row.role == .user ? Theme.Spacing.extraSmall : Theme.Spacing.small
-  }
-
-  var body: some View {
-    if let sentAt = row.awaitingAgentSince {
-      VStack(alignment: .trailing, spacing: Theme.Spacing.tiny) {
-        Text("The agent will read this after its current step")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .multilineTextAlignment(.trailing)
-          .fixedSize(horizontal: false, vertical: true)
-          .accessibilityIdentifier("awaiting-agent-\(row.id)")
-        controls(timestamp: timestamp ?? sentAt)
-      }
-      .frame(maxWidth: .infinity, alignment: .trailing)
-      .opacity(revealed ? 1 : 0)
-      .allowsHitTesting(revealed)
-      .accessibilityHidden(!revealed)
-    } else {
-      #if os(macOS)
-        if overlaysGap {
-          Color.clear
-            .frame(height: 0)
-            .overlay(alignment: .topTrailing) {
-              if revealed {
-                controls(timestamp: timestamp)
-                  .contentShape(Rectangle())
-                  .offset(y: -gapLift)
-                  .transition(.opacity)
-              }
-            }
-        } else {
-          sizedBody
-        }
-      #else
-        sizedBody
-      #endif
-    }
-  }
-
-  @ViewBuilder private var sizedBody: some View {
-    if revealed {
-      controls(timestamp: timestamp).transition(.opacity)
-    } else {
-      #if os(macOS)
-        // Hover reveals the cluster in place; touch has nothing to reveal, so it keeps no gap.
-        Color.clear
-          .frame(width: Theme.Control.target, height: Theme.Control.target)
-          .accessibilityHidden(true)
-      #endif
-    }
-  }
-
-  private func controls(timestamp: Date?) -> some View {
-    HStack(spacing: Theme.Spacing.medium) {
-      ForEach(MessageActionItem.items(for: row, actions: actions, copy: copy)) { item in
-        if item.kind == .copy {
-          CopyButton(text: row.text, label: item.title, identifier: item.identifier)
-            .focused(focus)
-        } else {
-          Button(item.title, systemImage: item.systemImage, action: item.perform)
-            .labelStyle(.iconOnly)
-            .frame(minWidth: Theme.Control.target, minHeight: Theme.Control.target)
-            .contentShape(Rectangle())
-            .hoverHighlight()
-            .focused(focus)
-            .disabled(item.unavailableReason != nil)
-            .help(item.unavailableReason ?? item.title)
-            .accessibilityHint(item.unavailableReason ?? "")
-            .accessibilityIdentifier(item.identifier)
-        }
-      }
-      if let timestamp {
-        Text(MessageTimestamp.format(timestamp, now: Date()))
-          .font(.caption)
-          .foregroundStyle(.secondary)
-      }
-    }
-    .buttonStyle(.borderless)
-    .foregroundStyle(.secondary)
-    .font(.caption)
-  }
-}
-
-/// Hosts a message's actions: reveals the ``MessageActionRow``s inside on hover or keyboard
-/// focus (on touch, as `showsOnTouch` says), and always offers them in the context menu and as
-/// VoiceOver actions.
-private struct MessageActionsHost: ViewModifier {
-  let row: Row
-  let actions: ConversationActions
-  let pinned: Bool
-  let showsOnTouch: Bool
-  var focus: FocusState<Bool>.Binding
-
-  @State private var isHovered = false
-  @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @Environment(\.copyWithConfirmation) private var copy
-
-  #if os(iOS)
-    @Environment(\.selectAcrossMessages) private var selectAcrossMessages
-  #endif
-
-  private var revealed: Bool {
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let area = NativeStack(.vertical, spacing: Theme.Spacing.tiny, alignment: .end)
+    let items = MessageActionItem.items(
+      for: row, actions: actions, copy: context.copyWithConfirmation)
+    let sent = row.awaitingAgentSince
+    if sent != nil { area.append(pendingNote(in: context)) }
     #if os(macOS)
-      pinned || isHovered || focus.wrappedValue || voiceOverEnabled
-    #else
-      showsOnTouch || voiceOverEnabled
-    #endif
-  }
-
-  func body(content: Content) -> some View {
-    content
-      #if os(macOS)
-        // Keyboard navigation can land on the message itself, which reveals its row.
-        .focusable(interactions: .activate)
-        .focused(focus)
-      #endif
-      .onHover { isHovered = $0 }
-      .environment(\.messageActionsRevealed, revealed)
-      .animation(reduceMotion ? nil : Theme.Motion.feedback, value: revealed)
-      .contextMenu { MessageContextMenu(row: row, actions: actions) }
-      .accessibilityActions {
-        ForEach(
-          MessageActionItem.items(for: row, actions: actions, copy: copy)
-            .filter { $0.unavailableReason == nil }
-        ) { item in
-          Button(item.title, action: item.perform)
-        }
-        #if !os(macOS)
-          ForEach(MessageActionItem.quoteItems(for: row, actions: actions)) { item in
-            Button(item.title, action: item.perform)
-          }
-          #if os(iOS)
-            if let selectAcrossMessages, !row.text.isEmpty, !row.isStreaming {
-              Button(TranscriptQuotePicker.actionTitle) { selectAcrossMessages(row.id, nil) }
-            }
-          #endif
-        #endif
+      let controls = TranscriptMessageActionsView()
+      controls.show(
+        items, timestamp: timestamp ?? sent, hover: ThemeColor.hover.resolve(in: context))
+      controls.focusChanged = { [weak controls] in
+        guard let controls else { return }
+        let window = unsafe controls.window
+        let responder = window?.firstResponder as? NSView
+        focus.value = responder?.isDescendant(of: controls) == true
+        context.messageActionVisibility?.refresh()
       }
+      controls.setShown(true, animated: false)
+      area.append(
+        SizedContent(controls, width: controls.frame.width, height: controls.frame.height))
+      if let visibility = context.messageActionVisibility {
+        visibility.controls = area
+        visibility.refresh()
+      } else {
+        area.fade(context.messageActionsRevealed || sent != nil ? 1 : 0)
+      }
+    #else
+      guard context.messageActionsRevealed || sent != nil else { return NativeSlot(frame: .zero) }
+      let line = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
+      for item in items {
+        let button = ContentAction(
+          item.title, symbol: item.systemImage, iconOnly: true, in: context, action: item.perform)
+        button.isEnabled = item.unavailableReason == nil
+        button.explain(item.unavailableReason ?? item.title)
+        line.append(button.named(item.identifier), fixed: Theme.Control.target)
+      }
+      if let date = timestamp ?? sent {
+        line.append(
+          contentLabel(
+            MessageTimestamp.format(date, now: Date()), font: context.font(.caption1),
+            color: .secondaryText))
+      }
+      area.append(line)
+    #endif
+    return area
+  }
+
+  private func pendingNote(in context: NativeViewContext) -> NativeView {
+    let submission = actions.pendingSubmission?(row.id)
+    let note = contentLabel(
+      Self.awaitingCaption(locale: context.locale, reason: submission?.unavailableReason),
+      font: context.font(.caption1), color: .secondaryText
+    ).named("awaiting-agent-\(row.id)")
+    if let resolve = actions.pendingSubmission, let submission {
+      let status = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
+      let button = ContentAction(submission.title(locale: context.locale), in: context) {
+        guard let current = resolve(row.id), current.isEnabled else { return }
+        current.submit()
+      }
+      button.isEnabled = submission.isEnabled && context.isEnabled
+      #if os(macOS)
+        TranscriptAwaitingPrompt.configure(button)
+      #endif
+      status.append(note)
+      let submit = button.named("message-submit-now-\(row.id)")
+      status.append(
+        SizedContent(submit, height: Theme.Control.target),
+        fixed: ceil(button.intrinsicContentSize.width))
+      return status
+    }
+    return note
   }
 }
 
-extension View {
-  /// Makes this view a message's action host; see ``MessageActionRow``.
-  /// - Parameters:
-  ///   - row: The message.
-  ///   - actions: The conversation's actions.
-  ///   - pinned: Keep the row shown on Mac (the last settled answer).
-  ///   - showsOnTouch: Show the row on touch devices; otherwise it is a long press away.
-  ///   - focus: Focus shared with the row's ``MessageActionRow/focus``.
-  /// - Returns: The host.
-  func messageActionsHost(
-    row: Row, actions: ConversationActions, pinned: Bool, showsOnTouch: Bool,
-    focus: FocusState<Bool>.Binding
-  ) -> some View {
-    modifier(
-      MessageActionsHost(
-        row: row, actions: actions, pinned: pinned, showsOnTouch: showsOnTouch, focus: focus))
+#if os(macOS)
+  final class MessageActionVisibility {
+    weak var controls: NativeView?
+    var pinned = false
+    var hovered = false
+    var focused = false
+    func refresh() {
+      let shown = pinned || hovered || focused
+      controls?.fade(shown ? 1 : 0)
+      controls?.setAccessibilityElement(shown)
+    }
   }
-}
 
-/// The message's context menu: its actions, then Share and Copy Message ID.
-struct MessageContextMenu: View {
-  let row: Row
-  let actions: ConversationActions
-  @Environment(\.copyWithConfirmation) private var copy
+  extension NativeViewContext {
+    private enum VisibilityKey: NativeContextKey {
+      static let defaultValue: MessageActionVisibility? = nil
+    }
+    var messageActionVisibility: MessageActionVisibility? {
+      get { self[VisibilityKey.self] }
+      set { self[VisibilityKey.self] = newValue }
+    }
+  }
+#endif
 
-  #if os(iOS)
-    @Environment(\.selectAcrossMessages) private var selectAcrossMessages
+final class MessageActionsHost: ContentMenuHost {
+  #if os(macOS)
+    private let visibility = MessageActionVisibility()
+    private var hover: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+      super.updateTrackingAreas()
+      guard hover == nil else { return }
+      let area = NSTrackingArea(
+        rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+        owner: self)
+      addTrackingArea(area)
+      hover = area
+    }
+    override var acceptsFirstResponder: Bool { true }
+    override func becomeFirstResponder() -> Bool {
+      visibility.focused = true
+      visibility.refresh()
+      return true
+    }
+    override func resignFirstResponder() -> Bool {
+      visibility.focused = false
+      visibility.refresh()
+      return true
+    }
+    override func mouseEntered(with event: NSEvent) {
+      visibility.hovered = true
+      visibility.refresh()
+    }
+    override func mouseExited(with event: NSEvent) {
+      visibility.hovered = false
+      visibility.refresh()
+    }
   #endif
 
-  var body: some View {
-    #if !os(macOS)
-      #if os(iOS)
-        if let selectAcrossMessages, !row.text.isEmpty, !row.isStreaming {
-          Button(TranscriptQuotePicker.actionTitle, systemImage: "text.cursor") {
-            selectAcrossMessages(row.id, nil)
-          }
-        }
-      #endif
-      // The Mac quotes a selection from its popup; touch quotes the whole message here.
-      let quotes = MessageActionItem.quoteItems(for: row, actions: actions)
-      if !quotes.isEmpty {
-        ForEach(quotes) { item in
-          Button(item.menuTitle, systemImage: item.systemImage, action: item.perform)
-        }
-        Divider()
-      }
-    #endif
-    ForEach(MessageActionItem.items(for: row, actions: actions, copy: copy)) { item in
-      ReasonedMenuButton(
-        item.menuTitle, systemImage: item.systemImage, unavailableReason: item.unavailableReason,
-        action: item.perform)
+  init(
+    row: Row, pinned: Bool, showsOnTouch: Bool, in context: NativeViewContext,
+    build: (NativeViewContext, NativeValue<Bool>) -> NativeView
+  ) {
+    super.init(nil) { host in
+      MessageContextMenu(row: row, actions: context.conversationActions).entries(
+        in: context, anchor: host)
     }
-    ShareLink(item: row.text) { Label("Share", systemImage: "square.and.arrow.up") }
-      .disabled(row.text.isEmpty)
-    Divider()
-    ConfirmedCopyButton(
-      title: "Copy Message ID", systemImage: "number", text: row.id,
-      confirmation: "Message ID copied")
+    var local = context
+    #if os(macOS)
+      visibility.pinned =
+        pinned || row.awaitingAgentSince != nil || context.accessibilityVoiceOverEnabled
+      local.messageActionVisibility = visibility
+      let focus = NativeValue<Bool>(
+        get: { [weak visibility] in visibility?.focused ?? false },
+        set: { [weak visibility] in
+          visibility?.focused = $0
+          visibility?.refresh()
+        })
+    #else
+      local.messageActionsRevealed = showsOnTouch || context.accessibilityVoiceOverEnabled
+      let focus = NativeValue<Bool>.constant(false)
+    #endif
+    content = build(local, focus)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+}
+
+struct MessageContextMenu {
+  let row: Row
+  let actions: ConversationActions
+
+  func entries(in context: NativeViewContext, anchor: NativeView) -> [TabMenuEntry] {
+    let copy = context.copyWithConfirmation
+    var result: [TabMenuEntry] = []
+    #if os(iOS)
+      if let select = context.selectAcrossMessages, !row.text.isEmpty, !row.isStreaming {
+        result.append(
+          .action(
+            .init(title: TranscriptQuotePicker.actionTitle, symbol: "text.cursor") {
+              select(row.id, nil)
+            }))
+      }
+      for item in MessageActionItem.quoteItems(for: row, actions: actions) {
+        result.append(
+          .action(.init(title: item.menuTitle, symbol: item.systemImage, run: item.perform)))
+      }
+      if !result.isEmpty { result.append(.divider) }
+    #endif
+    for item in MessageActionItem.items(for: row, actions: actions, copy: copy) {
+      result.append(
+        .action(
+          .init(
+            title: item.menuTitle, symbol: item.systemImage, identifier: item.identifier,
+            help: item.unavailableReason, enabled: item.unavailableReason == nil, run: item.perform)
+        ))
+    }
+    let share: @MainActor () -> Void = { [weak anchor] in
+      anchor?.shareContent(row.text)
+    }
+    result.append(
+      .action(
+        .init(
+          title: "Share", symbol: "square.and.arrow.up", enabled: !row.text.isEmpty,
+          run: share)))
+    result.append(.divider)
+    result.append(
+      .action(
+        .init(title: "Copy Message ID", symbol: "number") {
+          copy(row.id, confirmation: "Message ID copied")
+        }))
+    return result
   }
 }

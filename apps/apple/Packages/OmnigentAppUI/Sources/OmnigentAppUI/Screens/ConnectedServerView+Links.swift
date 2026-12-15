@@ -1,25 +1,25 @@
 import Foundation
 import OmnigentCoreFFI
 import OmnigentDeepLinks
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentTerminalUI
 import OmnigentUIComponents
-import SwiftUI
 
 // Clicked links to this server's web app open where the app shows them. The opener has one
 // case per route, so a new route fails to compile here instead of opening the browser.
 // swiftlint:disable cyclomatic_complexity
 extension ConnectedServerView {
   func terminalTab(_ id: String, sessionID: String, terminalID: String, routes: WindowTabs)
-    -> some View
+    -> TerminalTabView
   {
     let owner = session.tabs.tab(id)?.sessionID ?? sessionID
     let opener = linkOpener(from: .tab(id), in: owner)
     return TerminalTabView(
       session: session, sessionID: sessionID, terminalID: terminalID,
-      showChat: { routes.showConversation(sessionID, fromTab: id) }
+      showChat: { routes.showConversation(sessionID, fromTab: id) },
+      opener: TerminalLinkOpener(opener.open)
     )
-    .environment(\.openTerminalURL, TerminalLinkOpener(opener.open))
   }
 
   /// Opens links to the connected server's web app (`…/c/<id>`, `?message=`, `/settings/<x>`,

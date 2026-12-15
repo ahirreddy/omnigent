@@ -1,13 +1,15 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
-  struct NativeCompletionList: UIViewRepresentable {
+  struct NativeCompletionList: NativeControlConfiguration {
     let source: ComposerCompletionRows
 
+    typealias Coordinator = MobileCompletionTable
     func makeCoordinator() -> MobileCompletionTable { MobileCompletionTable() }
-    func makeUIView(context: Context) -> UITableView { context.coordinator.table }
-    func updateUIView(_ view: UITableView, context: Context) {
+    typealias Control = UITableView
+    func makeControl(context: Context) -> UITableView { context.coordinator.table }
+    func refresh(_ view: UITableView, context: Context) {
       context.coordinator.update(source)
     }
   }

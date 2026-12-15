@@ -1,7 +1,6 @@
 #if os(macOS)
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentUIComponents
@@ -29,7 +28,7 @@
     }
 
     @Test("An edit names its file and counts, and lists its changed lines under it")
-    func editDiff() throws {
+    func editDiff() async throws {
       let patch =
         "--- a/app.swift\n+++ b/app.swift\n@@ -7,2 +7,3 @@\n same\n-old\n+new\n+more\n"
         + "@@ -40 +41 @@\n-far\n+near\n"
@@ -44,11 +43,12 @@
       #expect(!shown.contains("-old"))
       let menu = try #require(try screen.firstContextMenu())
       try screen.choose("Show output", in: menu)
+      await screen.settleTasks()
       #expect(try screen.shownText().contains("-old"))
     }
 
     @Test("A long edit stops after a screenful until asked for the rest")
-    func longEdit() throws {
+    func longEdit() async throws {
       let added = (1...20).map { "+line\($0)" }.joined(separator: "\n")
       let screen = CLIToolFixture.screen([
         edit("*** Begin Patch\n*** Add File: new.txt\n\(added)\n*** End Patch")
@@ -59,6 +59,7 @@
       #expect(try !screen.shows("line13"))
       #expect(try screen.shows("\u{2026} +8 lines"))
       try screen.clickControl(at: screen.controlFrames.count - 1)
+      await screen.settleTasks()
       #expect(try screen.shows("line20"))
     }
 
@@ -126,7 +127,7 @@
     }
 
     @Test("Reads, searches and listings gather under Explored, reads in a row on one line")
-    func explored() throws {
+    func explored() async throws {
       let screen = CLIToolFixture.screen([
         CLIToolFixture.entry(
           "a", title: "Read", summary: "file_path: src/a.swift", output: "alpha"),
@@ -157,6 +158,7 @@
       try screen.choose("Copy output", in: menu)
       #expect(copiedText() == "alpha\nagain")
       try screen.choose("Show output", in: menu)
+      await screen.settleTasks()
       #expect(try screen.shows("alpha"))
       #expect(try screen.shows("(no output)"))
     }

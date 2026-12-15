@@ -1,5 +1,6 @@
+import CoreGraphics
 import Foundation
-import SwiftUI
+import OmnigentPlatform
 
 @testable import OmnigentUIComponents
 @testable import OmnigentWorkspaceUI
@@ -8,8 +9,11 @@ import SwiftUI
 @MainActor
 extension SweepLookFixtures {
   /// A Markdown file with its table of contents open.
-  static var markdownContents: some View {
-    UserDefaults.standard.set(true, forKey: "workspace.markdownContents")
+  static func markdownContents(in values: NativeViewContext) -> NativeView {
+    let key = "workspace.markdownContents"
+    let saved = UserDefaults.standard.object(forKey: key)
+    defer { UserDefaults.standard.set(saved, forKey: key) }
+    UserDefaults.standard.set(true, forKey: key)
     let file = """
       # Release checklist
 
@@ -24,11 +28,16 @@ extension SweepLookFixtures {
       ## Notes
       Write one line per change.
       """
-    return MarkdownPreviewPane(text: file) { AnyView(MarkdownView($0)) }
+    let pane = MarkdownPreviewPane(frame: .zero)
+    let renderer = WorkspaceMarkdownRenderer(id: "look") { source, context in
+      MarkdownView(source).makeView(in: context)
+    }
+    pane.show(file, context: values.setting(\.workspaceMarkdownRenderer, renderer))
+    return pane
   }
 
   /// A new side chat's composer with the session's model and effort menus.
-  static var sideChatSettings: some View {
+  static func sideChatSettings(in values: NativeViewContext) -> NativeView {
     let configuration = ComposerConfiguration(
       harness: "claude-sdk",
       modelOptions: [
@@ -41,6 +50,7 @@ extension SweepLookFixtures {
       parent: CreatingSession(id: "conv_a", title: "Fix the upload retry"), isStarting: false,
       failure: nil, send: {}, dismissFailure: {}, openParent: { _ in },
       settings: PendingSideChatSettings(
-        configuration: configuration, selectModel: { _ in }, selectEffort: { _ in }))
+        configuration: configuration, selectModel: { _ in }, selectEffort: { _ in })
+    ).makeView(in: values)
   }
 }

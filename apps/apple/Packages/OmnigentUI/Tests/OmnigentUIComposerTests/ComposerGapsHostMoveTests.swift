@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -48,10 +48,11 @@
         return await withCheckedContinuation { log.pendingMove = $0 }
       }
       let screen = OffscreenWindow(
-        ComposerSheetHost(
-          sheet: HostMoveSheet(kind: .switchHost(currentHostID: "old"), actions: actions) {
+        ComposerSheetHost { context in
+          HostMoveSheet(kind: .switchHost(currentHostID: "old"), actions: actions) {
             log.closes += 1
-          }))
+          }.makeView(in: context)
+        })
       defer { screen.close() }
       _ = MainLoop.settle(until: { screen.window.attachedSheet != nil })
       await screen.drainTasks()
@@ -69,8 +70,10 @@
     @Test("The folder chosen in Browse is where the session moves")
     func choosesFolder() async throws {
       let screen = OffscreenWindow(
-        ComposerSheetHost(
-          sheet: HostMoveSheet(kind: .switchHost(currentHostID: "old"), actions: actions()) {}))
+        ComposerSheetHost { context in
+          HostMoveSheet(kind: .switchHost(currentHostID: "old"), actions: actions()) {}.makeView(
+            in: context)
+        })
       defer { screen.close() }
       _ = MainLoop.settle(until: { screen.window.attachedSheet != nil })
       await screen.drainTasks()
@@ -98,8 +101,10 @@
     @Test("Cancel in Browse goes back to the move sheet with its directory as it was")
     func cancelsBrowse() async throws {
       let screen = OffscreenWindow(
-        ComposerSheetHost(
-          sheet: HostMoveSheet(kind: .switchHost(currentHostID: "old"), actions: actions()) {}))
+        ComposerSheetHost { context in
+          HostMoveSheet(kind: .switchHost(currentHostID: "old"), actions: actions()) {}.makeView(
+            in: context)
+        })
       defer { screen.close() }
       _ = MainLoop.settle(until: { screen.window.attachedSheet != nil })
       await screen.drainTasks()

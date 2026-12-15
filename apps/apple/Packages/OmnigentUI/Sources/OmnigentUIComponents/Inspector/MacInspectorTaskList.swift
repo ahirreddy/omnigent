@@ -1,13 +1,16 @@
+import OmnigentPlatform
+
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
-  struct MacInspectorTaskList: NSViewRepresentable {
+  struct MacInspectorTaskList: NativeControlConfiguration {
+    typealias Coordinator = MacTaskTableController
+    typealias Control = NSScrollView
     let source: InspectorTaskList
 
     func makeCoordinator() -> MacTaskTableController { MacTaskTableController() }
-    func makeNSView(context: Context) -> NSScrollView { context.coordinator.scroll }
-    func updateNSView(_ view: NSScrollView, context: Context) {
+    func makeControl(context: Context) -> NSScrollView { context.coordinator.scroll }
+    func refresh(_ view: NSScrollView, context: Context) {
       context.coordinator.update(source, environment: context.environment)
     }
   }
@@ -15,7 +18,7 @@
   final class MacTaskTableController: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     private let table = NSTableView()
     private var source: InspectorTaskList?
-    private var environment = EnvironmentValues()
+    private var environment = NativeViewContext()
     private var ids: [InspectorTaskRows.ID] = []
     lazy var scroll: NSScrollView = {
       let scroll = NSScrollView()
@@ -41,7 +44,7 @@
       return scroll
     }()
 
-    func update(_ next: InspectorTaskList, environment: EnvironmentValues) {
+    func update(_ next: InspectorTaskList, environment: NativeViewContext) {
       let previousJump = source?.jump
       self.environment = environment
       source = next
@@ -78,12 +81,23 @@
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int)
       -> NSView?
     {
-      let task: Bool
-      if case .task = ids[row] { task = true } else { task = false }
-      let key = NSUserInterfaceItemIdentifier(task ? "task" : "task-slot")
-      let cell =
-        tableView.makeView(withIdentifier: key, owner: nil)
-        ?? (task ? MacInspectorTaskCell() : MacTaskSlotCell())
+      let key: NSUserInterfaceItemIdentifier
+      let make: () -> NSView
+      switch ids[row] {
+      case .header:
+        key = .init("task-header")
+        make = { MacTaskHeaderCell() }
+      case .task:
+        key = .init("task")
+        make = { MacInspectorTaskCell() }
+      case .history, .formattedHistory:
+        key = .init("task-history")
+        make = { MacTaskHistoryCell() }
+      case .workflows:
+        key = .init("task-slot")
+        make = { MacTaskSlotCell() }
+      }
+      let cell = tableView.makeView(withIdentifier: key, owner: nil) ?? make()
       cell.identifier = key
       configure(cell, at: row)
       return cell
@@ -92,84 +106,100 @@
     private func configure(_ cell: NSView, at index: Int) {
       guard let source else { return }
       let id = ids[index]
-      if case .task(let key) = id, let row = source.rows.tasks[key],
+      let width = table.tableColumns.first?.width ?? table.bounds.width
+      if let cell = cell as? MacTaskHeaderCell {
+        cell.show(source, environment: environment, width: width)
+      } else if case .task(let key) = id, let row = source.rows.tasks[key],
         let cell = cell as? MacInspectorTaskCell
       {
         cell.show(
           row, expanded: source.expanded.contains(key), flashed: source.jump?.id == key,
-          environment: environment, width: table.tableColumns.first?.width ?? table.bounds.width)
+          environment: environment, width: width)
         cell.open = { [weak self] in self?.source?.showInChat($0) }
         cell.toggle = { [weak self] in self?.source?.toggle($0) }
         cell.perform = { [weak self] in self?.source?.perform($0, action: $1) }
+      } else if let cell = cell as? MacTaskHistoryCell {
+        switch id {
+        case .history(let key), .formattedHistory(let key):
+          guard let row = source.rows.tasks[key] else { return }
+          cell.show(
+            row, formatted: id == .formattedHistory(key), environment: environment, width: width)
+        default: return
+        }
       } else if let cell = cell as? MacTaskSlotCell {
-        let width: CGFloat? = if case .history = id { table.tableColumns.first?.width } else { nil }
-        cell.show(
-          AnyView(
-            source.slot(id).frame(width: width).fixedSize(horizontal: false, vertical: true)
-              .id(id).environment(\.self, environment)), measuresHeight: width != nil)
+        cell.show(source, in: environment, width: width)
       }
     }
 
     func tableViewColumnDidResize(_ notification: Notification) {
-      table.enumerateAvailableRowViews { view, index in
-        if let cell = view.view(atColumn: 0) as? MacInspectorTaskCell {
+      table.enumerateAvailableRowViews { view, _ in
+        if let cell = view.view(atColumn: 0) as? MacTaskHeaderCell {
           cell.measure(width: self.table.tableColumns.first?.width ?? 0)
-        } else if self.ids.indices.contains(index), case .history = self.ids[index],
-          let cell = view.view(atColumn: 0) as? MacTaskSlotCell
-        {
-          self.configure(cell, at: index)
+        } else if let cell = view.view(atColumn: 0) as? MacInspectorTaskCell {
+          cell.measure(width: self.table.tableColumns.first?.width ?? 0)
+        } else if let cell = view.view(atColumn: 0) as? MacTaskHistoryCell {
+          cell.measure(width: self.table.tableColumns.first?.width ?? 0)
+        } else if let cell = view.view(atColumn: 0) as? MacTaskSlotCell {
+          cell.measure(width: self.table.tableColumns.first?.width ?? 0)
         }
       }
     }
   }
 
+  final class MacTaskHistoryCell: NSTableCellView {
+    let card = TaskHistoryCard(frame: .zero)
+    private lazy var measuredHeight = heightAnchor.constraint(equalToConstant: 1)
+    override var isFlipped: Bool { true }
+
+    override init(frame: NSRect) {
+      super.init(frame: frame)
+      addSubview(card)
+      card.heightChanged = { [weak self] width in self?.measure(width: width) }
+      measuredHeight.isActive = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    func show(_ row: TaskRowState, formatted: Bool, environment: NativeViewContext, width: CGFloat)
+    {
+      card.updateFormattedGoal(formatted ? row : nil, environment: environment)
+      card.show(row, environment: environment)
+      measure(width: width)
+    }
+
+    func measure(width: CGFloat) {
+      guard width > 1 else { return }
+      let height = card.place(width: width)
+      if height != measuredHeight.constant { measuredHeight.constant = height }
+    }
+  }
+
   private final class MacTaskSlotCell: NSTableCellView {
-    private let host = NSHostingView(rootView: AnyView(EmptyView()))
-    private lazy var historyHeight = heightAnchor.constraint(equalToConstant: 0)
-    private var measuresHeight = false
-    private var measurementPending = false
+    private let content = WorkflowTaskSlot(frame: .zero)
+    private lazy var measuredHeight = heightAnchor.constraint(equalToConstant: 1)
+    override var isFlipped: Bool { true }
 
-    func show(_ content: AnyView, measuresHeight: Bool) {
-      self.measuresHeight = measuresHeight
-      host.rootView = content
-      if !measuresHeight { historyHeight.isActive = false }
-      scheduleMeasurement()
+    func show(_ source: InspectorTaskList, in context: NativeViewContext, width: CGFloat) {
+      content.show(source, in: context)
+      measure(width: width)
     }
 
-    override func layout() {
-      super.layout()
-      scheduleMeasurement()
-    }
-
-    // The fitted height depends on the table column. Apply it after the hosting layout pass.
-    private func scheduleMeasurement() {
-      guard measuresHeight, !measurementPending else { return }
-      measurementPending = true
-      MainRunLoop.perform { [weak self] in
-        MainActor.assumeIsolated {
-          guard let self else { return }
-          self.measurementPending = false
-          guard self.measuresHeight else { return }
-          let height = ceil(self.host.intrinsicContentSize.height)
-          guard height > 0, !self.historyHeight.isActive || self.historyHeight.constant != height
-          else { return }
-          self.historyHeight.constant = height
-          self.historyHeight.isActive = true
-        }
-      }
+    func measure(width: CGFloat) {
+      guard width > 1 else { return }
+      let height = ceil(content.preferredSize(in: .init(width: width)).height)
+      content.place(in: CGRect(x: 0, y: 0, width: width, height: height))
+      if height != measuredHeight.constant { measuredHeight.constant = height }
     }
 
     override init(frame: NSRect) {
       super.init(frame: frame)
-      host.sizingOptions = [.intrinsicContentSize]
-      host.translatesAutoresizingMaskIntoConstraints = false
-      addSubview(host)
-      NSLayoutConstraint.activate([
-        host.leadingAnchor.constraint(equalTo: leadingAnchor),
-        host.trailingAnchor.constraint(equalTo: trailingAnchor),
-        host.topAnchor.constraint(equalTo: topAnchor),
-        host.bottomAnchor.constraint(equalTo: bottomAnchor),
-      ])
+      addSubview(content)
+      content.sizeDidChange = { [weak self] in
+        guard let self else { return }
+        self.measure(width: self.content.frame.width)
+      }
+      measuredHeight.isActive = true
     }
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }

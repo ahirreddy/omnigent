@@ -1,23 +1,14 @@
+import OmnigentPlatform
+
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
-  extension EnvironmentValues {
-    @Entry var isAppKitSidebarList = false
-    @Entry var appKitSessionHovered = false
-  }
-
-  /// The table owns row identity and selection. Rich cells use the same content as the standard list.
-  struct MacSidebarTable: NSViewRepresentable {
-    @ScaledMetric(relativeTo: .body) var navigationFontSize = NSFont.preferredFont(
-      forTextStyle: .body
-    ).pointSize
-    @ScaledMetric(relativeTo: .caption) var badgeFontSize = NSFont.preferredFont(
-      forTextStyle: .caption1
-    ).pointSize
-    @AppStorage(InterfacePreferences.sessionRowQuickActionsKey) private var quickActions = true
-    let makeOutline: @MainActor (MacSidebarSectionLayouts) -> MacSidebarOutline
-    @Binding var selection: SidebarDestination?
+  /// The table owns row identity and selection.
+  struct MacSidebarTable: NativeControlConfiguration {
+    typealias Control = NSScrollView
+    var quickActions = true
+    let makeOutline: @MainActor (SidebarSectionLayouts) -> MacSidebarOutline
+    @NativeValue var selection: SidebarDestination?
     let rename: (Set<SidebarDestination>) -> Void
     let delete: () -> Void
     let cancel: () -> Void
@@ -25,7 +16,7 @@
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeNSView(context: Context) -> NSScrollView {
+    func makeControl(context: Context) -> NSScrollView {
       let table = MacSidebarListView()
       table.headerView = nil
       table.autoresizingMask = [.width]
@@ -54,22 +45,22 @@
       return scroll
     }
 
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
+    func refresh(_ scroll: NSScrollView, context: Context) {
       guard let table = scroll.documentView as? MacSidebarListView else { return }
       table.deleteSelection = delete
       table.cancelSelection = cancel
       context.coordinator.update(self, environment: context.environment, table: table)
     }
 
-    static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
+    static func releaseControl(_ scroll: NSScrollView, coordinator: Coordinator) {
       coordinator.ageTimer?.invalidate()
     }
 
     @MainActor final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
-      private let sectionLayouts = MacSidebarSectionLayouts()
+      private let sectionLayouts = SidebarSectionLayouts()
       private(set) var outline = MacSidebarOutline()
       var rows: LazyMapCollection<Range<Int>, Row> { outline.rows }
-      private(set) var environment = EnvironmentValues()
+      private(set) var environment = NativeViewContext()
       private(set) var navigationFonts = MacSidebarNavigationCell.Fonts()
       private var committedRow = -1
       private var select: (SidebarDestination?) -> Void = { _ in }
@@ -80,13 +71,14 @@
       var ageTimer: Timer?
 
       func update(
-        _ list: MacSidebarTable, environment: EnvironmentValues, table: MacSidebarListView
+        _ list: MacSidebarTable, environment: NativeViewContext, table: MacSidebarListView
       ) {
         applying = true
         defer { applying = false }
         self.environment = environment
         quickActions = list.quickActions
-        navigationFonts = .init(body: list.navigationFontSize, badge: list.badgeFontSize)
+        navigationFonts = .init(
+          body: environment.font(.body).pointSize, badge: environment.font(.caption1).pointSize)
         select = { list.selection = $0 }
         rename = list.rename
         let previous = outline.ids
@@ -101,32 +93,23 @@
           table.updateRows(from: previous, to: next)
         }
         syncSelection(list.selection, in: table, shifted: table.selectedRow != previousRow)
+        var resized = IndexSet()
         table.enumerateAvailableRowViews { rowView, index in
           guard self.outline.ids.indices.contains(index) else { return }
-          if let cell = rowView.view(atColumn: 0) as? MacSidebarHeadingCell {
+          let view = rowView.view(atColumn: 0) as? NSTableCellView
+          if let cell = view as? MacSidebarHeadingCell {
             self.configureHeading(cell, at: index)
-          } else if let cell = rowView.view(atColumn: 0) as? MacSidebarSessionCell {
+          } else if let cell = view as? MacSidebarSessionCell {
             self.configureSession(cell, at: index, in: table, affected: affected)
-          } else if let cell = rowView.view(atColumn: 0) as? MacSidebarProjectCell {
+          } else if let cell = view as? MacSidebarProjectCell {
             self.configureProject(cell, at: index)
-          } else if let cell = rowView.view(atColumn: 0) as? MacSidebarNoticeCell,
-            let notice = self.outline[index].notice
-          {
-            cell.show(notice, environment: self.environment, fontSize: self.navigationFonts.body)
-          } else if let cell = rowView.view(atColumn: 0) as? MacSidebarPagingCell,
-            let paging = self.outline[index].paging
-          {
-            cell.show(paging, environment: self.environment, fontSize: self.navigationFonts.body)
-          } else if let cell = rowView.view(atColumn: 0) as? MacSidebarMoreCell,
-            let more = self.outline[index].more
-          {
-            cell.show(more, environment: self.environment, fontSize: self.navigationFonts.body)
-          } else if let cell = rowView.view(atColumn: 0) as? MacSidebarNavigationCell {
+          } else if let cell = view as? MacSidebarNavigationCell {
             self.configureNavigation(cell, at: index, in: table)
-          } else if let cell = rowView.view(atColumn: 0) as? MacSidebarCell {
-            cell.show(self.outline[index], environment: self.environment)
+          } else {
+            self.updateMessage(view, at: index, resized: &resized)
           }
         }
+        if !resized.isEmpty { table.noteHeightOfRows(withIndexesChanged: resized) }
       }
 
       // AppKit selects inside mouse tracking, before notifying the binding. A redraw with
@@ -189,6 +172,7 @@
             tableView.makeView(withIdentifier: id, owner: nil) as? MacSidebarSessionCell
             ?? MacSidebarSessionCell()
           cell.identifier = id
+          cell.table = tableView
           configureSession(cell, at: row, in: tableView)
           return cell
         }
@@ -198,6 +182,7 @@
           return cell
         }
         if let cell = pagingCell(for: item, in: tableView) { return cell }
+        if let cell = placeholderCell(for: item, in: tableView) { return cell }
         if item.navigation != nil {
           let id = NSUserInterfaceItemIdentifier("sidebar-navigation")
           let cell =
@@ -212,13 +197,7 @@
           cell.show(notice, environment: environment, fontSize: navigationFonts.body)
           return cell
         }
-        let identifier = NSUserInterfaceItemIdentifier("sidebar-row")
-        let cell =
-          tableView.makeView(withIdentifier: identifier, owner: nil) as? MacSidebarCell
-          ?? MacSidebarCell()
-        cell.identifier = identifier
-        cell.show(item, environment: environment)
-        return cell
+        return nil
       }
 
       private func configureHeading(_ cell: MacSidebarHeadingCell, at index: Int) {
@@ -240,7 +219,7 @@
         _ cell: MacSidebarNavigationCell, at index: Int, in table: NSTableView
       ) {
         guard let source = outline[index].navigation else { return }
-        let select = { [weak table, weak cell] in
+        let select: @MainActor () -> Void = { [weak table, weak cell] in
           guard let table, let cell else { return }
           let row = table.row(for: cell)
           guard row >= 0 else { return }
@@ -276,6 +255,29 @@
     }
   }
 
+  extension MacSidebarTable.Coordinator {
+    private func placeholderCell(for item: MacSidebarTable.Row, in table: NSTableView)
+      -> MacSidebarPlaceholderCell?
+    {
+      guard let source = item.placeholder else { return nil }
+      let cell = MacSidebarPlaceholderCell.reusing(in: table)
+      cell.show(source, environment: environment)
+      return cell
+    }
+
+    private func updateMessage(_ view: NSView?, at index: Int, resized: inout IndexSet) {
+      if let cell = view as? MacSidebarPlaceholderCell, let source = outline[index].placeholder {
+        if cell.show(source, environment: environment) { resized.insert(index) }
+      } else if let cell = view as? MacSidebarNoticeCell, let notice = outline[index].notice {
+        cell.show(notice, environment: environment, fontSize: navigationFonts.body)
+      } else if let cell = view as? MacSidebarPagingCell, let paging = outline[index].paging {
+        cell.show(paging, environment: environment, fontSize: navigationFonts.body)
+      } else if let cell = view as? MacSidebarMoreCell, let more = outline[index].more {
+        cell.show(more, environment: environment, fontSize: navigationFonts.body)
+      }
+    }
+  }
+
   extension MacSidebarTable {
     enum RowID: Hashable {
       case navigation(SidebarNavigationItem)
@@ -294,13 +296,13 @@
       var destination: SidebarDestination?
       var title: String?
       var heading: (@MainActor () -> MacSidebarHeadingSource)?
-      var navigation: MacSidebarNavigationSource?
+      var navigation: SidebarNavigationSource?
       var projectFolder: MacSidebarProjectRow?
+      var placeholder: MacSidebarPlaceholder?
       var notice: MacSidebarNoticeCell.Notice?
       var more: SidebarProjectMore?
       var paging: SidebarPagingCommands?
-      var session: (@MainActor () -> MacSidebarSessionSource)?
-      let content: @MainActor () -> AnyView
+      var session: (@MainActor () -> SidebarSessionSource)?
     }
   }
 
@@ -327,6 +329,7 @@
       if let button = responder as? NSButton,
         unsafe button.superview is MacSidebarSessionControls
           || button.superview is MacSidebarMoreCell || button.superview is MacSidebarPagingCell
+          || button.superview is MacSidebarPlaceholderCell
       {
         return true
       }
@@ -338,7 +341,7 @@
       if index >= 0,
         let cell = view(atColumn: 0, row: index, makeIfNecessary: false)
           as? MacSidebarNavigationCell,
-        let menu = cell.button.gridMenu()
+        let menu = cell.button.gridMenu() ?? cell.button.gadgetMenu()
       {
         return menu
       }

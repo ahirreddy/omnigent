@@ -1,5 +1,6 @@
+import OmnigentPlatform
+
 #if os(iOS)
-  import SwiftUI
   import UIKit
 
   struct TranscriptQuoteAnchor {
@@ -28,13 +29,20 @@
     }
   }
 
-  extension EnvironmentValues {
-    @Entry var selectAcrossMessages: SelectTranscriptMessages?
+  extension NativeViewContext {
+    var selectAcrossMessages: SelectTranscriptMessages? {
+      get { self[SelectAcrossMessagesOption.self] }
+      set { self[SelectAcrossMessagesOption.self] = newValue }
+    }
+
+    private enum SelectAcrossMessagesOption: NativeContextKey {
+      static let defaultValue: SelectTranscriptMessages? = nil
+    }
   }
 
   extension TranscriptCollectionController {
-    func quoteEnvironment(_ original: EnvironmentValues, session: String?, isCLI: Bool)
-      -> EnvironmentValues
+    func quoteEnvironment(_ original: NativeViewContext, session: String?, isCLI: Bool)
+      -> NativeViewContext
     {
       var values = original
       values.selectAcrossMessages =

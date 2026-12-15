@@ -1,8 +1,16 @@
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+extension NewSessionPage: PageContent {}
 
 /// The web's new-session page over the core's ``CreationStore``: the composer in start mode with
 /// the host (or a new sandbox, or Connect a Host), the agent grouped as on the web (with Create
@@ -11,7 +19,7 @@ import SwiftUI
 /// is not ready. Start creates the session and sends the first message immediately; creation is
 /// never repeated, and an unclear outcome blocks until the user acknowledges it. Beside a source
 /// session it is the Add nested agent composer.
-struct NewSessionContainer: View {
+struct NewSessionContainer: PageAdapter {
   let connection: ConnectionStore
   let open: @MainActor (String) -> Void
   /// The session a nested agent starts beside; `nil` for a new session.
@@ -31,26 +39,21 @@ struct NewSessionContainer: View {
   /// What nested composers keep while the user is elsewhere; `nil` keeps nothing.
   let nestedDrafts: NestedComposerDrafts?
 
-  @State private var draft = ""
-  @State private var form: NewSessionForm
-  @State private var creation: CreationStore?
-  @State private var coreMissing = false
-  @State private var setupTarget: HarnessSetupTarget?
-  @State private var harnessSetup: HarnessSetupStore?
-  @State private var customAgents: CustomAgentsStore?
-  @State private var launch: LaunchCompletionsStore?
-  @State private var isCreatingAgent = false
-  @State private var isImportingBundle = false
-  @State private var isConnectingHost = false
-  /// Observed so turning Settings › Git's random worktree on or off reseeds the form.
-  @AppStorage(GitPreferences.alwaysUseWorktreeKey) private var alwaysUseWorktree = false
-  @State private var composerPreferences = StoredComposerPreferences.stored()
-  @Environment(\.useThisMachine) private var useThisMachine
-  @Environment(\.openURL) private var openURL
-  @Environment(\.openSettingsAt) private var openSettingsAt
-  @Environment(\.scenePhase) private var scenePhase
-  /// MCP sign-in went to the browser: the services are read again on the way back.
-  @State private var awaitsMcpSignIn = false
+  var local: NewSessionLifecycle
+  var form: NewSessionForm { local.form }
+  var identity: AnyHashable {
+    Owner(connection: ObjectIdentifier(connection), nested: nestedSourceID, project: project?.name)
+  }
+  private struct Owner: Hashable {
+    let connection: ObjectIdentifier
+    let nested: String?
+    let project: String?
+  }
+
+  private var draft: String {
+    get { local.draft.value }
+    nonmutating set { local.draft.value = newValue }
+  }
 
   init(
     connection: ConnectionStore, form: NewSessionForm = NewSessionForm(),
@@ -71,124 +74,79 @@ struct NewSessionContainer: View {
     self.continueInNewSession = continueInNewSession
     self.project = project
     self.isFloating = isFloating
-    _form = State(initialValue: form)
+    local = NewSessionLifecycle(form: form)
   }
 
-  var body: some View {
-    Group {
-      if let creation, let nested = form.nested, nested.source == nil {
-        NewSessionNotice(
-          title: NestedComposer.heading, message: nested.notice,
-          isWaiting: nested.phase == .loading,
-          action: continueAction(creation, nested).map {
-            (title: NestedComposer.continueTitle, run: $0)
-          })
-      } else if let creation {
-        page(creation)
-      } else if coreMissing {
-        ContentUnavailableView(
-          "Cannot Start Sessions", systemImage: "exclamationmark.triangle",
-          description: Text(
-            connection.issues.last?.error.message ?? "The client core did not start."))
-      } else {
-        ProgressView()
-      }
+  func render(in page: PageAdapterContent<Self>) {
+    guard page.isVisible else { return }
+    guard let creation = local.creation ?? connection.creation() else {
+      page.unavailable(
+        "Cannot Start Sessions", symbol: "exclamationmark.triangle",
+        message: connection.issues.last?.error.message ?? "The client core did not start.")
+      return
     }
-    .modifier(ComposerPreferencesReader(preferences: $composerPreferences))
-    .onDisappear { nestedDrafts?.leave(form.nested?.sourceID, creation: creation) }
-    .task {
-      guard let creation = connection.creation() else {
-        coreMissing = true
-        return
-      }
-      self.creation = creation
+    if local.creation == nil {
+      local.attach(page, creation: creation, connection: connection)
       if onlyThisMachine {
         form.limitsMachines = true
         form.allowedMachineIDs = Set(
           [connection.sessionList.thisMachineHostID()].compactMap(\.self))
       }
-      customAgents = connection.customAgents()
-      launch = connection.launchCompletions()
-      form.sandboxes = connection.sandboxes()
-      await begin(creation)
+      if let nestedSourceID, form.nested?.sourceID != nestedSourceID {
+        form.nested = NestedComposer(sourceID: nestedSourceID)
+      }
     }
-    .onChange(of: scenePhase) { _, phase in
-      guard phase == .active, awaitsMcpSignIn else { return }
-      awaitsMcpSignIn = false
-      Task { await creation?.loadMcpServices() }
+    page.load("open", key: ObjectIdentifier(creation)) { await begin(creation) }
+    if let nested = form.nested, nested.source == nil {
+      let notice = NewSessionNotice(
+        title: NestedComposer.heading, message: nested.notice,
+        isWaiting: nested.phase == .loading,
+        action: continueAction(creation, nested).map {
+          (title: NestedComposer.continueTitle, run: $0)
+        })
+      page.show(notice.makeView(in: page.context))
+      return
     }
+    local.refresh(creation, connection: connection, in: page)
+    if creation.workflowLaunch != nil { takeWorkflowLaunch(creation) }
+    if local.previousDraft != draft {
+      local.previousDraft = draft
+      local.launch?.draftChanged(draft, target: form.mentionTarget(creation))
+      keepNestedDraft(creation)
+    }
+    page.show(composer(creation, in: page.context))
+    local.handleCompletion(
+      creation, list: connection.sessionList,
+      opened: { opened($0, creation) }, unfinished: openUnfinished(creation))
   }
 
-  private func page(_ creation: CreationStore) -> some View {
+  func stop() {
+    nestedDrafts?.leave(form.nested?.sourceID, creation: local.creation)
+    local.detach()
+  }
+
+  private func composer(_ creation: CreationStore, in context: NativeViewContext) -> NewSessionPage
+  {
     NewSessionPage(
-      draft: $draft,
+      draft: local.draft,
       composer: form.composerState(
-        creation, connection: connection, launch: launch,
-        submitWithCommandReturn: composerPreferences.submitWithCommandReturn),
+        creation, connection: connection, launch: local.launch,
+        submitWithCommandReturn: local.preferences.value.submitWithCommandReturn),
       actions: actions(creation),
       // The web's hero: a nested agent's, the project's name, else "What should we build?".
       heading: form.heading(branded: connection.pages?.offered?.branding?.heading),
       subtitle: form.nested?.subtitle ?? form.workflowSubtitle,
-      importSessions: importSessions(openURL, openSettingsAt),
+      importSessions: importSessions(context.openURL, context.openSettingsAt),
       options: form.options(creation, projects: connection.sessionList.projects),
       optionActions: optionActions(creation), isFloating: isFloating,
       workflow: form.workflowControls(clearDraft: { draft = "" }, openWorkflow: openWorkflow)
     )
-    .modifier(
-      NewSessionLifecycle(
-        form: form, creation: creation, connection: connection,
-        opened: { opened($0, creation) },
-        openedUnfinished: openUnfinished(creation))
-    )
-    .onChange(of: draft) {
-      launch?.draftChanged(draft, target: form.mentionTarget(creation))
-      keepNestedDraft(creation)
-    }
-    .task(id: form.skillsRequest(creation)) {
-      let request = form.skillsRequest(creation)
-      await launch?.loadSkills(request.target, unavailable: request.unavailable)
-    }
-    .onChange(of: creation.workflowLaunch) { takeWorkflowLaunch(creation) }
-    .onChange(of: creation.worktrees, initial: true) { form.seedWorktree(creation) }
-    .onChange(of: alwaysUseWorktree) { form.seedWorktree(creation) }
-    .sheet(
-      item: $setupTarget, onDismiss: { Task { await form.reloadCatalog(creation) } },
-      content: { target in harnessSetupSheet(target) }
-    )
-    .sheet(isPresented: $isCreatingAgent, content: { createAgentSheet(creation) })
-    .sheet(
-      isPresented: $isConnectingHost,
-      onDismiss: { Task { await form.reloadCatalog(creation) } },
-      content: { connectHostSheet(form, creation, useThisMachineHere) { isConnectingHost = false } }
-    )
-    .agentBundleImporter(
-      isPresented: $isImportingBundle, store: customAgents,
-      imported: { agent in Task { await form.agentInstalled(agent, creation) } })
-  }
-
-  @ViewBuilder private func harnessSetupSheet(_ target: HarnessSetupTarget) -> some View {
-    if let harnessSetup {
-      HarnessSetupContainer(store: harnessSetup, target: target) { setupTarget = nil }
-    }
-  }
-
-  @ViewBuilder private func createAgentSheet(_ creation: CreationStore) -> some View {
-    if let customAgents {
-      CreateAgentContainer(
-        store: customAgents, allowsImport: creation.catalog.value?.agentInstall == true,
-        created: agentCreated(creation),
-        drafted: { draft in
-          isCreatingAgent = false
-          form.adoptPendingAgent(draft)
-        },
-        cancel: { isCreatingAgent = false })
-    }
   }
 
   /// A bundle the sheet installed becomes the form's agent.
   func agentCreated(_ creation: CreationStore) -> @MainActor (ManagedAgent) -> Void {
     { agent in
-      isCreatingAgent = false
+      local.page?.dismissSheet()
       Task { await form.agentInstalled(agent, creation) }
     }
   }
@@ -197,7 +155,7 @@ struct NewSessionContainer: View {
     return ComposerActions(
       send: {
         let harness = form.selectedAgent(creation)?.harness
-        form.start(creation, text: launch?.message(draft, harness: harness) ?? draft)
+        form.start(creation, text: local.launch?.message(draft, harness: harness) ?? draft)
       },
       addAttachments: { form.stage($0, in: creation) },
       removeAttachment: { chip in
@@ -237,13 +195,13 @@ struct NewSessionContainer: View {
     var importBundle: (@MainActor () -> Void)?
     // A nested agent starts on a registered agent; a new one would upload as a custom bundle.
     if !form.isSandbox, form.nested == nil {
-      createAgent = { isCreatingAgent = true }
+      createAgent = { presentAgent(creation) }
       if creation.catalog.value?.agentInstall == true {
-        importBundle = { isImportingBundle = true }
+        importBundle = { importBundleFile(creation) }
       }
     }
     var connectHost: (@MainActor () -> Void)?
-    if offersConnectHost(creation) { connectHost = { isConnectingHost = true } }
+    if offersConnectHost(creation) { connectHost = { presentHost(creation) } }
     var extras = ComposerExtraActions(
       selectHost: { host in form.chooseHostRow(host.id, creation) },
       connectHost: connectHost,
@@ -258,18 +216,13 @@ struct NewSessionContainer: View {
     }
     extras.stagePastedText = { creation.stagePastedText(filename: $0, data: $1) }
     extras.setSmartRouting = { form.selection.smartRouting = $0 }
-    if let launch {
+    if let launch = local.launch {
       extras.attachMention = { launch.addMention($0) }
       extras.setMentionRemoval(launch.removeMention)
     }
     return extras
   }
 
-  /// "Use This Mac" for this server, where the edition can run hosts.
-  private var useThisMachineHere: (@MainActor () async -> String?)? {
-    guard let useThisMachine, let url = URL(string: serverURLText) else { return nil }
-    return { await useThisMachine(url) }
-  }
 }
 
 /// The options under the composer: folder, worktree, sandbox, harness setup, MCPs and project.
@@ -294,13 +247,8 @@ extension NewSessionContainer {
       profiles: SandboxChoices.profileActions(
         form.sandbox.profileProvider(creation.catalog.value), sandboxes: form.sandboxes
       ) { form.sandbox.profile = $0 },
-      setUpHarness: {
-        guard let harness = form.setupHarness(creation) else { return }
-        if harnessSetup == nil { harnessSetup = connection.harnessSetup() }
-        Task { await harnessSetup?.load() }
-        setupTarget = HarnessSetupTarget(harness: harness, hostID: form.selection.hostId)
-      })
-    if offersConnectHost(creation) { actions.connectHost = { isConnectingHost = true } }
+      setUpHarness: { presentSetup(creation) })
+    if offersConnectHost(creation) { actions.connectHost = { presentHost(creation) } }
     actions.setName = { form.name = $0 }
     guard form.nested == nil else { return actions }
     actions.mcpServices = McpLaunchActions(
@@ -309,8 +257,7 @@ extension NewSessionContainer {
     if let server = connection.connectedServer, var url = URL(string: server.baseUrl) {
       url.append(path: "settings/mcp")
       actions.mcpServices?.signIn = {
-        awaitsMcpSignIn = true
-        openURL(url)
+        local.signIn(url)
       }
     }
     actions.selectProject = { name in
@@ -370,7 +317,7 @@ extension NewSessionContainer {
     }
     form.clearWorkflow()
     draft = ""
-    launch?.clearMentions()
+    local.launch?.clearMentions()
   }
 
   /// A nested agent whose create went through but whose setup didn't opens anyway, saying so.

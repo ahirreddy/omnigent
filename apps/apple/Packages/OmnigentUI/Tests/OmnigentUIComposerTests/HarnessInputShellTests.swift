@@ -1,7 +1,13 @@
-import SwiftUI
+import OmnigentPlatform
 import Testing
 
 @testable import OmnigentUIComponents
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 @MainActor
 @Suite("Native harness receipt group")
@@ -27,7 +33,7 @@ struct HarnessInputShellTests {
     arguments: [143, 520])
   func threshold(width: Int) throws {
     let panel = HarnessInputStatusView(frame: CGRect(x: 0, y: 0, width: width, height: 300))
-    let style = HarnessInputStyle(EnvironmentValues())
+    let style = HarnessInputStyle(NativeViewContext())
     var state = ComposerViewState()
     let queue = (0..<4).map {
       HarnessQueuedPrompt(id: "id-\($0)", text: "Receipt \($0)", action: "start-\($0)")
@@ -57,7 +63,12 @@ struct HarnessInputShellTests {
     #expect(overflow.frame.height == 100)
     #expect(abs(overflow.frame.minY - first.frame.maxY - Theme.Spacing.extraSmall) < 0.001)
     update(3)
-    #expect(overflow.superview == nil && elements(panel).count == 4)
+    #if os(macOS)
+      let detached = unsafe overflow.superview == nil
+    #else
+      let detached = overflow.superview == nil
+    #endif
+    #expect(detached && elements(panel).count == 4)
     #expect(elements(panel).first === first)
     state.activePrompt = nil
     update(0)
@@ -67,7 +78,7 @@ struct HarnessInputShellTests {
   @Test("Inline Submit follows the receipt after reordering and uses the newest callback")
   func retainedSubmit() throws {
     let panel = HarnessInputStatusView(frame: CGRect(x: 0, y: 0, width: 320, height: 130))
-    let style = HarnessInputStyle(EnvironmentValues())
+    let style = HarnessInputStyle(NativeViewContext())
     var state = ComposerViewState()
     let one = HarnessQueuedPrompt(id: "first", text: "One", action: "start-one")
     let two = HarnessQueuedPrompt(id: "second", text: "Two", action: "start-two")
@@ -104,7 +115,7 @@ struct HarnessInputShellTests {
       window.isReleasedWhenClosed = false
       window.contentView = panel
       defer { window.close() }
-      let style = HarnessInputStyle(EnvironmentValues())
+      let style = HarnessInputStyle(NativeViewContext())
       var state = ComposerViewState()
       let queue = (0..<4).map {
         HarnessQueuedPrompt(id: String($0), text: "Item", action: String($0))

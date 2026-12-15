@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -9,7 +9,7 @@
     @Test("The CLI header resizes around a shared plan and keeps the history action separate")
     func cliPlanHeader() throws {
       let environment = TranscriptTableEnvironment()
-      environment.values = EnvironmentValues()
+      environment.values = NativeViewContext()
       let style = TranscriptTableTextStyle(environment: environment)
       let cli = TranscriptTableCLIStyle(environment: environment, textStyle: style)
       let folds = TranscriptTableFolds()
@@ -42,7 +42,7 @@
         card.frame.width <= 185
           && list === card.subviews.compactMap { $0 as? PlanChecklistScroll }.first)
       cell.show(TranscriptTableRow(.header(.init())), version: 3, width: 185)
-      #expect(card.superview == nil)
+      #expect(unsafe card.superview == nil)
       cell.show(row, version: 4, width: 400)
       let restored = try #require(cell.subviews.compactMap { $0 as? MacPlanCardView }.first)
       #expect(restored.subviews.contains { $0 is PlanChecklistScroll })

@@ -1,5 +1,5 @@
 #if os(macOS)
-  import SwiftUI
+  import AppKit
 
   @testable import OmnigentUIComponents
 
@@ -7,8 +7,10 @@
     /// Every tab's content is a line a test can read.
     static var filled: WorkspaceSlots {
       WorkspaceSlots(
-        files: AnyView(Text("files slot")), changes: AnyView(Text("changes slot")),
-        search: AnyView(Text("search slot")), agents: AnyView(Text("agents slot")))
+        files: NSTextField(labelWithString: "files slot"),
+        changes: NSTextField(labelWithString: "changes slot"),
+        search: NSTextField(labelWithString: "search slot"),
+        agents: NSTextField(labelWithString: "agents slot"))
     }
   }
 #endif

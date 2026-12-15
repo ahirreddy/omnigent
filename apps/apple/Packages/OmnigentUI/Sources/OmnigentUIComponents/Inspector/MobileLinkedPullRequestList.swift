@@ -1,14 +1,16 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
-  struct MobileLinkedPullRequestList: UIViewControllerRepresentable {
+  struct MobileLinkedPullRequestList: NativeControlConfiguration {
     let source: PullRequestList
     let now: Date
-    func makeUIViewController(context: Context) -> MobileLinkedRequestController {
+    typealias Coordinator = Void
+    typealias Control = MobileLinkedRequestController
+    func makeControl(context: Context) -> MobileLinkedRequestController {
       MobileLinkedRequestController(style: .plain)
     }
-    func updateUIViewController(_ controller: MobileLinkedRequestController, context: Context) {
+    func refresh(_ controller: MobileLinkedRequestController, context: Context) {
       controller.update(source, appearance: .init(context.environment), now: now)
     }
   }

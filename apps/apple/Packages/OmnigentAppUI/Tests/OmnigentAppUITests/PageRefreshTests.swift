@@ -1,9 +1,9 @@
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -19,7 +19,7 @@ struct PageRefreshTests {
   }
 
   /// Waits for two more reads of `path`, then closes the page and sees the reads stop.
-  private func expectRefreshing<Content: View>(
+  private func expectRefreshing<Content>(
     _ screen: OffscreenWindow<Content>, _ server: AppServer, path: String
   ) async throws {
     let before = reads(server, path)
@@ -38,7 +38,7 @@ struct PageRefreshTests {
     let store = ConversationStore(sessionID: "conv_a", core: try #require(connection.core))
     let page = AgentTreePanelHost(
       conversation: store, open: { _ in }, refreshInterval: .milliseconds(5))
-    let screen = OffscreenWindow(page, width: 400, height: 300)
+    let screen = OffscreenWindow(page.makeView(in: .init()), width: 400, height: 300)
     try await expectRefreshing(screen, server, path: "/v1/sessions/conv_a/child_sessions")
   }
 
@@ -51,8 +51,8 @@ struct PageRefreshTests {
     let screen = OffscreenWindow(
       CanvasAdapter(
         connection: connection, open: { _ in }, newSession: { _ in },
-        readsAgainEvery: .milliseconds(5)),
-      width: 1000, height: 700)
+        readsAgainEvery: .milliseconds(5)
+      ).makeView(in: .init()), width: 1000, height: 700)
     try await expectRefreshing(screen, server, path: "/v1/sessions")
   }
 
@@ -71,8 +71,8 @@ struct PageRefreshTests {
     let screen = OffscreenWindow(
       AutomationDetailAdapter(
         pages: pages, automation: automation, open: { _ in }, back: {}, edit: {},
-        readsRunsEvery: .milliseconds(5)),
-      width: 800, height: 500)
+        readsRunsEvery: .milliseconds(5)
+      ).makeView(in: .init()), width: 800, height: 500)
     try await expectRefreshing(screen, server, path: "/v1/scheduled-tasks/t1/runs")
   }
 }

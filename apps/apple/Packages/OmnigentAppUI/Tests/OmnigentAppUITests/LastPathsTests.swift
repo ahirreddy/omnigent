@@ -2,11 +2,11 @@ import AppKit
 import Foundation
 import OmnigentAuthUI
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
 import OmnigentViewTextReading
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -27,7 +27,8 @@ struct LastPathsTests {
   @Test("Dismiss on a connection problem's banner clears it")
   func dismissingABanner() throws {
     let connection = ConnectionStore(startupError: .InvalidState(message: "The disk is on fire"))
-    let screen = OffscreenWindow(ConnectionIssuesBanner(connection: connection), width: 500)
+    let screen = OffscreenWindow(
+      ConnectionIssuesBanner(connection: connection).makeView(in: .init()), width: 500)
     defer { screen.close() }
     #expect(try screen.shows("The disk is on fire"))
     let controls = screen.controlFrames
@@ -156,7 +157,8 @@ struct LastPathsTests {
     let screen = OffscreenWindow(
       PendingSideChatTab(
         session: session, tabID: tab.id, parentID: "conv_a",
-        fail: { failures.messages.append($0) }), width: 800, height: 600)
+        fail: { failures.messages.append($0) }
+      ).makeView(in: .init()), width: 800, height: 600)
     defer { screen.close() }
     try await settle(screen, untilShowing: "Could not start", contains: true)
     let field = try #require(

@@ -1,6 +1,6 @@
 #if os(macOS)
   internal import AppKit
-  internal import SwiftUI
+  internal import Observation
 
   /// A window for a popup or new-tab request when the app has no tab strip handler
   /// (`BrowserPromptPresenter.onOpenPopup`). The window closes when the page calls
@@ -29,9 +29,9 @@
       let controller = BrowserController(
         adopting: popup.tab, preferences: preferences, provider: PopupProvider(tab: popup.tab),
         presenter: presenter)
-      window.contentView = NSHostingView(
-        rootView: BrowserView(controller: controller, showsToolbar: !popup.disposition.wantsWindow)
-          .frame(minWidth: 320, minHeight: 240))
+      window.contentMinSize = CGSize(width: 320, height: 240)
+      window.contentView = BrowserView(
+        controller: controller, showsToolbar: !popup.disposition.wantsWindow)
       window.center()
       super.init(window: window)
       window.delegate = self

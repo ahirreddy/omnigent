@@ -63,7 +63,10 @@ final class ComposerPasteReferences {
   }
 
   #if os(macOS)
-    @ObservationIgnored weak var host: ImagePasteWatcher.WatcherView?
+    @ObservationIgnored weak var editor: NSTextView?
+    @ObservationIgnored var pasteOwner: ObjectIdentifier? {
+      didSet { if oldValue != pasteOwner { reset() } }
+    }
 
     struct Caret {
       weak var editor: NSTextView?
@@ -72,7 +75,7 @@ final class ComposerPasteReferences {
     }
 
     var activeEditor: NSTextView? {
-      guard let host, host.isActive, let editor = unsafe host.window?.firstResponder as? NSTextView,
+      guard let editor, unsafe editor.window?.firstResponder === editor,
         editor.isEditable
       else { return nil }
       return editor
@@ -109,8 +112,8 @@ final class ComposerPasteReferences {
           failures.append(error.localizedDescription)
         }
       }
-      guard !names.isEmpty, let caret, let editor = caret.editor, let host, host.isActive,
-        host.owner == target.owner, unsafe host.window?.firstResponder === editor,
+      guard !names.isEmpty, let caret, let editor = caret.editor, activeEditor === editor,
+        pasteOwner == target.owner,
         editor.string == original, editor.selectedRange() == caret.range,
         let selected = Range(caret.range, in: original)
       else { return failures }

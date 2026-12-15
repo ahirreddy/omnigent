@@ -1,4 +1,5 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
@@ -54,42 +55,36 @@ nonisolated struct SidebarBulkSelection: Hashable {
 }
 
 /// The bars under the sidebar's list: the bulk actions while selecting, Undo, and a load failure.
-struct SidebarBottomBars: View {
+struct SidebarBottomBars {
   let state: SidebarViewState
   let actions: SidebarActions
-  @Binding var bulk: SidebarBulkSelection
+  @NativeValue var bulk: SidebarBulkSelection
   let confirmDelete: ([SessionSummary]) -> Void
 
-  var body: some View {
-    VStack(spacing: 0) {
-      if bulk.isActive {
-        BulkActionBar(
-          selected: state.list.sessions.filter { bulk.ids.contains($0.id) }, state: state,
-          actions: actions, exit: { bulk.end() }, clear: { bulk.clear() },
-          confirmDelete: confirmDelete)
-      }
-      if let undo = state.undo {
-        UndoBar(banner: undo, actions: actions)
-      }
-      switch state.savedListNotice {
-      case .offline(let message):
-        SessionListOfflineBar(message: message, retry: actions.sessions.retry)
-      case .refreshing(let message):
-        SessionListRefreshingBar(message: message)
-      case nil:
-        if case .failed(let message) = state.list.phase {
-          SessionListErrorBar(message: message, retry: actions.sessions.retry)
-        }
-      }
+  var selection: BulkActionBar? {
+    guard bulk.isActive else { return nil }
+    return BulkActionBar(
+      selected: state.list.sessions.filter { bulk.ids.contains($0.id) }, state: state,
+      actions: actions, exit: { bulk.end() }, clear: { bulk.clear() }, confirmDelete: confirmDelete)
+  }
+
+  var notice: SidebarNativeBar? {
+    switch state.savedListNotice {
+    case .offline(let message):
+      return SidebarNativeBar(.offline, message: message, retry: actions.sessions.retry)
+    case .refreshing(let message):
+      return SidebarNativeBar(.refreshing, message: message)
+    case nil:
+      guard case .failed(let message) = state.list.phase else { return nil }
+      return SidebarNativeBar(.error, message: message, retry: actions.sessions.retry)
     }
-    .frame(minWidth: 0, maxWidth: .infinity)
   }
 }
 
-/// The bulk action bar under the sidebar while selecting: Mark read or unread, Archive,
+/// Actions for the selected sessions, including Archive,
 /// Unarchive, Move to project and Delete, as the web's `BulkActionBar`. Ownership gates
 /// Archive, Move and Delete; read state is per viewer, so it applies to every row.
-struct BulkActionBar: View {
+struct BulkActionBar {
   let selected: [SessionSummary]
   let state: SidebarViewState
   let actions: SidebarActions
@@ -105,7 +100,8 @@ struct BulkActionBar: View {
     rows.filter { !$0.info.isShared }.map(\.session)
   }
   /// The selected rows Mark as read applies to: unread, or muted with unseen activity.
-  var unread: [SessionSummary] {
+  var unread: [SessionSummary] { unreadRows(from: rows) }
+  private func unreadRows(from rows: [SidebarRowContent]) -> [SessionSummary] {
     let mutedUnseen = actions.sessions.hasUnseenWhileMuted
     return rows.filter { row in
       row.isUnread || (row.session.isMuted && mutedUnseen?(row.session.id) == true)
@@ -115,50 +111,74 @@ struct BulkActionBar: View {
   var archived: [SessionSummary] { owned.filter(\.isArchived) }
   var active: [SessionSummary] { owned.filter { !$0.isArchived } }
 
-  var body: some View {
-    HStack(spacing: Theme.Spacing.small) {
-      Button("Exit selection", systemImage: "xmark", action: exit)
-        .help("Exit selection")
-        .accessibilityIdentifier("bulk-exit")
-      Text("\(selected.count) selected")
-        .font(.callout.weight(.medium))
-        .lineLimit(1)
-        .fixedSize()
-      Spacer(minLength: 4)
-      readButton
-      if let setArchived = actions.setArchivedMany {
-        if !active.isEmpty, archived.isEmpty {
-          Button("Archive", systemImage: "archivebox") {
-            archive(active, true, using: setArchived)
-          }
-          .help("Archive")
-          .accessibilityIdentifier("bulk-archive")
-        }
-        if !archived.isEmpty, active.isEmpty {
-          Button("Unarchive", systemImage: "tray.and.arrow.up") {
-            archive(archived, false, using: setArchived)
-          }
-          .help("Unarchive")
-          .accessibilityIdentifier("bulk-unarchive")
-        }
-      }
-      moveMenu
-      if actions.sessions.delete != nil, !owned.isEmpty {
-        let label = owned.count == selected.count ? "Delete" : "Delete \(owned.count)"
-        Button(label, systemImage: "trash") { confirmDelete(owned) }
-          .help(label)
-          .accessibilityIdentifier("bulk-delete")
+  var bar: SidebarNativeBar {
+    SidebarNativeBar(
+      .bulk, message: String(localized: "\(selected.count) selected"), controls: controls
+    )
+  }
+
+  var controls: [SidebarBarAction] {
+    var result = [
+      SidebarBarAction(
+        id: "bulk-exit", title: String(localized: "Exit selection"), symbol: "xmark", run: exit)
+    ]
+    let rows = rows
+    let owned = rows.filter { !$0.info.isShared }.map(\.session)
+    if let set = actions.sessions.setUnread, !rows.isEmpty {
+      let read = unreadRows(from: rows)
+      if !read.isEmpty {
+        result.append(
+          .init(
+            id: "bulk-mark-read", title: String(localized: "Mark as read"), symbol: "envelope.open",
+            run: { mark(unread, false, using: set) }))
+      } else {
+        let flaggable = rows.map(\.session).filter { !$0.isMuted }
+        result.append(
+          .init(
+            id: "bulk-mark-unread", title: String(localized: "Mark as unread"),
+            symbol: "envelope.badge", enabled: !flaggable.isEmpty,
+            run: { mark(flaggable, true, using: set) }))
       }
     }
-    .labelStyle(.iconOnly)
-    .buttonStyle(.borderless)
-    .padding(.horizontal, Theme.Spacing.medium)
-    .padding(.vertical, Theme.Spacing.small)
-    .glassSurface(in: RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous))
-    .padding(Theme.Spacing.small)
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("bulk-action-bar")
-    .pagePaletteActions { paletteActions }
+    guard !owned.isEmpty else { return result }
+    if let set = actions.setArchivedMany, let first = owned.first,
+      owned.allSatisfy({ $0.isArchived == first.isArchived })
+    {
+      let restore = first.isArchived
+      result.append(
+        .init(
+          id: restore ? "bulk-unarchive" : "bulk-archive",
+          title: restore ? String(localized: "Unarchive") : String(localized: "Archive"),
+          symbol: restore ? "tray.and.arrow.up" : "archivebox",
+          run: { archive(restore ? archived : active, !restore, using: set) }))
+    }
+    if let move = moveControl(owned) { result.append(move) }
+    if actions.sessions.delete != nil {
+      let title = owned.count == selected.count ? "Delete" : "Delete \(owned.count)"
+      result.append(
+        .init(
+          id: "bulk-delete", title: title, symbol: "trash", run: { confirmDelete(self.owned) }))
+    }
+    return result
+  }
+
+  private func moveControl(_ sessions: [SessionSummary]) -> SidebarBarAction? {
+    guard let move = actions.moveMany, !state.filingProjects.isEmpty else { return nil }
+    let allowed = actions.canMoveTogether(sessions)
+    var choices = state.filingProjects.map { project in
+      SidebarBarAction.Choice(id: project.id, title: project.name) {
+        file(in: project, using: move)
+      }
+    }
+    choices.append(
+      .init(id: nil, title: String(localized: "Remove from project")) {
+        file(in: nil, using: move)
+      })
+    return SidebarBarAction(
+      id: "bulk-move-to-project", title: String(localized: "Move to project"), symbol: "folder",
+      enabled: allowed,
+      hint: allowed ? nil : "A nested agent moves with its parent session; select that too",
+      choices: choices)
   }
 
   func archive(
@@ -179,52 +199,4 @@ struct BulkActionBar: View {
     exit()
   }
 
-  @ViewBuilder private var readButton: some View {
-    if let setUnread = actions.sessions.setUnread, !selected.isEmpty {
-      if !unread.isEmpty {
-        Button("Mark as read", systemImage: "envelope.open") {
-          mark(unread, false, using: setUnread)
-        }
-        .help("Mark as read")
-        .accessibilityIdentifier("bulk-mark-read")
-      } else {
-        // A muted session can't be flagged unread, as on the web.
-        let flaggable = selected.filter { !$0.isMuted }
-        Button("Mark as unread", systemImage: "envelope.badge") {
-          mark(flaggable, true, using: setUnread)
-        }
-        .disabled(flaggable.isEmpty)
-        .help("Mark as unread")
-        .accessibilityIdentifier("bulk-mark-unread")
-      }
-    }
-  }
-
-  @ViewBuilder private var moveMenu: some View {
-    if let move = actions.moveMany, !owned.isEmpty, !state.filingProjects.isEmpty {
-      // Only a representative moves its family, so a nested member needs it selected too.
-      let canMove = actions.canMoveTogether(owned)
-      Menu {
-        ForEach(state.filingProjects) { project in
-          Button(project.name) {
-            file(in: project, using: move)
-          }
-        }
-        Divider()
-        Button("Remove from project") {
-          file(in: nil, using: move)
-        }
-      } label: {
-        Label("Move to project", systemImage: "folder")
-      }
-      .menuIndicator(.hidden)
-      .fixedSize()
-      .disabled(!canMove)
-      .help(
-        canMove
-          ? "Move to project" : "A nested agent moves with its parent session; select that too"
-      )
-      .accessibilityIdentifier("bulk-move-to-project")
-    }
-  }
 }

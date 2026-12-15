@@ -1,7 +1,7 @@
 #if os(iOS)
   import Observation
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   import UIKit
 
@@ -15,34 +15,48 @@
   final class CollectionSurroundings {
     var locale = Locale.current
     var dock: CGFloat = 80
-    var typeSize = DynamicTypeSize.large
+    var typeSize = InterfaceTextSize.large
     var layoutWidth = LayoutWidth.compact
     var appearance = TranscriptAppearance()
-    /// The launch's text rows unless a test hosts SwiftUI rows on purpose.
-    var renderer = MessageTextRenderer.launchValue
+    var voiceOver = false
     let focus = TranscriptFocus()
   }
 
-  struct CollectionHost: View {
-    let conversation: LiveConversation
-    let surroundings: CollectionSurroundings
-    let actions: ConversationActions
+  /// Simulates the space occupied by the keyboard and side rail with native safe-area insets.
+  final class CollectionHost: UIViewController {
+    private let observation = NativeObservation()
 
-    var body: some View {
-      TableTranscriptView(
-        state: conversation.state, liveRows: nil, actions: actions,
-        scrollToLatestRequest: conversation.scrollRequest
-      )
-      .safeAreaInset(edge: .bottom, spacing: 0) {
-        Color.clear.frame(height: surroundings.dock)
+    init(
+      conversation: LiveConversation, surroundings: CollectionSurroundings,
+      actions: ConversationActions, context: NativeViewContext = .init(), trailing: CGFloat = 0
+    ) {
+      super.init(nibName: nil, bundle: nil)
+      let list = TableTranscriptView(frame: .zero)
+      view = list
+      observation.start {
+        var values = context
+        values.locale = surroundings.locale
+        values.dynamicTypeSize = surroundings.typeSize
+        values.transcriptFocus = surroundings.focus
+        values.layoutWidth = surroundings.layoutWidth
+        values.transcriptAppearance = surroundings.appearance
+        values.accessibilityVoiceOverEnabled = surroundings.voiceOver
+        let input = TranscriptView(
+          state: conversation.state, actions: actions,
+          scrollToLatestRequest: conversation.scrollRequest)
+        return (input, values, surroundings.dock)
+      } deliver: { [weak self, weak list] snapshot in
+        guard let self, let list else { return }
+        additionalSafeAreaInsets = UIEdgeInsets(
+          top: 0, left: 0, bottom: snapshot.2, right: trailing)
+        var values = snapshot.1
+        values.presentationAnchor = list
+        snapshot.0.update(list, in: values)
       }
-      .environment(\.locale, surroundings.locale)
-      .environment(\.dynamicTypeSize, surroundings.typeSize)
-      .environment(\.transcriptFocus, surroundings.focus)
-      .environment(\.layoutWidth, surroundings.layoutWidth)
-      .environment(\.messageTextRenderer, surroundings.renderer)
-      .environment(\.transcriptAppearance, surroundings.appearance)
     }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
   }
 
   /// The transcript in a window, with its collection view and controller.
@@ -112,17 +126,20 @@
   func collectionScreen(
     _ conversation: LiveConversation, actions: ConversationActions = ConversationActions(),
     size: CGSize = CGSize(width: 393, height: 852), layoutWidth: LayoutWidth = .compact,
-    renderer: MessageTextRenderer = .launchValue, readingPlace: TranscriptReadingPlace? = nil,
+    rendering: OutputRendering = .rich, readingPlace: TranscriptReadingPlace? = nil,
     imageLinks: WorkspaceFileLinks? = nil
   ) async throws -> CollectionScreen {
     let surroundings = CollectionSurroundings()
     surroundings.layoutWidth = layoutWidth
-    surroundings.renderer = renderer
+    surroundings.appearance.outputRendering = rendering
+    var context = NativeViewContext()
+    context.transcriptReadingPlace = readingPlace
+    context.workspaceFileLinks = imageLinks
+    context.workspaceImageLinks = imageLinks
+    let host = CollectionHost(
+      conversation: conversation, surroundings: surroundings, actions: actions, context: context)
     let window = try InProcessWindow(
-      CollectionHost(conversation: conversation, surroundings: surroundings, actions: actions)
-        .environment(\.transcriptReadingPlace, readingPlace)
-        .environment(\.workspaceFileLinks, imageLinks)
-        .environment(\.workspaceImageLinks, imageLinks),
+      controller: host,
       width: size.width, height: size.height,
       horizontalSizeClass: layoutWidth == .regular ? .regular : .compact)
     await window.settle(.milliseconds(300))
@@ -150,7 +167,7 @@
     @Test("Opening at a turn that fits follows the end, and a streamed reply keeps it in view")
     func followsStreaming() async throws {
       let conversation = collectionSession()
-      let screen = try await collectionScreen(conversation, renderer: .textKit)
+      let screen = try await collectionScreen(conversation)
       defer { screen.window.close() }
       #expect(screen.isAtEnd, "\(screen.offset) of \(screen.controller.maximumOffset)")
       #expect(screen.controller.follow.follows)
@@ -171,7 +188,7 @@
     @Test("A reader who scrolled up stays put while output arrives; Jump to latest goes back")
     func readerStaysPut() async throws {
       let conversation = collectionSession()
-      let screen = try await collectionScreen(conversation, renderer: .textKit)
+      let screen = try await collectionScreen(conversation)
       defer { screen.window.close() }
       await screen.drag(to: screen.offset - 600)
       #expect(!screen.controller.follow.follows)
@@ -260,7 +277,7 @@
       let screen = try await collectionScreen(
         conversation, actions: pagingActions,
         size: CGSize(width: layoutWidth == .compact ? 393 : 1024, height: 852),
-        layoutWidth: layoutWidth, renderer: .textKit)
+        layoutWidth: layoutWidth)
       defer { screen.window.close() }
       await screen.drag(to: 120)
       #expect(log.entries.contains("older"))
@@ -349,9 +366,9 @@
       #expect(!controller.follow.follows)
     }
 
-    @Test("A host's measured height is the height SwiftUI lays the row out at in its cell")
+    @Test("The measured height of a plain-text row matches its collection cell")
     func measuredMatchesShown() async throws {
-      let screen = try await collectionScreen(collectionSession(), renderer: .swiftUI)
+      let screen = try await collectionScreen(collectionSession(), rendering: .plain)
       defer { screen.window.close() }
       let controller = screen.controller
       var checked = 0

@@ -2,22 +2,11 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
-
-  /// Reads the Settings action the appearance host publishes.
-  private struct OpenProbe: View {
-    let seen: @MainActor (OpenAppearanceSettingsAction?) -> Void
-    @Environment(\.openAppearanceSettings) private var open
-
-    var body: some View {
-      seen(open)
-      return Text(verbatim: "below the host")
-    }
-  }
 
   @Suite("Transcript CLI: small gaps", .serialized)
   @MainActor
@@ -34,21 +23,21 @@
     private func menuItems(
       _ preferences: TranscriptPreferences, style: TranscriptStyle,
       store: TranscriptWindowStyleStore
-    ) -> OffscreenWindow<AnyView> {
+    ) -> NSMenu {
       let controls = TranscriptWindowControls(
         style: style, preferences: preferences, window: store)
-      return transcriptScreen(
-        Form { TranscriptMenuItems(window: controls) }, width: 500, height: 300)
+      let menu = NSMenu(title: "View")
+      TranscriptMenuItems(window: controls).append(to: menu)
+      return menu
     }
 
-    private func choose(
-      _ title: String, inPopUp index: Int, on screen: OffscreenWindow<AnyView>
-    ) throws {
-      let popUps = screen.allViews.compactMap { $0 as? NSPopUpButton }
-      #expect(popUps.count == 3)
-      let frame = popUps[index].convert(popUps[index].bounds, to: screen.host)
-      let menu = try screen.openMenu(CGPoint(x: frame.midX, y: frame.midY))
-      try screen.choose(title, in: menu)
+    private func choose(_ title: String, from group: String, in menu: NSMenu) throws {
+      let submenus = menu.items.compactMap(\.submenu)
+      #expect(submenus.count == 3)
+      let options = try #require(submenus.first { $0.title == group })
+      let index = options.indexOfItem(withTitle: title)
+      try #require(index >= 0)
+      options.performActionForItem(at: index)
     }
 
     @Test("The View menu's style applies to this window; the device default stays")
@@ -57,10 +46,9 @@
       preferences.style = .chat
       let store = TranscriptWindowStyleStore()
       var stored = ""
-      store.storage = Binding(get: { stored }, set: { stored = $0 })
-      let screen = menuItems(preferences, style: .chat, store: store)
-      defer { screen.close() }
-      try choose(TranscriptStyle.cli.title, inPopUp: 0, on: screen)
+      store.storage = NativeValue(get: { stored }, set: { stored = $0 })
+      let menu = menuItems(preferences, style: .chat, store: store)
+      try choose(TranscriptStyle.cli.title, from: "Transcript Style", in: menu)
       #expect(stored == TranscriptStyle.cli.rawValue)
       #expect(preferences.style == .chat)
     }
@@ -75,10 +63,9 @@
       preferences.setOutputRendering(OutputRendering.allCases[0], for: .cli)
       preferences.setContentWidth(other, for: .chat)
       preferences.setContentWidth(other, for: .cli)
-      let screen = menuItems(preferences, style: .cli, store: TranscriptWindowStyleStore())
-      defer { screen.close() }
-      try choose(rendering.title, inPopUp: 1, on: screen)
-      try choose(width.title, inPopUp: 2, on: screen)
+      let menu = menuItems(preferences, style: .cli, store: TranscriptWindowStyleStore())
+      try choose(rendering.title, from: "Output Rendering", in: menu)
+      try choose(width.title, from: "Content Width", in: menu)
       #expect(preferences.outputRendering(for: .cli) == rendering)
       #expect(preferences.contentWidth(for: .cli) == width)
       #expect(preferences.outputRendering(for: .chat) == OutputRendering.allCases[0])
@@ -110,23 +97,25 @@
 
     @Test("The commands build their group with nothing focused")
     func commandsBuild() {
-      _ = TranscriptCommands().body
+      let menu = NSMenu(title: "View")
+      TranscriptCommands().append(to: menu)
+      #expect(menu.items.isEmpty)
     }
 
     @Test("On the Mac, opening Appearance goes to the window's Settings page, not a sheet")
     func openSettingsOnMac() throws {
       let suite = "cli-gaps-\(UUID().uuidString)"
       let preferences = ThemePreferences(defaults: try #require(UserDefaults(suiteName: suite)))
-      var open: OpenAppearanceSettingsAction?
       var opened = 0
       let page = SettingsScreenPresenter()
       page.open = { opened += 1 }
-      let screen = transcriptScreen(
-        OpenProbe { open = $0 }.appearanceSettings(preferences)
-          .environment(\.openSettingsPage, OpenSettingsScreenAction(presenter: page)))
+      let root = NSView()
+      let screen = transcriptScreen(root)
       defer { screen.close() }
-      screen.settle()
-      let openSettings = try #require(open)
+      var context = NativeViewContext(view: root)
+      context.openSettingsPage = OpenSettingsScreenAction(presenter: page)
+      context.appearanceSettings(preferences)
+      let openSettings = try #require(context.openAppearanceSettings)
       openSettings()
       screen.settle()
       #expect(opened == 1)
@@ -138,11 +127,12 @@
     func openSettingsWithoutAPage() throws {
       let suite = "cli-gaps-\(UUID().uuidString)"
       let preferences = ThemePreferences(defaults: try #require(UserDefaults(suiteName: suite)))
-      var open: OpenAppearanceSettingsAction?
-      let screen = transcriptScreen(OpenProbe { open = $0 }.appearanceSettings(preferences))
+      let root = NSView()
+      let screen = transcriptScreen(root)
       defer { screen.close() }
-      screen.settle()
-      let openSettings = try #require(open)
+      var context = NativeViewContext(view: root)
+      context.appearanceSettings(preferences)
+      let openSettings = try #require(context.openAppearanceSettings)
       openSettings()
       screen.settle()
       #expect(screen.window.attachedSheet == nil)
@@ -157,11 +147,13 @@
       #expect(mid.ensuringContrast(30, against: [.white]) == .black)
     }
 
-    private func toolLine(result: Row) -> OffscreenWindow<AnyView> {
+    private func toolLine(result: Row) -> OffscreenWindow<NSView> {
       let call = TranscriptFixture.toolCall("c", title: "Bash", summary: "ls", status: "completed")
-      return transcriptScreen(
-        CLIToolLines(entries: [ToolEntry(call: call, result: result)])
-          .transcriptAppearance(TranscriptAppearance(style: .cli, outputRendering: .styled)))
+      return transcriptScreen { context in
+        let appearance = TranscriptAppearance(style: .cli, outputRendering: .styled)
+        return CLIToolLines(entries: [ToolEntry(call: call, result: result)])
+          .makeView(in: context.setting(\.transcriptAppearance, appearance))
+      }
     }
 
     @Test("A result with text but no output section shows that text when opened")

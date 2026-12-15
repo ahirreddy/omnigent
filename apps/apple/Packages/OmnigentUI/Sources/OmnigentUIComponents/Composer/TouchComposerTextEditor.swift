@@ -1,21 +1,22 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
-  struct TouchComposerTextEditor: UIViewRepresentable {
-    @Binding var text: String
+  struct TouchComposerTextEditor: NativeControlConfiguration {
+    @NativeValue var text: String
     let source: ComposerTokenSource
     let style: ComposerDraftStyle
     let placeholder: String
     let minLines: Int
     let maxLines: Int
-    @Binding var focus: Bool
-    let shortcut: (KeyEquivalent, EventModifiers, Bool, UndoManager?) -> KeyPress.Result
-    @Environment(\.controlAccent) private var accent
+    @NativeValue var focus: Bool
+    let shortcut: (ShortcutKey, ShortcutModifiers, Bool, UndoManager?) -> ShortcutResult
+    var accent = NativeColor.systemAccent
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
-    func makeUIView(context: Context) -> Input {
+    typealias Control = Input
+    func makeControl(context: Context) -> Input {
       let input = Input()
       input.backgroundColor = .clear
       input.textContainerInset = UIEdgeInsets(top: 8, left: 0, bottom: 8, right: 0)
@@ -29,7 +30,7 @@
       return input
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView input: Input, context: Context)
+    func measure(_ proposal: ControlSizeLimit, control input: Input, context: Context)
       -> CGSize?
     {
       let draft = input.composing ? input.text ?? text : text
@@ -41,12 +42,13 @@
         height: size.height + input.textContainerInset.top + input.textContainerInset.bottom)
     }
 
-    func updateUIView(_ input: Input, context: Context) {
+    func refresh(_ input: Input, context: Context) {
       context.coordinator.parent = self
+      context.coordinator.parent.accent = context.environment.controlAccent
       context.coordinator.update(input, enabled: context.environment.isEnabled)
     }
 
-    static func dismantleUIView(_ input: Input, coordinator: Coordinator) {
+    static func releaseControl(_ input: Input, coordinator: Coordinator) {
       input.delegate = nil
       input.owner = nil
     }
@@ -58,7 +60,7 @@
       private var focusScheduled = false
       private var lastStyle: ComposerDraftStyle?
       private var lastSource: ComposerTokenSource?
-      private var lastAccent: Color?
+      private var lastAccent: NativeColor?
       private var styledText: String?
       private var hadTokens = false
 
@@ -158,7 +160,7 @@
         let tokens = ComposerTokens(draft: draft, source: parent.source).tokens
         if hadTokens || !tokens.isEmpty || styleChanged {
           ComposerTextTint.apply(
-            tokens, to: input.textStorage, accent: UIColor(parent.accent), base: base)
+            tokens, to: input.textStorage, accent: parent.accent, base: base)
         }
         hadTokens = !tokens.isEmpty
         lastSource = parent.source

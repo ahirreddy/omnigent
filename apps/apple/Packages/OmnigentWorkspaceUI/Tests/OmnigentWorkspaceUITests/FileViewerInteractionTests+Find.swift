@@ -1,9 +1,9 @@
 #if os(macOS)
   import AppKit
   import Foundation
+  import OmnigentPlatform
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentWorkspaceUI
@@ -17,8 +17,7 @@
       let screen = OffscreenWindow(
         FileViewerView(
           file: file, source: SampleWorkspaceDataSource(), actions: canEdit(), editor: editor
-        ).environment(
-          \.workspaceMarkdownRenderer, WorkspaceMarkdownRenderer(id: "test") { AnyView(Text($0)) }),
+        ).makeView(in: markdownContext()),
         width: 680, height: 480)
       defer { screen.close() }
       try screen.clickSegment(2, of: try #require(screen.segmentedPickers.first))
@@ -55,17 +54,16 @@
       var highlighted: [String] = []
       let renderer = WorkspaceMarkdownRenderer(
         id: "test",
-        renderMatches: { source, query in
+        renderMatches: { source, query, _ in
           highlighted.append(source)
           let result = WorkspaceMarkdownFind.highlighting(
             (try? AttributedString(markdown: source)) ?? AttributedString(source), query: query)
-          return AnyView(Text(result))
-        }, render: { AnyView(Text($0)) })
+          return WorkspaceLabel(inline: result)
+        }, render: { text, _ in WorkspaceLabel(text) })
       let screen = OffscreenWindow(
         FileViewerView(
           file: file, source: SampleWorkspaceDataSource(), actions: canEdit(), editor: editor
-        )
-        .environment(\.workspaceMarkdownRenderer, renderer), width: 680, height: 640)
+        ).makeView(in: markdownContext(renderer)), width: 680, height: 640)
       defer { screen.close() }
       try screen.clickSegment(2, of: try #require(screen.segmentedPickers.first))
       #expect(try screen.pressShortcut("f", keyCode: 3))

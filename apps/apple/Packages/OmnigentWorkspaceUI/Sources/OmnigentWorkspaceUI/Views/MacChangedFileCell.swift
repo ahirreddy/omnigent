@@ -1,6 +1,5 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
   final class MacChangedFileCell: NSTableCellView {
     private let badge = NSTextField(labelWithString: "")
@@ -81,7 +80,7 @@
 
     private func updateBadge() {
       guard let file else { return }
-      let color = NSColor(WorkspaceTheme.statusColor(file.status))
+      let color = WorkspaceTheme.statusColor(file.status)
       badge.textColor = color
       effectiveAppearance.performAsCurrentDrawingAppearance {
         badge.layer?.backgroundColor = color.withAlphaComponent(0.14).cgColor

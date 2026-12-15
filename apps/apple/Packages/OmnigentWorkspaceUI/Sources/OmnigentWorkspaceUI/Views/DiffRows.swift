@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 // The rows of `DiffViewerView`: hunk headers, unified lines and side-by-side cells.
 
@@ -15,28 +15,6 @@ enum DiffGutter {
   /// The numbers shown for `line`: both columns, or the single one.
   static func numbers(_ line: DiffLine, compact: Bool) -> [UInt64?] {
     compact ? [line.newNumber ?? line.oldNumber] : [line.oldNumber, line.newNumber]
-  }
-}
-
-struct HunkHeaderRow: View {
-  let header: String
-  let isCurrent: Bool
-
-  @Environment(\.colorScheme) private var scheme
-
-  var body: some View {
-    Text(header)
-      .font(WorkspaceTheme.gutter)
-      .foregroundStyle(.secondary)
-      .lineLimit(1)
-      .padding(.horizontal, 10)
-      .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
-      .background(WorkspaceTheme.hunkBackground(scheme))
-      .overlay(alignment: .leading) {
-        if isCurrent {
-          Rectangle().fill(TintShapeStyle.tint).frame(width: 3)
-        }
-      }
   }
 }
 

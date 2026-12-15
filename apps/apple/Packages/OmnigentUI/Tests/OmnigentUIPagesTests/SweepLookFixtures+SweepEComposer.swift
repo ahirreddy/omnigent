@@ -1,5 +1,5 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
 
 @testable import OmnigentUIComponents
 
@@ -8,7 +8,7 @@ import SwiftUI
 extension SweepLookFixtures {
   /// A Codex native draft that runs as a shell command, with the agent working and two
   /// background shells still running.
-  static var shellComposer: some View {
+  static func shellComposer(in values: NativeViewContext) -> NativeView {
     var state = ComposerViewState(purpose: .session)
     state.isRunning = true
     state.shellHint = ComposerShellHint()
@@ -16,16 +16,18 @@ extension SweepLookFixtures {
     tray.indicators = ComposerTaskIndicators(backgroundTasks: 2)
     tray.indicators.agentWorking = true
     state.tray = tray
-    return VStack(spacing: Theme.Spacing.large) {
-      ComposerView(
-        draft: .constant("!git status --short"), state: state,
-        actions: ComposerActions(send: {}))
-      ComposerView(
-        draft: .constant("!ls @src/app.swift"), state: refusedShell,
-        actions: ComposerActions(send: {}))
-    }
-    .frame(maxWidth: 640)
-    .padding(Theme.Spacing.medium)
+    return NativeStack(
+      spacing: Theme.Spacing.large, insets: .init(Theme.Spacing.medium),
+      views: [
+        ComposerView(
+          draft: .constant("!git status --short"), state: state,
+          actions: ComposerActions(send: {})
+        ).makeView(in: values),
+        ComposerView(
+          draft: .constant("!ls @src/app.swift"), state: refusedShell,
+          actions: ComposerActions(send: {})
+        ).makeView(in: values),
+      ])
   }
 
   private static var refusedShell: ComposerViewState {
@@ -37,13 +39,13 @@ extension SweepLookFixtures {
   }
 
   /// The Automations list with its Sort By menu beside the filter.
-  static var automationsSorted: some View {
+  static func automationsSorted(in values: NativeViewContext) -> NativeView {
     var actions = AutomationsActions()
     actions.filter = { _, _ in }
     actions.sort = { _ in }
     actions.clone = { _ in }
     actions.edit = { _ in }
     actions.create = {}
-    return AutomationsView(state: PreviewData.automations, actions: actions)
+    return AutomationsView(state: PreviewData.automations, actions: actions).makeView(in: values)
   }
 }

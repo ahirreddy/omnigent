@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import IOSurface
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -150,7 +150,7 @@
       prewarm.note(palette: palette, width: 500, scale: 2, raster: style)
       #expect(prewarm.drawsAhead)
       prewarm.note(palette: palette, width: 500)
-      #expect(prewarm.drawsAhead, "a SwiftUI row's note at the same width")
+      #expect(prewarm.drawsAhead, "a row's note at the same width")
       prewarm.note(palette: palette, width: 400)
       #expect(!prewarm.drawsAhead)
     }

@@ -1,19 +1,22 @@
 #if os(iOS)
-  import SwiftUI
   import UIKit
 
   /// A text row's menus and what VoiceOver offers: the message's context menu off its text,
   /// the edit menu's actions for a selection, and the row's actions on each element.
   extension TranscriptCollectionTextView: UIContextMenuInteractionDelegate {
     func updateAccessibilityOrder() {
-      guard let runView else { return }
-      if let strip = fileCards as UIView? ?? mentionChips {
-        accessibilityElements = [strip, runView]
-      } else if let figures {
-        accessibilityElements = [runView, figures, workedLabel].compactMap { $0 }.filter {
-          !$0.isHidden
-        }
-      }
+      let prompt = message?.role == .user
+      let strip = fileCards as UIView? ?? mentionChips
+      guard
+        strip != nil || actionFooter != nil || messageStatus != nil || promptButton != nil
+          || figures != nil || avatarView != nil
+      else { return }
+      let elements: [UIView?] = [
+        prompt ? strip : nil, runView, prose, promptButton, avatarView, figures,
+        prompt ? nil : strip, messageStatus,
+        workedLabel, actionFooter,
+      ]
+      accessibilityElements = elements.compactMap { $0 }.filter { !$0.isHidden }
     }
 
     // MARK: Menus
@@ -21,7 +24,7 @@
     func contextMenuInteraction(
       _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint
     ) -> UIContextMenuConfiguration? {
-      if let fileCards, fileCards.frame.contains(location),
+      if let fileCards,
         let menu = fileCards.menu(at: convert(location, to: fileCards))
       {
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in menu }

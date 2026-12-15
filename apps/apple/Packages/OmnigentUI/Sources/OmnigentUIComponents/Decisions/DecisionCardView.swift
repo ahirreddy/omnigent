@@ -1,4 +1,11 @@
-public import SwiftUI
+import Observation
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// How a ``DecisionCardView`` lays out.
 public enum DecisionCardStyle: Hashable, Sendable {
@@ -19,23 +26,16 @@ public enum DecisionCardStyle: Hashable, Sendable {
 ///
 /// Use `.compact` to resolve in place from a list (the Inbox); `.decisionApproveShortcut(_:)`
 /// gives one card's Approve the Command-Return shortcut.
-public struct DecisionCardView: View {
-  private let card: DecisionCard
-  private let phase: DecisionPhase
+public struct DecisionCardView {
+  fileprivate let card: DecisionCard
+  fileprivate let phase: DecisionPhase
   private let isReadOnly: Bool
   private let style: DecisionCardStyle
   private let context: String?
-  private let respond: ((DecisionResponse) -> Void)?
+  fileprivate let respond: ((DecisionResponse) -> Void)?
   private let validate: (([String: ElicitationValue]) -> DecisionFormProblem?)?
-  private let externalDraft: Binding<FormDraft>?
-  @State private var localDraft = FormDraft()
-  @State private var pendingPermission: PermissionChoice?
-  @State private var isExpanded = false
-  @State private var isReviewing = false
-  @Environment(\.openURL) private var openURL
-  @Environment(\.decisionIDPrefix) private var idPrefix
-  @Environment(\.layoutWidth) private var layoutWidth
-  @Environment(\.decisionCodeLayout) private var codeLayout
+  fileprivate let externalDraft: NativeValue<FormDraft>?
+  fileprivate let initiallyExpanded: Bool
 
   /// Creates a card.
   /// - Parameters:
@@ -62,7 +62,7 @@ public struct DecisionCardView: View {
     style: DecisionCardStyle = .full, context: String? = nil,
     respond: ((DecisionResponse) -> Void)?,
     validate: (([String: ElicitationValue]) -> DecisionFormProblem?)?,
-    draft: Binding<FormDraft>?, initiallyExpanded: Bool = false
+    draft: NativeValue<FormDraft>?, initiallyExpanded: Bool = false
   ) {
     self.card = card
     self.phase = phase
@@ -71,11 +71,10 @@ public struct DecisionCardView: View {
     self.context = context
     self.respond = respond
     self.validate = validate
-    _isExpanded = State(initialValue: initiallyExpanded)
+    self.initiallyExpanded = initiallyExpanded
     externalDraft = draft
   }
 
-  private var draft: Binding<FormDraft> { externalDraft ?? $localDraft }
   private var availability: DecisionAvailability { DecisionAvailability(card) }
 
   private var isAnswered: Bool {
@@ -83,7 +82,7 @@ public struct DecisionCardView: View {
     return false
   }
 
-  private var canRespond: Bool {
+  fileprivate var canRespond: Bool {
     guard respond != nil, !isReadOnly else { return false }
     switch phase {
     case .pending, .failed: return true
@@ -91,275 +90,311 @@ public struct DecisionCardView: View {
     }
   }
 
-  /// The card.
-  public var body: some View {
-    Group {
-      if let receipt = SubmittedQuestionReceipt(card: card, phase: phase) {
-        receipt
-      } else if style == .compact, !isExpanded {
-        DecisionSummaryRow(
-          card: card, phase: phase, context: context, canRespond: canRespond,
-          showsActions: true, act: act(_:), open: { isExpanded = true }
-        )
-        .padding(.horizontal, Theme.Spacing.medium)
-        .padding(.vertical, Theme.Spacing.small)
-        .cardSurface(cornerRadius: Theme.Radius.large)
-      } else if isAnswered {
-        AnsweredApprovalLine(card: card, phase: phase)
-      } else {
-        fullCard
-      }
-    }
-    .confirmationDialog(
-      "Change approval behavior?",
-      isPresented: Binding(
-        get: { pendingPermission != nil }, set: { if !$0 { pendingPermission = nil } }),
-      presenting: pendingPermission
-    ) { choice in
-      Button("Approve and Apply") { send(choice.response) }
-        .accessibilityIdentifier("\(idPrefix)approval-confirm-\(card.id)")
-      Button("Cancel", role: .cancel) { pendingPermission = nil }
-    } message: { choice in
-      Text(
-        "\(choice.label). Future actions in this scope can run without asking. The change applies on the server, not just on this device."
-      )
-    }
-    .accessibilityElement(children: .contain)
-    .accessibilityLabel("\(displayTitle). \(DecisionSummary(card).plain)")
-    .accessibilityIdentifier("\(idPrefix)decision-\(card.id)")
-    #if os(iOS)
-      .fullScreenCover(isPresented: $isReviewing) { review }
-    #else
-      .sheet(isPresented: $isReviewing) { review.frame(minWidth: 480, minHeight: 560) }
-    #endif
+  /// Creates a retained card with its own expansion and editor state.
+  public func makeView(in context: NativeViewContext) -> NativeView {
+    DecisionPanel(self, in: context)
   }
 
-  private var fullCard: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
-      header
-      DecisionRequesterLine(card: card)
-      DecisionPayloadView(card: card)
-      controls
-      DecisionFooter(card: card, phase: phase, isReadOnly: isReadOnly || respond == nil)
+  /// Rebinds an existing card without discarding the local draft.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? DecisionPanel)?.apply(self, in: context)
+  }
+
+  fileprivate func render(_ panel: DecisionPanel, in values: NativeViewContext) -> NativeView {
+    let title = DecisionQuestionTitle.cardTitle(for: card)
+    panel.describeContent("\(title). \(DecisionSummary(card).plain)")
+    panel.identify("\(values.decisionIDPrefix)decision-\(card.id)")
+    if let receipt = SubmittedQuestionReceipt(card: card, phase: phase) {
+      return receipt.makeView(in: values)
     }
-    .padding(Theme.Spacing.card)
-    .cardSurface(cornerRadius: Theme.Radius.large)
-  }
-
-  private var header: some View {
-    HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.small) {
-      DecisionStateGlyph(card: card, phase: phase)
-      VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
-        Text(displayTitle).font(.headline)
-        if let subtitle {
-          Text(subtitle).font(.caption).foregroundStyle(.secondary)
-        }
-      }
-      Spacer(minLength: Theme.Spacing.small)
-      if offersFullScreenReview {
-        Button("Review full screen", systemImage: "arrow.up.left.and.arrow.down.right") {
-          isReviewing = true
-        }
-        .labelStyle(.iconOnly)
-        .buttonStyle(.bordered)
-        .tint(.primary)
-        .help("Review full screen")
-        .accessibilityIdentifier("\(idPrefix)decision-review-full-\(card.id)")
-      }
-      if style == .compact {
-        Button("Collapse", systemImage: "chevron.up") { isExpanded = false }
-          .labelStyle(.iconOnly)
-          .buttonStyle(.borderless)
-          .foregroundStyle(.secondary)
-          .accessibilityIdentifier("\(idPrefix)decision-collapse-\(card.id)")
-      }
+    let act: @MainActor (DecisionResponse) -> Void = { [weak panel, card] response in
+      panel?.act(response, for: card)
     }
+    if style == .compact, !panel.isExpanded {
+      let row = DecisionSummaryRow(
+        card: card, phase: phase, context: context, canRespond: canRespond,
+        showsActions: true, act: act, open: { [weak panel] in panel?.setExpanded(true) })
+      let stack = NativeStack(
+        insets: .init(horizontal: Theme.Spacing.medium, vertical: Theme.Spacing.small),
+        views: [row.makeView(in: values)])
+      stack.backdrop = ThemeBackdrop(.card(), in: values, radius: Theme.Radius.large)
+      return stack
+    }
+    if isAnswered { return AnsweredApprovalLine(card: card, phase: phase).makeView(in: values) }
+    let stack = NativeStack(spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.card))
+    stack.backdrop = ThemeBackdrop(.card(), in: values, radius: Theme.Radius.large)
+    stack.append(header(title, panel: panel, in: values))
+    if card.isMirrored { stack.append(DecisionRequesterLine(card: card).makeView(in: values)) }
+    stack.append(DecisionPayloadView(card: card).makeView(in: values))
+    stack.append(controls(panel.draft, act: act, in: values))
+    if isReadOnly || respond == nil || phase != .pending {
+      stack.append(
+        DecisionFooter(card: card, phase: phase, isReadOnly: isReadOnly || respond == nil)
+          .makeView(in: values))
+    }
+    return stack
   }
 
-  /// Who is asking: the agent or session the host passed, else the policy name.
-  private var subtitle: String? {
-    [context, card.policyName].compactMap(\.self).first { !$0.isEmpty }
+  private func header(_ title: String, panel: DecisionPanel, in values: NativeViewContext)
+    -> NativeView
+  {
+    let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+    row.append(DecisionStateGlyph(card: card, phase: phase).makeView(in: values))
+    let titles = NativeStack(spacing: Theme.Spacing.tiny)
+    titles.append(contentLabel(title, font: values.font(.headline)))
+    if let subtitle = [context, card.policyName].compactMap(\.self).first(where: { !$0.isEmpty }) {
+      titles.append(contentLabel(subtitle, font: values.font(.caption1), color: .secondaryText))
+    }
+    row.append(titles, share: 1)
+    if values.layoutWidth == .compact, style == .full, !values.decisionCodeLayout.isFullScreen,
+      DecisionPayloadSize.isLarge(card)
+    {
+      row.append(
+        ContentAction(
+          "Review full screen", symbol: "arrow.up.left.and.arrow.down.right",
+          iconOnly: true, in: values
+        ) { [weak panel] in
+          guard let panel else { return }
+          values.presentSheet(
+            DecisionSummary(card).plain, size: CGSize(width: 640, height: 720),
+            fullScreen: true, showsDone: false
+          ) { review in
+            DecisionReviewScreen(
+              card: card, phase: phase, isReadOnly: isReadOnly, context: context,
+              respond: respond.map { _ in
+                { [weak panel] response in
+                  review.dismiss()
+                  panel?.send(response, for: card)
+                }
+              }, validate: validate, draft: panel.draft, close: review.dismiss
+            ).makeView(in: review)
+          }
+        }.named("\(values.decisionIDPrefix)decision-review-full-\(card.id)"))
+    }
+    if style == .compact {
+      row.append(
+        ContentAction(
+          "Collapse", symbol: "chevron.up", iconOnly: true, in: values
+        ) { [weak panel] in
+          panel?.setExpanded(false)
+        }.named("\(values.decisionIDPrefix)decision-collapse-\(card.id)"))
+    }
+    return row
   }
 
-  @ViewBuilder private var controls: some View {
-    let availability = availability
+  private func controls(
+    _ draft: NativeValue<FormDraft>, act: @escaping @MainActor (DecisionResponse) -> Void,
+    in values: NativeViewContext
+  ) -> NativeView {
     switch card.kind {
     case .approval:
       if card.needsBrowser {
-        BrowserHandoffControls(card: card, canRespond: canRespond, act: act(_:))
-      } else {
-        ApprovalControls(
-          card: card, availability: availability, canRespond: canRespond, draft: draft,
-          act: act(_:))
+        return BrowserHandoffControls(card: card, canRespond: canRespond, act: act).makeView(
+          in: values)
       }
+      return ApprovalControls(
+        card: card, availability: availability, canRespond: canRespond,
+        draft: draft, act: act
+      ).makeView(in: values)
     case .choice(_, let options):
-      DecisionOptions(
-        options: options, cardID: card.id, expanded: true, enabled: canRespond, act: act(_:))
+      return DecisionOptions(
+        options: options, cardID: card.id, expanded: true, enabled: canRespond,
+        act: act
+      ).makeView(in: values)
     case .form(let fields):
-      formControls(fields)
+      return formControls(fields, draft: draft, act: act, in: values)
     case .externalPage(let address):
-      externalPageControls(address)
+      return pageControls(
+        address, message: "Finish this on its page, then choose Done.", responds: true,
+        act: act, in: values)
     case .unsupported(let reason, let externalURL):
-      VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-        Label(reason, systemImage: "info.circle")
-          .font(.callout)
-          .foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
-        if let address = externalURL, let url = MarkdownParser.safeURL(address) {
-          Button {
-            openURL(url)
-          } label: {
-            Label("Open approval page", systemImage: "arrow.up.forward.app")
-          }
-          // A link out, not the screen's primary action.
-          .buttonStyle(.bordered)
-          .tint(.primary)
-          .accessibilityIdentifier("\(idPrefix)decision-open-page-\(card.id)")
-          Text(url.host() ?? address).font(.caption).foregroundStyle(.secondary)
-        }
-      }
+      return pageControls(externalURL, message: reason, responds: false, act: act, in: values)
     }
   }
 
-  /// Widening choices go through the confirmation; everything else is sent.
-  private func act(_ response: DecisionResponse) {
+  private func formControls(
+    _ fields: [FormField], draft: NativeValue<FormDraft>,
+    act: @escaping @MainActor (DecisionResponse) -> Void, in values: NativeViewContext
+  ) -> NativeView {
+    let question = DecisionQuestionTitle.asksQuestions(card)
+    let state = FormValidation(
+      fields: fields, draft: draft, asQuestions: question, validate: validate)
+    let usable = values.setting(\.isEnabled, canRespond && values.isEnabled)
+    let stack = NativeStack(spacing: Theme.Spacing.medium)
+    stack.append(
+      DecisionFormFields(
+        fields: fields, draft: draft, cardID: card.id, isQuestion: question,
+        validatorProblem: {
+          guard let key = state.result.field, let message = state.result.validator else {
+            return nil
+          }
+          return (key: key, message: message)
+        }
+      ).makeView(in: usable))
+    stack.append(
+      ObservedContent(
+        reading: { state.result },
+        render: { result in
+          let section = NativeStack(spacing: Theme.Spacing.small)
+          let prefix = values.decisionIDPrefix
+          if let message = result.validator, result.field == nil {
+            section.append(
+              contentCaption(message, symbol: "exclamationmark.circle", in: values)
+                .named("\(prefix)decision-form-validation-\(card.id)"))
+          }
+          let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+          let submit = ApproveButton(
+            title: "Submit", cardID: card.id, isEnabled: canRespond && result.blocked == nil,
+            ownsShortcut: false, identifier: "\(prefix)decision-form-submit-\(card.id)",
+            isProminent: true
+          ) {
+            guard canRespond, state.current().blocked == nil else { return }
+            act(draft.value.response(for: fields))
+          }.makeView(in: usable)
+          submit.explain(canRespond ? result.blocked : nil)
+          row.append(submit)
+          row.append(
+            ContentAction("Cancel", in: usable) { act(.decline) }.named(
+              "\(prefix)decision-cancel-\(card.id)"))
+          section.append(row)
+          return section
+        }))
+    return stack
+  }
+
+  private func pageControls(
+    _ address: String?, message: String, responds: Bool,
+    act: @escaping @MainActor (DecisionResponse) -> Void, in values: NativeViewContext
+  ) -> NativeView {
+    let stack = NativeStack(spacing: Theme.Spacing.small)
+    let prefix = values.decisionIDPrefix
+    let usable = values.setting(\.isEnabled, canRespond && values.isEnabled)
+    stack.append(contentCaption(message, symbol: "info.circle", in: values))
+    if let address, let url = MarkdownParser.safeURL(address) {
+      stack.append(
+        ContentAction(
+          responds ? "Open page" : "Open approval page",
+          symbol: "arrow.up.forward.app", in: responds ? usable : values
+        ) { values.openURL(url) }
+        .named("\(prefix)decision-open-page-\(card.id)"))
+      stack.append(
+        contentLabel(url.host() ?? address, font: values.font(.caption1), color: .secondaryText))
+    }
+    if responds {
+      let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+      row.append(
+        ApproveButton(
+          title: "Done", cardID: card.id, isEnabled: canRespond, ownsShortcut: false,
+          identifier: "\(prefix)decision-page-done-\(card.id)", isProminent: true
+        ) { act(.approve) }.makeView(in: usable))
+      row.append(
+        ContentAction("Decline", in: usable) { act(.decline) }
+          .named("\(prefix)decision-page-decline-\(card.id)"))
+      stack.append(row)
+    }
+    return stack
+  }
+}
+
+/// Keeps confirmation bound to the exact permissions reviewed, even when a row is reused.
+private final class DecisionPanel: NativeSlot {
+  private var source: DecisionCardView
+  private var values: NativeViewContext
+  private let local = DecisionDrafts()
+  private(set) var isExpanded: Bool
+  var draft: NativeValue<FormDraft> { source.externalDraft ?? local.binding(source.card.id) }
+
+  init(_ source: DecisionCardView, in context: NativeViewContext) {
+    self.source = source
+    isExpanded = source.initiallyExpanded
+    values = context
+    super.init(frame: .zero)
+    apply(source, in: context)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  func apply(_ next: DecisionCardView, in context: NativeViewContext) {
+    if source.card.id != next.card.id {
+      local.drafts.removeAll()
+      isExpanded = next.initiallyExpanded
+    }
+    source = next
+    values = context.setting(\.presentationAnchor, self)
+    content = next.render(self, in: values)
+  }
+
+  func setExpanded(_ value: Bool) {
+    isExpanded = value
+    content = source.render(self, in: values)
+  }
+
+  func act(_ response: DecisionResponse, for card: DecisionCard) {
+    guard card == source.card, values.isEnabled, source.canRespond else { return }
     switch DecisionRoute(response) {
     case .send(let response):
-      send(response)
+      send(response, for: card)
     case .confirm(let response):
-      pendingPermission =
-        PermissionChoice.choices(for: card).first { $0.response == response }
-        ?? PermissionChoice(
-          response: response, label: response.summary, systemImage: "exclamationmark.shield")
+      let choice = PermissionChoice.choices(for: card).first { $0.response == response }
+      let label = choice?.label ?? response.summary
+      values.confirm(
+        "Change approval behavior?",
+        message:
+          "\(label). Future actions in this scope can run without asking. This changes permissions on the server for every device.",
+        accept: "Approve and Apply",
+        identifier: "\(values.decisionIDPrefix)approval-confirm-\(card.id)"
+      ) { [weak self] in
+        guard let self, contentIsAttached else { return }
+        send(response, for: card)
+      }
     }
   }
 
-  private func send(_ response: DecisionResponse) {
-    pendingPermission = nil
-    guard canRespond, let respond else { return }
-    if case .declineWithFeedback = response {
-      draft.wrappedValue.isComposingFeedback = false
-    }
+  func send(_ response: DecisionResponse, for card: DecisionCard) {
+    guard source.card == card, source.canRespond, values.isEnabled, let respond = source.respond
+    else { return }
+    if case .declineWithFeedback = response { draft.value.isComposingFeedback = false }
     respond(response)
   }
 }
 
-extension DecisionCardView {
-  /// On a phone a large payload opens in a full-screen review with the same actions.
-  private var offersFullScreenReview: Bool {
-    layoutWidth == .compact && style == .full && !codeLayout.isFullScreen && !isAnswered
-      && DecisionPayloadSize.isLarge(card)
+@Observable private final class FormValidation {
+  struct Result: Equatable {
+    let blocked: String?
+    let validator: String?
+    let field: String?
   }
 
-  private var review: some View {
-    DecisionReviewScreen(
-      card: card, phase: phase, isReadOnly: isReadOnly, context: context,
-      respond: respond.map { respond in
-        { response in
-          isReviewing = false
-          respond(response)
-        }
-      },
-      validate: validate, draft: draft, close: { isReviewing = false })
-  }
+  private let fields: [FormField]
+  private let draft: NativeValue<FormDraft>
+  private let asQuestions: Bool
+  private let validate: (([String: ElicitationValue]) -> DecisionFormProblem?)?
+  private let observation = NativeObservation()
+  private(set) var result = Result(blocked: nil, validator: nil, field: nil)
 
-  private func formControls(_ fields: [FormField]) -> some View {
-    let values = draft.wrappedValue.values(for: fields)
-    let local = draft.wrappedValue.localProblem(for: fields)
-    let validator = local == nil ? validate?(values) : nil
-    let problem = local ?? validator?.message
-    // Field problems show under their field; only one that names no field stays here. Local
-    // problems always belong to a field.
-    let validatorField = validator?.field(in: fields)
-    let field =
-      local == nil
-      ? validatorField : fields.first { draft.wrappedValue.problem(for: $0) != nil }
-    let canSubmit = canRespond && problem == nil
-    let blockedReason =
-      canRespond
-      ? draft.wrappedValue.submitBlockedReason(
-        for: fields, asQuestions: DecisionQuestionTitle.asksQuestions(card),
-        validatorProblem: validator?.message)
-      : nil
-    return VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
-      DecisionFormFields(
-        fields: fields, draft: draft, cardID: card.id,
-        isQuestion: DecisionQuestionTitle.asksQuestions(card),
-        validatorProblem: validatorField.flatMap { field in
-          validator.map { (key: field.key, message: $0.message) }
-        }
-      )
-      .disabled(!canRespond)
-      if let problem, field == nil {
-        Label(problem, systemImage: "exclamationmark.circle")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .accessibilityIdentifier("\(idPrefix)decision-form-validation-\(card.id)")
-      }
-      HStack(spacing: Theme.Spacing.small) {
-        Button("Submit") { act(draft.wrappedValue.response(for: fields)) }
-          .buttonStyle(.borderedProminent)
-          // Disabled reads neutral: a faded accent still looks like an action.
-          .tint(canSubmit ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Color.secondary))
-          .controlSize(.large)
-          .disabled(!canSubmit)
-          .accessibilityHint(blockedReason ?? "")
-          .accessibilityIdentifier("\(idPrefix)decision-form-submit-\(card.id)")
-          .submitBlockedHelp(blockedReason)
-        dismissButton
-      }
+  init(
+    fields: [FormField], draft: NativeValue<FormDraft>, asQuestions: Bool,
+    validate: (([String: ElicitationValue]) -> DecisionFormProblem?)?
+  ) {
+    self.fields = fields
+    self.draft = draft
+    self.asQuestions = asQuestions
+    self.validate = validate
+    observation.bind { [weak self] in
+      self?.current()
+    } update: { [weak self] next in
+      if let next { self?.result = next }
     }
   }
 
-  /// URL mode: open the page, finish there, then Done; or Decline. The page never opens on its own.
-  private func externalPageControls(_ address: String) -> some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      Label("Finish this on its page, then choose Done.", systemImage: "info.circle")
-        .font(.callout)
-        .foregroundStyle(.secondary)
-        .fixedSize(horizontal: false, vertical: true)
-      if let url = MarkdownParser.safeURL(address) {
-        Button {
-          openURL(url)
-        } label: {
-          Label("Open page", systemImage: "arrow.up.forward.app")
-        }
-        .buttonStyle(.bordered)
-        .tint(.primary)
-        .disabled(!canRespond)
-        .accessibilityIdentifier("\(idPrefix)decision-open-page-\(card.id)")
-        Text(url.host() ?? address).font(.caption).foregroundStyle(.secondary)
-      }
-      HStack(spacing: Theme.Spacing.small) {
-        Button("Done") { act(.approve) }
-          .buttonStyle(.borderedProminent)
-          .tint(Theme.accent)
-          .controlSize(.large)
-          .disabled(!canRespond)
-          .accessibilityIdentifier("\(idPrefix)decision-page-done-\(card.id)")
-        Button("Decline") { act(.decline) }
-          .buttonStyle(.bordered)
-          .tint(.primary)
-          .controlSize(.large)
-          .disabled(!canRespond)
-          .accessibilityIdentifier("\(idPrefix)decision-page-decline-\(card.id)")
-      }
-    }
+  func current() -> Result {
+    let answer = draft.value
+    let problem =
+      answer.localProblem(for: fields) == nil ? validate?(answer.values(for: fields)) : nil
+    let blocked = answer.submitBlockedReason(
+      for: fields, asQuestions: asQuestions, validatorProblem: problem?.message)
+    return Result(
+      blocked: blocked, validator: problem?.message, field: problem?.field(in: fields)?.key)
   }
-
-  /// Closes a question or form without answering. It declines, as the web's Cancel does, so the
-  /// agent stops waiting for the answer.
-  private var dismissButton: some View {
-    Button("Cancel") { act(.decline) }
-      .buttonStyle(.borderless)
-      .tint(.secondary)
-      .font(.callout)
-      .disabled(!canRespond)
-      .accessibilityIdentifier("\(idPrefix)decision-cancel-\(card.id)")
-  }
-}
-
-extension DecisionCardView {
-  /// The web's card titles.
-  private var displayTitle: String { DecisionQuestionTitle.cardTitle(for: card) }
 }

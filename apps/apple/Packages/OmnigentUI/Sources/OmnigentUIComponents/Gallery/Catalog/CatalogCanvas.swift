@@ -1,7 +1,9 @@
-import SwiftUI
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
+#else
+  import UIKit
 #endif
 
 /// The size one render of an entry takes, and whether its height follows its content. Whole
@@ -47,90 +49,7 @@ struct CatalogLayout: Hashable {
   }
 }
 
-extension View {
-  /// The root every catalog render shares, live and exported: the traits, the size and the
-  /// theme canvas behind the content.
-  func catalogRoot(_ traits: CatalogTraits, layout: CatalogLayout) -> some View {
-    Group {
-      if layout.isPage {
-        CatalogDeviceView(screen: layout.screen, isFramed: layout.isFramed) { self }
-      } else {
-        frame(width: layout.width)
-          .frame(height: layout.height)
-          .fixedSize(horizontal: false, vertical: layout.height == nil)
-          .themeCanvas()
-      }
-    }
-    .catalogTraits(traits)
-    #if os(macOS)
-      .environment(\.controlActiveState, .key)
-    #endif
-  }
-}
-
-/// One live render: the state's view made once, under `traits`, at `layout`.
-struct CatalogCanvasView: View {
-  let state: CatalogState
-  let context: CatalogContext
-  let traits: CatalogTraits
-  let layout: CatalogLayout
-  @State private var content: AnyView?
-  @State private var measuredHeight: CGFloat?
-
-  var body: some View {
-    Group {
-      if let content {
-        CatalogHostedContent(
-          content: content, traits: traits, layout: layout, measuredHeight: $measuredHeight
-        )
-        .frame(width: layout.width, height: layout.height ?? measuredHeight ?? 200)
-      } else {
-        Color.clear.frame(width: layout.width, height: layout.height ?? 200)
-      }
-    }
-    .onAppear {
-      if content == nil { content = state.make(context) }
-    }
-  }
-}
-
 #if os(macOS)
-  /// Hosts a render in its own `NSHostingView`, so its appearance (light, dark, increased
-  /// contrast) reaches AppKit-backed lists, materials and controls the way a window's does. The
-  /// host bridges nothing to the gallery window, so a page's toolbar does not draw.
-  struct CatalogHostedContent: NSViewRepresentable {
-    let content: AnyView
-    let traits: CatalogTraits
-    let layout: CatalogLayout
-    /// The content's own height, for layouts whose height follows it.
-    @Binding var measuredHeight: CGFloat?
-
-    func makeNSView(context: Context) -> NSHostingView<AnyView> {
-      let host = NSHostingView(rootView: root)
-      host.sceneBridgingOptions = []
-      // The canvas is sized from `measuredHeight`, not from the host's intrinsic size.
-      host.sizingOptions = []
-      host.appearance = CatalogAppearanceName.appearance(for: traits)
-      return host
-    }
-
-    func updateNSView(_ host: NSHostingView<AnyView>, context: Context) {
-      host.rootView = root
-      host.appearance = CatalogAppearanceName.appearance(for: traits)
-    }
-
-    private var root: AnyView {
-      let height = $measuredHeight
-      return AnyView(
-        content.catalogRoot(traits, layout: layout)
-          .onGeometryChange(for: CGFloat.self) {
-            $0.size.height
-          } action: { measured in
-            if height.wrappedValue != measured { height.wrappedValue = measured }
-          })
-    }
-  }
-
   enum CatalogAppearanceName {
     static func appearance(for traits: CatalogTraits) -> NSAppearance? {
       let name: NSAppearance.Name =
@@ -143,64 +62,100 @@ struct CatalogCanvasView: View {
       return NSAppearance(named: name)
     }
   }
-#else
-  /// A render under `traits` at `layout`.
-  struct CatalogHostedContent: View {
-    let content: AnyView
-    let traits: CatalogTraits
-    let layout: CatalogLayout
-    /// The content's own height, for layouts whose height follows it.
-    @Binding var measuredHeight: CGFloat?
-
-    var body: some View {
-      content.catalogRoot(traits, layout: layout)
-        .onGeometryChange(for: CGFloat.self) {
-          $0.size.height
-        } action: { measured in
-          if measuredHeight != measured { measuredHeight = measured }
-        }
-    }
-  }
 #endif
 
-/// A page labelled with its device and appearance: in its drawn frame, or outlined as a
-/// window (the Mac, or with frames off).
-struct CatalogPageFrame<Content: View>: View {
+/// One render shared by the live catalog and export. The content is created only once.
+final class CatalogCanvasView: NativeLayoutView {
   let layout: CatalogLayout
-  let label: String
-  @ViewBuilder var content: Content
+  private let root: NativeView
+  private let backdrop: ThemeBackdrop?
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      Label(label, systemImage: layout.screen.device.systemImage)
-        .font(.caption)
-        .foregroundStyle(.secondary)
-      if layout.isFramed {
-        content.shadow(color: .black.opacity(0.18), radius: 16, y: 6)
-      } else {
-        content
-          .clipShape(layout.screen.displayShape)
-          .overlay { layout.screen.displayShape.strokeBorder(.separator) }
-          .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
+  init(state: CatalogState, context: CatalogContext, traits: CatalogTraits, layout: CatalogLayout) {
+    self.layout = layout
+    var model = context.applying(traits)
+    let rendered = NativeSlot()
+    model.environment.presentationAnchor = rendered
+    #if os(macOS)
+      let appearance =
+        CatalogAppearanceName.appearance(for: traits) ?? NSAppearance.currentDrawing()
+      appearance.performAsCurrentDrawingAppearance { rendered.content = state.make(model) }
+    #else
+      let properties = UITraitCollection { config in
+        config.userInterfaceStyle = traits.scheme == .dark ? .dark : .light
+        config.horizontalSizeClass =
+          traits.screen.horizontalSizeClass == .compact ? .compact : .regular
+        config.verticalSizeClass = traits.screen.verticalSizeClass == .compact ? .compact : .regular
+        config.preferredContentSizeCategory = traits.dynamicType.category
+        config.accessibilityContrast = traits.increaseContrast ? .high : .normal
+        config.layoutDirection = traits.rightToLeft ? .rightToLeft : .leftToRight
+        config.displayScale = traits.screen.displayScale
       }
+      properties.performAsCurrent { rendered.content = state.make(model) }
+    #endif
+    if layout.isPage {
+      root = CatalogDeviceView(
+        screen: layout.screen, framed: layout.isFramed, content: rendered, in: model.environment)
+      backdrop = nil
+    } else {
+      root = rendered
+      backdrop = ThemeBackdrop(.canvas, in: model.environment)
     }
+    super.init(frame: .zero)
+    #if os(macOS)
+      self.appearance = appearance
+      userInterfaceLayoutDirection = model.environment.layoutDirection
+    #else
+      semanticContentAttribute = traits.rightToLeft ? .forceRightToLeft : .forceLeftToRight
+      overrideUserInterfaceStyle = properties.userInterfaceStyle
+      traitOverrides.preferredContentSizeCategory = properties.preferredContentSizeCategory
+      traitOverrides.accessibilityContrast = properties.accessibilityContrast
+      traitOverrides.horizontalSizeClass = properties.horizontalSizeClass
+      traitOverrides.verticalSizeClass = properties.verticalSizeClass
+      traitOverrides.displayScale = properties.displayScale
+    #endif
+    if let backdrop { addSubview(backdrop) }
+    addSubview(root)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    let height =
+      layout.height ?? max(40, ceil(root.contentSizeThatFits(width: layout.width).height))
+    return CGSize(width: layout.width, height: height)
   }
 }
 
-/// A component's outline: a hairline card, labelled with its appearance.
-struct CatalogComponentFrame<Content: View>: View {
-  let label: String
-  @ViewBuilder var content: Content
+/// Changing the preview scale never changes the device layout being measured.
+final class CatalogScaledCanvas: NativeLayoutView {
+  private let canvas: CatalogCanvasView
+  var scale: CGFloat = 1 {
+    didSet { if scale != oldValue { invalidateMeasurement() } }
+  }
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      Text(label).font(.caption).foregroundStyle(.secondary)
-      content
-        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous))
-        .overlay {
-          RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous)
-            .strokeBorder(.separator)
-        }
-    }
+  init(_ canvas: CatalogCanvasView) {
+    self.canvas = canvas
+    super.init(frame: .zero)
+    addSubview(canvas)
+  }
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    let size = canvas.contentSizeThatFits()
+    return CGSize(width: size.width * scale, height: size.height * scale)
+  }
+
+  override func arrange(in rect: CGRect) {
+    let size = canvas.contentSizeThatFits()
+    #if os(macOS)
+      canvas.place(in: CGRect(x: 0, y: 0, width: size.width * scale, height: size.height * scale))
+      if canvas.bounds.size != size { canvas.bounds.size = size }
+    #else
+      canvas.bounds = CGRect(origin: .zero, size: size)
+      canvas.center = CGPoint(x: size.width * scale / 2, y: size.height * scale / 2)
+      canvas.transform = CGAffineTransform(scaleX: scale, y: scale)
+    #endif
   }
 }

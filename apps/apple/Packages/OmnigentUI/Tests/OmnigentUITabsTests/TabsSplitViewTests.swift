@@ -2,22 +2,15 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
-  /// Draws a pane's name and whether it's the active one, the other one, or out of sight.
-  private struct PaneProbe: View {
-    let pane: TabPane
-    @Environment(\.isActiveTabPane) private var isActive
-    @Environment(\.isTabContentHidden) private var isHidden
-
-    var body: some View {
-      Text("\(pane.label) \(isHidden ? "hidden" : isActive ? "active" : "idle")")
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
+  private func paneLabel(_ pane: TabPane, _ context: NativeViewContext) -> NSView {
+    let status = context.isTabContentHidden ? "hidden" : context.isActiveTabPane ? "active" : "idle"
+    return NSTextField(labelWithString: "\(pane.label) \(status)")
   }
 
   @Suite("Tabs: the split view", .serialized)
@@ -28,16 +21,16 @@
     private func view(
       _ split: TabSplitState?, _ actions: TabActions, tracker: TabDragTracker = TabDragTracker(),
       width: CGFloat = 900
-    ) -> OffscreenWindow<AnyView> {
-      let content = TabSplitView(split: split, actions: actions) { PaneProbe(pane: $0) }
-        .environment(tracker)
-        .frame(width: width, height: 400)
-      return OffscreenWindow(AnyView(content), width: width, height: 400)
+    ) -> OffscreenWindow<NSView> {
+      var context = NativeViewContext()
+      context.tabDragTracker = tracker
+      let content = TabSplitView(split: split, actions: actions, content: paneLabel)
+      return OffscreenWindow(content.makeView(in: context), width: width, height: 400)
     }
 
     /// A press and release through the application, where the pane's event monitor listens.
     private func sendThroughApp(
-      _ screen: OffscreenWindow<AnyView>, at point: CGPoint, isRightButton: Bool = false
+      _ screen: OffscreenWindow<NSView>, at point: CGPoint, isRightButton: Bool = false
     ) throws {
       let location = screen.host.convert(point, to: nil)
       let types: [NSEvent.EventType] =
@@ -87,7 +80,7 @@
       let screen = view(focused, TabSpy().actions, tracker: tracker, width: 500)
       defer { screen.close() }
       #expect(try screen.shows("Right active"))
-      #expect(try screen.shows("Left hidden"))
+      #expect(screen.hasHiddenTab("Left"))
       #expect(!tracker.isSplit)
       #expect(tracker.dividerX == nil)
     }
@@ -115,20 +108,19 @@
     @Test("A retained hidden workspace drops its mouse monitor and resumes on return")
     func focusAfterReturn() throws {
       let spy = TabSpy()
-      func workspace(hidden: Bool) -> AnyView {
-        AnyView(
-          TabSplitView(split: split, actions: spy.actions) { PaneProbe(pane: $0) }
-            .environment(\.isTabContentHidden, hidden)
-            .frame(width: 900, height: 400))
-      }
-      let screen = OffscreenWindow(workspace(hidden: false), width: 900, height: 400)
+      let workspace = TabSplitView(split: split, actions: spy.actions, content: paneLabel)
+      let root = workspace.makeView()
+      var context = NativeViewContext()
+      let screen = OffscreenWindow(root, width: 900, height: 400)
       defer { screen.close() }
       let trailing = CGPoint(x: 700, y: 200)
       try sendThroughApp(screen, at: trailing)
-      screen.host.rootView = workspace(hidden: true)
+      context.isTabContentHidden = true
+      workspace.update(root, in: context)
       screen.settle()
       try sendThroughApp(screen, at: trailing)
-      screen.host.rootView = workspace(hidden: false)
+      context.isTabContentHidden = false
+      workspace.update(root, in: context)
       screen.settle()
       try sendThroughApp(screen, at: trailing)
       #expect(spy.calls == ["focus trailing", "focus trailing"])
@@ -168,8 +160,13 @@
       func picture(_ focused: TabPane) throws -> Data {
         let state = TabSplitState(leadingID: "one", trailingID: "two", focused: focused)
         let rendered = try RenderSupport.render(
-          TabSplitView(split: state, actions: TabActions()) { _ in Color.black },
-          width: 900, height: 200, scheme: .dark, layout: .regular)
+          TabSplitView(split: state, actions: TabActions()) { _, _ in
+            let panel = NSView()
+            panel.wantsLayer = true
+            panel.layer?.backgroundColor = NSColor.black.cgColor
+            return panel
+          }.makeView(),
+          width: 900, height: 300, scheme: .dark, layout: .regular)
         return try #require(rendered.image.tiffRepresentation)
       }
       #expect(try picture(.leading) == picture(.trailing))
@@ -242,13 +239,12 @@
   @MainActor
   struct TabsSideChatTests {
     private func page(_ phase: SideChatTabState.Phase, opened: @escaping @MainActor () -> Void)
-      -> OffscreenWindow<AnyView>
+      -> OffscreenWindow<NSView>
     {
       let view = SideChatTabView(
         state: SideChatTabState(phase: phase, sessionTitle: "Parent"), openConversation: opened
       )
-      .frame(width: 600, height: 400)
-      return OffscreenWindow(AnyView(view), width: 600, height: 400)
+      return OffscreenWindow(view.makeView(), width: 600, height: 400)
     }
 
     @Test("While loading it says so")
@@ -290,12 +286,13 @@
     private func pending(
       isStarting: Bool = false, failure: String? = nil, asked: String? = nil,
       isLate: Bool = false, calls: @escaping @MainActor (String) -> Void
-    ) -> OffscreenWindow<AnyView> {
-      let view = PendingHost(
-        isStarting: isStarting, failure: failure, asked: asked, isLate: isLate, calls: calls
-      )
-      .frame(width: 600, height: 500)
-      return OffscreenWindow(AnyView(view), width: 600, height: 500)
+    ) -> OffscreenWindow<NSView> {
+      let draft = NativeValue<String>.local("")
+      let view = PendingSideChatView(
+        draft: draft, parent: CreatingSession(id: "p", title: "Parent"), isStarting: isStarting,
+        failure: failure, asked: asked, isLate: isLate, send: { calls("send \(draft.value)") },
+        dismissFailure: { calls("dismiss") }, openParent: { calls("open \($0)") })
+      return OffscreenWindow(view.makeView(), width: 600, height: 500)
     }
 
     @Test("A question the agent is forking a side chat for shows as sent, and that it is starting")
@@ -372,19 +369,4 @@
     }
   }
 
-  private struct PendingHost: View {
-    let isStarting: Bool
-    let failure: String?
-    var asked: String?
-    var isLate = false
-    let calls: @MainActor (String) -> Void
-    @State private var draft = ""
-
-    var body: some View {
-      PendingSideChatView(
-        draft: $draft, parent: CreatingSession(id: "p", title: "Parent"), isStarting: isStarting,
-        failure: failure, asked: asked, isLate: isLate, send: { calls("send \(draft)") },
-        dismissFailure: { calls("dismiss") }, openParent: { calls("open \($0)") })
-    }
-  }
 #endif

@@ -1,66 +1,51 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
 
-/// The output of a local command (`/help`, a usage line): monospaced, selectable, dismissable.
-struct CommandNoticeView: View {
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+struct CommandNoticeView {
   let text: String
   let dismiss: (@MainActor () -> Void)?
 
-  var body: some View {
-    HStack(alignment: .top, spacing: Theme.Spacing.small) {
-      Text(text)
-        .font(.callout.monospaced())
-        .textSelection(.enabled)
-        .frame(maxWidth: .infinity, alignment: .leading)
-      if let dismiss {
-        Button("Dismiss", systemImage: "xmark", action: dismiss)
-          .labelStyle(.iconOnly)
-          .buttonStyle(.borderless)
-          .foregroundStyle(.secondary)
-          .help("Dismiss")
-          .accessibilityIdentifier("composer-command-notice-dismiss")
-      }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let line = NativeStack(
+      .horizontal, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium),
+      alignment: .start)
+    line.backdrop = ThemeBackdrop(.card(), in: context, radius: Theme.Radius.medium)
+    line.append(contentLabel(text, font: Theme.codeFont, selectable: true), share: 1)
+    if let dismiss {
+      line.append(
+        ContentAction("Dismiss", symbol: "xmark", iconOnly: true, in: context, action: dismiss)
+          .named("composer-command-notice-dismiss"))
     }
-    .padding(Theme.Spacing.medium)
-    .cardSurface(cornerRadius: Theme.Radius.medium)
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("composer-command-notice")
+    return line.named("composer-command-notice")
   }
 }
 
-/// The stream's state under the composer while it is not live, with one-click Reconnect (the
-/// web's connection indicator).
-struct ConnectionNoticeRow: View {
+struct ConnectionNoticeRow {
   let notice: ComposerConnectionNotice
   let reconnect: (@MainActor () -> Void)?
 
-  var body: some View {
-    HStack(spacing: Theme.Spacing.small) {
-      if notice.isOffline {
-        Image(systemName: "wifi.slash")
-          .foregroundStyle(.secondary)
-          .accessibilityHidden(true)
-      } else if notice.isFailure {
-        Image(systemName: "wifi.slash")
-          .foregroundStyle(Theme.failure)
-          .accessibilityHidden(true)
-      } else {
-        ProgressView().controlSize(.small)
-      }
-      Text(notice.message)
-        .font(.callout)
-        .foregroundStyle(
-          notice.isFailure ? AnyShapeStyle(Theme.failure) : AnyShapeStyle(.secondary)
-        )
-        .lineLimit(2)
-      if let reconnect {
-        Button("Reconnect", action: reconnect)
-          .buttonStyle(.borderless)
-          .accessibilityIdentifier("composer-reconnect")
-      }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let row = NativeStack(
+      .horizontal, spacing: Theme.Spacing.small,
+      insets: .init(horizontal: Theme.Spacing.medium, vertical: 0))
+    let color: NativeColor = notice.isFailure ? Theme.failure.resolve(in: context) : .secondaryText
+    if notice.isOffline || notice.isFailure {
+      row.append(contentIcon("wifi.slash", size: 14, color: color))
+    } else {
+      row.append(inspectorSpinner(compact: true))
     }
-    .frame(maxWidth: .infinity)
-    .padding(.horizontal, Theme.Spacing.medium)
-    .accessibilityElement(children: .combine)
-    .accessibilityIdentifier("composer-connection")
+    row.append(
+      contentLabel(notice.message, font: context.font(.callout), color: color, lines: 2), share: 1)
+    if let reconnect {
+      row.append(
+        ContentAction("Reconnect", in: context, action: reconnect).named("composer-reconnect"))
+    }
+    return row.named("composer-connection")
   }
 }

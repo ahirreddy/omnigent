@@ -1,4 +1,11 @@
-import SwiftUI
+import CoreGraphics
+import Foundation
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Keeps the active line and each inline receipt attached as their text, actions or order change.
 final class HarnessInputStatusView: HarnessInputRowBase {

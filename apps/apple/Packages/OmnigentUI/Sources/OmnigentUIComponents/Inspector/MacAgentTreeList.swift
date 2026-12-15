@@ -1,16 +1,18 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
-  struct MacAgentTreeList: NSViewRepresentable {
+  struct MacAgentTreeList: NativeControlConfiguration {
     let state: AgentTreeState
     let collapsed: Set<String>
     let open: (@MainActor (String) -> Void)?
     let toggle: @MainActor (String) -> Void
 
+    typealias Coordinator = AgentTreeTableController
     func makeCoordinator() -> AgentTreeTableController { AgentTreeTableController() }
-    func makeNSView(context: Context) -> NSScrollView { context.coordinator.scrollView }
-    func updateNSView(_ view: NSScrollView, context: Context) {
+    typealias Control = NSScrollView
+    func makeControl(context: Context) -> NSScrollView { context.coordinator.scrollView }
+    func refresh(_ view: NSScrollView, context: Context) {
       context.coordinator.update(self, environment: context.environment)
     }
   }
@@ -18,7 +20,7 @@
   final class AgentTreeTableController: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     private var rows: [AgentTreeListRow] = []
     private var displayed: MacAgentTreeList?
-    private var style = AgentTreeCellStyle(environment: EnvironmentValues())
+    private var style = AgentTreeCellStyle(environment: NativeViewContext())
     let table = AgentTreeTableView()
     lazy var scrollView: NSScrollView = {
       let column = NSTableColumn(identifier: .init("agent"))
@@ -41,7 +43,7 @@
       return scroll
     }()
 
-    func update(_ next: MacAgentTreeList, environment: EnvironmentValues) {
+    func update(_ next: MacAgentTreeList, environment: NativeViewContext) {
       let previous = displayed
       displayed = next
       let nextStyle = AgentTreeCellStyle(environment: environment)
@@ -152,7 +154,7 @@
           style: style)
       } else if let cell = view as? AgentTreeNoticeCell, let message = row.message {
         cell.label.stringValue = message
-        cell.label.textColor = row == .hint ? .secondaryLabelColor : NSColor(style.failure)
+        cell.label.textColor = row == .hint ? .secondaryLabelColor : style.failure
       }
     }
   }

@@ -1,5 +1,97 @@
+import OmnigentPlatform
+
 #if os(macOS)
   import AppKit
+
+  /// The pending caption wraps at the chat column's width, independently of the bubble.
+  struct TranscriptAwaitingPrompt: Equatable {
+    let title: String
+    let identifier: String
+    let width: CGFloat
+    let captionHeight: CGFloat
+    let labelFrame: CGRect
+    let buttonFrame: CGRect?
+    let submission: Submission?
+
+    struct Submission: Equatable {
+      let title: String
+      let identifier: String
+      let isEnabled: Bool
+      let unavailableReason: String?
+
+      init?(rowID: String, values: NativeViewContext?) {
+        guard let values, let action = values.conversationActions.pendingSubmission?(rowID) else {
+          return nil
+        }
+        title = action.title(locale: values.locale)
+        identifier = "message-submit-now-\(rowID)"
+        isEnabled = values.isEnabled && action.isEnabled
+        unavailableReason = action.unavailableReason
+      }
+    }
+
+    private static let measuringButton = makeButton()
+
+    static func makeButton() -> NSButton {
+      let button = NSButton(title: "", target: nil, action: nil)
+      configure(button)
+      return button
+    }
+
+    static func configure(_ button: NSButton) {
+      button.isBordered = true
+      button.controlSize = .small
+      button.bezelStyle = .rounded
+      button.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold)
+    }
+
+    var height: CGFloat { captionHeight + Theme.Spacing.tiny + Theme.Control.target }
+
+    private static let measuringLabel = makeLabel()
+
+    static func makeLabel() -> NSTextField {
+      let label = NSTextField(wrappingLabelWithString: "")
+      label.alignment = .right
+      label.font = .preferredFont(forTextStyle: .caption1)
+      label.textColor = .secondaryLabelColor
+      return label
+    }
+
+    init?(_ message: TranscriptTableTextMessage, style: TranscriptTableTextStyle, width: CGFloat) {
+      guard message.row.awaitingAgentSince != nil else { return nil }
+      let values = style.environment.values
+      submission = Submission(rowID: message.row.id, values: values)
+      title = MessageActionRow.awaitingCaption(
+        locale: values?.locale ?? .current, reason: submission?.unavailableReason)
+      identifier = "awaiting-agent-\(message.row.id)"
+      self.width = width
+      Self.measuringLabel.stringValue = title
+      guard let submission else {
+        captionHeight = RoutingText.height(Self.measuringLabel, width: width)
+        labelFrame = CGRect(x: 0, y: 0, width: width, height: captionHeight)
+        buttonFrame = nil
+        return
+      }
+      Self.measuringButton.title = submission.title
+      let size = Self.measuringButton.intrinsicContentSize
+      let buttonWidth = min(width, ceil(size.width))
+      let buttonHeight = max(Theme.Control.target, ceil(size.height))
+      let remaining = width - buttonWidth - Theme.Spacing.small
+      let stacked = remaining < 120
+      let textWidth = stacked ? width : remaining
+      let textHeight = RoutingText.height(Self.measuringLabel, width: textWidth)
+      captionHeight =
+        stacked
+        ? textHeight + Theme.Spacing.tiny + buttonHeight : max(textHeight, buttonHeight)
+      labelFrame = CGRect(
+        x: 0, y: stacked ? 0 : floor((captionHeight - textHeight) / 2),
+        width: textWidth, height: textHeight)
+      buttonFrame = CGRect(
+        x: width - buttonWidth,
+        y: stacked ? captionHeight - buttonHeight : floor((captionHeight - buttonHeight) / 2),
+        width: buttonWidth, height: buttonHeight)
+    }
+  }
 
   /// Where a text cell puts a message's entries, from their sizes: the cell lays its views out
   /// by it, and a row far from view is measured by it with no views.
@@ -18,8 +110,7 @@
     var actionsTop: CGFloat = 0
     var actionsLineHeight: CGFloat = 0
     var actionsTrailing: CGFloat = 0
-    /// The message's own frame, as its SwiftUI row lays it out in the column: what keyboard
-    /// focus rings and a linked message's flash tints.
+    /// The focus ring and linked-message flash share this rectangle in the text column.
     var content: CGRect = .zero
     var height: CGFloat = 0
 
@@ -33,10 +124,12 @@
     ///   - belowBubbleSize: The size of what shows under a prompt's bubble, if anything does.
     ///   - hasAvatar: A prompt shows its author's avatar beside its bubble.
     ///   - hasFooter: A settled answer reserves space for its actions.
+    ///   - awaitingHeight: A pending prompt reserves its caption and actions even off hover.
     init(
       role: TranscriptTableTextMessage.Role, gaps: [CGFloat], sizes: [CGSize],
       metrics: TranscriptTableTextMetrics, workedHeight: CGFloat?,
-      belowBubbleSize: CGSize? = nil, hasAvatar: Bool = false, hasFooter: Bool = true
+      belowBubbleSize: CGSize? = nil, hasAvatar: Bool = false, hasFooter: Bool = true,
+      awaitingHeight: CGFloat = 0
     ) {
       actionsTrailing = metrics.columnX + metrics.columnWidth
       switch role {
@@ -50,6 +143,11 @@
           avatar = CGRect(x: actionsTrailing - size, y: 0, width: size, height: size)
         }
         stackPrompt(gaps: gaps, sizes: sizes, metrics: metrics, belowBubbleSize: belowBubbleSize)
+        if awaitingHeight > 0 {
+          actionsTop = content.maxY
+          content.size.height += awaitingHeight
+          height += awaitingHeight
+        }
       }
     }
 
@@ -116,7 +214,7 @@
         bottom += belowBubbleSize.height
       }
       actionsTop = bottom
-      // The row's stack ends with the actions' row, which takes no height.
+      // Settled prompts let actions hang into the row gap.
       content = CGRect(
         x: metrics.columnX, y: 0, width: metrics.columnWidth,
         height: bottom + Theme.Spacing.extraSmall)

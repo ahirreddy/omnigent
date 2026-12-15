@@ -1,17 +1,30 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
 
-/// Holds the current PR's images while this detail page is mounted, including its other tabs.
-struct PullRequestImagePage: ViewModifier {
-  let reader: PullRequestImageReader?
-  var cache: ScopedImageCache = .shared
-  @State private var page: ScopedImageCache.Page?
+/// The detail controller owns this reader while any tab on the page can display its images.
+final class PullRequestImagePage {
+  private var reader: PullRequestImageReader?
+  private let cache: ScopedImageCache
+  private var page: ScopedImageCache.Page?
 
-  func body(content: Content) -> some View {
-    content
-      .environment(\.pullRequestImageReader, scopedReader)
-      .onAppear { update() }
-      .onChange(of: reader?.scope) { update() }
-      .onDisappear { release() }
+  init(reader: PullRequestImageReader?, cache: ScopedImageCache = .shared) {
+    self.cache = cache
+    update(reader: reader)
+  }
+
+  isolated deinit {
+    if let page { cache.release(page) }
+  }
+
+  func update(reader: PullRequestImageReader?) {
+    self.reader = reader
+    guard page?.scope != reader?.scope else { return }
+    if let page { cache.release(page) }
+    page = reader.map { cache.retain($0.scope) }
+  }
+
+  func context(_ parent: NativeViewContext) -> NativeViewContext {
+    parent.setting(\.pullRequestImageReader, scopedReader)
   }
 
   private var scopedReader: PullRequestImageReader? {
@@ -21,6 +34,7 @@ struct PullRequestImagePage: ViewModifier {
       return result
     }
     let original = result
+    let cache = cache
     result.generation = page.generation
     result.forget = { cache.forget($0, on: page) }
     result.read = { address in
@@ -37,14 +51,4 @@ struct PullRequestImagePage: ViewModifier {
     return result
   }
 
-  private func update() {
-    guard page?.scope != reader?.scope else { return }
-    release()
-    if let reader { page = cache.retain(reader.scope) }
-  }
-
-  private func release() {
-    if let page { cache.release(page) }
-    page = nil
-  }
 }

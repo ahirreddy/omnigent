@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -50,16 +50,15 @@
       #expect(commands.first?.handler?() == true && forked == [row.id])
       try screen.click(button)
       #expect(opened == [other.id])
-      let hosted = TranscriptTableHostingCell.make(environment: controller.environment)
       for width in [textCellWidth, 250] {
         cell.show(record, version: controller.model.version(at: index), width: width)
-        hosted.show(record, version: 0, width: width)
+        let hosted = hostedRowHeight(record, controller.environment, width: width)
         let message = try #require(cell.message)
         let far = try #require(
           TranscriptTableTextCell.measuredHeight(
             of: message, style: cell.style, width: width,
             blockHeight: { _, _, _ in 0 }))
-        #expect(abs(hosted.idealHeight - cell.idealHeight) <= 1)
+        #expect(abs(hosted - cell.idealHeight) <= 1)
         #expect(far == cell.idealHeight)
         #expect(try fileButton(in: cell, id: other.id) === button)
       }
@@ -77,7 +76,7 @@
         id: "two", kind: .audio, title: "Voice note", reference: "notes/two", mimeType: "audio/mpeg"
       )
       let cell = TranscriptTableTextCell(style: style)
-      let window = OffscreenWindow(Color.clear, width: 480, height: 240)
+      let window = OffscreenWindow(NSView(), width: 480, height: 240)
       defer { window.close() }
       window.host.addSubview(cell)
       func show(_ files: [OmnigentUIComponents.Attachment], version: Int, width: CGFloat) {
@@ -140,7 +139,7 @@
       cell.show(row, version: 0, width: 480)
       #expect(reads.isEmpty)
       let cards = try #require(cell.accessoryViews.first as? TranscriptTableFileCards)
-      let screen = OffscreenWindow(Color.clear, width: 480, height: 300)
+      let screen = OffscreenWindow(NSView(), width: 480, height: 300)
       defer { screen.close() }
       screen.host.addSubview(cell)
       let button = try #require(
@@ -172,7 +171,7 @@
         cards.subviews.allSatisfy { $0.frame.minX >= 0 && $0.frame.maxX <= cards.frame.width })
     }
 
-    private func checkEnlargedImage(_ button: NSButton, in screen: OffscreenWindow<Color>)
+    private func checkEnlargedImage(_ button: NSButton, in screen: OffscreenWindow<NSView>)
       async throws
     {
       #expect(button.accessibilityPerformPress())
@@ -214,7 +213,7 @@
       file.kind = .image
       let row = textCellRow(Row(id: "same", role: .user, attachments: [file]))
       let cell = TranscriptTableTextCell(style: style)
-      let screen = OffscreenWindow(Color.clear, width: 480, height: 240)
+      let screen = OffscreenWindow(NSView(), width: 480, height: 240)
       defer { screen.close() }
       screen.host.addSubview(cell)
       cell.show(row, version: 0, width: 480)
@@ -249,7 +248,7 @@
         await withCheckedContinuation { finishRead = $0 }
       }
       let style = textCellStyle(textCellEnvironment { $0.attachmentPreviews = previews })
-      let screen = OffscreenWindow(Color.clear, width: 480, height: 240)
+      let screen = OffscreenWindow(NSView(), width: 480, height: 240)
       defer { screen.close() }
       let indicator = RecordingProgressIndicator()
       let card = TranscriptAttachmentImage(progress: indicator)
@@ -274,7 +273,7 @@
       }
       let style = textCellStyle(textCellEnvironment { $0.attachmentPreviews = previews })
       let cell = TranscriptTableTextCell(style: style)
-      let screen = OffscreenWindow(Color.clear, width: 480, height: 240)
+      let screen = OffscreenWindow(NSView(), width: 480, height: 240)
       defer { screen.close() }
       screen.host.addSubview(cell)
       func show(_ reference: String, version: Int) {
@@ -334,6 +333,11 @@
         host.show(.attachments(files), rowID: "files", width: width)
         native.show(.attachments(files), rowID: "files", width: width)
         #expect(host.idealSize.height == native.idealSize.height)
+        let frames = native.subviews.map(\.frame)
+        #expect(frames.count == files.count)
+        #expect(frames.map(\.maxY).max() == host.idealSize.height)
+        if width == 90 { #expect(Set(frames.map(\.minY)).count == files.count) }
+        if width == 670 { #expect(frames.allSatisfy { $0.minY == 0 }) }
         #expect(native.idealSize == TranscriptTableFileCards.measure(files, width: width))
         #expect(native.subviews.allSatisfy { $0.frame.minX >= 0 && $0.frame.maxX <= width })
       }

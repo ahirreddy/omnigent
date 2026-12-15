@@ -1,20 +1,22 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
-  extension DraftAttachmentStrip: NSViewRepresentable {
+  extension DraftAttachmentStrip: NativeControlConfiguration {
+    typealias Coordinator = MacDraftAttachmentSource
     func makeCoordinator() -> MacDraftAttachmentSource { MacDraftAttachmentSource() }
 
-    func makeNSView(context: Context) -> MacDraftAttachmentScroll {
+    typealias Control = MacDraftAttachmentScroll
+    func makeControl(context: Context) -> MacDraftAttachmentScroll {
       let scroll = MacDraftAttachmentScroll()
       context.coordinator.attach(scroll.collection)
       return scroll
     }
-    func updateNSView(_ scroll: MacDraftAttachmentScroll, context: Context) {
+    func refresh(_ scroll: MacDraftAttachmentScroll, context: Context) {
       context.coordinator.update(self, environment: context.environment, in: scroll)
     }
-    func sizeThatFits(
-      _ proposal: ProposedViewSize, nsView: MacDraftAttachmentScroll, context: Context
+    func measure(
+      _ proposal: ControlSizeLimit, control nsView: MacDraftAttachmentScroll, context: Context
     ) -> CGSize? {
       CGSize(
         width: proposal.width ?? nsView.bounds.width,
@@ -83,7 +85,7 @@
     }
 
     func update(
-      _ next: DraftAttachmentStrip, environment: EnvironmentValues,
+      _ next: DraftAttachmentStrip, environment: NativeViewContext,
       in scroll: MacDraftAttachmentScroll
     ) {
       let model = items ?? DraftAttachmentItems(next, environment: environment)

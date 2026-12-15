@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   final class MacInboxSummaryButton: MacPressButton {
     private let face = InboxSummaryFace(frame: .zero)
@@ -48,12 +48,12 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-    func show(_ item: InboxItem, feed: InboxFeed, environment: EnvironmentValues, width: CGFloat) {
+    func show(_ item: InboxItem, feed: InboxFeed, environment: NativeViewContext, width: CGFloat) {
       if itemID != item.id { cancelPress() }
       itemID = item.id
       selected = feed.selection == item.id
       rtl = environment.layoutDirection == .rightToLeft
-      selectionColor = NSColor(Theme.selection.resolve(in: environment))
+      selectionColor = Theme.selection.resolve(in: environment)
       let summary = InboxSummary(item, now: feed.now ?? .now)
       face.update(summary, environment: environment)
       measure(width)
@@ -63,10 +63,10 @@
       initials.isHidden = author == nil
       if let author {
         initials.stringValue = AuthorAvatar.initials(author)
-        tile.layer?.backgroundColor = NSColor(Color(hex: AuthorAvatar.color(for: author))).cgColor
+        tile.layer?.backgroundColor = NativeColor(hex: AuthorAvatar.color(for: author)).cgColor
         tile.layer?.cornerRadius = 16
       } else {
-        let tone = NSColor(presentation.tone.resolve(in: environment))
+        let tone = presentation.tone.resolve(in: environment)
         glyph.image = NSImage(systemSymbolName: presentation.symbol, accessibilityDescription: nil)
         glyph.contentTintColor = tone
         tile.layer?.backgroundColor = tone.withAlphaComponent(0.12).cgColor

@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   final class MacSidebarHeadingCell: NSTableCellView {
     private let name = NSTextField(labelWithString: "")
@@ -10,7 +10,7 @@
     private var overflow: MacSidebarHeadingButton?
     private var inlineCount: Int?
     private var source: MacSidebarHeadingSource?
-    private var environment = EnvironmentValues()
+    private var environment = NativeViewContext()
     private let observation = SidebarHiddenActivity()
     private var targeted = false
 
@@ -34,7 +34,7 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func show(_ next: MacSidebarHeadingSource, environment: EnvironmentValues, fontSize: CGFloat) {
+    func show(_ next: MacSidebarHeadingSource, environment: NativeViewContext, fontSize: CGFloat) {
       if (source?.drop == nil) != (next.drop == nil) {
         if next.drop != nil { registerForDraggedTypes([.string]) } else { unregisterDraggedTypes() }
       }
@@ -48,7 +48,7 @@
       if name.stringValue != next.title { name.stringValue = next.title }
       let alignment: NSTextAlignment = environment.layoutDirection == .rightToLeft ? .right : .left
       if name.alignment != alignment { name.alignment = alignment }
-      name.textColor = NSColor(Theme.mutedText.resolve(in: environment))
+      name.textColor = Theme.mutedText.resolve(in: environment)
       let font = NSFont.systemFont(
         ofSize: fontSize, weight: environment.legibilityWeight == .bold ? .semibold : .medium)
       if font != name.font {
@@ -203,7 +203,7 @@
     override func draw(_ dirtyRect: NSRect) {
       super.draw(dirtyRect)
       guard targeted else { return }
-      NSColor(ThemeColor.border.resolve(in: environment)).setStroke()
+      ThemeColor.border.resolve(in: environment).setStroke()
       let edge = NSBezierPath(
         roundedRect: bounds.insetBy(dx: Theme.Spacing.medium, dy: 1),
         xRadius: Theme.Radius.small, yRadius: Theme.Radius.small)

@@ -1,21 +1,32 @@
-import OmnigentPlatform
-import SwiftUI
+import Foundation
+public import OmnigentPlatform
 
-extension EnvironmentValues {
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+extension NativeViewContext {
   /// Conversation actions for the rows below; rows read them here so their own values stay
   /// comparable and unchanged rows skip re-rendering.
-  @Entry var conversationActions = ConversationActions()
-  /// The width class the components lay out for. Set by ``AdaptiveWidthReader`` or the host.
-  @Entry var layoutWidth: LayoutWidth = .regular
-}
+  var conversationActions: ConversationActions {
+    get { self[ConversationActionsOption.self] }
+    set { self[ConversationActionsOption.self] = newValue }
+  }
 
-/// The layout width class. On iOS it follows the horizontal size class; on macOS, the
-/// container width (narrow windows and the compact gallery previews use `.compact`).
-nonisolated public enum LayoutWidth: Hashable, Sendable {
-  /// iPhone, Duo folded, slide-over and narrow Mac windows.
-  case compact
-  /// iPad, Duo unfolded and Mac.
-  case regular
+  private enum ConversationActionsOption: NativeContextKey {
+    static let defaultValue = ConversationActions()
+  }
+  /// The width class the components lay out for. Set by ``AdaptiveWidthReader`` or the host.
+  public var layoutWidth: LayoutWidth {
+    get { self[LayoutWidthOption.self] }
+    set { self[LayoutWidthOption.self] = newValue }
+  }
+
+  private enum LayoutWidthOption: NativeContextKey {
+    static let defaultValue: LayoutWidth = .regular
+  }
 }
 
 /// How a message row is decorated: its timestamp, whether its actions stay visible, and the
@@ -34,99 +45,166 @@ nonisolated struct MessageDecoration: Hashable, Sendable {
 /// assistant prose without a bubble or name. Copy, Fork from here (assistant), Copy link and
 /// the timestamp appear on hover or keyboard focus on Mac (always on the last answer while idle),
 /// under the last answer on touch, and always in the context menu and as VoiceOver actions.
-struct MessageRowView: View, Equatable {
+struct MessageRowView: Equatable {
   let row: Row
   let decoration: MessageDecoration
+  var rowSpacing: CGFloat = 0
 
-  @Environment(\.layoutWidth) private var layoutWidth
-  @Environment(\.hasDeviceHinge) private var hasHinge
-  @Environment(\.conversationActions) private var actions
-  @FocusState private var actionsFocused: Bool
-  /// Where a message from another session keeps whether it is open.
-  @RowDisclosure var disclosure
-
-  static func == (lhs: Self, rhs: Self) -> Bool {
-    lhs.row == rhs.row && lhs.decoration == rhs.decoration
-  }
-
-  var body: some View {
-    Group {
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let host = MessageActionsHost(
+      row: row, pinned: decoration.showsActions,
+      showsOnTouch: decoration.showsActions || row.awaitingAgentSince != nil,
+      in: context
+    ) { values, focus in
       switch row.role {
-      case .user: userMessage
-      case .assistant, .tool: assistantMessage
+      case .user:
+        let disclosure = RowDisclosure(values)
+        return ObservedContent { userMessage(in: values, focus: focus, disclosure: disclosure) }
+      case .assistant, .tool:
+        return assistantMessage(in: values, focus: focus)
       }
     }
-    // On touch only the latest answer keeps its row; the rest are a long press away, so no
-    // copy button outlives its scrolled-away message.
-    .messageActionsHost(
-      row: row, actions: actions, pinned: decoration.showsActions,
-      showsOnTouch: decoration.showsActions || row.awaitingAgentSince != nil, focus: $actionsFocused
-    )
+    if row.role == .user { host.describeContent(speaker) }
+    return host.named("message-\(row.id)")
   }
 
-  private var userMessage: some View {
-    VStack(alignment: .trailing, spacing: Theme.Spacing.extraSmall) {
-      HStack(alignment: .top, spacing: Theme.Spacing.small) {
-        if !hasHinge {
-          Spacer(
-            minLength: layoutWidth == .compact ? Theme.Spacing.extraLarge : Theme.Spacing.section)
-        }
-        userBubbleContent
-          .padding(.horizontal, Theme.Spacing.bubbleHorizontal(hasHinge: hasHinge))
-          .padding(.vertical, Theme.Spacing.bubbleVertical)
-          .background(
-            Theme.userBubble,
-            in: RoundedRectangle(cornerRadius: Theme.Radius.bubble, style: .continuous)
-          )
-          .opacity(row.awaitingAgentSince == nil ? 1 : 0.7)
-          .frame(maxWidth: hasHinge ? .infinity : Theme.userMessageWidth, alignment: .trailing)
-          .fixedSize(horizontal: false, vertical: true)
-        if decoration.showsAvatar, let author = row.author {
-          AuthorAvatar(name: author)
-        }
-      }
-      if let outcome = row.startupDelivery { StartupDeliveryLabel(outcome: outcome, rowID: row.id) }
-      if row.interrupted { InterruptedLabel(rowID: row.id) }
-      if !isCollapsedOrigin {
-        MessageActionRow(
-          row: row, actions: actions, timestamp: decoration.timestamp, focus: $actionsFocused,
-          overlaysGap: true)
-      }
+  private func userMessage(
+    in context: NativeViewContext, focus: NativeValue<Bool>, disclosure: RowDisclosure
+  ) -> NativeView {
+    let hasHinge = context.hasDeviceHinge
+    let stack = NativeStack(.vertical, spacing: Theme.Spacing.extraSmall, alignment: .end)
+    let rowView = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .start)
+    let collapsed =
+      row.originSessionId != nil && !disclosure.isExpanded(SessionOrigin.disclosureKey(row.id))
+    let bubble = NativeStack(
+      .vertical, spacing: Theme.Spacing.small,
+      insets: .init(
+        horizontal: Theme.Spacing.bubbleHorizontal(hasHinge: hasHinge),
+        vertical: Theme.Spacing.bubbleVertical))
+    bubble.backdrop = ThemeBackdrop(
+      .card(tint: .userBubble), in: context, radius: Theme.Radius.bubble)
+    bubble.fade(row.awaitingAgentSince == nil ? 1 : 0.7)
+    if let origin = row.originSessionId, collapsed {
+      bubble.append(
+        CollapsedSessionMessage(sessionID: origin, preview: SessionOrigin.preview(row.text)) {
+          disclosure.choose(true, for: SessionOrigin.disclosureKey(row.id))
+        }.makeView(in: context))
+    } else {
+      fill(bubble, in: context, disclosure: disclosure)
     }
-    .accessibilityElement(children: .contain)
-    .accessibilityLabel(speaker)
-    .accessibilityIdentifier("message-\(row.id)")
+    let aligned = AlignedMessageBubble(content: bubble)
+    aligned.minimumLeading =
+      hasHinge ? 0 : TranscriptTableTextMetrics.bubbleLead(context.layoutWidth)
+    aligned.maximumWidth = hasHinge ? .infinity : Theme.userMessageWidth
+    rowView.append(aligned, share: 1)
+    if decoration.showsAvatar, let author = row.author {
+      rowView.append(AuthorAvatar(name: author).makeView(in: context), fixed: 24)
+    }
+    stack.append(rowView)
+    if let outcome = row.startupDelivery {
+      stack.append(StartupDeliveryLabel(outcome: outcome, rowID: row.id).makeView(in: context))
+    }
+    if row.interrupted { stack.append(InterruptedLabel(rowID: row.id).makeView(in: context)) }
+    guard !collapsed else { return stack }
+    let footer = MessageActionRow(
+      row: row, actions: context.conversationActions, timestamp: decoration.timestamp, focus: focus
+    ).makeView(in: context)
+    return adding(footer, below: stack, spacing: Theme.Spacing.extraSmall)
   }
 
-  private var assistantMessage: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      if row.text.isEmpty, row.isStreaming {
-        TurnStatusRow {
-          TypingIndicator()
-        } label: {
-          Text("Preparing a reply")
-        }
-      } else {
+  private func fill(
+    _ bubble: NativeStack, in context: NativeViewContext, disclosure: RowDisclosure
+  ) {
+    if let origin = row.originSessionId {
+      bubble.append(
+        SessionOriginHeader(sessionID: origin) {
+          disclosure.choose(false, for: SessionOrigin.disclosureKey(row.id))
+        }.makeView(in: context))
+    }
+    if !row.attachments.isEmpty {
+      bubble.append(AttachmentStrip(attachments: row.attachments).makeView(in: context))
+    }
+    if let reply = QuestionReplyMarkdown.text(row.questionReplies) {
+      bubble.append(QuestionReplyBody(source: reply).makeView(in: context))
+    } else if !row.text.isEmpty {
+      bubble.append(
+        UserPromptBody(
+          text: row.text, references: decoration.promptReferences,
+          showsDesignRequest: row.originSessionId == nil,
+          tintsCommand: row.originSessionId == nil && row.attachments.isEmpty
+        ).makeView(in: context))
+    }
+    if let activity = row.activity {
+      bubble.append(
+        UnsupportedContentView(activity: activity, rowID: row.id).makeView(in: context))
+    }
+  }
+
+  // The Mac table reserves a gap for hover actions. Keep the entire hit target inside the row.
+  private func adding(_ footer: NativeView, below body: NativeStack, spacing: CGFloat) -> NativeView
+  {
+    guard rowSpacing > 0 else {
+      body.append(footer)
+      return body
+    }
+    let column = NativeStack(.vertical, views: [body])
+    column.append(footer, fixed: max(Theme.Control.target, spacing + rowSpacing))
+    return column
+  }
+
+  private func assistantMessage(in context: NativeViewContext, focus: NativeValue<Bool>)
+    -> NativeView
+  {
+    let stack = NativeStack(.vertical, spacing: Theme.Spacing.small)
+    if row.text.isEmpty && row.isStreaming {
+      stack.append(RespondingLabel(preparing: true).makeView(in: context))
+    } else {
+      let output = context.setting(
+        \.markdownOutputRendering, context.transcriptAppearance.outputRendering)
+      stack.append(
         MessageMarkdown(
           text: row.text, isStreaming: row.isStreaming, linkedText: decoration.linkedText
-        )
-        .agentOutputRendering()
-        .accessibilityIdentifier("message-text-\(row.id)")
-      }
-      AttachmentStrip(attachments: row.attachments)
-      if let activity = row.activity { UnsupportedContentView(activity: activity, rowID: row.id) }
-      if row.interrupted { InterruptedLabel(rowID: row.id) }
-      AssistantMessageFooter(
-        row: row, decoration: decoration, actions: actions, focus: $actionsFocused)
+        ).makeView(in: output).named("message-text-\(row.id)"))
     }
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("message-\(row.id)")
+    if !row.attachments.isEmpty {
+      stack.append(AttachmentStrip(attachments: row.attachments).makeView(in: context))
+    }
+    if let activity = row.activity {
+      stack.append(UnsupportedContentView(activity: activity, rowID: row.id).makeView(in: context))
+    }
+    if row.interrupted { stack.append(InterruptedLabel(rowID: row.id).makeView(in: context)) }
+    if !row.isStreaming || !row.text.isEmpty {
+      let footer = AssistantMessageFooter(
+        row: row, decoration: decoration, actions: context.conversationActions, focus: focus
+      ).makeView(in: context)
+      return adding(footer, below: stack, spacing: Theme.Spacing.small)
+    }
+    return stack
   }
 }
 
-/// The web's message timestamps: `h:mm AM` today, `Mon D, h:mm` otherwise, plus the year when it
-/// differs.
+private final class AlignedMessageBubble: NativeSlot {
+  var minimumLeading: CGFloat = 0
+  var maximumWidth: CGFloat = .infinity
+
+  private func fit(_ width: CGFloat) -> CGSize {
+    content?.contentSizeThatFits(width: max(0, min(maximumWidth, width - minimumLeading))) ?? .zero
+  }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    let size = fit(limit.width ?? .infinity)
+    return CGSize(width: limit.width ?? size.width, height: size.height)
+  }
+
+  override func arrange(in rect: CGRect) {
+    let size = fit(rect.width)
+    content?.place(
+      in: CGRect(
+        x: isLayoutRightToLeft ? rect.minX : rect.maxX - size.width, y: rect.minY,
+        width: size.width, height: size.height))
+  }
+}
+
 nonisolated enum MessageTimestamp {
   static func format(_ date: Date, now: Date, calendar: Calendar = .current) -> String {
     if calendar.isDate(date, inSameDayAs: now) {
@@ -142,7 +220,7 @@ nonisolated enum MessageTimestamp {
 
 /// Initials in a hashed color, for shared sessions and viewers. The initials are 11 pt bold, the
 /// iOS minimum; every color keeps white text above 5:1.
-struct AuthorAvatar: View {
+struct AuthorAvatar {
   let name: String
   /// Initials to show instead of ones derived from `name`.
   var initials: String?
@@ -156,21 +234,29 @@ struct AuthorAvatar: View {
   ]
   static let idle: UInt32 = 0x5F6368
 
-  var body: some View {
-    Text(
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let letters =
       initials.map { $0.isEmpty ? "?" : String($0.prefix(2)).uppercased() } ?? Self.initials(name)
-    )
-    .font(.system(size: 11, weight: .bold, design: .rounded))
-    .minimumScaleFactor(0.8)
-    .lineLimit(1)
-    .foregroundStyle(.white)
-    .frame(width: size, height: size)
-    .background(Color(hex: isIdle ? Self.idle : Self.color(for: name)), in: Circle())
-    .help(name)
-    .accessibilityLabel(isIdle ? "\(name), idle" : name)
+    let label = contentLabel(
+      letters, font: .systemFont(ofSize: 11, weight: .bold), color: .white, lines: 1)
+    let circle = NativeStack(.vertical, alignment: .center)
+    circle.appendSpace()
+    circle.append(label)
+    circle.appendSpace()
+    let color = NativeColor(hex: isIdle ? Self.idle : Self.color(for: name))
+    #if os(macOS)
+      circle.wantsLayer = true
+      circle.layer?.backgroundColor = color.cgColor
+      circle.layer?.cornerRadius = size / 2
+    #else
+      circle.backgroundColor = color
+      circle.layer.cornerRadius = size / 2
+    #endif
+    circle.explain(name)
+    label.describeContent(isIdle ? "\(name), idle" : name)
+    return SizedContent(circle, width: size, height: size)
   }
 
-  /// Up to two initials, or "?".
   static func initials(_ text: String) -> String {
     let letters = text.split(whereSeparator: { " ._@".contains($0) }).prefix(2)
       .compactMap(\.first).map(String.init).joined().uppercased()
@@ -185,147 +271,55 @@ struct AuthorAvatar: View {
 }
 
 /// A message's "Interrupted" line, as the turn's other status lines draw.
-struct InterruptedLabel: View {
+struct InterruptedLabel {
   let rowID: String
   static let title: LocalizedStringResource = "Interrupted"
   static let symbol = "stop.circle"
   var identifier: String { "message-interrupted-\(rowID)" }
 
-  var body: some View {
-    TurnStatusRow {
-      Image(systemName: Self.symbol).accessibilityHidden(true)
-    } label: {
-      Text(Self.title)
-    }
-    .accessibilityIdentifier(identifier)
-  }
-}
-
-/// A message's attachments: uploaded images inline (``AttachmentPreviews``, click to enlarge),
-/// everything else, and an image that cannot be shown, as a chip that Open asks the host about.
-struct AttachmentStrip: View {
-  let attachments: [Attachment]
-  @Environment(\.conversationActions) private var actions
-  @Environment(\.attachmentPreviews) private var previews
-
-  var body: some View {
-    if !attachments.isEmpty {
-      FlowLayout(spacing: Theme.Spacing.small) {
-        ForEach(attachments) { attachment in
-          if let previews, let reference = attachment.previewableImage {
-            LoadedImageView(id: reference, alt: attachment.title, suggestedName: attachment.title) {
-              try await previews.data(for: reference)
-            } unavailable: { reason in
-              AttachmentChip(attachment: attachment, open: actions.openAttachment)
-                .help(reason)
-            }
-            #if os(iOS)
-              .id(ObjectIdentifier(previews))
-            #endif
-          } else {
-            AttachmentChip(attachment: attachment, open: actions.openAttachment)
-          }
-        }
-      }
-    }
-  }
-}
-
-private struct AttachmentChip: View {
-  let attachment: Attachment
-  let open: (@MainActor (Attachment) -> Void)?
-
-  var body: some View {
-    Button {
-      open?(attachment)
-    } label: {
-      HStack(spacing: Theme.Spacing.small) {
-        Image(systemName: attachment.cardSymbol)
-          .foregroundStyle(.secondary)
-          .accessibilityHidden(true)
-        VStack(alignment: .leading, spacing: 0) {
-          Text(attachment.title).font(.callout).lineLimit(1)
-          Text(attachment.cardSubtitle).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-        }
-      }
-      .padding(.horizontal, Theme.Spacing.medium)
-      .padding(.vertical, Theme.Spacing.small)
-      .cardSurface(cornerRadius: Theme.Radius.medium)
-    }
-    .buttonStyle(.plain)
-    .disabled(!canOpen)
-    .help(attachment.reference ?? attachment.title)
-    .contextMenu {
-      if let reference = attachment.copyableReference {
-        Button("Copy Reference", systemImage: "doc.on.doc") { Pasteboard.copy(reference) }
-      }
-    }
-    .accessibilityLabel(attachment.cardLabel)
-    .accessibilityHint(canOpen ? "Opens a preview" : "")
-    .accessibilityIdentifier("attachment-\(attachment.id)")
-  }
-
-  private var canOpen: Bool { open != nil && attachment.copyableReference != nil }
-}
-
-extension Attachment {
-  var cardLabel: String { "\(kind.rawValue.capitalized) attachment, \(title)" }
-  var copyableReference: String? { isEmbedded ? nil : reference }
-
-  var cardSubtitle: String {
-    if isEmbedded { return "Embedded preview unavailable" }
-    return mimeType ?? kind.rawValue.capitalized
-  }
-
-  var cardSymbol: String {
-    switch kind {
-    case .image: "photo"
-    case .file: "doc"
-    case .audio: "waveform"
-    case .video: "film"
-    }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    #if os(macOS)
+      if let view = MacMessageAccessory(.interrupted, rowID: rowID, in: context) { return view }
+    #endif
+    return TurnStatusRow.make(
+      glyph: contentIcon(Self.symbol),
+      label: contentLabel(
+        String(localized: Self.title),
+        font: context.font(.callout), color: .secondaryText)
+    ).named(identifier)
   }
 }
 
 /// A content part this client cannot render: one quiet line in the message's flow, with its
 /// safe display text behind a disclosure when there is any.
-struct UnsupportedContentView: View {
+struct UnsupportedContentView {
   let activity: Activity
   let rowID: String
-  @RowDisclosure private var disclosure
-  private var disclosureKey: String { "unsupported-\(rowID)-\(activity.title)" }
-  private var isExpanded: Bool {
-    get { disclosure.choice(disclosureKey) ?? false }
-    nonmutating set { disclosure.choose(newValue, for: disclosureKey) }
-  }
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      Button {
-        withAnimation(reduceMotion ? nil : Theme.Motion.disclosure) { isExpanded.toggle() }
-      } label: {
-        HStack(spacing: Theme.Spacing.extraSmall) {
-          Image(systemName: "eye.slash").accessibilityHidden(true)
-          Text(Self.title(activity.title))
-          if hasDetails {
-            Image(systemName: "chevron.right")
-              .font(.caption2.weight(.semibold))
-              .rotationEffect(.degrees(isExpanded ? 90 : 0))
-              .accessibilityHidden(true)
-          }
-        }
-        .font(.footnote)
-        .foregroundStyle(.secondary)
-        .contentShape(Rectangle())
+  func makeView(in context: NativeViewContext) -> NativeView {
+    #if os(macOS)
+      if let view = MacMessageAccessory(.unsupported(activity), rowID: rowID, in: context) {
+        return view
       }
-      .buttonStyle(.plain)
-      .disabled(!hasDetails)
-      .accessibilityValue(hasDetails ? (isExpanded ? "Expanded" : "Collapsed") : "")
-      .accessibilityIdentifier("unsupported-content-\(rowID)")
-      if isExpanded {
-        DetailSectionsView(sections: activity.details, rowID: rowID)
+    #endif
+    let key = "unsupported-\(rowID)-\(activity.title)"
+    let disclosure = RowDisclosure(context)
+    return ObservedContent {
+      let expanded = disclosure.isExpanded(key)
+      let stack = NativeStack(.vertical, spacing: Theme.Spacing.small)
+      let button = ContentAction(
+        Self.title(activity.title),
+        symbol: hasDetails ? (expanded ? "chevron.down" : "chevron.right") : "eye.slash",
+        in: context
+      ) {
+        disclosure.choose(!expanded, for: key)
       }
+      button.isEnabled = hasDetails
+      stack.append(button.named("unsupported-content-\(rowID)"))
+      if expanded {
+        stack.append(
+          DetailSectionsView(sections: activity.details, rowID: rowID).makeView(in: context))
+      }
+      return stack
     }
   }
 
@@ -342,8 +336,16 @@ struct UnsupportedContentView: View {
 }
 
 /// A simple wrapping layout for chips.
-struct FlowLayout: Layout {
-  var spacing: CGFloat = 6
+class FlowLayout: NativeLayoutView {
+  let spacing: CGFloat
+
+  init(spacing: CGFloat = 6, views: [NativeView] = []) {
+    self.spacing = spacing
+    super.init(frame: .zero)
+    for view in views { addSubview(view) }
+  }
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
 
   struct Cursor {
     let width: CGFloat
@@ -373,26 +375,25 @@ struct FlowLayout: Layout {
     }
   }
 
-  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    let width = proposal.width ?? .infinity
-    var cursor = Cursor(width: width, spacing: spacing)
-    for subview in subviews {
-      _ = cursor.place(
-        subview.sizeThatFits(ProposedViewSize(width: width.isFinite ? width : nil, height: nil)))
-    }
-    return cursor.size
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    compute(width: limit.width, placing: nil)
   }
 
-  func placeSubviews(
-    in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
-  ) {
-    var cursor = Cursor(width: bounds.width, spacing: spacing)
-    for subview in subviews {
-      let size = subview.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+  override func arrange(in rect: CGRect) {
+    _ = compute(width: rect.width, placing: rect)
+  }
+
+  private func compute(width: CGFloat?, placing rect: CGRect?) -> CGSize {
+    var cursor = Cursor(width: width ?? .infinity, spacing: spacing)
+    for view in subviews where !view.isHidden {
+      let size = view.contentSizeThatFits(width: width)
       let origin = cursor.place(size)
-      subview.place(
-        at: CGPoint(x: bounds.minX + origin.x, y: bounds.minY + origin.y),
-        proposal: ProposedViewSize(size))
+      if let rect {
+        let leading = isLayoutRightToLeft ? rect.maxX - origin.x - size.width : rect.minX + origin.x
+        view.place(
+          in: CGRect(x: leading, y: rect.minY + origin.y, width: size.width, height: size.height))
+      }
     }
+    return cursor.size
   }
 }

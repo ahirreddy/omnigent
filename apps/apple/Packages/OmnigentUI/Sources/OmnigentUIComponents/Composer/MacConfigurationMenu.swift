@@ -1,9 +1,12 @@
+import OmnigentPlatform
+
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
   /// The session's model and effort stay in the composer. Only an open menu needs the catalog.
-  struct MacConfigurationMenu: NSViewRepresentable {
+  struct MacConfigurationMenu: NativeControlConfiguration {
+    typealias Control = MacConfigurationButton
+    typealias Coordinator = Void
     enum Style: Equatable {
       case footer(modelWidth: CGFloat?)
       case statusLine(points: CGFloat)
@@ -12,28 +15,21 @@
     let menu: ConfigurationMenu
     let style: Style
 
-    struct Items: View {
-      let menu: ConfigurationMenu
-      let environment: EnvironmentValues
-
-      var body: some View { menu.menuContent.environment(\.self, environment) }
-    }
-
-    func makeNSView(context: Context) -> MacConfigurationButton {
+    func makeControl(context: Context) -> MacConfigurationButton {
       MacConfigurationButton(frame: .zero)
     }
 
-    func updateNSView(_ button: MacConfigurationButton, context: Context) {
+    func refresh(_ button: MacConfigurationButton, context: Context) {
       let environment = context.environment
       let configuration = menu.configuration
-      button.items = Items(menu: menu, environment: environment)
+      button.items = menu
       let enabled = environment.isEnabled && !configuration.isApplying
       if button.isEnabled != enabled { button.isEnabled = enabled }
       button.update(configuration, style: style, environment: environment)
     }
 
-    func sizeThatFits(
-      _ proposal: ProposedViewSize, nsView: MacConfigurationButton, context: Context
+    func measure(
+      _ proposal: ControlSizeLimit, control nsView: MacConfigurationButton, context: Context
     ) -> CGSize? {
       let size = nsView.intrinsicContentSize
       guard let width = proposal.width else { return size }
@@ -41,18 +37,25 @@
       return CGSize(width: min(width, limit), height: size.height)
     }
 
-    static func dismantleNSView(_ button: MacConfigurationButton, coordinator: ()) {
+    static func releaseControl(_ button: MacConfigurationButton, coordinator: ()) {
       button.items = nil
     }
   }
 
   final class MacConfigurationButton: MacPressButton {
-    var items: MacConfigurationMenu.Items? {
+    var items: ConfigurationMenu? {
       didSet {
-        if let items { trackingMenu?.rootView = items } else { trackingMenu?.cancelTracking() }
+        guard let items else {
+          trackingMenu?.cancelTracking()
+          return
+        }
+        if let trackingMenu {
+          trackingMenu.removeAllItems()
+          MacTabMenu.append(items.menuContent, to: trackingMenu)
+        }
       }
     }
-    private weak var trackingMenu: NSHostingMenu<MacConfigurationMenu.Items>?
+    private weak var trackingMenu: NSMenu?
     private struct Face: Equatable {
       let style: MacConfigurationMenu.Style
       let configuration: ComposerConfiguration
@@ -100,7 +103,7 @@
 
     func update(
       _ configuration: ComposerConfiguration, style: MacConfigurationMenu.Style,
-      environment: EnvironmentValues
+      environment: NativeViewContext
     ) {
       let ink: NSColor
       switch style {
@@ -113,7 +116,7 @@
         locale: environment.locale,
         ink: ink,
         warning: configuration.errorMessage == nil
-          ? nil : NSColor(Theme.warning.resolve(in: environment)))
+          ? nil : Theme.warning.resolve(in: environment))
       guard face != next else { return }
       face = next
       show(next)
@@ -257,7 +260,8 @@
 
     override func accessibilityPerformShowMenu() -> Bool {
       guard isEnabled, let items else { return false }
-      let menu = NSHostingMenu(rootView: items)
+      let menu = NSMenu()
+      MacTabMenu.append(items.menuContent, to: menu)
       trackingMenu = menu
       defer { trackingMenu = nil }
       return menu.popUp(

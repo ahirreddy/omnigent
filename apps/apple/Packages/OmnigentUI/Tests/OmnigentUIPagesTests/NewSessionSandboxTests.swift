@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -39,10 +39,10 @@
         loadBranches: { log.loaded.append($0) })
     }
 
-    private func editor(_ state: SandboxRepositoriesState) -> OffscreenWindow<some View> {
+    private func editor(_ state: SandboxRepositoriesState) -> OffscreenWindow<NSView> {
       let screen = OffscreenWindow(
         SandboxRepositoriesEditor(state: state, actions: repositoryActions)
-          .frame(width: 500, height: 400, alignment: .top))
+          .makeView(in: .init()), width: 500, height: 400)
       screen.settle()
       return screen
     }
@@ -208,7 +208,7 @@
           isSandbox: true, repositories: SandboxRepositoriesState(repos: repos))
         let screen = OffscreenWindow(
           NewSessionOptionsBar(options: options, actions: actions)
-            .frame(width: 800, height: 200, alignment: .top))
+            .makeView(in: .init()), width: 800, height: 200)
         defer { screen.close() }
         screen.settle()
         #expect(try screen.shows(label))

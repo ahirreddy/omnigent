@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -16,9 +16,10 @@
 
     private func compact(
       _ card: DecisionCard, model: DecisionCardModel = DecisionCardModel(), context: String? = nil
-    ) -> OffscreenWindow<DecisionCardScreen> {
+    ) -> OffscreenWindow<NSView> {
       let screen = OffscreenWindow(
-        DecisionCardScreen(card: card, model: model, log: log, style: .compact, context: context))
+        DecisionCardScreen(card: card, model: model, log: log, style: .compact, context: context)
+          .makeView())
       screen.settle()
       return screen
     }
@@ -82,7 +83,8 @@
     func answeredFooter() throws {
       let screen = OffscreenWindow(
         DecisionFooter(
-          card: .command(), phase: .answered(summary: "Approved"), isReadOnly: false))
+          card: .command(), phase: .answered(summary: "Approved"), isReadOnly: false
+        ).makeView(in: .init()))
       defer { screen.close() }
       #expect(try screen.shows("Approved. Waiting for the server to confirm."))
     }
@@ -127,9 +129,9 @@
 
     private func phone(
       _ card: DecisionCard, model: DecisionCardModel = DecisionCardModel()
-    ) -> OffscreenWindow<DecisionCardScreen> {
+    ) -> OffscreenWindow<NSView> {
       let screen = OffscreenWindow(
-        DecisionCardScreen(card: card, model: model, log: log, layoutWidth: .compact))
+        DecisionCardScreen(card: card, model: model, log: log, layoutWidth: .compact).makeView())
       screen.settle()
       return screen
     }
@@ -156,12 +158,12 @@
     func reviewScreen() throws {
       let closes = Counter()
       let screen = OffscreenWindow(
-        ComposerSheetHost(
-          sheet: DecisionReviewScreen(
+        ComposerSheetHost(size: CGSize(width: 480, height: 560)) { context in
+          DecisionReviewScreen(
             card: largeCard, phase: .pending, isReadOnly: false, context: nil, respond: log.respond,
             validate: nil, draft: .constant(FormDraft()), close: { closes.count += 1 }
-          ).frame(minWidth: 480, minHeight: 560)
-        ))
+          ).makeView(in: context)
+        })
       defer { screen.close() }
       #expect(try MainLoop.settle(until: { try screen.shows("line 10") }))
       #expect(try !screen.shows("Show all"))

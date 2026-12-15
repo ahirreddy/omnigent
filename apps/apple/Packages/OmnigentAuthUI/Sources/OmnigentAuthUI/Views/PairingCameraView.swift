@@ -1,22 +1,9 @@
 #if os(iOS)
   import AVFoundation
   import AVKit
-  import SwiftUI
   import UIKit
 
-  struct PairingCameraView: UIViewControllerRepresentable {
-    let onCode: @MainActor (String) -> Void
-
-    func makeUIViewController(context: Context) -> PairingCameraController {
-      PairingCameraController()
-    }
-
-    func updateUIViewController(_ controller: PairingCameraController, context: Context) {
-      controller.onCode = onCode
-    }
-  }
-
-  final class PairingCameraController: UIViewController {
+  final class PairingCameraView: UIView {
     var onCode: ((String) -> Void)?
     private let preview = AVCaptureVideoPreviewLayer()
     private let flip = UIButton(type: .system)
@@ -35,12 +22,12 @@
       onCode?(code)
     }
 
-    override func viewDidLoad() {
-      super.viewDidLoad()
-      view.backgroundColor = .black
+    override init(frame: CGRect) {
+      super.init(frame: frame)
+      backgroundColor = .black
       preview.videoGravity = .resizeAspectFill
       capture.attach(to: preview)
-      view.layer.addSublayer(preview)
+      layer.addSublayer(preview)
       status.textColor = .white
       status.textAlignment = .center
       status.numberOfLines = 0
@@ -54,14 +41,14 @@
       flip.addAction(UIAction { [weak self] _ in self?.switchCamera() }, for: .touchUpInside)
       for control in [status, flip] {
         control.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(control)
+        addSubview(control)
       }
       NSLayoutConstraint.activate([
-        status.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-        status.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
-        status.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
-        flip.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
-        flip.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -12),
+        status.centerYAnchor.constraint(equalTo: centerYAnchor),
+        status.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+        status.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+        flip.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+        flip.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
       ])
       let center = NotificationCenter.default
       center.addObserver(
@@ -72,24 +59,21 @@
         object: nil)
     }
 
-    override func viewDidLayoutSubviews() {
-      super.viewDidLayoutSubviews()
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override func layoutSubviews() {
+      super.layoutSubviews()
       CATransaction.begin()
       CATransaction.setDisableActions(true)
-      preview.frame = view.bounds
+      preview.frame = bounds
       CATransaction.commit()
     }
 
-    override func viewDidAppear(_ animated: Bool) {
-      super.viewDidAppear(animated)
-      visible = true
-      checkCamera()
-    }
-
-    override func viewWillDisappear(_ animated: Bool) {
-      super.viewWillDisappear(animated)
-      visible = false
-      stop()
+    override func didMoveToWindow() {
+      super.didMoveToWindow()
+      visible = window != nil
+      if visible { checkCamera() } else { stop() }
     }
 
     @objc private func checkCamera() {
@@ -118,7 +102,7 @@
       if #available(iOS 27.1, *) {
         let observing = discoveryGeneration
         directionCoordinator = AVCaptureDeviceDirectionCoordinator(
-          view: view,
+          view: self,
           deviceTypes: [
             .builtInWideAngleCamera, .builtInOuterUltraWideCamera, .builtInInnerUltraWideCamera,
             .builtInUltraWideCamera,

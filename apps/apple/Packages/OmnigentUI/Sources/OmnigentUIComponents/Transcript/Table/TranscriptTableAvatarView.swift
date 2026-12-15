@@ -7,7 +7,7 @@
   final class TranscriptTableAvatarView: NSView {
     /// The circle's size, as the row's avatar.
     static let size: CGFloat = 24
-    /// How far the initials may shrink to fit, as SwiftUI's minimum scale factor.
+    /// Smallest permitted scale for initials that exceed the circle’s width.
     static let minimumScale: CGFloat = 0.8
 
     private(set) var initials = ""
@@ -51,7 +51,7 @@
       return NSFont(descriptor: rounded, size: size) ?? bold
     }
 
-    /// The initials, centered in the circle, narrowed to fit as SwiftUI narrows them.
+    /// Scales the initials down to fit before centering them in the circle.
     func drawnInitials() -> NSAttributedString {
       let full = Self.attributed(initials, scale: 1)
       let width = full.size().width

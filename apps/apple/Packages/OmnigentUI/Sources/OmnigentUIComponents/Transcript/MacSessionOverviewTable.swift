@@ -1,18 +1,19 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
-  struct MacSessionOverviewTable: NSViewRepresentable {
+  struct MacSessionOverviewTable: NativeControlConfiguration {
     let rows: [SessionOverviewRow]
 
     func makeCoordinator() -> Coordinator { Coordinator() }
-    func makeNSView(context: Context) -> NSScrollView { context.coordinator.scroll }
+    typealias Control = NSScrollView
+    func makeControl(context: Context) -> NSScrollView { context.coordinator.scroll }
 
-    func updateNSView(_ view: NSScrollView, context: Context) {
+    func refresh(_ view: NSScrollView, context: Context) {
       context.coordinator.show(rows, environment: context.environment)
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context)
+    func measure(_ proposal: ControlSizeLimit, control nsView: NSScrollView, context: Context)
       -> CGSize?
     {
       let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? 300
@@ -57,9 +58,9 @@
         return min(520, table.rect(ofRow: rows.count - 1).maxY + 4)
       }
 
-      func show(_ next: [SessionOverviewRow], environment: EnvironmentValues) {
-        let addColor = NSColor(ThemeColor.diffAdded.resolve(in: environment))
-        let removeColor = NSColor(ThemeColor.diffRemoved.resolve(in: environment))
+      func show(_ next: [SessionOverviewRow], environment: NativeViewContext) {
+        let addColor = ThemeColor.diffAdded.resolve(in: environment)
+        let removeColor = ThemeColor.diffRemoved.resolve(in: environment)
         let mirrors = environment.layoutDirection == .rightToLeft
         let restyle = mirrors != rtl || added != addColor || removed != removeColor
         guard restyle || next != rows else { return }

@@ -1,6 +1,6 @@
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   import UIKit
 
@@ -22,7 +22,8 @@
         isShared: { _ in false }, results: .init(hasMore: true), query: .constant(""),
         actions: actions)
       let window = try InProcessWindow(
-        sheet, width: CGFloat(width), horizontalSizeClass: width < 500 ? .compact : .regular)
+        view: sheet.makeView(), width: CGFloat(width),
+        horizontalSizeClass: width < 500 ? .compact : .regular)
       defer { window.close() }
       await window.settle()
       let table = try #require(

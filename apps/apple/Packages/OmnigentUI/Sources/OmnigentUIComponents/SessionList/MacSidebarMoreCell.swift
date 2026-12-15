@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// The full-width button below the loaded portion of an expanded project.
   final class MacSidebarMoreCell: NSTableCellView {
@@ -9,7 +9,7 @@
     private let activity = MacSidebarSessionActivity()
     private var observation = MacSidebarProjectActivity()
     private var source: SidebarProjectMore?
-    private var environment = EnvironmentValues()
+    private var environment = NativeViewContext()
     private var marker: SidebarMarker?
 
     override var isFlipped: Bool { true }
@@ -43,7 +43,7 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func show(_ next: SidebarProjectMore, environment: EnvironmentValues, fontSize: CGFloat) {
+    func show(_ next: SidebarProjectMore, environment: NativeViewContext, fontSize: CGFloat) {
       if source?.projectID != next.projectID {
         observation.end(source?.projectID, in: self)
         marker = nil
@@ -96,9 +96,10 @@
       let rtl = userInterfaceLayoutDirection == .rightToLeft
       name.alignment = rtl ? .right : .left
       let height = ceil(name.intrinsicContentSize.height)
-      name.frame = CGRect(
+      let text = CGRect(
         x: rtl ? trailing + mark.width : leading, y: (bounds.height - height) / 2,
         width: max(0, bounds.width - leading - trailing - mark.width), height: height)
+      name.frame = name.frame(forAlignmentRect: text)
       activity.frame = CGRect(
         x: rtl ? trailing : bounds.width - trailing - mark.width,
         y: (bounds.height - mark.height) / 2, width: mark.width, height: mark.height)

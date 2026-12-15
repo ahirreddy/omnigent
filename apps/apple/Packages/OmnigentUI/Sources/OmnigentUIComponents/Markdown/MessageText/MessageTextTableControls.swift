@@ -1,5 +1,5 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
   /// The drawn table's toolbar. Its expanded grid is created when the reader opens it.
@@ -17,7 +17,7 @@
       }
     }
     private let environment: TranscriptTableEnvironment?
-    var direction: LayoutDirection? { didSet { if oldValue != direction { setNeedsLayout() } } }
+    var direction: InterfaceDirection? { didSet { if oldValue != direction { setNeedsLayout() } } }
     private var overflow: UIScrollView?
     private(set) var buttons: [MarkdownTableControl: UIButton] = [:]
 
@@ -136,15 +136,14 @@
         onExpand()
         return
       }
-      weak var presented: UIViewController?
-      let content = ExpandedTable(table: table) { presented?.dismiss(animated: true) }
-        .transformEnvironment(\.self) { [values = environment?.values] own in
-          if let values { own = values }
-        }
-      let host = UIHostingController(rootView: content)
-      host.modalPresentationStyle = .fullScreen
-      presented = host
-      presentFromFront(host)
+      presentTable(in: environment?.values)
+    }
+
+    func presentTable(in context: NativeViewContext?) {
+      let controller = ExpandedTableController(table: table, context: context ?? .init(view: self))
+      let navigation = UINavigationController(rootViewController: controller)
+      navigation.modalPresentationStyle = .fullScreen
+      presentFromFront(navigation)
     }
   }
 #endif

@@ -1,12 +1,13 @@
+import OmnigentPlatform
+
 #if os(iOS)
-  import SwiftUI
   import UIKit
 
   extension TranscriptCollectionTextStyle {
     func showCode(
       _ source: String, language: String?, maxLines: Int, in panel: MobileBoundedCodeBlock.Panel
     ) {
-      let values = environment.values ?? EnvironmentValues()
+      let values = environment.values ?? NativeViewContext()
       let font = MessageCodeFont()
       panel.semanticContentAttribute =
         values.layoutDirection == .rightToLeft ? .forceRightToLeft : .forceLeftToRight
@@ -14,7 +15,7 @@
       panel.show(
         MobileBoundedCodeBlock(
           code: source, language: language, maxLines: maxLines,
-          wraps: Binding(get: { self.wrapsCode }, set: { self.setCodeWrap($0) }),
+          wraps: NativeValue(get: { self.wrapsCode }, set: { self.setCodeWrap($0) }),
           isOpen: values.markdownBlockIsOpen, codeFont: font),
         style: MessageTextStyle(environment: values, code: font))
     }
@@ -128,7 +129,7 @@
     private func traits(_ style: TranscriptCollectionTextStyle) -> UITraitCollection {
       guard let values = style.environment.values else { return traitCollection }
       return UITraitCollection(
-        preferredContentSizeCategory: UIContentSizeCategory(values.dynamicTypeSize))
+        preferredContentSizeCategory: values.dynamicTypeSize.category)
     }
   }
 

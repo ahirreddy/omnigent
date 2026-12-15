@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -76,7 +76,7 @@
         message: "Waiting for you on Pick the cache")
       #expect(DecisionQuestionTitle.title(for: card) == "Waiting for you on Pick the cache")
       let screen = OffscreenWindow(
-        DecisionCardScreen(card: card, model: DecisionCardModel(), log: log))
+        DecisionCardScreen(card: card, model: DecisionCardModel(), log: log).makeView())
       defer { screen.close() }
       screen.settle()
       // The title is the message, so the message is not repeated under it.
@@ -89,7 +89,8 @@
       let screen = OffscreenWindow(
         DecisionCardScreen(
           card: question(policyName: "codex_native_request_user_input"),
-          model: DecisionCardModel(), log: log))
+          model: DecisionCardModel(), log: log
+        ).makeView())
       defer { screen.close() }
       screen.settle()
       #expect(try screen.shows("Codex needs input"))

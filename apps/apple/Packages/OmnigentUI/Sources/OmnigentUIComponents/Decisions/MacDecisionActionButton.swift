@@ -1,9 +1,9 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// The selected approval owns Command-Return. Its sibling controls only send their own actions.
-  struct MacDecisionActionButton: NSViewRepresentable {
+  struct MacDecisionActionButton: NativeControlConfiguration {
     let title: String
     let enabled: Bool
     let shortcut: Bool
@@ -14,15 +14,17 @@
     var hint: String?
     let action: () -> Void
 
-    func makeNSView(context: Context) -> MacDecisionButton {
+    typealias Coordinator = Void
+    typealias Control = MacDecisionButton
+    func makeControl(context: Context) -> MacDecisionButton {
       MacDecisionButton(frame: .zero)
     }
 
-    func updateNSView(_ button: MacDecisionButton, context: Context) {
+    func refresh(_ button: MacDecisionButton, context: Context) {
       configure(button, environment: context.environment)
     }
 
-    func configure(_ button: MacDecisionButton, environment: EnvironmentValues) {
+    func configure(_ button: MacDecisionButton, environment: NativeViewContext) {
       button.secondary = borderless
       button.onPress = { _ in action() }
       let size: NSControl.ControlSize = large ? .large : .regular
@@ -34,7 +36,7 @@
         button.keyEquivalent = key
         button.keyEquivalentModifierMask = .command
       }
-      let tint = prominent ? NSColor(Theme.accent.resolve(in: environment)) : nil
+      let tint = prominent ? Theme.accent.resolve(in: environment) : nil
       button.applyTint(tint, enabled: enabled && environment.isEnabled)
       if button.accessibilityHelp() != hint { button.setAccessibilityHelp(hint) }
       let help = shortcut ? "\(title) (Command-Return)" : title
@@ -42,7 +44,7 @@
       if button.accessibilityLabel() != title { button.setAccessibilityLabel(title) }
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: MacDecisionButton, context: Context)
+    func measure(_ proposal: ControlSizeLimit, control nsView: MacDecisionButton, context: Context)
       -> CGSize?
     {
       idealSize(of: nsView)

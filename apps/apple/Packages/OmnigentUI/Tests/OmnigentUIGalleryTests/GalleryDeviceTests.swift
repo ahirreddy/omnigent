@@ -1,8 +1,14 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
 import Testing
 
 @testable import OmnigentUIComponents
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 @Suite("Gallery devices")
 struct GalleryDeviceTests {
@@ -39,21 +45,24 @@ struct GalleryDeviceTests {
   @Test("safe areas follow the hardware: island, home indicator, home button, status bar")
   func safeAreas() {
     #expect(
-      CatalogScreen(.iPhone).safeArea == EdgeInsets(top: 62, leading: 0, bottom: 34, trailing: 0))
+      CatalogScreen(.iPhone).safeArea == ContentInsets(top: 62, leading: 0, bottom: 34, trailing: 0)
+    )
     #expect(
       CatalogScreen(.iPhone, landscape: true).safeArea
-        == EdgeInsets(top: 0, leading: 62, bottom: 21, trailing: 62))
+        == ContentInsets(top: 0, leading: 62, bottom: 21, trailing: 62))
     #expect(
-      CatalogScreen(.iPhoneSE).safeArea == EdgeInsets(top: 20, leading: 0, bottom: 0, trailing: 0))
-    #expect(CatalogScreen(.iPhoneSE, landscape: true).safeArea == EdgeInsets())
+      CatalogScreen(.iPhoneSE).safeArea
+        == ContentInsets(top: 20, leading: 0, bottom: 0, trailing: 0))
+    #expect(CatalogScreen(.iPhoneSE, landscape: true).safeArea == ContentInsets())
     #expect(
-      CatalogScreen(.iPadPro13).safeArea == EdgeInsets(top: 24, leading: 0, bottom: 20, trailing: 0)
+      CatalogScreen(.iPadPro13).safeArea
+        == ContentInsets(top: 24, leading: 0, bottom: 20, trailing: 0)
     )
     #expect(CatalogScreen(.iPadSplitThird).safeArea.top == 24)
-    #expect(CatalogScreen(.mac).safeArea == EdgeInsets())
+    #expect(CatalogScreen(.mac).safeArea == ContentInsets())
     // Measured on the iPhone Duo simulator, folded: the status bar is a column on the right.
     #expect(
-      CatalogScreen(.duo).safeArea == EdgeInsets(top: 0, leading: 0, bottom: 34, trailing: 84))
+      CatalogScreen(.duo).safeArea == ContentInsets(top: 0, leading: 0, bottom: 34, trailing: 84))
   }
 
   @Test("the Duo matches its profile: outer display folded, one continuous inner display open")
@@ -64,7 +73,7 @@ struct GalleryDeviceTests {
     #expect(folded.displayScale == 3)
     #expect(
       folded.cornerRadii
-        == RectangleCornerRadii(
+        == .init(
           topLeading: 8, bottomLeading: 8, bottomTrailing: 59, topTrailing: 59))
     #expect(folded.crease == nil)
     #expect(!folded.showsSidebar)
@@ -81,7 +90,7 @@ struct GalleryDeviceTests {
 
   @Test("size classes, layout width and hinge posture match the device and posture")
   func sizeClasses() {
-    func classes(_ screen: CatalogScreen) -> [UserInterfaceSizeClass] {
+    func classes(_ screen: CatalogScreen) -> [LayoutWidth] {
       [screen.horizontalSizeClass, screen.verticalSizeClass]
     }
     #expect(classes(CatalogScreen(.iPhone)) == [.compact, .regular])
@@ -132,5 +141,57 @@ struct GalleryDeviceTests {
       try GalleryLaunchOptions(
         arguments: ["app", "--gallery-devices", "duo-landscape"], environment: [:])
     }
+  }
+
+  @Test("preview type sizes switch to accessibility layout at the first accessibility category")
+  func previewTextSizes() {
+    #expect(!CatalogTextSize.xxxLarge.native.isAccessibilitySize)
+    #expect(CatalogTextSize.accessibility1.native.isAccessibilitySize)
+  }
+
+  @Test("a scaled preview preserves layout units, safe areas and accessibility settings")
+  func scaledPage() throws {
+    let settings = CatalogSettings()
+    settings.increaseContrast = true
+    settings.rightToLeft = true
+    settings.dynamicType = .accessibility3
+    let screen = CatalogScreen(.iPhone)
+    let layout = CatalogLayout(canvas: .device([.iPhone]), screen: screen)
+    let sample = NativeSlot()
+    var environment = NativeViewContext()
+    environment.locale = Locale(identifier: "fr-FR")
+    var builds = 0
+    let state = CatalogState("test", "Test") { model in
+      builds += 1
+      #expect(model.environment.locale == environment.locale)
+      #expect(model.environment.layoutWidth == .compact)
+      #expect(model.environment.isDark)
+      #expect(model.environment.isRightToLeft)
+      #expect(model.environment.colorSchemeContrast == .increased)
+      #expect(model.environment.dynamicTypeSize == CatalogTextSize.accessibility3.native)
+      #expect(model.environment.displayScale == screen.displayScale)
+      return sample
+    }
+    let canvas = CatalogCanvasView(
+      state: state, context: settings.context(screen, in: environment),
+      traits: settings.traits(.dark, screen: screen),
+      layout: layout)
+    let preview = CatalogScaledCanvas(canvas)
+    for scale: CGFloat in [0.5, 1] {
+      preview.scale = scale
+      let fit = preview.contentSizeThatFits()
+      #expect(fit.width == screen.framedSize.width * scale)
+      #expect(fit.height == screen.framedSize.height * scale)
+      preview.arrange(in: CGRect(origin: .zero, size: fit))
+      #expect(canvas.bounds.size == screen.framedSize)
+      #if os(macOS)
+        canvas.layoutSubtreeIfNeeded()
+      #else
+        canvas.layoutIfNeeded()
+      #endif
+      #expect(sample.bounds.size.width == screen.size.width - screen.safeArea.horizontal)
+      #expect(sample.bounds.size.height == screen.size.height - screen.safeArea.vertical)
+    }
+    #expect(builds == 1)
   }
 }

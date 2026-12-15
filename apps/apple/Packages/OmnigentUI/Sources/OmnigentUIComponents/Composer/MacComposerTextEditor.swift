@@ -1,28 +1,26 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
-  extension EnvironmentValues {
-    @Entry var usesAppKitComposer =
-      (UserDefaults.standard.string(forKey: "omnigent:composer-layout") ?? "appkit") == "appkit"
-  }
-
-  struct MacComposerTextEditor: NSViewRepresentable {
-    @Binding var text: String
+  struct MacComposerTextEditor: NativeControlConfiguration {
+    @NativeValue var text: String
     let source: ComposerTokenSource
     let style: ComposerDraftStyle
     let placeholder: String
+    var compactPlaceholder: String?
     let minLines: Int
     let maxLines: Int
-    @Binding var focus: Bool
-    let expansion: Binding<Bool>?
+    @NativeValue var focus: Bool
+    let expansion: NativeValue<Bool>?
     let paste: (NSPasteboard) -> Bool
-    let shortcut: (KeyEquivalent, EventModifiers, Bool, UndoManager?) -> KeyPress.Result
+    let shortcut: (ShortcutKey, ShortcutModifiers, Bool, UndoManager?) -> ShortcutResult
 
-    @Environment(\.controlAccent) private var accent
+    var accent = NativeColor.systemAccent
+    var references: ComposerPasteReferences?
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
-    func makeNSView(context: Context) -> NSScrollView {
+    typealias Control = NSScrollView
+    func makeControl(context: Context) -> NSScrollView {
       let scroll = Input.scrollableTextView()
       guard let input = scroll.documentView as? Input else { return scroll }
       scroll.drawsBackground = false
@@ -41,7 +39,7 @@
       return scroll
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context)
+    func measure(_ proposal: ControlSizeLimit, control nsView: NSScrollView, context: Context)
       -> CGSize?
     {
       guard let input = nsView.documentView as? Input else { return nil }
@@ -50,18 +48,20 @@
         minLines: minLines, maxLines: maxLines)
     }
 
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
+    func refresh(_ scroll: NSScrollView, context: Context) {
       if let input = scroll.documentView as? Input {
         var binding =
           context.environment.isActiveTabPane ? context.environment.workspaceComposerFocus : nil
         binding?.owner = context.environment.workspaceComposerOwner
         input.focusBinding = binding
+        references?.editor = input
       }
       context.coordinator.parent = self
+      context.coordinator.parent.accent = context.environment.controlAccent
       context.coordinator.update(enabled: context.environment.isEnabled)
     }
 
-    static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
+    static func releaseControl(_ scroll: NSScrollView, coordinator: Coordinator) {
       coordinator.detach()
     }
 
@@ -77,7 +77,7 @@
       private var lastStyle: ComposerDraftStyle?
       private var baseColor: NSColor?
       private var source: ComposerTokenSource?
-      private var accent: Color?
+      private var accent: NativeColor?
       private var hadTokens = false
       private var lastStyledText: String?
 
@@ -104,7 +104,7 @@
 
       func undoManager(for view: NSTextView) -> UndoManager? { undo }
 
-      @objc private func undoChanged() { edited() }
+      @objc private func undoChanged() { edited(isUndoOrRedo: true) }
 
       func update(enabled: Bool) {
         guard let input else { return }
@@ -150,10 +150,12 @@
         return attributes
       }
 
-      func edited() {
+      func edited(isUndoOrRedo: Bool = false) {
         guard !replacing, let input, !input.hasMarkedText() else { return }
         let draft = input.string
         lastModel = draft
+        parent.references?.edited(
+          draft, isUndoOrRedo: isUndoOrRedo || undo.isUndoing || undo.isRedoing)
         if parent.text != draft { parent.text = draft }
         style(input, draft: draft)
       }
@@ -181,23 +183,32 @@
         }
       }
 
+      private func updatePlaceholder(_ input: Input, typographyChanged: Bool, empty: Bool) {
+        if typographyChanged || input.placeholder?.string != parent.placeholder
+          || input.compactPlaceholder?.string != parent.compactPlaceholder
+        {
+          let style = parent.style
+          let paragraph = NSMutableParagraphStyle()
+          paragraph.lineSpacing = style.leading
+          input.setAccessibilityPlaceholderValue(parent.placeholder)
+          let attributes: [NSAttributedString.Key: Any] = [
+            .font: style.nativeFont, .paragraphStyle: paragraph,
+            .foregroundColor: style.cli?.placeholder.platformColor ?? NSColor.secondaryLabelColor,
+          ]
+          input.placeholder = NSAttributedString(string: parent.placeholder, attributes: attributes)
+          input.compactPlaceholder = parent.compactPlaceholder.map {
+            NSAttributedString(string: $0, attributes: attributes)
+          }
+          if empty { input.needsDisplay = true }
+        }
+      }
+
       private func style(_ input: Input, draft: String) {
         guard !input.hasMarkedText() else { return }
         let style = parent.style
         let typographyChanged = lastStyle != style
         let styleChanged = typographyChanged || source != parent.source || accent != parent.accent
-        if typographyChanged || input.placeholder?.string != parent.placeholder {
-          let paragraph = NSMutableParagraphStyle()
-          paragraph.lineSpacing = style.leading
-          input.setAccessibilityPlaceholderValue(parent.placeholder)
-          input.placeholder = NSAttributedString(
-            string: parent.placeholder,
-            attributes: [
-              .font: style.nativeFont, .paragraphStyle: paragraph,
-              .foregroundColor: style.cli?.placeholder.platformColor ?? NSColor.secondaryLabelColor,
-            ])
-          if draft.isEmpty { input.needsDisplay = true }
-        }
+        updatePlaceholder(input, typographyChanged: typographyChanged, empty: draft.isEmpty)
         guard styleChanged || lastStyledText != draft, let storage = unsafe input.textStorage else {
           return
         }
@@ -223,7 +234,7 @@
         let tokens = ComposerTokens(draft: storage.string, source: parent.source).tokens
         if hadTokens || !tokens.isEmpty || styleChanged {
           ComposerTextTint.apply(
-            tokens, to: storage, accent: NSColor(parent.accent), base: baseColor ?? .textColor)
+            tokens, to: storage, accent: parent.accent, base: baseColor ?? .textColor)
         }
         hadTokens = !tokens.isEmpty
         source = parent.source

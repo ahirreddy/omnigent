@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -29,17 +29,19 @@
       title: String = "Create Custom Agent", saveLabel: String = "Create", notice: String? = nil,
       isSaving: Bool = false, errorMessage: String? = nil, imports: Bool = true,
       problem: @escaping @MainActor (AgentForm) -> String? = { _ in nil }
-    ) -> OffscreenWindow<some View> {
+    ) -> OffscreenWindow<NSView> {
       let log = log
       var importBundle: (@MainActor () -> Void)?
       if imports { importBundle = { log.imports += 1 } }
       let screen = OffscreenWindow(
-        ComposerSheetHost(
-          sheet: CreateAgentSheet(
+        ComposerSheetHost { context in
+          CreateAgentSheet(
             harnesses: Self.harnesses, title: title, saveLabel: saveLabel, notice: notice,
             isSaving: isSaving, errorMessage: errorMessage, problem: problem,
             save: { log.saved.append($0) }, importBundle: importBundle,
-            cancel: { log.cancels += 1 })))
+            cancel: { log.cancels += 1 }
+          ).makeView(in: context)
+        })
       _ = MainLoop.settle(until: { screen.window.attachedSheet != nil })
       return screen
     }
@@ -70,12 +72,12 @@
     }
 
     @Test("The rule shows only once a name is typed, and always blocks saving")
-    func problem() throws {
+    func problem() async throws {
       let screen = open(problem: { _ in "Names need letters" })
       defer { screen.close() }
       #expect(try !screen.shows("Names need letters"))
       try screen.type("!", intoField: 0)
-      screen.settle(0.05)
+      await screen.settleTasks()
       #expect(try screen.shows("Names need letters"))
       // The disabled save isn't listed, so the last button is Cancel.
       try screen.tapButton(fromEnd: 0)
@@ -117,7 +119,8 @@
       defer { screen.close() }
       let controls = screen.buttons.count
       #expect(try screen.shows("Import Bundle\u{2026}"))
-      try screen.tapButton(fromEnd: 2)
+      screen.scrollToEnd()
+      try screen.clickElement("create-agent-import")
       #expect(log.imports == 1)
 
       let bare = open(imports: false)
@@ -125,25 +128,35 @@
       #expect(bare.buttons.count == controls - 1)
     }
 
+    private func typeDetails(_ value: String, in screen: OffscreenWindow<NSView>) throws {
+      let editors = screen.allViews.compactMap { $0 as? NSTextView }.filter {
+        !$0.isFieldEditor && $0.isEditable
+      }
+      #expect(editors.count == 2)
+      let details = try #require(editors.last)
+      _ = screen.activeWindow.makeFirstResponder(details)
+      try screen.type(value)
+    }
+
     @Test("An MCP server is added, filled in for its transport, and removed")
-    func mcpServers() throws {
+    func mcpServers() async throws {
       let screen = open()
       defer { screen.close() }
       #expect(try screen.shows("Add MCP Server"))
-      #expect(try !screen.shows("Server name"))
+      #expect(!screen.fields.contains { $0.placeholderString == "Server name" })
       let before = screen.fields.count
-      // Add sits just before the toolbar's Import, Cancel and Create.
-      let add = try #require(screen.buttons.dropLast(3).last)
-      try screen.click(screen.clickPoint(add))
       screen.scrollToEnd()
-      #expect(screen.fields.count == before + 4)
-      #expect(try screen.shows("Server name"))
+      try screen.clickElement("create-agent-add-mcp")
+      await screen.settleTasks()
+      screen.scrollToEnd()
+      #expect(screen.fields.count == before + 3)
+      #expect(screen.fields.contains { $0.placeholderString == "Server name" })
       #expect(try screen.shows("KEY=value, one per line"))
       try screen.type("files", intoField: before)
       try screen.type("npx", intoField: before + 1)
       try screen.type("-y server", intoField: before + 2)
-      try screen.type("A=1", intoField: before + 3)
-      screen.settle(0.05)
+      try typeDetails("A=1", in: screen)
+      await screen.settleTasks()
       try screen.tapButton(fromEnd: 0)
       let stdio = try #require(log.saved.last?.mcpServers.first)
       #expect(stdio.name == "files")
@@ -156,11 +169,12 @@
       let transport = try screen.menu(at: 1)
       #expect(transport.items.map(\.title) == ["Local (stdio)", "HTTP"])
       try screen.choose("HTTP", in: transport)
+      await screen.settleTasks()
       screen.scrollToEnd()
-      #expect(try screen.shows("https://example.com/mcp"))
+      #expect(screen.fields.contains { $0.placeholderString == "https://example.com/mcp" })
       try screen.type("https://a.test/mcp", intoField: before + 1)
-      try screen.type("Authorization: x", intoField: before + 2)
-      screen.settle(0.05)
+      try typeDetails("Authorization: x", in: screen)
+      await screen.settleTasks()
       try screen.tapButton(fromEnd: 0)
       let http = try #require(log.saved.last?.mcpServers.first)
       #expect(http.transport == .http)
@@ -169,23 +183,18 @@
     }
 
     @Test("Remove takes the server's row away")
-    func mcpRemove() throws {
+    func mcpRemove() async throws {
       let screen = open()
       defer { screen.close() }
       let before = screen.fields.count
-      // Add sits just before the toolbar's Import, Cancel and Create.
-      let add = try #require(screen.buttons.dropLast(3).last)
-      try screen.click(screen.clickPoint(add))
       screen.scrollToEnd()
-      // The trash is the row's one icon-sized control, at the end of the name's line.
-      let name = try #require(screen.fields.dropFirst(before).first)
-      let row = name.convert(name.bounds, to: screen.activeWindow.contentView)
-      let remove = try #require(
-        screen.buttons.last { abs($0.midY - row.midY) < 16 && $0.minX > row.maxX })
-      try screen.click(screen.clickPoint(remove))
-      // The form animates the row out.
-      #expect(MainLoop.settle(until: { screen.fields.count == before }))
-      #expect(try !screen.shows("Server name"))
+      try screen.clickElement("create-agent-add-mcp")
+      await screen.settleTasks()
+      screen.scrollToEnd()
+      try screen.clickElement("create-agent-remove-mcp")
+      await screen.settleTasks()
+      #expect(screen.fields.count == before)
+      #expect(!screen.fields.contains { $0.placeholderString == "Server name" })
       try screen.tapButton(fromEnd: 0)
       #expect(log.saved.last?.mcpServers.isEmpty == true)
     }

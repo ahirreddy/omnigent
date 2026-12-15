@@ -1,9 +1,9 @@
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
 import OmnigentWorkspaceUI
-import SwiftUI
 
 /// Workspace file links for a session's messages, over its workspace browser: folder listings,
 /// image reads and recordings through the core; a click opens a file in the workspace viewer, or
@@ -83,41 +83,41 @@ enum MarkdownLinksAdapter {
 }
 
 /// A conversation's message media: workspace file links and uploaded image previews.
-struct MessageMediaEnvironment: ViewModifier {
-  let workspace: WorkspaceBrowserModel?
-  let viewer: WorkspaceBrowserModel?
-  let conversation: ConversationStore
-  let report: @MainActor (String) -> Void
-  @State private var fileLinks: WorkspaceFileLinks?
-  @State private var imageLinks: WorkspaceFileLinks?
-  @State private var previews: (owner: ObjectIdentifier, reader: AttachmentPreviews)?
+final class MessageMediaEnvironment {
+  private var sources: [ObjectIdentifier?] = []
+  private var fileLinks: WorkspaceFileLinks?
+  private var imageLinks: WorkspaceFileLinks?
+  private var previews: (owner: ObjectIdentifier, reader: AttachmentPreviews)?
 
-  func body(content: Content) -> some View {
-    content
-      .environment(\.workspaceFileLinks, fileLinks)
-      .environment(\.workspaceImageLinks, imageLinks)
-      .environment(
-        \.attachmentPreviews,
-        previews?.owner == ObjectIdentifier(conversation) ? previews?.reader : nil
-      )
-      .task(id: [workspace, viewer].map { $0.map(ObjectIdentifier.init) }) {
-        imageLinks = workspace.map { MarkdownLinksAdapter.links($0, report: report) }
-        if let viewer, viewer !== workspace {
-          fileLinks = MarkdownLinksAdapter.links(viewer, report: report)
-        } else {
-          fileLinks = imageLinks
-        }
+  func update(
+    _ context: inout NativeViewContext, workspace: WorkspaceBrowserModel?,
+    viewer: WorkspaceBrowserModel?,
+    conversation: ConversationStore, report: @escaping @MainActor (String) -> Void
+  ) {
+    let identity = [workspace, viewer].map { $0.map(ObjectIdentifier.init) }
+    if identity != sources {
+      sources = identity
+      imageLinks = workspace.map { MarkdownLinksAdapter.links($0, report: report) }
+      if let viewer, viewer !== workspace {
+        fileLinks = MarkdownLinksAdapter.links(viewer, report: report)
+      } else {
+        fileLinks = imageLinks
       }
-      .task(id: ObjectIdentifier(conversation)) {
-        previews?.reader.invalidate()
-        let reader = AttachmentPreviews { [conversation] reference in
-          try await conversation.attachmentPreview(reference: reference)
-        }
-        previews = (ObjectIdentifier(conversation), reader)
+    }
+    if previews?.owner != ObjectIdentifier(conversation) {
+      previews?.reader.invalidate()
+      let reader = AttachmentPreviews { [conversation] reference in
+        try await conversation.attachmentPreview(reference: reference)
       }
-      .onDisappear {
-        previews?.reader.invalidate()
-        previews = nil
-      }
+      previews = (ObjectIdentifier(conversation), reader)
+    }
+    context.attachmentPreviews = previews?.reader
+    context.workspaceFileLinks = fileLinks
+    context.workspaceImageLinks = imageLinks
+  }
+
+  func stop() {
+    previews?.reader.invalidate()
+    previews = nil
   }
 }

@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -16,42 +16,38 @@
 
     /// What each tab's content last saw, and how often it was built.
     private final class Seen {
-      var frames: [String: CGRect] = [:]
+      var views: [String: NSView] = [:]
+      var frames: [String: CGRect] {
+        views.compactMapValues { view in unsafe view.superview?.frame }
+      }
       var isActive: [String: Bool] = [:]
       var isHidden: [String: Bool] = [:]
       var builds: [String: Int] = [:]
     }
 
-    private struct Probe: View {
-      let id: String
-      let seen: Seen
-      @Environment(\.isActiveTabPane) private var isActive
-      @Environment(\.isTabContentHidden) private var isHidden
+    private func record(_ seen: Seen, _ tab: Tab, _ context: NativeViewContext) {
+      seen.isActive[tab.id] = context.isActiveTabPane
+      seen.isHidden[tab.id] = context.isTabContentHidden
+    }
 
-      var body: some View {
-        Color.clear
-          .onGeometryChange(for: CGRect.self) {
-            $0.frame(in: .named("column"))
-          } action: { frame in
-            seen.frames[id] = frame
-          }
-          .onChange(of: isActive, initial: true) { seen.isActive[id] = isActive }
-          .onChange(of: isHidden, initial: true) { seen.isHidden[id] = isHidden }
-          .onAppear { seen.builds[id, default: 0] += 1 }
-      }
+    private func makeProbe(_ seen: Seen, _ tab: Tab, _ context: NativeViewContext) -> NSView {
+      record(seen, tab, context)
+      seen.builds[tab.id, default: 0] += 1
+      let view = NSView()
+      seen.views[tab.id] = view
+      return view
     }
 
     private func tabs(
       _ places: KeyValuePairs<String, KeptTabPlace>, fraction: Double = 0.4, hinge: CGRect? = nil,
       seen: Seen
-    ) -> some View {
+    ) -> KeptAliveTabs<Tab> {
       let byID = Dictionary(uniqueKeysWithValues: places.map { ($0.key, $0.value) })
       return KeptAliveTabs(
         places.map { Tab(id: $0.key) }, fraction: fraction, hinge: hinge,
         place: { byID[$0.id] ?? .hidden },
-        content: { Probe(id: $0.id, seen: seen) }
-      )
-      .coordinateSpace(.named("column"))
+        updateContent: { _, tab, context in record(seen, tab, context) },
+        content: { makeProbe(seen, $0, $1) })
     }
 
     private func layOut(_ view: NSView, at size: CGSize) {
@@ -67,12 +63,12 @@
     func panes() {
       _ = NSApplication.shared
       let seen = Seen()
-      let view = NSHostingView(
-        rootView: tabs(
-          [
-            "left": .pane(.leading, isFocused: true), "right": .pane(.trailing, isFocused: false),
-            "behind": .hidden,
-          ], seen: seen))
+      let view = tabs(
+        [
+          "left": .pane(.leading, isFocused: true), "right": .pane(.trailing, isFocused: false),
+          "behind": .hidden,
+        ], seen: seen
+      ).makeView()
       layOut(view, at: column)
 
       let panes = TabSplitLayout(width: column.width, fraction: 0.4)
@@ -90,20 +86,21 @@
       let items = ["left", "top", "bottom", "parked"].map { Tab(id: $0) }
       let tree = PaneLayout<String>.pane("left").splitting("left", with: "top", axis: .columns)
         .splitting("top", with: "bottom", axis: .rows)
-      func workspace(_ layout: PaneLayout<String>, focus: String) -> some View {
-        TabSplitView(items, shownID: focus, split: nil, layout: layout, actions: TabActions()) {
-          Probe(id: $0.id, seen: seen)
-        }.coordinateSpace(.named("column"))
+      func workspace(_ layout: PaneLayout<String>, focus: String) -> TabSplitView<Tab> {
+        TabSplitView(
+          items, shownID: focus, split: nil, layout: layout, actions: TabActions(),
+          updateContent: { _, tab, context in record(seen, tab, context) },
+          content: { makeProbe(seen, $0, $1) })
       }
       let size = CGSize(width: 1000, height: 600)
-      let view = NSHostingView(rootView: workspace(tree, focus: "bottom"))
+      let view = workspace(tree, focus: "bottom").makeView()
       layOut(view, at: size)
       #expect(seen.frames["bottom"] == CGRect(x: 500, y: 300, width: 500, height: 300))
       #expect(seen.isActive["bottom"] == true)
       #expect(seen.isHidden["parked"] == true)
       let remainder = try #require(tree.removing("left"))
       let moved = remainder.splitting("top", with: "left", axis: .rows, before: true)
-      view.rootView = workspace(moved, focus: "left")
+      workspace(moved, focus: "left").update(view, in: .init())
       layOut(view, at: size)
       #expect(seen.frames["left"] == CGRect(x: 0, y: 0, width: 1000, height: 150))
       #expect(seen.isActive["left"] == true)
@@ -117,10 +114,10 @@
       _ = NSApplication.shared
       let seen = Seen()
       let hinge = CGRect(x: 420, y: 0, width: 20, height: 600)
-      let view = NSHostingView(
-        rootView: tabs(
-          ["left": .pane(.leading, isFocused: false), "right": .pane(.trailing, isFocused: true)],
-          hinge: hinge, seen: seen))
+      let view = tabs(
+        ["left": .pane(.leading, isFocused: false), "right": .pane(.trailing, isFocused: true)],
+        hinge: hinge, seen: seen
+      ).makeView()
       layOut(view, at: CGSize(width: 860, height: 600))
 
       #expect(seen.frames["left"] == CGRect(x: 0, y: 0, width: 420, height: 600))
@@ -132,37 +129,38 @@
     func sameViews() {
       _ = NSApplication.shared
       let seen = Seen()
-      let view = NSHostingView(
-        rootView: tabs(["one": .whole, "two": .hidden, "three": .hidden], seen: seen))
+      let view = tabs(["one": .whole, "two": .hidden, "three": .hidden], seen: seen).makeView()
       layOut(view, at: column)
       #expect(seen.frames["one"] == bounds)
 
       let panes = TabSplitLayout(width: column.width, fraction: 0.4)
-      view.rootView = tabs(
+      tabs(
         [
           "one": .pane(.leading, isFocused: true), "two": .pane(.trailing, isFocused: false),
           "three": .hidden,
-        ], seen: seen)
+        ], seen: seen
+      ).update(view, in: .init())
       layOut(view, at: column)
       #expect(seen.frames["one"] == panes.frame(of: .leading, in: bounds))
       #expect(seen.frames["two"] == panes.frame(of: .trailing, in: bounds))
       #expect(seen.isHidden == ["one": false, "two": false, "three": true])
 
-      view.rootView = tabs(
+      tabs(
         [
           "one": .pane(.leading, isFocused: false), "two": .pane(.trailing, isFocused: true),
           "three": .hidden,
-        ], seen: seen)
+        ], seen: seen
+      ).update(view, in: .init())
       layOut(view, at: column)
       #expect(seen.isActive == ["one": false, "two": true, "three": false])
 
       // Too narrow for both, or the split closed: the focused pane's tab takes the column.
-      view.rootView = tabs(["one": .hidden, "two": .whole, "three": .hidden], seen: seen)
+      tabs(["one": .hidden, "two": .whole, "three": .hidden], seen: seen).update(view, in: .init())
       layOut(view, at: column)
       #expect(seen.frames["two"] == bounds)
       #expect(seen.isHidden == ["one": true, "two": false, "three": true])
 
-      view.rootView = tabs(["one": .hidden, "two": .hidden, "three": .whole], seen: seen)
+      tabs(["one": .hidden, "two": .hidden, "three": .whole], seen: seen).update(view, in: .init())
       layOut(view, at: column)
       #expect(seen.isActive == ["one": false, "two": false, "three": true])
       #expect(seen.builds == ["one": 1, "two": 1, "three": 1])
@@ -176,10 +174,10 @@
         "one": .pane(.leading, isFocused: true), "two": .pane(.trailing, isFocused: false),
         "three": .hidden,
       ]
-      let view = NSHostingView(rootView: tabs(split, seen: seen))
+      let view = tabs(split, seen: seen).makeView()
       layOut(view, at: column)
       let calls = LayoutTally.recording {
-        view.rootView = tabs(split, fraction: 0.5, seen: seen)
+        tabs(split, fraction: 0.5, seen: seen).update(view, in: .init())
         layOut(view, at: column)
       }
       #expect(calls["kept tabs place", default: 0] >= 1)

@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -17,19 +17,20 @@
     private func open(
       _ fields: [FormField], title: String = "Response requested", detail: String = "",
       model: DecisionCardModel = DecisionCardModel()
-    ) -> OffscreenWindow<DecisionCardScreen> {
+    ) -> OffscreenWindow<NSView> {
       let card = DecisionCard.sample(title: title, detail: detail, kind: .form(fields: fields))
-      let screen = OffscreenWindow(DecisionCardScreen(card: card, model: model, log: log))
+      let screen = OffscreenWindow(
+        DecisionCardScreen(card: card, model: model, log: log).makeView())
       screen.settle()
       return screen
     }
 
     /// Submit is the last button but one, when it's enabled at all.
-    private func submit(_ screen: OffscreenWindow<DecisionCardScreen>) throws {
+    private func submit(_ screen: OffscreenWindow<NSView>) throws {
       try screen.tapButton(fromEnd: 1)
     }
 
-    private func cancelIsLast(_ screen: OffscreenWindow<DecisionCardScreen>) throws {
+    private func cancelIsLast(_ screen: OffscreenWindow<NSView>) throws {
       try screen.tapButton(fromEnd: 0)
       #expect(log.responses == [.decline])
     }

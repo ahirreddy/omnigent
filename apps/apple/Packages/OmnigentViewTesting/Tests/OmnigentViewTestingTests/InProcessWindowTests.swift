@@ -1,38 +1,55 @@
 #if os(iOS)
-  import SwiftUI
   import Testing
   import UIKit
 
   @testable import OmnigentViewTesting
 
   @MainActor
-  @Observable
   private final class Tally {
     var presses = 0
     var isOn = false
   }
 
-  private struct Controls: View {
-    let tally: Tally
-    var canPress = true
-    @Environment(\.horizontalSizeClass) private var sizeClass
+  private final class Controls: UIStackView {
+    private let layoutLabel = UILabel()
 
-    var body: some View {
-      VStack {
-        Text(sizeClass == .compact ? "Phone layout" : "Tablet layout")
-        Text("Pressed \(tally.presses)")
-        Button("Press") { tally.presses += 1 }
-          .disabled(!canPress)
-          .accessibilityIdentifier("controls.press")
-        Toggle(
-          "Loud",
-          isOn: Binding {
-            tally.isOn
-          } set: {
-            tally.isOn = $0
-          })
-        ProgressView(value: 0.25).accessibilityIdentifier("controls.progress")
+    init(tally: Tally, canPress: Bool = true) {
+      super.init(frame: .zero)
+      axis = .vertical
+      distribution = .fillEqually
+      let count = UILabel()
+      count.text = "Pressed \(tally.presses)"
+      let press = UIButton(type: .system)
+      press.setTitle("Press", for: .normal)
+      press.isEnabled = canPress
+      press.accessibilityIdentifier = "controls.press"
+      press.addAction(
+        UIAction { _ in
+          tally.presses += 1
+          count.text = "Pressed \(tally.presses)"
+        }, for: .touchUpInside)
+      let toggle = UISwitch()
+      toggle.accessibilityLabel = "Loud"
+      toggle.isOn = tally.isOn
+      toggle.addAction(
+        UIAction { [weak toggle] _ in
+          tally.isOn = toggle?.isOn == true
+        }, for: .valueChanged)
+      let progress = UIProgressView(progressViewStyle: .default)
+      progress.progress = 0.25
+      progress.accessibilityIdentifier = "controls.progress"
+      for view in [layoutLabel, count, press, toggle, progress] as [UIView] {
+        addArrangedSubview(view)
       }
+    }
+
+    @available(*, unavailable)
+    required init(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    override func layoutSubviews() {
+      let text = traitCollection.horizontalSizeClass == .compact ? "Phone layout" : "Tablet layout"
+      if layoutLabel.text != text { layoutLabel.text = text }
+      super.layoutSubviews()
     }
   }
 
@@ -50,7 +67,7 @@
     @Test("activating a button by identifier or label runs its action and redraws")
     func activation() async throws {
       let tally = Tally()
-      let screen = try InProcessWindow(Controls(tally: tally))
+      let screen = try InProcessWindow(view: Controls(tally: tally))
       defer { screen.close() }
       await screen.settle()
       #expect(screen.identifiers.contains("controls.press"))
@@ -65,7 +82,7 @@
     @Test("a toggle flips its binding and reports its value")
     func toggle() async throws {
       let tally = Tally()
-      let screen = try InProcessWindow(Controls(tally: tally))
+      let screen = try InProcessWindow(view: Controls(tally: tally))
       defer { screen.close() }
       await screen.settle()
       #expect(try screen.value(of: "Loud") == "0")
@@ -96,7 +113,7 @@
     @Test("a disabled control is on screen, reads as disabled and takes no press")
     func disabled() async throws {
       let tally = Tally()
-      let screen = try InProcessWindow(Controls(tally: tally, canPress: false))
+      let screen = try InProcessWindow(view: Controls(tally: tally, canPress: false))
       defer { screen.close() }
       await screen.settle()
       #expect(try !screen.isEnabled("controls.press"))
@@ -108,7 +125,7 @@
 
     @Test("a name nothing has is an error, never a silent pass")
     func missing() async throws {
-      let screen = try InProcessWindow(Controls(tally: Tally()))
+      let screen = try InProcessWindow(view: Controls(tally: Tally()))
       defer { screen.close() }
       await screen.settle()
       #expect(!screen.shows("controls.absent"))
@@ -125,13 +142,13 @@
 
     @Test("the size class chooses the layout: compact unless the test asks for regular")
     func sizeClass() async throws {
-      let phone = try InProcessWindow(Controls(tally: Tally()))
+      let phone = try InProcessWindow(view: Controls(tally: Tally()))
       await phone.settle()
       #expect(phone.shows("Phone layout"))
       #expect(phone.window.bounds.size == CGSize(width: 393, height: 852))
       phone.close()
       let tablet = try InProcessWindow(
-        Controls(tally: Tally()), width: 1024, height: 768, horizontalSizeClass: .regular)
+        view: Controls(tally: Tally()), width: 1024, height: 768, horizontalSizeClass: .regular)
       defer { tablet.close() }
       await tablet.settle()
       #expect(tablet.shows("Tablet layout"))
@@ -153,7 +170,7 @@
 
     @Test("a closed window shows nothing")
     func closed() async throws {
-      let screen = try InProcessWindow(Controls(tally: Tally()))
+      let screen = try InProcessWindow(view: Controls(tally: Tally()))
       await screen.settle()
       screen.close()
       #expect(screen.window.isHidden)
@@ -162,7 +179,7 @@
 
     @Test("settling waits about as long as asked")
     func settleWaits() async throws {
-      let screen = try InProcessWindow(Controls(tally: Tally()))
+      let screen = try InProcessWindow(view: Controls(tally: Tally()))
       defer { screen.close() }
       let clock = ContinuousClock()
       let waited = await clock.measure { await screen.settle(.milliseconds(250)) }

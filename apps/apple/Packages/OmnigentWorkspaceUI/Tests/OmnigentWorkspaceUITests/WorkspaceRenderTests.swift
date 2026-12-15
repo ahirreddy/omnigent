@@ -2,23 +2,19 @@
   import AppKit
   import Foundation
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentWorkspaceUI
 
-  /// Renders each workspace surface in light and dark through a real `NSHostingView` (lists,
-  /// pickers and text fields draw as in the app, unlike `ImageRenderer`), once it draws the same
-  /// on two passes in a row. Each render must be the requested size and not blank, and dark must
-  /// be darker than light. With `OMNIGENT_WORKSPACE_RENDER_DIR` set, images are written as
-  /// `ws-<surface>-<scheme>.png`.
+  /// Captures native controls after two matching passes. Set OMNIGENT_WORKSPACE_RENDER_DIR
+  /// to save the light and dark images.
   @Suite("Workspace rendering", .serialized)
   struct WorkspaceRenderTests {
     nonisolated struct Surface: CustomTestStringConvertible, Sendable {
       let name: String
       let size: CGSize
-      var compact = false
-      let make: @MainActor @Sendable () async -> AnyView
+      let make: @MainActor @Sendable () async -> any WorkspaceScreen
 
       var testDescription: String { name }
     }
@@ -27,7 +23,7 @@
       Surface(name: "browser-diff", size: CGSize(width: 1_280, height: 760)) {
         let model = WorkspaceBrowserModel(source: SampleWorkspaceDataSource())
         await WorkspaceGallery.prepare(model)
-        return AnyView(WorkspaceBrowserView(model: model))
+        return WorkspaceBrowserView(model: model)
       },
       Surface(name: "browser-file", size: CGSize(width: 1_280, height: 760)) {
         let model = WorkspaceBrowserModel(source: SampleWorkspaceDataSource())
@@ -36,70 +32,66 @@
         await model.search.search()
         model.tab = .search
         await model.open(.file(path: "src/lib.rs", line: 7))
-        return AnyView(WorkspaceBrowserView(model: model))
+        return WorkspaceBrowserView(model: model)
       },
-      Surface(name: "browser-compact", size: CGSize(width: 390, height: 760), compact: true) {
+      Surface(name: "browser-compact", size: CGSize(width: 390, height: 760)) {
         let model = WorkspaceBrowserModel(source: SampleWorkspaceDataSource())
         await WorkspaceGallery.prepare(model.tree)
-        return AnyView(WorkspaceBrowserView(model: model))
+        return WorkspaceBrowserView(model: model)
       },
       Surface(name: "tree", size: CGSize(width: 320, height: 520)) {
         let source = SampleWorkspaceDataSource(pageSize: 6)
         let tree = FileTreeModel(source: source)
         await WorkspaceGallery.prepare(tree)
-        return AnyView(FileTreeView(model: tree, source: source, actions: .none))
+        return FileTreeView(model: tree, source: source, actions: .none)
       },
       Surface(name: "viewer-text", size: CGSize(width: 760, height: 520)) {
-        AnyView(
-          FileViewerView(
-            file: WorkspaceSamples.libFile, line: 7, source: SampleWorkspaceDataSource()))
+        FileViewerView(
+          file: WorkspaceSamples.libFile, line: 7, source: SampleWorkspaceDataSource())
       },
       Surface(name: "viewer-clipped", size: CGSize(width: 760, height: 320)) {
-        AnyView(
-          FileViewerView(file: WorkspaceSamples.generatedFile, source: SampleWorkspaceDataSource()))
+        FileViewerView(file: WorkspaceSamples.generatedFile, source: SampleWorkspaceDataSource())
       },
       Surface(name: "viewer-image", size: CGSize(width: 520, height: 400)) {
-        AnyView(
-          FileViewerView(file: WorkspaceSamples.logoFile, source: SampleWorkspaceDataSource()))
+        FileViewerView(file: WorkspaceSamples.logoFile, source: SampleWorkspaceDataSource())
       },
       Surface(name: "search", size: CGSize(width: 360, height: 560)) {
         let model = WorkspaceSamples.searchedModel()
         model.showsFilters = true
         model.query.include = "src/**, *.md"
-        return AnyView(
-          ContentSearchPanel(
-            model: model, source: SampleWorkspaceDataSource(), actions: .none, onOpen: { _ in }))
+        return ContentSearchPanel(
+          model: model, source: SampleWorkspaceDataSource(), actions: .none, onOpen: { _ in })
       },
       Surface(name: "changes", size: CGSize(width: 340, height: 300)) {
         let model = ChangesModel(source: SampleWorkspaceDataSource())
         await model.reload()
         model.selection = "src/lib.rs"
-        return AnyView(
-          ChangedFilesList(model: model, source: SampleWorkspaceDataSource(), actions: .none) { _ in
-          })
+        return ChangedFilesList(
+          model: model, source: SampleWorkspaceDataSource(), actions: .none
+        ) { _ in
+        }
       },
       Surface(name: "diff-split", size: CGSize(width: 1_100, height: 520)) {
-        AnyView(DiffViewerView(diff: WorkspaceSamples.libDiff, source: SampleWorkspaceDataSource()))
+        DiffViewerView(diff: WorkspaceSamples.libDiff, source: SampleWorkspaceDataSource())
       },
       Surface(name: "diff-unified", size: CGSize(width: 760, height: 520)) {
-        AnyView(DiffViewerView(diff: WorkspaceSamples.libDiff, source: SampleWorkspaceDataSource()))
+        DiffViewerView(diff: WorkspaceSamples.libDiff, source: SampleWorkspaceDataSource())
       },
       Surface(name: "diff-too-large", size: CGSize(width: 760, height: 300)) {
-        AnyView(
-          DiffViewerView(diff: WorkspaceSamples.tooLargeDiff, source: SampleWorkspaceDataSource()))
+        DiffViewerView(diff: WorkspaceSamples.tooLargeDiff, source: SampleWorkspaceDataSource())
       },
       Surface(name: "gallery", size: CGSize(width: 1_280, height: 800)) {
-        AnyView(WorkspaceGalleryView())
+        WorkspaceGalleryView()
       },
     ]
 
     @Test("renders in light and dark", arguments: surfaces)
     func render(surface: Surface) async throws {
-      var luminance: [ColorScheme: Double] = [:]
-      for scheme in [ColorScheme.light, .dark] {
+      var luminance: [InterfaceScheme: Double] = [:]
+      for scheme in [InterfaceScheme.light, .dark] {
         let view = await surface.make()
         let (image, pixels) = try Renderer.render(
-          view, size: surface.size, scheme: scheme, compact: surface.compact)
+          view, size: surface.size, scheme: scheme)
         #expect(CGFloat(pixels.width) >= surface.size.width)
         #expect(CGFloat(pixels.height) >= surface.size.height)
         #expect(Renderer.inkCoverage(pixels) > 0.01, "\(surface.name) \(scheme) looks blank")
@@ -121,25 +113,19 @@
 
     /// The view drawn in a window of `size`, once two passes a moment apart draw the same.
     static func render(
-      _ view: AnyView, size: CGSize, scheme: ColorScheme, compact: Bool
+      _ view: any WorkspaceScreen, size: CGSize, scheme: InterfaceScheme
     ) throws -> (NSBitmapImageRep, Pixels) {
       _ = NSApplication.shared
-      let content =
-        view
-        .environment(\.colorScheme, scheme)
-        .environment(\.horizontalSizeClass, compact ? .compact : .regular)
-        .environment(\.controlActiveState, .key)
-        .frame(width: size.width, height: size.height)
-        .background(scheme == .dark ? Color(white: 0.12) : Color(white: 0.985))
-      let host = NSHostingView(rootView: content)
-      host.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
-      let window = NSWindow(
-        contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless],
-        backing: .buffered, defer: false)
-      window.appearance = host.appearance
-      window.contentView = host
-      host.frame = CGRect(origin: .zero, size: size)
-      defer { window.orderOut(nil) }
+      var context = NativeViewContext()
+      context.isDark = scheme == .dark
+      let content = view.makeView(in: context)
+      let screen = OffscreenWindow(content, width: size.width, height: size.height)
+      defer { screen.close() }
+      let host = screen.host
+      let window = screen.window
+      window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+      host.wantsLayer = true
+      host.layer?.backgroundColor = NSColor(white: scheme == .dark ? 0.12 : 0.985, alpha: 1).cgColor
       var drawn: (NSBitmapImageRep, Pixels)?
       for _ in 0..<maxPasses {
         host.layoutSubtreeIfNeeded()

@@ -3,367 +3,327 @@ import OmnigentAppUI
 import OmnigentAuthUI
 import OmnigentCoreFFI
 import OmnigentPlatform
-import OmnigentServices
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
+import UIKit
 
-/// The iPhone and iPad root: the same assembly as the Mac windows, one per scene. The split view
-/// collapses to a stack on compact width. The last server is reconnected on launch; an iPad
-/// window opened with a ``PhoneWindowRequest`` connects to its server instead.
-struct IOSRootView: View {
-  static let lastServerKey = "omnigent.lastServer"
-  static let recentServersKey = "omnigent.recentServers"
-  static let isDemoLaunch = ProcessInfo.processInfo.arguments.contains("-OmnigentDemo")
-
-  /// Saves each session's tabs and each scene's page; `nil` when Application Support is
-  /// unavailable.
-  static let tabPersistence: TabPersistence? = {
-    do {
-      // UI tests pass `-OmnigentTabsDirectory <path>` to start without saved tabs.
-      if let directory = UserDefaults.standard.string(forKey: "OmnigentTabsDirectory") {
-        return TabPersistence(directory: URL(filePath: directory))
-      }
-      return try TabPersistence.applicationSupport(
-        bundleID: Bundle.main.bundleIdentifier ?? "ai.omnigent.ios",
-        isDemo: Self.isDemoLaunch)
-    } catch {
-      Logger(subsystem: "ai.omnigent.ios", category: "app").error(
-        "Tabs will not be saved: \(error.localizedDescription, privacy: .public)")
-      return nil
-    }
-  }()
-
-  /// What opened this window; `nil` for the first window and those the system opens.
-  let request: PhoneWindowRequest?
-
-  @State private var directSession: ServerSession?
-  @State private var demoLoadError: String?
-  @State private var pairedSession: ServerSession?
-  @State private var pairing: ConfirmedPhonePairing?
-  private var session: ServerSession? { pairedSession ?? directSession }
-  private var confirmedPairing: ConfirmedPhonePairing? {
-    pairing.flatMap { PhoneRelayPairingController.shared.pairing(for: $0.link.serverURL) }
-  }
-  @State private var selection: SidebarDestination?
-  /// The server the launch is reconnecting to, until that connect returns: links to it wait
-  /// for it, links to another server supersede it.
-  @State private var restoringServer: URL?
-  /// The launch is reconnecting to the last server and the core has not reported progress yet.
-  @State private var isRestoring = false
-  /// The scene has been on screen, so leaving the background later is a return.
-  @State private var hasBeenActive = false
-  @State private var serverCommandRelay = FocusedActionsRelay<ServerCommandActions>()
-  /// The scene's stable id, so iPad windows each restore their own page.
-  @SceneStorage("omnigent.tabs.window") private var windowID = ""
-  @Environment(\.scenePhase) private var scenePhase
-  @Environment(\.openWindow) private var openWindow
-  @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
-
-  var body: some View {
-    Group {
-      // Until a launch reconnect reports progress, the server list would flash before the app.
-      if let demoLoadError {
-        ContentUnavailableView(
-          "Offline demo unavailable", systemImage: "exclamationmark.triangle",
-          description: Text(demoLoadError))
-      } else if let pairing, confirmedPairing?.id != pairing.id {
-        ProgressView("Opening Mac workspace…")
-      } else if let pairing, let pairedSession, !pairedSession.isSignedIn {
-        pairedConnectionStatus(pairedSession, pairing: pairing)
-      } else if let session, !(isRestoring && session.signIn.state.phase == .disconnected) {
-        // Read state marks a session seen only while the scene is on screen.
-        ServerRootView(
-          session: session, selection: $selection, isWindowFocused: scenePhase == .active,
-          openInNewWindow: openInNewWindow(session),
-          tabContext: TabWindowContext(
-            window: UUID(uuidString: windowID) ?? UUID(), persistence: Self.tabPersistence,
-            browser: IOSBrowser.tabs),
-          serverSwitching: session.isDemo ? nil : serverSwitching(session)
-        )
-        .id(ObjectIdentifier(session))
+/// One scene keeps its workspace mounted through trait changes and keyboard transitions.
+final class IOSRootView: OmnigentCommandController {
+  private let workspace: IOSWorkspace
+  private let host = NativeSlot()
+  private let changes = NativeObservation()
+  private let toggle = SidebarToggle()
+  private var commands: NativeViewContext? {
+    didSet {
+      // The session-list menu joins the menu bar when the workspace becomes available.
+      if (oldValue == nil) != (commands == nil) {
+        UIMenuSystem.main.setNeedsRebuild()
       } else {
-        ProgressView()
+        UIMenuSystem.main.setNeedsRevalidate()
       }
     }
-    .shortWindowsStayCompact()
-    .onChange(of: scenePhase, initial: true) { previous, phase in
-      // Back from the background: streams reopen and reconcile. A launch, even one that starts
-      // in the background to open a link, is not a return; the first connect opens the streams.
-      // Offline, the return tries the server again.
-      if SceneReturn.isReturn(from: previous, to: phase, hasBeenActive: hasBeenActive),
-        session?.showsSessions == true
-      {
-        session?.reconnect()
-      }
-      if phase == .active, !hasBeenActive { hasBeenActive = true }
-      // iOS may end a backgrounded app without notice: save the tabs and drafts now.
-      if phase == .background, previous != .background {
-        Self.tabPersistence?.flush()
-        ComposerDraftArchive.shared?.flush()
-        saveUnsavedFiles()
-      }
+  }
+  private var fallback = NativeViewContext()
+  private var start: Task<Void, Never>?
+  private weak var mountedServer: UIView?
+  private var hinge = HingePosture.unavailable
+  private var extendsEdges = false
+  private var isConnected = false
+  private var alertTints: [UIColor] = []
+  private lazy var supervision = PhoneSupervisionScene(
+    supervision: PhoneAppDelegate.supervision, selection: workspace.selectionBinding,
+    onPair: { [weak workspace] in workspace?.pair($0) })
+  private lazy var links = PhoneDeepLinks(
+    selection: workspace.selectionBinding,
+    switchServer: { [weak workspace] in workspace?.switchServer(to: $0) })
+
+  init(request: PhoneWindowRequest?) {
+    workspace = IOSWorkspace(request: request)
+    super.init(nibName: nil, bundle: nil)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  var restorationActivity: NSUserActivity { workspace.restorationActivity }
+
+  override func viewDidLoad() {
+    super.viewDidLoad()
+    view.backgroundColor = .systemBackground
+    view.keyboardLayoutGuide.usesBottomSafeArea = false
+    view.addSubview(host)
+    commandContext = { [weak self] in self?.commands ?? self?.fallback }
+    host.trackHingePosture { [weak self] posture in
+      self?.hinge = posture
+      self?.refresh()
     }
-    // Inside the supervision, so settings links reach its Settings screen.
-    .phoneDeepLinks(
-      session: session, restoringServer: restoringServer, selection: $selection,
-      knownServers: knownServers, switchServer: { switchServer(to: $0) },
-      launchLink: request == nil ? Self.launchLink : nil
-    )
-    .phoneSupervision(
-      PhoneAppDelegate.supervision, session: session, selection: $selection,
-      scenePhase: scenePhase,
-      onPair: { link in
-        guard !Self.isDemoLaunch else { return }
-        selectPairing(PhoneRelayPairingController.shared.pairing(for: link.serverURL))
-      }
-    )
-    .onChange(of: confirmedPairing?.id) {
-      guard pairing?.id != confirmedPairing?.id else { return }
-      selectPairing(confirmedPairing)
+    registerForTraitChanges([
+      UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self,
+      UITraitHorizontalSizeClass.self, UITraitVerticalSizeClass.self,
+      UITraitDisplayScale.self, UITraitLayoutDirection.self,
+      UITraitPreferredContentSizeCategory.self, UITraitLegibilityWeight.self,
+    ]) { (controller: Self, _: UITraitCollection) in controller.refresh() }
+    for name in unsafe [
+      UIAccessibility.reduceMotionStatusDidChangeNotification,
+      UIAccessibility.reduceTransparencyStatusDidChangeNotification,
+      UIAccessibility.voiceOverStatusDidChangeNotification,
+      UIAccessibility.switchControlStatusDidChangeNotification,
+    ] {
+      NotificationCenter.default.addObserver(
+        self, selector: #selector(refresh), name: name, object: nil)
     }
-    .task(id: pairing?.id) {
-      guard let pairing, let pairedSession else { return }
-      await pairedSession.signIn.connectNow(pairing.link.serverURL.absoluteString)
-    }
-    .task { await start() }
-    .focusedSceneValue(\.serverCommands, serverCommandRelay.publish(session.map(serverCommands)))
+  }
+
+  override func viewIsAppearing(_ animated: Bool) {
+    super.viewIsAppearing(animated)
+    isConnected = true
+    refresh()
     #if DEBUG
-      // Measurement hooks (docs/performance.md): a session as its deep link opens it (without
-      // the system's "Open in" prompt), New Session, and back to the session list.
-      .perfHooks(["open", "newsession", "list"]) { hook in
-        switch hook {
-        case "open": if let id = PerfDriver.requestedSession() { selection = .session(id) }
-        case "list": selection = nil
-        default: selection = .newSession
+      if Self.gallery != nil { return }
+    #endif
+    guard start == nil else { return }
+    #if DEBUG
+      installPerformanceHooks()
+    #endif
+    start = Task { [workspace] in
+      if !Task.isCancelled { await workspace.start() }
+    }
+  }
+
+  override func viewDidLayoutSubviews() {
+    super.viewDidLayoutSubviews()
+    var frame = extendsEdges ? view.bounds : view.safeAreaLayoutGuide.layoutFrame
+    let keyboard = view.keyboardLayoutGuide.layoutFrame
+    if keyboard.minY > frame.minY {
+      frame.size.height = min(frame.maxY, keyboard.minY) - frame.minY
+    }
+    host.place(in: frame)
+  }
+
+  @objc private func refresh() {
+    guard isConnected else { return }
+    let short = traitCollection.verticalSizeClass == .compact
+    host.traitOverrides.horizontalSizeClass = short ? .compact : traitCollection.horizontalSizeClass
+    var context = NativeViewContext(view: host)
+    context.layoutWidth =
+      short || traitCollection.horizontalSizeClass == .compact ? .compact : .regular
+    context.hingePosture = hinge
+    context.sidebarToggle = toggle
+    context.workspaceCommands = { [weak self] active in self?.commands = active }
+    #if DEBUG
+      if let options = Self.gallery {
+        let gallery = GalleryCatalogView(options: options)
+        if let content = host.content {
+          gallery.update(content, in: context)
+        } else {
+          host.content = gallery.makeView(in: context)
         }
+        return
       }
     #endif
+    changes.observe { [weak self] in self?.render(context) }
   }
 
-  /// iOS may end a backgrounded app: saves the scene's unsaved file edits, asking for the time
-  /// the saves need.
-  private func saveUnsavedFiles() {
-    guard let session, !session.unsavedFilePaths.isEmpty else { return }
-    let application = UIApplication.shared
-    let task = application.beginBackgroundTask(withName: "Save unsaved files")
-    Task {
-      await session.saveUnsavedFiles()
-      if task != .invalid { application.endBackgroundTask(task) }
-    }
-  }
-
-  private func start() async {
-    guard session == nil else { return }
-    let isNewWindow = UUID(uuidString: windowID) == nil
-    if isNewWindow {
-      windowID = (request?.window ?? UUID()).uuidString
-    }
-    if isNewWindow, let sessionID = request?.sessionID { selection = .session(sessionID) }
-    if Self.isDemoLaunch {
-      do {
-        let demo = try ServerSession.demo()
-        directSession = demo
-        await demo.signIn.connectNow(ServerSession.demoServerURL)
-        #if DEBUG
-          if request == nil { runLaunchChecks(demo) }
-        #endif
-      } catch {
-        demoLoadError = error.localizedDescription
+  private func render(_ input: NativeViewContext) {
+    var context = input
+    let session = workspace.session
+    let theme = PhoneAppDelegate.theme
+    let style: UIUserInterfaceStyle =
+      switch theme.mode.colorScheme {
+      case .light: .light
+      case .dark: .dark
+      case nil: .unspecified
       }
-      return
-    }
-    let session = ServerSession.live(keychain: KeychainModeSelection.current())
-    bindRecents(session)
-    self.directSession = session
-    let defaults = UserDefaults.standard
-    // An empty value at launch means there is no server to restore.
-    let server =
-      request?.serverURL
-      ?? defaults.string(forKey: Self.lastServerKey).flatMap { $0.isEmpty ? nil : $0 }
-    if let server, let url = URL(string: server),
-      let confirmed = PhoneRelayPairingController.shared.pairing(for: url)
+    if overrideUserInterfaceStyle != style { overrideUserInterfaceStyle = style }
+    context.windowIsActive = workspace.phase == .active
+    context.appearsActive = context.windowIsActive
+    context.windowRestoresTabs = true
+    context.apply(theme)
+    context.appearanceSettings(theme)
+    context.serverCommands = session.map(workspace.serverCommands)
+    updateAlertTint(context)
+    let reconnect = supervision.update(&context, session: session)
+    fallback = context
+    links.update(
+      session: session, restoringServer: workspace.restoringServer,
+      knownServers: workspace.knownServers, in: context)
+    if let issue = workspace.demoLoadError {
+      show(notice("Offline demo unavailable", message: issue, in: context))
+    } else if let reconnect {
+      show(reconnect)
+    } else if let pair = workspace.pairing, workspace.confirmedPairing?.id != pair.id {
+      show(LoadingCaptionView(title: "Opening Mac workspace…"))
+    } else if let pair = workspace.pairing, let paired = workspace.pairedSession, !paired.isSignedIn
     {
-      selectPairing(confirmed, opening: selection)
-    } else if let server, let url = URL(string: server),
-      !PhoneRelayRoutes.shared.isPaired(serverURL: url)
+      show(pairedStatus(paired, pairing: pair, in: context))
+    } else if let session,
+      !(workspace.restoringServer != nil && session.signIn.state.phase == .disconnected)
     {
-      isRestoring = true
-      restoringServer = URL(string: server)
-      await session.signIn.connectNow(server)
-      isRestoring = false
-      restoringServer = nil
+      display(session, in: context)
+    } else {
+      show(LoadingCaptionView(title: "Connecting…"))
     }
-    #if DEBUG
-      if request == nil { runLaunchChecks(session) }
-    #endif
+    UIMenuSystem.main.setNeedsRevalidate()
+    view.setNeedsLayout()
   }
 
-  @ViewBuilder private func pairedConnectionStatus(
-    _ session: ServerSession, pairing: ConfirmedPhonePairing
-  ) -> some View {
+  private func display(_ session: ServerSession, in context: NativeViewContext) {
+    let root = ServerRootView(
+      session: session, selection: workspace.selectionBinding,
+      isWindowFocused: context.windowIsActive,
+      openInNewWindow: workspace.openInNewWindow(session), tabContext: workspace.tabContext,
+      serverSwitching: session.isDemo ? nil : workspace.serverSwitching(session))
+    extendsEdges = session.showsSessions
+    if let mountedServer, mountedServer === host.content {
+      root.update(mountedServer, in: context)
+    } else {
+      let content = root.makeView(in: context)
+      host.content = content
+      mountedServer = content
+    }
+  }
+
+  private func show(_ content: UIView) {
+    commands = nil
+    extendsEdges = false
+    mountedServer = nil
+    host.content = content
+  }
+
+  private func notice(_ title: String, message: String, in context: NativeViewContext)
+    -> NativeStack
+  {
+    let body = NativeStack(spacing: 12, insets: .init(24), alignment: .center)
+    body.appendSpace()
+    body.append(contentLabel(title, font: context.font(.headline)))
+    body.append(contentLabel(message, font: context.font(.body), color: .secondaryText))
+    body.appendSpace()
+    return body
+  }
+
+  private func pairedStatus(
+    _ session: ServerSession, pairing: ConfirmedPhonePairing,
+    in context: NativeViewContext
+  ) -> UIView {
     let problem: String? =
       switch session.signIn.state.phase {
       case .failed(_, let error): error.message
       case .signInRequired: "Sign in on your Mac and start sharing the workspace again."
       default: session.signIn.flowError?.message
       }
-    if let problem {
-      ContentUnavailableView {
-        Label("Mac workspace unavailable", systemImage: "laptopcomputer")
-      } description: {
-        Text(problem)
-      } actions: {
-        Button("Retry") { session.signIn.connect(pairing.link.serverURL.absoluteString) }
-        Button("Disconnect") { disconnectPairing() }
-      }
-    } else {
-      ProgressView("Opening Mac workspace…")
-    }
+    guard let problem else { return LoadingCaptionView(title: "Opening Mac workspace…") }
+    let message = notice("Mac workspace unavailable", message: problem, in: context)
+    let actions = NativeStack(.horizontal, spacing: 16, alignment: .center)
+    actions.appendSpace()
+    actions.append(
+      ContentAction("Retry", in: context) {
+        session.signIn.connect(pairing.link.serverURL.absoluteString)
+      })
+    actions.append(ContentAction("Disconnect", in: context, action: workspace.disconnectPairing))
+    actions.appendSpace()
+    return NativeStack(spacing: 12, insets: .init(16), views: [message, actions])
   }
 
-  private func selectPairing(
-    _ next: ConfirmedPhonePairing?, opening destination: SidebarDestination? = nil
-  ) {
-    guard pairing?.id != next?.id else { return }
-    pairedSession?.connection.disconnect()
-    pairedSession = next.map(ServerSession.paired)
-    pairing = next
-    selection = destination
-  }
-
-  private func disconnectPairing() {
-    guard let pairing, let origin = PhoneRelayLink.origin(for: pairing.link.serverURL) else {
-      return
-    }
-    PhoneRelayPairingController.shared.disconnect(origin)
-    selectPairing(nil)
-  }
-
-  /// Debug builds launched with `-OmnigentOpenURL <link>` open the link as the system would,
-  /// without its "Open in" prompt, for simulator checks.
-  private static var launchLink: URL? {
+  func transition(to phase: SceneReturn.Phase) {
     #if DEBUG
-      UserDefaults.standard.string(forKey: "OmnigentOpenURL").flatMap(URL.init(string:))
-    #else
-      nil
+      if Self.gallery != nil { return }
     #endif
+    workspace.transition(to: phase)
+    if phase == .active { supervision.didBecomeActive() }
+    if phase == .background { supervision.didEnterBackground() }
+  }
+
+  func receive(_ url: URL) {
+    #if DEBUG
+      if Self.gallery != nil { return }
+    #endif
+    if !links.receive(url) { supervision.openPairingCode(url) }
+  }
+
+  func disconnect() {
+    isConnected = false
+    start?.cancel()
+    changes.cancel()
+    workspace.disconnect()
+    host.content = nil
+    commands = nil
+  }
+
+  override var keyCommands: [UIKeyCommand] {
+    let keys = super.keyCommands
+    return commands == nil ? keys : keys + [toggleSidebar]
+  }
+
+  private var toggleSidebar: UIKeyCommand {
+    AppShortcuts.toggleSidebar.command("Toggle Sidebar", action: #selector(toggleSessions))
+  }
+
+  override func buildMenu(with builder: any UIMenuBuilder) {
+    super.buildMenu(with: builder)
+    if builder.system === UIMenuSystem.main {
+      builder.insertChild(
+        UIMenu(options: .displayInline, children: [toggleSidebar]), atStartOfMenu: .view)
+    }
+  }
+
+  override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+    if action == #selector(toggleSessions) { return commands != nil }
+    return super.canPerformAction(action, withSender: sender)
+  }
+
+  @objc private func toggleSessions() { toggle() }
+
+}
+
+extension IOSRootView {
+  /// Give UIKit alerts the control tint while preserving the window’s default keyboard focus ring.
+  private func updateAlertTint(_ context: NativeViewContext) {
+    let tints = [InterfaceScheme.light, .dark].map { scheme in
+      var appearance = context
+      appearance.colorScheme = scheme
+      return appearance.controlAccent
+    }
+    guard tints != alertTints else { return }
+    alertTints = tints
+    UIView.appearance(whenContainedInInstancesOf: [UIAlertController.self]).tintColor =
+      .adaptive(light: tints[0], dark: tints[1])
   }
 
   #if DEBUG
-    /// Debug builds launched with `-OmnigentOpenWindow <session>` open the session in a new iPad
-    /// window, for simulator checks.
-    private func runLaunchChecks(_ session: ServerSession) {
-      if let sessionID = UserDefaults.standard.string(forKey: "OmnigentOpenWindow") {
-        openInNewWindow(session)?(sessionID)
+    private func installPerformanceHooks() {
+      let hooks = PerformanceHooks(["open", "newsession", "list"]) { [weak workspace] hook in
+        switch hook {
+        case "open":
+          if let id = PerfDriver.requestedSession() { workspace?.selection = .session(id) }
+        case "list": workspace?.selection = nil
+        default: workspace?.selection = .newSession
+        }
       }
+      view.addSubview(hooks)
     }
   #endif
 
-  /// Keeps the recent servers (the sign-in list and the sidebar's switcher) and the server the
-  /// next launch reconnects to.
-  private func bindRecents(_ session: ServerSession) {
-    let defaults = UserDefaults.standard
-    session.signIn.directory = ServerDirectory(
-      recentServers: defaults.stringArray(forKey: Self.recentServersKey) ?? [])
-    session.signIn.onServerChange = { url in
-      guard let url else {
-        defaults.removeObject(forKey: Self.lastServerKey)
-        selection = nil
-        return
+  #if DEBUG
+    /// The gallery's launch options when `-OmnigentGallery` asked for it; a bad option is logged
+    /// and the app starts normally.
+    private static let gallery: GalleryLaunchOptions? = {
+      do {
+        let options = try GalleryLaunchOptions(
+          arguments: ProcessInfo.processInfo.arguments,
+          environment: ProcessInfo.processInfo.environment)
+        return options.showsGallery ? options : nil
+      } catch {
+        Logger(subsystem: "ai.omnigent.ios", category: "gallery").error(
+          "Gallery launch options: \(String(describing: error), privacy: .public)")
+        return nil
       }
-      defaults.set(url.absoluteString, forKey: Self.lastServerKey)
-      var recents = defaults.stringArray(forKey: Self.recentServersKey) ?? []
-      recents.removeAll { $0 == url.absoluteString }
-      recents.insert(url.absoluteString, at: 0)
-      defaults.set(Array(recents.prefix(10)), forKey: Self.recentServersKey)
-      session.signIn.directory = ServerDirectory(recentServers: recents)
-    }
-    session.signIn.forgetServer = { url in
-      var recents = defaults.stringArray(forKey: Self.recentServersKey) ?? []
-      recents.removeAll { $0 == url }
-      defaults.set(recents, forKey: Self.recentServersKey)
-      session.signIn.directory = ServerDirectory(recentServers: recents)
-    }
-  }
+    }()
+  #endif
 }
 
-// MARK: Servers and windows
-
-extension IOSRootView {
-  /// The servers the user connected to, most recent first: the sidebar's switcher and the
-  /// servers deep links open without asking.
-  var knownServers: [URL] {
-    directSession?.signIn.directory.recentServers.compactMap(URL.init(string:)) ?? []
-  }
-
-  /// The sidebar's server menu: recents, Connect to New Server (the server list, where a recent
-  /// server can also be forgotten) and, with accounts, Sign Out.
-  func serverSwitching(_ session: ServerSession) -> ServerSwitching {
-    ServerSwitching(
-      servers: knownServers, switchTo: { switchServer(to: $0) }, addServer: { changeServer() })
-  }
-
-  /// Moves this scene to `url`, unless it is already signed in there.
-  func switchServer(to url: URL) {
-    guard let session, !session.isDemo else { return }
-    if session.isSignedIn, ServerSession.sameServer(session.connectedURL, url) { return }
-    if let confirmed = PhoneRelayPairingController.shared.pairing(for: url) {
-      selectPairing(confirmed)
-      return
-    }
-    disconnectPairing()
-    guard let directSession else { return }
-    directSession.connection.disconnect()
-    selection = nil
-    directSession.signIn.connect(url.absoluteString)
-  }
-
-  /// Leaves the server for the server list, which the next launch shows too.
-  func changeServer() {
-    guard !Self.isDemoLaunch else { return }
-    disconnectPairing()
-    guard let session = directSession else { return }
-    session.connection.disconnect()
-    selection = nil
-    UserDefaults.standard.removeObject(forKey: Self.lastServerKey)
-  }
-
-  /// The hardware-keyboard menus' Reconnect, Change Server and Sign Out.
-  func serverCommands(_ session: ServerSession) -> ServerCommandActions {
-    var actions = ServerCommandActions()
-    var failedServer: String?
-    if case .failed(let serverURL, _) = session.connection.phase { failedServer = serverURL }
-    if let server = session.connectedURL?.absoluteString ?? failedServer {
-      actions.reconnect = { Task { await session.signIn.connectNow(server) } }
-    }
-    if session.targetURL != nil || failedServer != nil {
-      actions.changeServer = { changeServer() }
-    }
-    if case .connected(server: let account) = session.signIn.state.phase, account.canSignOut {
-      let signIn = session.signIn.actions
-      actions.signOut = { signIn.signOut() }
-    }
-    if session.isSignedIn {
-      let selection = $selection
-      actions.newSession = { selection.wrappedValue = .newSession }
-    }
-    if supportsMultipleWindows {
-      let openWindow = openWindow
-      let server = session.connectedURL?.absoluteString
-      actions.newWindow = { openWindow(value: PhoneWindowRequest(serverURL: server)) }
-    }
-    return actions
-  }
-
-  /// iPad's Open in New Window: a window on this server showing the session. `nil` on iPhone.
-  func openInNewWindow(_ session: ServerSession) -> (@MainActor (String) -> Void)? {
-    guard supportsMultipleWindows else { return nil }
-    let openWindow = openWindow
-    return { sessionID in
-      openWindow(
-        value: PhoneWindowRequest(
-          serverURL: session.connectedURL?.absoluteString, sessionID: sessionID))
-    }
+extension UIColor {
+  /// UIKit can resolve or encode a dynamic tint on a background thread.
+  nonisolated static func adaptive(light: UIColor, dark: UIColor) -> UIColor {
+    UIColor { $0.userInterfaceStyle == .dark ? dark : light }
   }
 }

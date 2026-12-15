@@ -1,4 +1,4 @@
-public import SwiftUI
+public import OmnigentPlatform
 
 /// What the focused iPad scene's server can do from the hardware-keyboard menus. The Mac has
 /// the same items in its desktop menus (`OmnigentDesktopCommands`); a `nil` action disables its
@@ -50,86 +50,30 @@ extension ServerCommandActions: FocusedActions {
   }
 }
 
-extension FocusedValues {
+extension NativeViewContext {
   /// The focused scene's server commands.
-  @Entry public var serverCommands: ServerCommandActions?
-  /// The focused iPhone or iPad scene's Settings screen.
-  @Entry public var openSettingsScreen: OpenSettingsScreenAction?
-}
+  public var serverCommands: ServerCommandActions? {
+    get { self[ServerCommandsOption.self] }
+    set { self[ServerCommandsOption.self] = newValue }
+  }
 
-/// View > Reconnect and the Server menu (Change Server, Sign Out) for iPad's menu bar and
-/// keyboard. Add it with `.commands { OmnigentServerCommands() }`.
-public struct OmnigentServerCommands: Commands {
-  @FocusedValue(\.serverCommands) private var actions
-  @FocusedValue(\.openSettingsScreen) private var openSettings
-
-  /// Creates the commands.
-  public init() {}
-
-  /// The menus.
-  public var body: some Commands {
-    // File: New Session and New Window, as the Mac's desktop File menu.
-    CommandGroup(replacing: .newItem) {
-      ServerFileMenuItems(actions: actions)
-    }
-    // iPad's app menu: the Settings screen (Command-comma), as the Mac's Settings window.
-    CommandGroup(replacing: .appSettings) {
-      SettingsMenuItem(openSettings: openSettings)
-    }
-    CommandGroup(before: .toolbar) {
-      ReconnectMenuItem(actions: actions)
-    }
-    CommandMenu("Server") {
-      ServerMenuItems(actions: actions)
-    }
+  private enum ServerCommandsOption: NativeContextKey {
+    static let defaultValue: ServerCommandActions? = nil
   }
 }
 
-/// File > New Session and New Window.
-struct ServerFileMenuItems: View {
-  let actions: ServerCommandActions?
-
-  var body: some View {
-    Button("New Session") { actions?.newSession?() }
-      .keyboardShortcut(AppShortcuts.newSession)
-      .disabled(actions?.newSession == nil)
-    Button("New Window") { actions?.newWindow?() }
-      .keyboardShortcut(AppShortcuts.newWindow)
-      .disabled(actions?.newWindow == nil)
+extension OmnigentCommands {
+  static func server(_ actions: ServerCommandActions?) -> [WindowMenuCommand] {
+    [
+      .init("Change Server…", nil, actions?.changeServer),
+      .init("Sign Out of Server", nil, actions?.signOut),
+    ]
   }
-}
 
-/// The app menu's Settings.
-struct SettingsMenuItem: View {
-  let openSettings: OpenSettingsScreenAction?
-
-  var body: some View {
-    Button("Settings\u{2026}") { openSettings?() }
-      .keyboardShortcut(AppShortcuts.settings)
-      .disabled(openSettings == nil)
-  }
-}
-
-/// View > Reconnect.
-struct ReconnectMenuItem: View {
-  let actions: ServerCommandActions?
-
-  var body: some View {
-    // Command-R reloads a browser tab and Option-Command-R renames the session.
-    Button("Reconnect") { actions?.reconnect?() }
-      .keyboardShortcut(AppShortcuts.reconnect)
-      .disabled(actions?.reconnect == nil)
-  }
-}
-
-/// The Server menu.
-struct ServerMenuItems: View {
-  let actions: ServerCommandActions?
-
-  var body: some View {
-    Button("Change Server\u{2026}") { actions?.changeServer?() }
-      .disabled(actions?.changeServer == nil)
-    Button("Sign Out of Server") { actions?.signOut?() }
-      .disabled(actions?.signOut == nil)
+  static func newSession(_ actions: ServerCommandActions?) -> [WindowMenuCommand] {
+    [
+      .init("New Session", AppShortcuts.newSession, actions?.newSession),
+      .init("New Window", AppShortcuts.newWindow, actions?.newWindow),
+    ]
   }
 }

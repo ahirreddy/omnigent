@@ -1,4 +1,4 @@
-import SwiftUI
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
@@ -139,21 +139,21 @@ extension LinkedPullRequestFace {
     let secondary: PlatformColor
     private let colors: [ThemeColor: PlatformColor]
 
-    init(_ environment: EnvironmentValues) {
+    init(_ environment: NativeViewContext) {
       #if os(macOS)
         titleFont = .preferredFont(forTextStyle: .body)
         captionFont = .preferredFont(forTextStyle: .caption1)
       #else
         let traits = UITraitCollection(
-          preferredContentSizeCategory: UIContentSizeCategory(environment.dynamicTypeSize))
+          preferredContentSizeCategory: environment.dynamicTypeSize.category)
         titleFont = .preferredFont(forTextStyle: .body, compatibleWith: traits)
         captionFont = .preferredFont(forTextStyle: .caption1, compatibleWith: traits)
       #endif
-      primary = PlatformColor(ThemeColor.primary.resolve(in: environment))
-      secondary = PlatformColor(Theme.secondary.resolve(in: environment))
+      primary = ThemeColor.primary.resolve(in: environment)
+      secondary = Theme.secondary.resolve(in: environment)
       let tones: [ThemeColor] = [.secondary, .prGreen, .prRed, .prAmber, .prPurple]
       colors = Dictionary(
-        uniqueKeysWithValues: tones.map { ($0, PlatformColor($0.resolve(in: environment))) })
+        uniqueKeysWithValues: tones.map { ($0, $0.resolve(in: environment)) })
     }
 
     func tint(_ status: PullRequestSummary.Status) -> PlatformColor {

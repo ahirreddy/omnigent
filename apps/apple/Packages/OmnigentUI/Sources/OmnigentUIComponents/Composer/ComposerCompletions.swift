@@ -1,5 +1,12 @@
+import Foundation
+import OmnigentPlatform
 import OmnigentWorkspaceUI
-import SwiftUI
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// `/` command and `@` mention completions for the current draft.
 ///
@@ -151,42 +158,37 @@ struct ComposerCompletions {
 
 /// Workspace files and folders tagged with `@`, as chips over the editor; they go with the next
 /// message as `[Attached: path]` lines.
-struct MentionChips: View {
+struct MentionChips {
   let paths: [String]
   let remove: (@MainActor (String) -> Void)?
 
-  var body: some View {
-    ScrollView(.horizontal) {
-      HStack(spacing: Theme.Spacing.small) {
-        ForEach(paths, id: \.self) { path in
-          HStack(spacing: Theme.Spacing.extraSmall) {
-            Image(systemName: path.hasSuffix("/") ? "folder" : "doc")
-              .foregroundStyle(.secondary)
-              .accessibilityHidden(true)
-            Text(path).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
-            if let remove {
-              Button("Remove \(path)", systemImage: "xmark.circle.fill") { remove(path) }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.borderless)
-                .foregroundStyle(.secondary)
-                .help("Remove \(path)")
-            }
-          }
-          .frame(maxWidth: 260)
-          .padding(.horizontal, Theme.Spacing.small)
-          .padding(.vertical, Theme.Spacing.extraSmall)
-          .cardSurface(cornerRadius: Theme.Radius.medium)
-          .accessibilityElement(children: .contain)
-          .accessibilityIdentifier("composer-mention-\(path)")
-        }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let row = NativeStack(
+      .horizontal, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.tiny))
+    for path in paths {
+      let chip = NativeStack(
+        .horizontal, spacing: Theme.Spacing.extraSmall,
+        insets: .init(horizontal: Theme.Spacing.small, vertical: Theme.Spacing.extraSmall))
+      chip.backdrop = ThemeBackdrop(.card(), in: context, radius: Theme.Radius.medium)
+      chip.append(
+        contentIcon(path.hasSuffix("/") ? "folder" : "doc", size: 13, color: .secondaryText))
+      let label = contentLabel(path, font: Theme.codeFont, lines: 1)
+      label.lineBreakMode = .byTruncatingMiddle
+      label.explain(path)
+      chip.append(label, fixed: min(198, label.contentSizeThatFits().width))
+      if let remove {
+        chip.append(
+          ContentAction(
+            "Remove \(path)", symbol: "xmark.circle.fill", iconOnly: true,
+            in: context
+          ) { remove(path) })
       }
-      .padding(Theme.Spacing.tiny)
+      row.append(chip.named("composer-mention-\(path)"))
     }
-    .scrollIndicators(.never)
+    return NativeScrollPane(content: row, axis: .horizontal)
   }
 }
 
-/// The menu and keyboard share the last ranked result while the user moves the highlight.
 final class ComposerCompletionCache {
   private struct Query: Equatable {
     let draft: String

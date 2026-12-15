@@ -1,39 +1,28 @@
+import OmnigentPlatform
+
 #if os(iOS)
-  import SwiftUI
   import UIKit
 
-  extension CodeBlockView {
-    @ViewBuilder func mobileBlock(
-      wraps: Binding<Bool>, isOpen: Bool, @ViewBuilder unbounded: () -> some View
-    ) -> some View {
-      if let maxLines {
-        MobileBoundedCodeBlock(
-          code: code, language: language, maxLines: maxLines, wraps: wraps, isOpen: isOpen,
-          codeFont: MessageCodeFont())
-      } else {
-        unbounded()
-      }
-    }
-  }
-
   /// A tool's code field keeps its selectable document when the result grows or wrapping changes.
-  struct MobileBoundedCodeBlock: UIViewRepresentable {
+  struct MobileBoundedCodeBlock: NativeControlConfiguration {
     let code: String
     let language: String?
     let maxLines: Int
-    @Binding var wraps: Bool
+    @NativeValue var wraps: Bool
     let isOpen: Bool
     let codeFont: MessageCodeFont
 
-    func makeUIView(context: Context) -> Panel { Panel() }
+    typealias Control = Panel
+    typealias Coordinator = Void
+    func makeControl(context: Context) -> Panel { Panel() }
 
-    func updateUIView(_ view: Panel, context: Context) {
+    func refresh(_ view: Panel, context: Context) {
       view.semanticContentAttribute =
         context.environment.layoutDirection == .rightToLeft ? .forceRightToLeft : .forceLeftToRight
       view.show(self, style: MessageTextStyle(environment: context.environment, code: codeFont))
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: Panel, context: Context) -> CGSize? {
+    func measure(_ proposal: ControlSizeLimit, control uiView: Panel, context: Context) -> CGSize? {
       guard let width = proposal.width, width.isFinite else { return nil }
       return CGSize(width: width, height: uiView.height(for: width))
     }

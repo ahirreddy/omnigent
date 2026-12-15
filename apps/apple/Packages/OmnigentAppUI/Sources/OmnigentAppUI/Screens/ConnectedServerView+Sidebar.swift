@@ -3,9 +3,9 @@ import OSLog
 import Observation
 import OmnigentAuthUI
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
 
 /// The servers a window's sidebar switcher offers, and what switching does. The host owns the
 /// windows, so it decides how a window moves to another server.
@@ -122,14 +122,9 @@ extension ConnectedServerView {
   }
 
   /// The sidebar's search field, which the core matches.
-  var searchBinding: Binding<String> {
+  var searchBinding: NativeValue<String> {
     let list = connection.sessionList
-    return Binding(get: { list.searchText }, set: { list.searchText = $0 })
-  }
-
-  var collapsedFamilies: Set<String> {
-    get { sidebarModel.families[connection.sessionListAccountID] }
-    nonmutating set { sidebarModel.families[connection.sessionListAccountID] = newValue }
+    return NativeValue(get: { list.searchText }, set: { list.searchText = $0 })
   }
 
   var sidebarGroupingEnabled: Bool { connection.pages?.sidebarGroupingEnabled != false }
@@ -187,8 +182,9 @@ extension ConnectedServerView {
     actions.canMoveTogether = { sessions in
       sessionsCanMoveTogether(sessions: sessions.compactMap { list.session($0.id) })
     }
-    let account = connection.sessionListAccountID
     actions.setFamilyCollapsed = { key, collapsed in
+      // This action can outlive the first snapshot of a reconnecting sidebar.
+      let account = disclosureAccount
       if collapsed {
         model.families[account].insert(key)
       } else {
@@ -359,9 +355,9 @@ extension ConnectedServerView {
 // MARK: Fork from the sidebar
 
 extension ConnectedServerView {
-  var sidebarForkPresented: Binding<Bool> {
+  var sidebarForkPresented: NativeValue<Bool> {
     let flow = sidebarModel.fork
-    return Binding(get: { flow.viewState != nil }, set: { if !$0 { flow.cancel() } })
+    return NativeValue(get: { flow.viewState != nil }, set: { if !$0 { flow.cancel() } })
   }
 
   /// The fork shows in the window, with its chat.

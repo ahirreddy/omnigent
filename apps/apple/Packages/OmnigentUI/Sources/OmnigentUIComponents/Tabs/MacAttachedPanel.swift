@@ -1,45 +1,50 @@
 #if os(macOS)
   public import AppKit
-  public import SwiftUI
+  public import OmnigentPlatform
 
   /// Presents a native sheet on the window that contains this anchor.
-  public struct MacAttachedPanel<Panel: NSPanel>: NSViewRepresentable {
+  public struct MacAttachedPanel<Panel: NSPanel>: NativeControlConfiguration {
     /// Closes the sheet and runs the supplied action after dismissal.
     public typealias Dismiss = ((() -> Void)?) -> Void
 
     private let make: (@escaping Dismiss) -> Panel
-    private let update: (Panel, EnvironmentValues) -> Void
+    private let update: (Panel, NativeViewContext) -> Void
     private let dismissed: () -> Void
 
     /// Creates a presenter that updates its panel in the current environment.
     public init(
       make: @escaping (@escaping Dismiss) -> Panel,
-      update: @escaping (Panel, EnvironmentValues) -> Void, dismissed: @escaping () -> Void
+      update: @escaping (Panel, NativeViewContext) -> Void, dismissed: @escaping () -> Void
     ) {
       self.make = make
       self.update = update
       self.dismissed = dismissed
     }
 
+    /// The anchor manages its own panel without a separate coordinator.
+    public typealias Coordinator = Void
+    /// The view that locates the presenting window.
+    public typealias Control = Anchor
+
     /// Creates the invisible anchor for the presenting window.
-    public func makeNSView(context: Context) -> Anchor {
+    public func makeControl(context: Context) -> Anchor {
       let anchor = Anchor()
       anchor.setAccessibilityElement(false)
       return anchor
     }
 
     /// Keeps the panel and its callbacks in sync with the current request.
-    public func updateNSView(_ anchor: Anchor, context: Context) {
+    public func refresh(_ anchor: Anchor, context: Context) {
       anchor.show(self, in: context.environment)
     }
 
     /// Ends the sheet when its presenting view leaves the hierarchy.
-    public static func dismantleNSView(_ anchor: Anchor, coordinator: ()) { anchor.stop() }
+    public static func releaseControl(_ anchor: Anchor, coordinator: ()) { anchor.stop() }
 
     /// Connects the native sheet to the window containing the presenter.
     public final class Anchor: NSView {
       private var request: MacAttachedPanel?
-      private var environment = EnvironmentValues()
+      private var environment = NativeViewContext()
       private var scheduled = false
       private var panel: Panel?
       private var afterDismiss: (() -> Void)?
@@ -51,7 +56,7 @@
         schedule()
       }
 
-      fileprivate func show(_ request: MacAttachedPanel, in environment: EnvironmentValues) {
+      fileprivate func show(_ request: MacAttachedPanel, in environment: NativeViewContext) {
         self.request = request
         self.environment = environment
         if let panel { request.update(panel, environment) } else { schedule() }

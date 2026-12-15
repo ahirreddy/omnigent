@@ -1,6 +1,6 @@
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   import UIKit
   @testable import OmnigentUIComponents
@@ -41,6 +41,84 @@
       throw CocoaError(.fileReadUnknown)
     }
 
+    @Test(
+      "Uploaded previews wrap with files and resize without another read", arguments: [false, true])
+    func imageAttachments(prompt: Bool) async throws {
+      let bytes = widePNG
+      var reads: [String] = []
+      let style = textRowStyle {
+        $0.layoutDirection = .rightToLeft
+        $0.attachmentPreviews = AttachmentPreviews { reference in
+          reads.append(reference)
+          return bytes
+        }
+      }
+      var row =
+        prompt
+        ? TranscriptFixture.user("question", "Describe the chart")
+        : TranscriptFixture.answer("answer", "The chart shows a trend.")
+      row.attachments = [
+        Attachment(id: "chart", kind: .image, title: "Chart", reference: "images/chart"),
+        Attachment(id: "data", kind: .file, title: "Data", reference: "files/data"),
+      ]
+      let cell = TranscriptCollectionTextView(style: style)
+      let entry = textRow(row)
+      cell.show(entry, version: 0, width: textRowWidth)
+      let message = try #require(cell.message)
+      #expect(reads.isEmpty)
+      let window = try InProcessWindow(view: UIView(), width: textRowWidth, height: 820)
+      defer { window.close() }
+      window.controller.view.addSubview(cell)
+      cell.frame = window.controller.view.bounds
+      let image = try await loaded(window, title: "Chart")
+      let cards = try #require(cell.fileCards)
+      let photo = try #require(cards.subviews.first as? TranscriptCollectionAttachmentImage)
+      let file = try #require(cards.subviews.last as? TranscriptCollectionFileCard)
+      #expect(image.save.isEnabled && image.isDescendant(of: photo))
+      #expect(photo.frame.maxY < file.frame.minY && file.frame.maxX == photo.frame.maxX)
+      #expect(cards.menu(at: file.center)?.children.first?.title == "Copy Reference")
+      let height = cell.idealHeight(at: textRowWidth)
+      #expect(height == style.measuredHeight(of: message, width: textRowWidth))
+      #expect(prompt ? cell.bubbleView.frame.contains(cards.frame) : cards.frame.minY > 0)
+      cell.show(entry, version: 0, width: 230)
+      #expect(cell.fileCards === cards && image.preview.isEnabled)
+      #expect(cell.idealHeight(at: 230) < height)
+      #expect(reads == ["images/chart"])
+    }
+
+    @Test("Changing sessions retires an upload and keeps the new reader's failure actions")
+    func attachmentReaderChange() async throws {
+      let bytes = try #require(TranscriptFixture.samplePNG)
+      var opened: [String] = []
+      let style = textRowStyle {
+        $0.attachmentPreviews = AttachmentPreviews { _ in bytes }
+        $0.conversationActions.openAttachment = { opened.append($0.title) }
+      }
+      var row = TranscriptFixture.user("upload", "See attachment.")
+      row.attachments = [Attachment(id: "item", kind: .image, title: "Photo", reference: "item")]
+      let (cell, window) = try shownTextRow(row, style: style)
+      defer { window.close() }
+      let image = try await loaded(window, title: "Photo")
+      var values = try #require(style.environment.unobservedValues)
+      values.attachmentPreviews = AttachmentPreviews { _ in Data("invalid".utf8) }
+      style.environment.values = values
+      #expect(style.refresh())
+      cell.show(textRow(row), version: 0, width: textRowWidth)
+      #expect(!image.preview.isEnabled && style.images.attachments.cached("item") == nil)
+      for _ in 0..<60 where !window.shows("attachment-item") {
+        await window.settle(.milliseconds(15))
+      }
+      let button = try #require(window.views(TranscriptCollectionFileCard.self).first)
+      #expect(button.accessibilityHint?.contains("Opens a preview") == true)
+      #expect(button.accessibilityCustomActions?.first?.name == "Copy Reference")
+      button.sendActions(for: .primaryActionTriggered)
+      #expect(opened == ["Photo"])
+      let message = try #require(cell.message)
+      #expect(
+        style.measuredHeight(of: message, width: textRowWidth) == cell.idealHeight(at: textRowWidth)
+      )
+    }
+
     @Test func collectionControlsAndFallback() async throws {
       let bytes = try #require(TranscriptFixture.samplePNG)
       var reads: [String] = []
@@ -55,7 +133,7 @@
             TranscriptFixture.user("question", "Show me"),
             TranscriptFixture.answer("first", "![A chart](image.png)", responseID: "answer"),
           ]))
-      let screen = try await collectionScreen(chat, renderer: .textKit, imageLinks: links)
+      let screen = try await collectionScreen(chat, imageLinks: links)
       defer { screen.window.close() }
       let row = try await loaded(screen.window, title: "A chart")
       let cell = try #require(row.superview as? TranscriptCollectionImageCell)

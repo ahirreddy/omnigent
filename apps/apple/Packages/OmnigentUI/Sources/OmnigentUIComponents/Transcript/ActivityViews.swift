@@ -1,4 +1,11 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 extension ActivityKind {
   var systemImage: String {
@@ -62,154 +69,106 @@ struct ToolFileAction {
 
 /// A header that toggles a detail area, with an icon, a title, trailing accessories and a
 /// rotating chevron.
-struct ExpandableHeader<Accessory: View>: View {
-  @Binding var isExpanded: Bool
+struct ExpandableHeader {
+  let isExpanded: NativeValue<Bool>
   let systemImage: String
   var tint: ThemeColor = .secondary
   let title: String
   var fileAction: ToolFileAction?
-  /// A script’s remaining line count, kept legible when its first line truncates.
   var titleSuffix: String?
-  /// A bold lead before the title ("Thinking:").
   var titleLead: String?
   var titleLineLimit = 2
   var monospacedTitle = false
   var subtitle: String?
   var monospacedSubtitle = false
   var isEnabled = true
-  /// The toggle's accessibility identifier.
   var identifier: String?
-  @ViewBuilder var accessory: Accessory
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  var accessory: NativeView?
 
-  var body: some View {
-    if isEnabled, let fileAction {
-      HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.small) {
-        HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.small) {
-          icon
-          Text(fileAction.verb).font(Theme.Typography.label).fixedSize()
-        }
-        .foregroundStyle(.secondary)
-        .contentShape(Rectangle())
-        .onTapGesture(perform: toggle)
-        .accessibilityHidden(true)
-        Button(action: fileAction.open) {
-          Text(verbatim: fileAction.path).font(Theme.Typography.label)
-            .foregroundStyle(.tint).underline(pattern: .dot).lineLimit(1).truncationMode(.head)
-        }
-        .buttonStyle(.plain)
-        .layoutPriority(1)
-        .help(fileAction.path)
-        .accessibilityLabel("Open file \(fileAction.path)")
-        .accessibilityAddTraits(.isLink)
-        .accessibilityRemoveTraits(.isButton)
-        disclosureButton {
-          HStack(spacing: Theme.Spacing.small) {
-            Spacer(minLength: Theme.Spacing.small)
-            HStack(spacing: Theme.Spacing.small) { trailing }.fixedSize()
-          }
-          .contentShape(Rectangle())
-        }
-      }
-      .padding(Theme.Spacing.small)
-      if isExpanded { subtitleLine.padding(.horizontal, Theme.Spacing.medium) }
-    } else if isEnabled {
-      disclosureButton { row }
-    } else {
-      row.accessibilityElement(children: .combine)
-    }
-  }
-
-  private func disclosureButton<Label: View>(@ViewBuilder label: () -> Label) -> some View {
-    Button(action: toggle, label: label)
-      .buttonStyle(.plain)
-      .hoverHighlight()
-      .accessibilityLabel(spokenTitle)
-      .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
-      .accessibilityHint("Shows details")
-      .accessibilityIdentifier(identifier ?? "", isEnabled: identifier != nil)
-  }
-
-  private func toggle() {
-    withAnimation(reduceMotion ? nil : Theme.Motion.disclosure) { isExpanded.toggle() }
-  }
-
-  private var spokenTitle: String {
-    if let fileAction { return "\(fileAction.verb) \(fileAction.path)" }
-    return [titleLead, title, titleSuffix].compactMap(\.self).joined(separator: " ")
-  }
-
-  private var titleText: Text {
-    guard let titleLead else { return Text(title) }
-    return Text("\(Text(titleLead).fontWeight(.semibold)) \(title)")
-  }
-
-  @ViewBuilder private var titleLine: some View {
-    let body =
-      titleText
-      .font(monospacedTitle ? Theme.codeFont : Theme.Typography.label)
-      .foregroundStyle(.secondary)
-      .lineLimit(titleLineLimit)
-      .truncationMode(.tail)
-    if let titleSuffix {
-      HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.small) {
-        body
-        Text(verbatim: titleSuffix).font(.caption).foregroundStyle(.secondary).fixedSize()
-      }
-    } else {
-      body
-    }
-  }
-
-  private var row: some View {
-    HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.small) {
-      icon
-      VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
-        titleLine
-        // A header with nothing to open would otherwise never show it.
-        if isExpanded || !isEnabled { subtitleLine }
-      }
-      Spacer(minLength: 8)
-      trailing
-    }
-    .padding(.vertical, Theme.Spacing.small)
-    .padding(.horizontal, Theme.Spacing.small)
-    .contentShape(Rectangle())
-  }
-
-  private var icon: some View {
-    Image(systemName: systemImage)
-      .foregroundStyle(tint)
-      .frame(width: Theme.Control.icon)
-      .accessibilityHidden(true)
-  }
-
-  @ViewBuilder private var subtitleLine: some View {
-    if let subtitle, !subtitle.isEmpty {
-      Text(subtitle)
-        .font(monospacedSubtitle ? Theme.codeFont : .caption)
-        .foregroundStyle(.secondary)
-        .lineLimit(1)
-        .truncationMode(.tail)
-    }
-  }
-
-  @ViewBuilder private var trailing: some View {
-    accessory
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let row = NativeStack(
+      .horizontal, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.small),
+      alignment: .center)
+    let icon = contentIcon(systemImage, size: Theme.Control.icon, color: tint.resolve(in: context))
+    let trailing = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
+    if let accessory { trailing.append(accessory) }
     if isEnabled {
-      Image(systemName: "chevron.right")
-        .font(.caption.weight(.semibold))
-        .foregroundStyle(.tertiary)
-        .rotationEffect(.degrees(isExpanded ? 90 : 0))
-        .accessibilityHidden(true)
+      trailing.append(contentIcon(isExpanded.value ? "chevron.down" : "chevron.right", size: 12))
     }
+    let heading = [titleLead, title, titleSuffix].compactMap { $0 }.joined(separator: " ")
+    let subtitleLabel = subtitle.flatMap { value -> NativeView? in
+      guard !value.isEmpty, isExpanded.value || !isEnabled else { return nil }
+      return contentLabel(
+        value, font: monospacedSubtitle ? Theme.codeFont : context.font(.caption1),
+        color: .secondaryText, lines: 1)
+    }
+    if let fileAction, isEnabled {
+      let wrapper = NativeStack(.vertical)
+      let name = NativeStack(
+        .horizontal, spacing: Theme.Spacing.small, alignment: .center,
+        views: [
+          icon, contentLabel(fileAction.verb, font: context.font(.callout), color: .secondaryText),
+        ])
+      row.append(pressable(name, title: fileAction.verb, in: context))
+      let file = ContentAction(fileAction.path, in: context, action: { fileAction.open() })
+      file.describeContent("Open file \(fileAction.path)")
+      file.explain(fileAction.path)
+      #if os(macOS)
+        file.cell?.lineBreakMode = .byTruncatingHead
+      #else
+        file.titleLabel?.lineBreakMode = .byTruncatingHead
+      #endif
+      row.append(file, share: 1)
+      let toggle = pressable(trailing, title: "\(fileAction.verb) \(fileAction.path)", in: context)
+      toggle.button.identify(identifier)
+      row.append(toggle)
+      wrapper.append(row)
+      if let subtitleLabel { wrapper.append(subtitleLabel) }
+      return wrapper
+    }
+    row.append(icon)
+    row.append(headingText(subtitleLabel, in: context), share: 1)
+    row.append(trailing)
+    guard isEnabled else { return row }
+    let control = pressable(row, title: heading, in: context)
+    control.button.identify(identifier)
+    return control
   }
 
+  private func headingText(_ subtitleLabel: NativeView?, in context: NativeViewContext)
+    -> NativeView
+  {
+    let text = NativeStack(.vertical, spacing: Theme.Spacing.tiny)
+    let titleLine = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
+    titleLine.append(
+      contentLabel(
+        [titleLead, title].compactMap { $0 }.joined(separator: " "),
+        font: monospacedTitle ? Theme.codeFont : context.font(.callout), color: .secondaryText,
+        lines: titleLineLimit), share: 1)
+    if let titleSuffix {
+      titleLine.append(
+        contentLabel(titleSuffix, font: context.font(.caption1), color: .secondaryText, lines: 1))
+    }
+    text.append(titleLine)
+    if let subtitleLabel { text.append(subtitleLabel) }
+    return text
+  }
+
+  private func pressable(_ content: NativeView, title: String, in context: NativeViewContext)
+    -> PressableContent
+  {
+    let header = PressableContent(content, label: title, in: context) { isExpanded.value.toggle() }
+    header.button.explain("Shows details")
+    #if os(macOS)
+      header.button.setAccessibilityValue(isExpanded.value ? "Expanded" : "Collapsed")
+    #else
+      header.button.accessibilityValue = isExpanded.value ? "Expanded" : "Collapsed"
+    #endif
+    return header
+  }
 }
 
-/// Status glyph for tool and activity rows. A running row is still: the live turn has one
-/// working indicator, at its end.
-struct ActivityStatusView: View {
+struct ActivityStatusView {
   let isRunning: Bool
   let isFailure: Bool
   var status: String?
@@ -243,56 +202,56 @@ struct ActivityStatusView: View {
     }
   }
 
-  var body: some View {
-    let image = Image(systemName: state.symbol).accessibilityLabel(Text(state.label))
-    switch state {
-    case .running, .cancelled: image.foregroundStyle(.secondary)
-    case .failed: image.foregroundStyle(Theme.failure)
-    case .completed: image.foregroundStyle(.tertiary)
-    }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let color: NativeColor = state == .failed ? Theme.failure.resolve(in: context) : .secondaryText
+    let icon = contentIcon(state.symbol, color: color)
+    icon.describeContent(String(localized: state.label))
+    if state == .completed { icon.fade(0.65) }
+    return icon
   }
 }
 
-/// Detail sections: code in a code block (or a diff when the text is one), prose as text.
-struct DetailSectionsView: View {
+struct DetailSectionsView {
   let sections: [DetailSection]
   let rowID: String
   static let defaultLimit = 24
   var maxSections = Self.defaultLimit
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
-      ForEach(sections.prefix(maxSections)) { section in
-        VStack(alignment: .leading, spacing: Theme.Spacing.extraSmall) {
-          HStack {
-            Text(section.title)
-              .font(.caption.weight(.semibold))
-              .foregroundStyle(.secondary)
-              .textCase(.uppercase)
-            Spacer()
-            if !section.isCode { CopyButton(text: section.text, label: "Copy \(section.title)") }
-          }
-          if section.isCode {
-            if let diff = DiffSummary.parse(section.text) {
-              DiffView(diff: diff)
-            } else {
-              CodeBlockView(code: section.text, language: nil, maxLines: 30)
-            }
-          } else {
-            Text(verbatim: section.text)
-              .font(.callout)
-              .textSelection(.enabled)
-              .fixedSize(horizontal: false, vertical: true)
-          }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let stack = NativeStack(.vertical, spacing: Theme.Spacing.medium)
+    for section in sections.prefix(max(0, maxSections)) {
+      let box = NativeStack(.vertical, spacing: Theme.Spacing.extraSmall)
+      let header = NativeStack(.horizontal, alignment: .center)
+      header.append(
+        contentLabel(
+          section.title.uppercased(), font: context.font(.caption1, weight: .semibold),
+          color: .secondaryText), share: 1)
+      if !section.isCode {
+        header.append(
+          ContentAction("Copy \(section.title)", symbol: "doc.on.doc", iconOnly: true, in: context)
+          {
+            context.copyWithConfirmation(section.text, confirmation: "Copied")
+          })
+      }
+      box.append(header)
+      if section.isCode {
+        if let diff = DiffSummary.parse(section.text) {
+          box.append(DiffView(diff: diff).makeView(in: context))
+        } else {
+          box.append(
+            CodeBlockView(code: section.text, language: nil, maxLines: 30).makeView(in: context))
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("activity-detail-\(rowID)-\(section.id)")
+      } else {
+        box.append(contentLabel(section.text, font: context.font(.callout), selectable: true))
       }
-      if sections.count > maxSections {
-        Text("\(sections.count - maxSections) more sections are available in the web app.")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-      }
+      stack.append(box.named("activity-detail-\(rowID)-\(section.id)"))
     }
+    if sections.count > maxSections {
+      stack.append(
+        contentLabel(
+          "\(sections.count - maxSections) more sections are available in the web app.",
+          font: context.font(.caption1), color: .secondaryText))
+    }
+    return stack
   }
 }

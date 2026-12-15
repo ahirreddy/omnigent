@@ -1,11 +1,15 @@
-public import SwiftUI
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// A notice or a connection error above a form.
 ///
 /// Errors show a short title, the core's message, and the server's refusal reason verbatim in its
 /// own box as plain text after ``ServerText/escaped(_:limit:)``,
 /// and selectable so it can be copied into a support request. Retryable errors offer Retry.
-public struct AuthBannerView: View {
+public struct AuthBannerView: AuthContent {
   private let banner: AuthBanner
   private let title: String?
   private let retry: (@MainActor () -> Void)?
@@ -22,112 +26,22 @@ public struct AuthBannerView: View {
     self.retry = retry
   }
 
-  /// The banner.
-  public var body: some View {
+  /// Displays this notice or error and its available recovery action.
+  public func render(in view: AuthView) { add(to: view) }
+
+  func add(to view: AuthView, key: String = "banner") {
     #if os(macOS)
-      MacAuthBanner(banner: banner, title: title, retry: retry)
+      let box = view.row(
+        key, make: { MacAuthBanner.Banner(frame: .zero) },
+        height: { $0.height(for: $1) })
+      box.update(banner, title: title, retry: retry, environment: view.context)
     #else
-      switch banner {
-      case .notice(let text):
-        Label {
-          Text(verbatim: ServerText.escaped(text))
-            .fixedSize(horizontal: false, vertical: true)
-        } icon: {
-          Image(systemName: "info.circle.fill")
-            .foregroundStyle(.secondary)
-            .accessibilityHidden(true)
-        }
-        .font(.callout)
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        // A notice is neutral: the host's tint is for the one primary action.
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: AuthMetrics.radius))
-        .overlay {
-          RoundedRectangle(cornerRadius: AuthMetrics.radius).strokeBorder(
-            .separator, lineWidth: 0.5)
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("auth.notice")
-      case .error(let error):
-        ErrorBody(error: error, title: title ?? error.title, retry: retry)
-      }
+      let box = view.row(
+        key, make: { MobileAuthBanner(frame: .zero) }, height: { $0.height(at: $1) })
+      box.show(banner, title: title, retry: retry, host: view)
     #endif
   }
 }
-
-#if !os(macOS)
-  private struct ErrorBody: View {
-    let error: SignInError
-    let title: String
-    let retry: (@MainActor () -> Void)?
-
-    var body: some View {
-      VStack(alignment: .leading, spacing: 8) {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-          Image(systemName: error.symbol)
-            .foregroundStyle(.red)
-            .accessibilityHidden(true)
-          VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-              .font(.callout.weight(.semibold))
-            if let detail = error.detail {
-              Text(verbatim: ServerText.escaped(detail))
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            }
-          }
-          .accessibilityElement(children: .combine)
-          Spacer(minLength: 0)
-        }
-        if let reason = error.refusalReason {
-          ServerReasonView(reason: reason)
-        }
-        if let retry, error.isRetryable {
-          HStack {
-            Spacer()
-            Button("Retry", systemImage: "arrow.clockwise", action: retry)
-              .controlSize(.small)
-              .accessibilityIdentifier("auth.retry")
-          }
-        }
-      }
-      .padding(12)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: AuthMetrics.radius))
-      .overlay {
-        RoundedRectangle(cornerRadius: AuthMetrics.radius)
-          .strokeBorder(Color.red.opacity(0.25), lineWidth: 0.5)
-      }
-      .accessibilityElement(children: .contain)
-      .accessibilityIdentifier("auth.error")
-    }
-
-  }
-
-  /// The server's reason, verbatim.
-  private struct ServerReasonView: View {
-    let reason: String
-
-    var body: some View {
-      VStack(alignment: .leading, spacing: 4) {
-        Text("The server said:")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-        Text(verbatim: ServerText.escaped(reason))
-          .font(.callout.monospaced())
-          .textSelection(.enabled)
-          .fixedSize(horizontal: false, vertical: true)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(8)
-          .background(.background, in: RoundedRectangle(cornerRadius: 6))
-      }
-      .accessibilityElement(children: .combine)
-      .accessibilityLabel("The server said: \(ServerText.escaped(reason))")
-      .accessibilityIdentifier("auth.server-reason")
-    }
-  }
-#endif
 
 extension SignInError {
   var symbol: String {

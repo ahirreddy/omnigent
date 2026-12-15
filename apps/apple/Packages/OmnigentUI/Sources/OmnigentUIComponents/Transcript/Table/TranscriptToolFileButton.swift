@@ -1,6 +1,5 @@
 #if os(macOS) || os(iOS)
   import Observation
-  import SwiftUI
 
   #if os(macOS)
     import AppKit

@@ -3,7 +3,7 @@
   import OmnigentViewTesting
   import OmnigentViewTextReading
   import OmnigentWorkspaceUI
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -19,13 +19,14 @@
     }
 
     @Test("the send shortcut explains itself and writes its key; Always steer starts on")
-    func composer() throws {
+    func composer() async throws {
       let screen = settingsForm(store: store) { ComposerSettingsSection() }
       defer { screen.close() }
       #expect(try screen.shows("Return sends; Shift-Return"))
       let toggles = screen.switches
       try screen.click(toggles[0])
       #expect(store.bool(forKey: ComposerPreferences.submitWithCommandReturnKey))
+      await screen.settleTasks()
       #expect(try screen.shows("Return inserts a new line; Command-Return sends."))
       try screen.click(toggles[1])
       #expect(store.object(forKey: ComposerPreferences.alwaysSteerKey) as? Bool == false)
@@ -114,12 +115,10 @@
     private func pickerScreen(
       _ load: @escaping @MainActor @Sendable () async -> PickerVisibilityLoad,
       server: String = "https://one.test"
-    ) -> OffscreenWindow<some View> {
+    ) -> OffscreenWindow<NSView> {
       SystemSideEffects.reset()
       let source = PickerVisibilitySource(server: server, load: load)
-      return OffscreenWindow(
-        Form { PickerVisibilitySetting(source: source) }.formStyle(.grouped)
-          .defaultAppStorage(store), width: 800, height: 400)
+      return settingsForm(store: store, height: 400) { PickerVisibilitySetting(source: source) }
     }
 
     private var entries: [PickerVisibilityEntry] {
@@ -187,33 +186,47 @@
       #expect(try screen.shows("Codex"))
       #expect(try screen.shows("Polly"))
       #expect(try screen.shows("Harnesses"))
-      // Checkboxes in this list, which only draw their box as an AppKit button.
       let boxes = screen.allViews.compactMap { $0 as? NSButton }.filter {
-        String(describing: type(of: $0)) == "FocusRingNSButton"
+        $0.accessibilityIdentifier().hasPrefix("settings.picker-visibility-toggle-")
       }
       try #require(boxes.count == 2)
-      try screen.click(boxes[1])
+      let polly = try #require(
+        boxes.first { $0.accessibilityIdentifier() == "settings.picker-visibility-toggle-polly" })
+      // A native checkbox accepts clicks over its indicator and title.
+      let point = polly.convert(
+        CGPoint(x: 8, y: polly.bounds.midY), to: screen.activeWindow.contentView)
+      try screen.click(point)
       #expect(PickerVisibility.hiddenNames(store.string(forKey: PickerVisibility.key)) == ["polly"])
-      try screen.click(boxes[1])
+      try screen.click(point)
       #expect(store.string(forKey: PickerVisibility.key) == nil)
       let filter = try #require(screen.allViews.compactMap { $0 as? NSSearchField }.first)
       try screen.replaceText(in: filter, with: "pol")
       #expect(try screen.shows("Polly"))
       #expect(try !screen.shows("Codex"))
       #expect(try !screen.shows("Harnesses"), "a section with no match goes")
-      let done = try #require(screen.buttonFrames.last)
-      try screen.click(CGPoint(x: done.midX, y: done.midY))
+      let done = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "sheet-done"
+        })
+      try screen.click(done)
       #expect(MainLoop.settle(until: { screen.window.attachedSheet == nil }))
     }
 
     /// The setting over a source a test can replace, as switching servers does.
-    private struct ServerSwitchingSetting: View {
-      let source: EditedValue<PickerVisibilitySource>
-      let store: UserDefaults
+    private final class ServerSwitchingSetting: NativeSlot {
+      private let observation = NativeObservation()
 
-      var body: some View {
-        Form { PickerVisibilitySetting(source: source.value) }.formStyle(.grouped)
-          .defaultAppStorage(store)
+      init(source: EditedValue<PickerVisibilitySource>, store: UserDefaults) {
+        super.init(frame: .zero)
+        var context = NativeViewContext(view: self)
+        context.settingsDefaults = store
+        let controls = PickerVisibilityControls(source: source.value, in: context)
+        content = controls
+        observation.bind {
+          source.value
+        } update: {
+          controls.update($0, in: context)
+        }
       }
     }
 

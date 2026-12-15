@@ -1,9 +1,10 @@
+import CoreGraphics
 import Foundation
 public import Observation
 import OmnigentCoreFFI
-public import OmnigentStores
+import OmnigentPlatform
+import OmnigentStores
 import OmnigentUIComponents
-public import SwiftUI
 
 /// Servers whose desktop onboarding just connected this Mac as a host, so their window reviews
 /// what the host carries over (the web's `requestImportReview` after onboarding).
@@ -66,61 +67,86 @@ extension ImportReviewStore.Phase {
 
 /// Shows the import review over a server's window when onboarding asked for it, the server has
 /// `import_review` on, and this Mac's host wasn't reviewed here before.
-struct ImportReviewPresenter: ViewModifier {
+final class ImportReviewPresenter {
   let connection: ConnectionStore
-  @State private var store: ImportReviewStore?
-  @Environment(\.openSettingsAt) private var openSettingsAt
+  private let requests = NativeObservation()
+  private let phase = NativeObservation()
+  private var sheet: NativeSheet?
+  private var load: Task<Void, Never>?
+  private var store: ImportReviewStore?
 
-  private var serverURL: String { connection.connectedServer?.baseUrl ?? "" }
+  init(connection: ConnectionStore) { self.connection = connection }
 
-  private var isDue: Bool {
-    connection.pages?.offered?.importReview == true
-      && ImportReviewRequests.shared.isRequested(serverURL)
+  func update(in context: NativeViewContext) {
+    requests.bind { [connection] () -> String? in
+      guard let server = connection.connectedServer?.baseUrl,
+        connection.pages?.offered?.importReview == true,
+        ImportReviewRequests.shared.isRequested(server)
+      else { return nil }
+      return server
+    } update: { [weak self] server in
+      guard let self, let server, self.sheet == nil else { return }
+      self.present(for: server, in: context)
+    }
   }
 
-  func body(content: Content) -> some View {
-    content
-      .onChange(of: isDue, initial: true) { _, due in
-        guard due, store == nil else { return }
-        guard let hostID = connection.sessionList.thisMachineHostID(),
-          !ImportReviewMemory.isReviewed(hostID)
-        else {
-          ImportReviewRequests.shared.done(serverURL)
-          return
-        }
-        store = connection.importReview(hostID: hostID)
-      }
-      .sheet(
-        isPresented: Binding(get: { store != nil }, set: { if !$0 { close() } })
-      ) {
-        if let store {
-          ImportReviewView(
-            phase: store.phase.view,
-            seeMore: openSettingsAt.map { open in
+  private func present(for server: String, in context: NativeViewContext) {
+    guard let host = connection.sessionList.thisMachineHostID(),
+      !ImportReviewMemory.isReviewed(host)
+    else {
+      ImportReviewRequests.shared.done(server)
+      return
+    }
+    guard let review = connection.importReview(hostID: host) else { return }
+    store = review
+    sheet = context.presentSheet(
+      "Your setup is ready", size: CGSize(width: 520, height: 520),
+      showsDone: false,
+      onDismiss: { [weak self, weak review] in
+        guard let self, let review, self.store === review else { return }
+        self.sheet = nil
+        self.stopReview()
+        ImportReviewMemory.markReviewed(host)
+        ImportReviewRequests.shared.done(server)
+      },
+      content: { [phase] values in
+        let slot = NativeSlot(frame: .zero)
+        phase.bind {
+          review.phase.view
+        } update: { [weak slot] latest in
+          guard let slot else { return }
+          let form = ImportReviewView(
+            phase: latest,
+            seeMore: context.openSettingsAt.map { open in
               {
-                close()
-                open(.server(url: serverURL, pane: .harnesses))
+                values.dismiss()
+                open(.server(url: server, pane: .harnesses))
               }
-            },
-            confirm: close
-          )
-          .task { await store.load() }
+            }, confirm: values.dismiss)
+          if let view = slot.content {
+            form.update(view, in: values)
+          } else {
+            slot.content = form.makeView(in: values)
+          }
         }
-      }
+        return slot
+      })
+    if sheet != nil { load = Task { await review.load() } } else { stopReview() }
   }
 
-  private func close() {
-    if let store { ImportReviewMemory.markReviewed(store.hostID) }
-    ImportReviewRequests.shared.done(serverURL)
+  private func stopReview() {
+    phase.cancel()
+    load?.cancel()
+    load = nil
     store = nil
   }
-}
 
-extension View {
-  /// Reviews what this Mac's new host carries over, once onboarding asks.
-  /// - Parameter connection: The server's connection.
-  /// - Returns: The view.
-  public func importReview(_ connection: ConnectionStore) -> some View {
-    modifier(ImportReviewPresenter(connection: connection))
+  func stop() {
+    requests.cancel()
+    stopReview()
+    sheet?.dismiss()
+    sheet = nil
   }
+
+  isolated deinit { load?.cancel() }
 }

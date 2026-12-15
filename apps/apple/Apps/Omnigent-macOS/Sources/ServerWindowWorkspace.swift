@@ -1,9 +1,10 @@
+import Foundation
+import Observation
 import OmnigentAppUI
 import OmnigentCoreFFI
 import OmnigentDesktop
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
 
 /// The live workspace belonging to one server window across content-host replacements.
 @Observable
@@ -12,8 +13,16 @@ final class ServerWindowWorkspace {
   @ObservationIgnored var attached = false
   let composerFocus = MacWorkspaceComposerFocus()
   let sidebarVisibility: WindowSidebarVisibility
+  /// Empty means to follow the device setting.
+  var transcriptStyle = "" {
+    didSet { if transcriptStyle != oldValue { styleDidChange?() } }
+  }
+  @ObservationIgnored var styleDidChange: (() -> Void)?
   var session: ServerSession?
-  var selection: SidebarDestination?
+  var selection: SidebarDestination? {
+    get { tabRestoration.navigation.selection }
+    set { tabRestoration.navigation.selection = newValue }
+  }
   let settings = SettingsNavigator()
   let generalSettings = MacGeneralSettingsRetention()
   var showsCoreDebug = false
@@ -22,9 +31,6 @@ final class ServerWindowWorkspace {
     sidebarVisibility = WindowSidebarVisibility(defaults: defaults)
   }
 
-  func restorePage(_ saved: SidebarDestination?) {
-    session?.restoreTabPage(saved, current: selection) { selection = $0 }
-  }
 }
 
 extension ServerWindowRoot {
@@ -88,8 +94,6 @@ extension AppServices {
     let owner = workspace(for: id)
     guard owner.attached, let session = owner.session else { return }
     let context = tabContext(for: id, settings: owner.settings)
-    owner.tabRestoration.start(session: session, context: context) { [weak owner] saved in
-      owner?.restorePage(saved)
-    }
+    owner.tabRestoration.start(session: session, context: context)
   }
 }

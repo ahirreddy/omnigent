@@ -1,5 +1,11 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Transcript: messages, tools, activity rows, banners, turn chrome and sub-agents.
 enum TranscriptCatalog {
@@ -34,13 +40,13 @@ enum TranscriptCatalog {
         keywords: ["tool call", "diff"],
         states: [
           CatalogState("group", "Completed group") {
-            TranscriptSample(items: TranscriptSamples.tools)
+            TranscriptSample(items: TranscriptSamples.tools).makeView(in: $0.environment)
           },
           CatalogState("running", "Running", note: "The last call has no result yet.") {
-            TranscriptSample(items: TranscriptSamples.runningTools)
+            TranscriptSample(items: TranscriptSamples.runningTools).makeView(in: $0.environment)
           },
           CatalogState("diff", "Diff") {
-            DiffSample()
+            DiffSample().makeView(in: $0.environment)
           },
         ]),
       .component(
@@ -51,7 +57,7 @@ enum TranscriptCatalog {
         keywords: ["reasoning", "error", "retry", "compaction", "unknown"],
         states: TranscriptSamples.activities.map { sample in
           CatalogState(sample.id, sample.title) {
-            TranscriptSample(items: [.activity(sample.value)])
+            TranscriptSample(items: [.activity(sample.value)]).makeView(in: $0.environment)
           }
         }),
       .component(
@@ -60,39 +66,34 @@ enum TranscriptCatalog {
         systemImage: "clock.arrow.circlepath", canvas: .column(width: 820),
         keywords: ["worked", "plan", "working"],
         states: [
-          CatalogState("worked", "Worked fold") {
-            CatalogStack {
-              WorkedFold(
-                items: TranscriptSamples.tools, isLive: false, duration: 106, decorations: [:])
-            }
+          CatalogState("worked", "Worked fold") { context in
+            catalogStack([fold(live: false, in: context.environment)])
           },
-          CatalogState("live", "Working, live") {
-            CatalogStack {
-              WorkedFold(
-                items: TranscriptSamples.tools, isLive: true, duration: 12, decorations: [:])
-              WorkingIndicator(isBlocked: false, startedAt: Date().addingTimeInterval(-12))
-            }
+          CatalogState("live", "Working, live") { context in
+            let working = WorkingIndicator(
+              isBlocked: false, startedAt: Date().addingTimeInterval(-12))
+            return catalogStack([
+              fold(live: true, in: context.environment), working.makeView(in: context.environment),
+            ])
           },
-          CatalogState("answered", "Settled answer") {
-            CatalogStack {
-              WorkedFold(
-                items: TranscriptSamples.tools, isLive: false, duration: 106, decorations: [:])
-              MessageRowView(
-                row: Row(
-                  id: "answer", role: .assistant, text: "Fixed: the refresh now coalesces.",
-                  responseId: "resp_1"),
-                decoration: MessageDecoration(timestamp: Date(), workedFor: 106))
-            }
+          CatalogState("answered", "Settled answer") { context in
+            let answer = MessageRowView(
+              row: Row(
+                id: "answer", role: .assistant, text: "Fixed: the refresh now coalesces.",
+                responseId: "resp_1"),
+              decoration: MessageDecoration(timestamp: Date(), workedFor: 106))
+            return catalogStack([
+              fold(live: false, in: context.environment), answer.makeView(in: context.environment),
+            ])
           },
           CatalogState("blocked", "Waiting on you") {
-            CatalogStack { WorkingIndicator(isBlocked: true) }
+            catalogStack([WorkingIndicator(isBlocked: true).makeView(in: $0.environment)])
           },
-          CatalogState("plan", "Plan card") {
-            CatalogStack {
-              if let todos = PreviewData.shellConversation.section("todos") {
-                PlanCard(section: todos)
-              }
+          CatalogState("plan", "Plan card") { context in
+            let card = PreviewData.shellConversation.section("todos").map {
+              PlanCard(section: $0).makeView(in: context.environment)
             }
+            return catalogStack([card].compactMap { $0 })
           },
         ]),
       .component(
@@ -101,23 +102,25 @@ enum TranscriptCatalog {
         systemImage: "exclamationmark.bubble", canvas: .column(width: 820),
         keywords: ["error", "empty", "failure"],
         states: [
-          CatalogState("error", "Connection error") {
-            CatalogStack {
-              ErrorBanner(
-                message: "Lost connection to the server. Reconnecting in 4 seconds.", dismiss: {},
-                retry: {})
-            }
+          CatalogState("error", "Connection error") { context in
+            let error = ErrorBanner(
+              message: "Lost connection to the server. Reconnecting in 4 seconds.",
+              dismiss: {}, retry: {})
+            return catalogStack([error.makeView(in: context.environment)])
           },
-          CatalogState("failure", "Failed turn") {
-            CatalogStack {
-              FailureBanner(message: "The provider rejected the request: Invalid API key.") {}
-            }
+          CatalogState("failure", "Failed turn") { context in
+            let error = FailureBanner(
+              message: "The provider rejected the request: Invalid API key.", resume: {})
+            return catalogStack([error.makeView(in: context.environment)])
           },
-          CatalogState("failure-long", "Failed turn, long message") {
-            CatalogStack { FailureBanner(message: CatalogSamples.longText, resume: nil) }
+          CatalogState("failure-long", "Failed turn, long message") { context in
+            let error = FailureBanner(message: CatalogSamples.longText, resume: nil)
+            return catalogStack([error.makeView(in: context.environment)])
           },
           CatalogState("empty", "Empty transcript") {
-            EmptyTranscriptView(state: PreviewData.emptyConversation).frame(height: 360)
+            SizedContent(
+              EmptyTranscriptView(state: PreviewData.emptyConversation).makeView(
+                in: $0.environment), height: 360)
           },
         ]),
       .component(
@@ -127,29 +130,27 @@ enum TranscriptCatalog {
         keywords: ["child", "agents", "tally"],
         states: [
           CatalogState("tally", "Counts", note: "Background tasks and sub-agents still in play.") {
-            CatalogStack {
-              ComposerIndicatorsView(
-                indicators: SubagentTallySample.indicators,
-                actions: ComposerIndicatorActions(openSubagent: { _ in }))
-            }
+            let view = ComposerIndicatorsView(
+              indicators: SubagentTallySample.indicators,
+              actions: ComposerIndicatorActions(openSubagent: { _ in }))
+            return catalogStack([view.makeView(in: $0.environment)])
           },
-          CatalogState("list", "Sub-agent list", note: "Finished agents drop out of it.") {
-            CatalogStack {
-              SubagentRows(children: SubagentTallySample.indicators.subagents, open: { _ in })
-                .frame(width: 360)
-                .cardSurface(cornerRadius: Theme.Radius.large)
-            }
+          CatalogState(
+            "list", "Sub-agent list", note: "Finished agents drop out of it."
+          ) { context in
+            let list = SubagentRows(
+              children: SubagentTallySample.indicators.subagents, open: { _ in })
+            return catalogCard(
+              SizedContent(list.makeView(in: context.environment), width: 360),
+              in: context.environment)
           },
-          CatalogState("parent", "Route back to the parent") {
-            CatalogStack {
-              SessionOriginBar(
-                relation: .subagentOf,
-                origin: CreatingSession(id: PreviewData.sessionID, title: "Plan the release")
-              ) { _ in }
-            }
+          CatalogState("parent", "Route back to the parent") { context in
+            let origin = CreatingSession(id: PreviewData.sessionID, title: "Plan the release")
+            let link = SessionOriginBar(relation: .subagentOf, origin: origin) { _ in }
+            return catalogStack([link.makeView(in: context.environment)])
           },
         ],
-        live: { _ in AnyView(SubagentPlayground()) }),
+        live: { SubagentPlayground().makeView(in: $0.environment) }),
       .component(
         .transcript, "terminal", "Terminal Pane",
         summary: "Terminal mode's states: starting, offline, harness stopped and resuming.",
@@ -170,50 +171,61 @@ enum TranscriptCatalog {
         states: [
           CatalogState("streaming", "Streaming") {
             TranscriptView(
-              state: PreviewData.shellConversation, actions: GalleryActions.conversation)
+              state: PreviewData.shellConversation, actions: GalleryActions.conversation
+            ).makeView(in: $0.environment)
           },
           CatalogState("approvals", "Inline approvals") {
             TranscriptView(state: TranscriptSamples.approvals, actions: GalleryActions.conversation)
+              .makeView(in: $0.environment)
           },
           CatalogState("failed", "Failed") {
             TranscriptView(
-              state: PreviewData.failedConversation, actions: GalleryActions.conversation)
+              state: PreviewData.failedConversation, actions: GalleryActions.conversation
+            ).makeView(in: $0.environment)
           },
           CatalogState("empty", "Empty") {
             TranscriptView(
-              state: PreviewData.emptyConversation, actions: GalleryActions.conversation)
+              state: PreviewData.emptyConversation, actions: GalleryActions.conversation
+            ).makeView(in: $0.environment)
           },
           CatalogState("long", "3,000 rows") {
             TranscriptView(
               state: PreviewData.largeConversation(count: 3_000),
-              actions: GalleryActions.conversation)
+              actions: GalleryActions.conversation
+            ).makeView(in: $0.environment)
           },
         ]),
     ]
   }
 
+  private static func fold(live: Bool, in context: NativeViewContext) -> NativeView {
+    WorkedFold(
+      items: TranscriptSamples.tools, isLive: live, duration: live ? 12 : 106, decorations: [:]
+    ).makeView(in: context)
+  }
+
   private static func message(_ id: String, _ title: String, _ row: Row) -> CatalogState {
-    CatalogState(id, title) {
-      CatalogStack {
-        MessageRowView(
-          row: row,
-          decoration: MessageDecoration(
-            timestamp: PreviewData.now, showsActions: row.role == .assistant))
-      }
-      .environment(\.conversationActions, GalleryActions.conversation)
+    CatalogState(id, title) { context in
+      let decoration = MessageDecoration(
+        timestamp: PreviewData.now, showsActions: row.role == .assistant)
+      let message = MessageRowView(row: row, decoration: decoration)
+      let values = context.environment.setting(\.conversationActions, GalleryActions.conversation)
+      return catalogStack([message.makeView(in: values)])
     }
   }
 
   private static func terminal(_ id: String, _ title: String, _ status: TerminalStatus)
     -> CatalogState
   {
-    CatalogState(id, title) {
-      TerminalPane(
-        status: status, resume: {}, content: { TerminalPlaceholderView(harness: "codex") }
-      )
-      .frame(height: 360)
+    CatalogState(id, title) { context in
+      let pane = TerminalPane(status: status, resume: {})
+      let content =
+        pane.stateView(in: context.environment)
+        ?? TerminalPlaceholderView(harness: "codex").makeView(in: context.environment)
+      return SizedContent(content, height: 360)
     }
   }
+
 }
 
 extension Row {
@@ -302,27 +314,24 @@ enum TranscriptSamples {
 }
 
 /// Transcript items laid out eagerly in a reading column.
-private struct TranscriptSample: View {
+private struct TranscriptSample {
   let items: [TranscriptItem]
-
-  var body: some View {
-    CatalogStack(spacing: Theme.Spacing.row) {
-      ForEach(items) { item in TranscriptItemView(item: item, decorations: [:]) }
-    }
-    .environment(\.conversationActions, GalleryActions.conversation)
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let values = context.setting(\.conversationActions, GalleryActions.conversation)
+    let rows = items.map { TranscriptItemView(item: $0, decorations: [:]).makeView(in: values) }
+    return catalogStack(rows, spacing: Theme.Spacing.row)
   }
 }
 
-private struct DiffSample: View {
-  var body: some View {
-    CatalogStack {
-      if let diff = DiffSummary.find(in: PreviewData.patch) {
-        DiffCountsView(added: diff.added, removed: diff.removed)
-        DiffView(diff: diff)
-      } else {
-        Text("The sample patch has no diff.").foregroundStyle(.secondary)
-      }
+private struct DiffSample {
+  func makeView(in context: NativeViewContext) -> NativeView {
+    guard let diff = DiffSummary.find(in: PreviewData.patch) else {
+      return context.formDetail("The sample patch has no diff.")
     }
+    return catalogStack([
+      DiffCountsView(added: diff.added, removed: diff.removed).makeView(in: context),
+      DiffView(diff: diff).makeView(in: context),
+    ])
   }
 }
 

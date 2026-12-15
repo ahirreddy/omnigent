@@ -1,35 +1,12 @@
 #if os(macOS)
   import OmnigentUIComponents
   import OmnigentViewTesting
-  import SwiftUI
+  import AppKit
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentAppBrowser
   @testable import OmnigentBrowser
-
-  @MainActor
-  private final class BrowserCommands {
-    var tab: BrowserTabModel?
-    var sheet: Binding<BrowserTabSheet?>?
-  }
-
-  private struct BrowserMenuProbe: View {
-    let commands: BrowserCommands
-    @FocusedValue(\.browserTab) private var tab
-    @FocusedValue(\.browserTabSheet) private var sheet
-
-    var body: some View {
-      commands.tab = tab
-      commands.sheet = sheet
-      return Color.clear.frame(width: 1, height: 1)
-    }
-  }
-
-  @MainActor @Observable
-  private final class PaneSelection {
-    var pane = 0
-    var hidden: Int?
-  }
 
   @MainActor
   struct BrowserPaneCommandTests {
@@ -42,37 +19,39 @@
       let pages = [host.makePage(url: nil), host.makePage(url: nil)]
       let first = try #require(host.models[pages[0].id])
       let second = try #require(host.models[pages[1].id])
-      let selection = PaneSelection()
-      let commands = BrowserCommands()
-      let screen = OffscreenWindow(
-        HStack {
-          ForEach(pages.indices, id: \.self) { index in
-            host.content(for: pages[index].id, restoring: pages[index].state, navigation: nil) {}
-              .environment(\.isActiveTabPane, selection.pane == index)
-              .environment(\.isTabContentHidden, selection.hidden == index)
-          }
-          TextField("Chat", text: .constant(""))
-          BrowserMenuProbe(commands: commands)
-        }, width: 1000, height: 450)
+      var commands = NativeViewContext()
+      let row = NativeStack(.horizontal)
+      let views = pages.map { page in
+        host.content(for: page.id, restoring: page.state, navigation: nil) {}
+      }
+      for view in views { row.append(view, share: 1) }
+      let screen = OffscreenWindow(row, width: 1000, height: 450)
       defer { screen.close() }
-
-      #expect(await screen.waitUntil { commands.tab === first && commands.sheet != nil })
+      func select(_ pane: Int, hidden: Int? = nil) {
+        for index in views.indices {
+          var context = NativeViewContext()
+          context.isActiveTabPane = pane == index
+          context.isTabContentHidden = hidden == index
+          context.workspaceCommands = { if let active = $0 { commands = active } }
+          host.update(views[index], in: context)
+        }
+      }
+      select(0)
+      #expect(await screen.waitUntil { commands.activeBrowserTab?.model === first })
       let firstPage = try #require(first.tab)
       let secondPage = try #require(second.tab)
-      selection.pane = 1
-      #expect(await screen.waitUntil { commands.tab === second && commands.sheet != nil })
-      commands.tab?.toggleMute()
+      select(1)
+      let active = try #require(commands.activeBrowserTab)
+      #expect(active.model === second)
+      active.model.toggleMute()
       #expect(second.isMuted)
       #expect(!first.isMuted)
-
-      selection.pane = 2
-      #expect(await screen.waitUntil { commands.tab == nil && commands.sheet == nil })
-      selection.hidden = 0
-      selection.pane = 0
-      await screen.settleTasks()
-      #expect(commands.tab == nil && commands.sheet == nil)
-      selection.hidden = nil
-      #expect(await screen.waitUntil { commands.tab === first && commands.sheet != nil })
+      select(2)
+      #expect(commands.activeBrowserTab == nil)
+      select(0, hidden: 0)
+      #expect(commands.activeBrowserTab == nil)
+      select(0)
+      #expect(commands.activeBrowserTab?.model === first)
       #expect(first.tab === firstPage)
       #expect(second.tab === secondPage)
     }

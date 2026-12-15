@@ -1,135 +1,116 @@
-public import SwiftUI
+import Foundation
+import OmnigentPlatform
 
-/// Device-local Git preferences under the web's keys; the new-session form reads them.
-public enum GitPreferences {
-  /// Start new sessions in a fresh random worktree (`true`/`false`).
-  public static let alwaysUseWorktreeKey = "omnigent:always-use-worktree"
-  /// The base branch pre-filled for a new worktree branch.
-  public static let defaultBaseBranchKey = "omnigent:default-base-branch"
-  /// Remove a session's worktree when it is archived: `true`, `false`, or unset to ask.
-  public static let deleteWorktreesOnArchiveKey = "omnigent:delete-worktrees-on-archive"
-}
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
-/// Account: change the caller's password.
-struct ChangePasswordPane: View {
-  let actions: ServerSettingsActions
-  @State private var current = ""
-  @State private var new = ""
-  @State private var confirmation = ""
-  @State private var changed = false
-  @State private var isChanging = false
-
-  /// The confirmation lasts until the next password is typed.
-  private var showsChanged: Bool {
-    changed && current.isEmpty && new.isEmpty && confirmation.isEmpty
-  }
-
-  var body: some View {
-    Section {
-      SecureField("Current password", text: $current)
-      SecureField("New password", text: $new)
-      SecureField("Confirm new password", text: $confirmation)
-      HStack {
-        if showsChanged {
-          Label("Password changed", systemImage: "checkmark.circle").foregroundStyle(.secondary)
-        } else if !confirmation.isEmpty, confirmation != new {
-          Text("The new passwords don't match.").foregroundStyle(Theme.failure)
-        }
-        Spacer()
-        Button("Change Password") {
-          isChanging = true
-          Task {
-            changed = await actions.changePassword?(current, new) ?? false
-            if changed { (current, new, confirmation) = ("", "", "") }
-            isChanging = false
-          }
-        }
-        // A second click would resend a current password the first one already replaced.
-        .disabled(current.isEmpty || new.isEmpty || new != confirmation || isChanging)
-      }
-    } header: {
-      Text("Change password")
-    } footer: {
-      Text("Your other sessions and command-line sign-ins are signed out.")
-    }
-  }
-}
-
-/// MCP: the registry's services, with connect and disconnect for the caller's own account.
-struct MCPPane: View {
+/// MCP services and the caller's connections.
+struct MCPPane: SettingsPane {
   let services: [MCPServiceRow]
   let actions: ServerSettingsActions
-  /// The last failed change, shown in the token sheet when Connect fails.
   var errorMessage: String?
-  @State private var tokenFor: MCPServiceRow?
-  @State private var token = ""
-  @State private var results: [String: String] = [:]
-  @State private var isConnecting = false
-  @State private var connectFailed = false
 
-  var body: some View {
-    Section {
-      if services.isEmpty { Text("No MCP services.").foregroundStyle(.secondary) }
-      ForEach(services) { service in
-        LabeledContent {
-          HStack {
-            if service.acceptsToken, !service.isConnected {
-              Button("Connect\u{2026}") { tokenFor = service }
-            }
-            if service.connectsInBrowser {
-              Button("Connect in Browser") { actions.openInBrowser?(.mcp) }
-            }
-            if service.isConnected {
-              Button("Test") {
-                Task { results[service.id] = await actions.testMCP?(service) }
-              }
-            }
-            if service.canDisconnect {
-              Button("Disconnect") {
-                results[service.id] = nil
-                actions.disconnectMCP?(service)
-              }
-            }
-          }
-          .settingsRowButton()
-        } label: {
-          Text(service.name)
-          Text(Self.detail(service, testResult: results[service.id]))
-        }
+  static func controls(_ input: NativeValue<Self>, in context: NativeViewContext) -> NativeView {
+    let results = NativeValue.local([String: String]())
+    return ObservedContent {
+      var rows = input.value.services.map { service in
+        row(service, input: input, results: results, in: context)
       }
-    } footer: {
-      Text("Services agents can use with your accounts. Connected tools appear in new sessions.")
+      if rows.isEmpty { rows.append(context.formDetail("No MCP services.")) }
+      return settingsGroup(
+        footer:
+          "Services agents can use with your accounts. Connected tools appear in new sessions.",
+        in: context, rows: rows)
     }
-    .sheet(item: $tokenFor) { service in
-      Form {
-        Section {
-          SecureField("Personal access token", text: $token)
-            .onChange(of: token) { if connectFailed { connectFailed = false } }
-        } header: {
-          Text("Connect \(service.name)")
-        } footer: {
-          // The failure shows here, beside the token, not behind the sheet.
-          if connectFailed {
-            Label(
-              errorMessage ?? "The token was not accepted.",
-              systemImage: "exclamationmark.triangle.fill"
-            )
-            .foregroundStyle(Theme.failure)
-            .accessibilityIdentifier("mcp-token-error")
+  }
+
+  private static func row(
+    _ service: MCPServiceRow, input: NativeValue<Self>,
+    results: NativeValue<[String: String]>, in context: NativeViewContext
+  ) -> NativeView {
+    let actions = NativeStack(.horizontal, spacing: 10)
+    if service.acceptsToken, !service.isConnected {
+      actions.append(
+        ContentAction("Connect…", in: context) {
+          context.presentSheet(
+            "Connect \(service.name)", size: CGSize(width: 420, height: 240),
+            showsDone: false
+          ) { sheet in
+            tokenSheet(service, input: input, in: sheet)
           }
-        }
-        HStack {
-          if isConnecting { ProgressView().controlSize(.small) }
-          Spacer()
-          Button("Cancel", role: .cancel) { close() }
-          Button("Connect") { connect(service) }
-            .keyboardShortcut(.defaultAction)
-            .disabled(Self.cleanedToken(token).isEmpty || isConnecting)
-        }
-      }
-      .formStyle(.grouped)
-      .settingsSheetFrame(width: 420)
+        })
     }
+    if service.connectsInBrowser {
+      actions.append(
+        ContentAction("Connect in Browser", in: context) {
+          input.value.actions.openInBrowser?(.mcp)
+        })
+    }
+    if service.isConnected {
+      actions.append(
+        ContentAction("Test", in: context) {
+          Task { results.value[service.id] = await input.value.actions.testMCP?(service) }
+        })
+    }
+    if service.canDisconnect {
+      actions.append(
+        ContentAction("Disconnect", in: context) {
+          results.value[service.id] = nil
+          input.value.actions.disconnectMCP?(service)
+        })
+    }
+    let label = ObservedContent(
+      reading: { results.value[service.id] },
+      render: { result in
+        context.settingsCaption(service.name, detail: detail(service, testResult: result))
+      })
+    return ContentPair(label, actions)
+  }
+
+  private static func tokenSheet(
+    _ service: MCPServiceRow, input: NativeValue<Self>,
+    in sheet: NativeViewContext
+  ) -> NativeView {
+    let token = NativeValue.local("")
+    let connecting = NativeValue.local(false)
+    let failed = NativeValue.local(false)
+    let field = ContentField(
+      "Personal access token",
+      text: NativeValue(
+        get: { token.value },
+        set: {
+          token.value = $0
+          failed.value = false
+        }),
+      secure: true, in: sheet)
+    let error = ObservedContent {
+      guard failed.value else { return nil }
+      let message = sheet.settingsError(input.value.errorMessage ?? "The token was not accepted.")
+      message.identify("mcp-token-error")
+      return message
+    }
+    let connect = SettingsSubmit("Connect", primary: true, in: sheet) {
+      !cleanedToken(token.value).isEmpty && !connecting.value
+    } action: {
+      connecting.value = true
+      failed.value = false
+      Task { [value = cleanedToken(token.value)] in
+        let connected = await input.value.actions.connectMCP?(service, value) == true
+        connecting.value = false
+        if connected { sheet.dismiss() } else { failed.value = true }
+      }
+    }
+    field.onSubmit = connect.submit
+    return NativeStack(
+      spacing: 12, insets: ContentInsets(16),
+      views: [
+        settingsGroup("Connect \(service.name)", in: sheet, rows: [field, error]),
+        sheet.settingsActions([sheet.settingsProgress(connecting), sheet.settingsCancel(), connect]
+        ),
+      ])
   }
 
   /// The token to send: copying one often brings a stray space or newline along.
@@ -146,209 +127,97 @@ struct MCPPane: View {
     return service.detail.isEmpty ? status + tools : "\(service.detail) \u{00B7} \(status)\(tools)"
   }
 
-  private func connect(_ service: MCPServiceRow) {
-    isConnecting = true
-    connectFailed = false
-    Task {
-      let connected = await actions.connectMCP?(service, Self.cleanedToken(token)) == true
-      isConnecting = false
-      if connected { close() } else { connectFailed = true }
-    }
-  }
-
-  private func close() {
-    tokenFor = nil
-    token = ""
-    connectFailed = false
-  }
 }
 
-/// Sandbox Integrations: provider accounts the server's sandboxes use for the caller.
-struct IntegrationsPane: View {
+/// Provider accounts the server's sandboxes use for the caller.
+struct IntegrationsPane: SettingsPane {
   let connections: [ProviderConnectionRow]
   let actions: ServerSettingsActions
 
-  var body: some View {
-    Section {
-      if connections.isEmpty { Text("No integrations.").foregroundStyle(.secondary) }
-      ForEach(connections) { connection in
-        LabeledContent {
+  static func controls(_ input: NativeValue<Self>, in context: NativeViewContext) -> NativeView {
+    ObservedContent {
+      var rows = input.value.connections.map { connection -> NativeView in
+        let name = connection.isConnected ? "Disconnect" : "Connect in Browser"
+        let action = ContentAction(name, in: context) {
           if connection.isConnected {
-            Button("Disconnect") { actions.disconnectProvider?(connection) }
+            input.value.actions.disconnectProvider?(connection)
           } else {
-            Button("Connect in Browser") { actions.openInBrowser?(.integrations) }
+            input.value.actions.openInBrowser?(.integrations)
           }
-        } label: {
-          Text(connection.name)
-          Text(Self.status(connection))
         }
+        return ContentPair(
+          context.settingsCaption(connection.name, detail: status(connection)), action)
       }
-    } footer: {
-      Text(
-        "Connecting signs in on the server's web page in your browser. Refresh this pane afterwards."
-      )
+      if rows.isEmpty { rows.append(context.formDetail("No integrations.")) }
+      return settingsGroup(
+        footer:
+          "Connecting signs in on the server's web page in your browser. Refresh this pane afterwards.",
+        in: context, rows: rows)
     }
   }
-}
-
-extension IntegrationsPane {
   /// Who is connected. A connected provider may not name its account.
   static func status(_ connection: ProviderConnectionRow) -> String {
     guard connection.isConnected else { return "Not connected" }
     return connection.account.map { "Connected as \($0)" } ?? "Connected"
   }
 }
+/// Device-local Git preferences under the web's keys; the new-session form reads them.
+public enum GitPreferences {
+  /// Start new sessions in a fresh random worktree (`true`/`false`).
+  public static let alwaysUseWorktreeKey = "omnigent:always-use-worktree"
+  /// The base branch pre-filled for a new worktree branch.
+  public static let defaultBaseBranchKey = "omnigent:default-base-branch"
+  /// Remove a session's worktree when it is archived: `true`, `false`, or unset to ask.
+  public static let deleteWorktreesOnArchiveKey = "omnigent:delete-worktrees-on-archive"
+}
 
-/// Git: worktree defaults for new sessions on this device.
-struct GitSettingsPane: View {
+/// Worktree defaults for new sessions on this device.
+struct GitSettingsPane: SettingsPane {
   let archiveWorktreeCleanup: Bool
-  @AppStorage(GitPreferences.alwaysUseWorktreeKey) private var alwaysUseWorktree = false
-  @AppStorage(GitPreferences.defaultBaseBranchKey) private var defaultBaseBranch = ""
-  @AppStorage(GitPreferences.deleteWorktreesOnArchiveKey) private var deleteOnArchive = ""
 
-  var body: some View {
-    Section {
-      Toggle(isOn: $alwaysUseWorktree) {
-        Text("Always use a random worktree")
-        Text(
-          "Start new sessions in a fresh randomly named git worktree. A project's own setting overrides this."
-        )
+  static func controls(_ input: NativeValue<Self>, in context: NativeViewContext) -> NativeView {
+    let store = context.settingsDefaults
+    let form = SettingsColumn(in: context)
+    let fresh = form.toggle(
+      "Always use a random worktree",
+      detail:
+        "Start new sessions in a fresh randomly named git worktree. A project's own setting overrides this.",
+      identifier: "settings.git.always-use-worktree",
+      isOn: store.setting(GitPreferences.alwaysUseWorktreeKey, default: false))
+    let defaultBranch = NativeValue(
+      get: { store.string(forKey: GitPreferences.defaultBaseBranchKey) ?? "" },
+      set: { store.set($0, forKey: GitPreferences.defaultBaseBranchKey) })
+    let field = ContentField("e.g. main", text: defaultBranch, in: context)
+    form.onUpdate { _ in field.bind(defaultBranch) }
+    field.field.describeContent("Default base branch")
+    let branch = ContentPair(
+      context.settingsCaption(
+        "Default base branch",
+        detail: "Pre-filled as the base when you name a new worktree branch."),
+      SizedContent(field, width: 180))
+    let deletion = NativeValue(
+      get: { store.string(forKey: GitPreferences.deleteWorktreesOnArchiveKey) ?? "" },
+      set: { store.set($0, forKey: GitPreferences.deleteWorktreesOnArchiveKey) })
+    let option = form.choice(
+      "When archiving a worktree session",
+      detail: "Deleting removes uncommitted changes. The branch is kept.",
+      identifier: "settings.git.archive", selection: deletion, choices: ["", "true", "false"]
+    ) {
+      switch $0 {
+      case "true": "Delete the worktree"
+      case "false": "Keep the worktree"
+      default: "Ask each time"
       }
-      LabeledContent {
-        TextField("Default base branch", text: $defaultBaseBranch, prompt: Text("e.g. main"))
-          .labelsHidden()
-          .frame(width: 180)
-          .autocorrectionDisabled()
-      } label: {
-        Text("Default base branch")
-        Text("Pre-filled as the base when you name a new worktree branch.")
-      }
-      if archiveWorktreeCleanup {
-        Picker(selection: $deleteOnArchive) {
-          Text("Ask each time").tag("")
-          Text("Delete the worktree").tag("true")
-          Text("Keep the worktree").tag("false")
-        } label: {
-          Text("When archiving a worktree session")
-          Text("Deleting removes uncommitted changes. The branch is kept.")
-        }
-      }
-    } header: {
-      Text("Worktrees")
-    } footer: {
-      Text("Saved on this \(SettingsDevice.name).")
     }
-  }
-}
-
-/// Import Sessions: pull a host's local harness sessions into the server.
-struct ImportSessionsPane: View {
-  let hosts: [SettingChoice]
-  let sources: [SettingChoice]
-  let actions: ServerSettingsActions
-  @State private var host: String?
-  @State private var source = "all"
-  @State private var limit = 25
-  @State private var mode = ImportMode.recent
-  @State private var sessionID = ""
-  @State private var result: String?
-  @State private var isImporting = false
-
-  private static let limits = [25, 50, 100, 200, 500, 1000]
-
-  var body: some View {
-    Section {
-      if hosts.isEmpty {
-        Text("No machine is online. Run omnigent host on the machine with your sessions.")
-          .foregroundStyle(.secondary)
-      } else {
-        Picker("Machine", selection: $host) {
-          ForEach(hosts) { Text($0.title).tag(Optional($0.id)) }
-        }
-        Picker("Import", selection: $mode) {
-          ForEach(ImportMode.allCases) { Text($0.title).tag($0) }
-        }
-        .onChange(of: mode) {
-          if mode == .session { source = Self.singleSource(source, in: sources) }
-        }
-        .accessibilityIdentifier("settings.import.mode")
-        .settingsSearchAnchor("settings.import.mode")
-        Picker("Harness", selection: $source) {
-          ForEach(sources.filter { mode == .recent || $0.id != "all" }) {
-            Text($0.title).tag($0.id)
-          }
-        }
-        switch mode {
-        case .recent:
-          Picker("Most recent", selection: $limit) {
-            ForEach(Self.limits, id: \.self) { Text("\($0) sessions").tag($0) }
-          }
-        case .session:
-          TextField("Session ID", text: $sessionID, prompt: Text("Enter a session ID"))
-            .autocorrectionDisabled()
-            .onSubmit { if canImport { Task { await runImport() } } }
-            .accessibilityIdentifier("settings.import.session-id")
-        }
-        HStack {
-          if let result { Text(result).foregroundStyle(.secondary).textSelection(.enabled) }
-          Spacer()
-          if isImporting { ProgressView().controlSize(.small) }
-          Button("Import") { Task { await runImport() } }
-            .disabled(!canImport)
-        }
-      }
-    } header: {
-      Text("Import from a machine")
-    } footer: {
-      Text(
-        mode == .recent
-          ? "Sessions already imported are skipped."
-          : "The harness's own id for the session, as its CLI shows it.")
-    }
-    .onAppear { host = Self.liveHost(host, in: hosts) }
-    .onChange(of: hosts) { host = Self.liveHost(host, in: hosts) }
-  }
-
-  /// The chosen machine while it stays online, else the first one, so Import never targets a
-  /// machine the picker no longer lists.
-  static func liveHost(_ host: String?, in hosts: [SettingChoice]) -> String? {
-    hosts.contains { $0.id == host } ? host : hosts.first?.id
-  }
-
-  /// One session comes from one harness: "All" becomes Claude when offered, else the first.
-  static func singleSource(_ source: String, in sources: [SettingChoice]) -> String {
-    guard source == "all" else { return source }
-    let named = sources.filter { $0.id != "all" }
-    return (named.first { $0.id == "claude" } ?? named.first)?.id ?? source
-  }
-
-  private var canImport: Bool {
-    host != nil && !isImporting && actions.importSessions != nil
-      && (mode == .recent || !sessionID.trimmingCharacters(in: .whitespaces).isEmpty)
-  }
-
-  private func runImport() async {
-    guard let host else { return }
-    isImporting = true
-    let exact = mode == .session ? sessionID.trimmingCharacters(in: .whitespaces) : nil
-    result = await actions.importSessions?(host, source, limit, exact)
-    isImporting = false
-  }
-}
-
-/// Import the most recent sessions, or one by its harness id.
-enum ImportMode: String, CaseIterable, Identifiable {
-  /// The most recent sessions.
-  case recent
-  /// One session by id.
-  case session
-
-  var id: Self { self }
-
-  var title: String {
-    switch self {
-    case .recent: "Recent sessions"
-    case .session: "Session by ID"
-    }
+    let rows = ObservedContent(
+      reading: { input.value.archiveWorktreeCleanup },
+      render: { cleanup in
+        settingsGroup(
+          "Worktrees", footer: "Saved on this \(SettingsDevice.name).", in: context,
+          rows: cleanup ? [fresh, branch, option] : [fresh, branch])
+      })
+    form.stack.append(rows)
+    form.apply(context)
+    return form
   }
 }

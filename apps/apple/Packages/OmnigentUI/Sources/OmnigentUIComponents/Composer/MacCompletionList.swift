@@ -1,13 +1,15 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
-  struct NativeCompletionList: NSViewRepresentable {
+  struct NativeCompletionList: NativeControlConfiguration {
     let source: ComposerCompletionRows
 
+    typealias Coordinator = MacCompletionTable
     func makeCoordinator() -> MacCompletionTable { MacCompletionTable() }
-    func makeNSView(context: Context) -> NSScrollView { context.coordinator.scroll }
-    func updateNSView(_ view: NSScrollView, context: Context) {
+    typealias Control = NSScrollView
+    func makeControl(context: Context) -> NSScrollView { context.coordinator.scroll }
+    func refresh(_ view: NSScrollView, context: Context) {
       context.coordinator.update(source)
     }
   }

@@ -1,8 +1,7 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
-  struct MacServerPickerForm: NSViewRepresentable {
+  struct MacServerPickerForm {
     let directory: ServerDirectory
     let prefill: String
     let banner: AuthBanner?
@@ -11,17 +10,6 @@
     let back: (() -> Void)?
     let join: (String) -> Void
     let startLocalIfNeeded: (String, ServerReachability?) -> Bool
-
-    func makeNSView(context: Context) -> Form { Form(frame: .zero) }
-
-    func updateNSView(_ view: Form, context: Context) {
-      view.update(self, environment: context.environment)
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Form, context: Context) -> CGSize? {
-      let width = min(AuthMetrics.cardWidth, max(0, proposal.width ?? AuthMetrics.cardWidth))
-      return CGSize(width: width, height: nsView.height(for: width))
-    }
 
   }
 
@@ -41,6 +29,7 @@
       private var revealed = false
       private var compact = false
       private var enabled = true
+      var sizeChanged: (() -> Void)?
 
       override var isFlipped: Bool { true }
       override var intrinsicContentSize: NSSize {
@@ -96,11 +85,11 @@
         }
       }
 
-      func update(_ current: MacServerPickerForm, environment: EnvironmentValues) {
+      func update(_ current: MacServerPickerForm, environment: AuthLayout) {
         let replacesDraft = input?.prefill != current.prefill
-        let newCompact = environment.horizontalSizeClass == .compact
+        let newCompact = environment.compact
         let newDirection: NSUserInterfaceLayoutDirection =
-          environment.layoutDirection == .rightToLeft ? .rightToLeft : .leftToRight
+          environment.rtl ? .rightToLeft : .leftToRight
         let layoutChanged =
           input?.banner != current.banner || input?.directory != current.directory
           || compact != newCompact
@@ -127,6 +116,7 @@
         validate()
         if layoutChanged {
           invalidateIntrinsicContentSize()
+          sizeChanged?()
           needsLayout = true
         }
       }
@@ -202,6 +192,7 @@
           let newHeight = hint.isHidden ? 0 : hintHeight(width) + AuthMetrics.fieldSpacing
           if oldHeight != newHeight {
             invalidateIntrinsicContentSize()
+            sizeChanged?()
             needsLayout = true
           }
         }

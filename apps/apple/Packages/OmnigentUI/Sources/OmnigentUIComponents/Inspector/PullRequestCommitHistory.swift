@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 struct PullRequestCommitHistory {
   static let openInTabTitle = "Open Commit in New Tab"

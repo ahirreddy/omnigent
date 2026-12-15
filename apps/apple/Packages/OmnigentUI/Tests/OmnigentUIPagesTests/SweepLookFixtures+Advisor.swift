@@ -1,5 +1,5 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
 
 @testable import OmnigentUIComponents
 
@@ -7,7 +7,7 @@ import SwiftUI
 @MainActor
 extension SweepLookFixtures {
   /// The Inbox on Omni Advisor's tab, its suggestion open; empty when `empty`.
-  static func advisorInbox(empty: Bool) -> some View {
+  static func advisorInbox(empty: Bool, in values: NativeViewContext) -> NativeView {
     UserDefaults.standard.set(InboxFilter.advisor.rawValue, forKey: InboxView.filterKey)
     var item = InboxItem(
       id: "suggestion-advisor", kind: .suggestion, sessionId: "hidden",
@@ -32,31 +32,35 @@ extension SweepLookFixtures {
     actions.openLink = { _ in }
     var state = InboxViewState(items: empty ? [other] : [item, other], now: now)
     state.advisorTab = .shown
-    return InboxView(state: state, actions: actions)
+    return InboxView(state: state, actions: actions).makeView(in: values)
   }
 
   /// Settings › Omni Advisor, the caller's switch on.
-  static var advisorSettings: some View {
+  static func advisorSettings(in values: NativeViewContext) -> NativeView {
     var actions = AdvisorActions()
     actions.setEnabled = { _, _ in }
-    return Form {
-      AdvisorSettingsPane(
-        state: AdvisorViewState(
-          settings: .ready(
-            AdvisorSwitches(userOn: true, workspaceEnabled: true, canManageWorkspace: true))),
-        actions: actions)
-      AdvisorSettingsPane(
-        state: AdvisorViewState(
-          settings: .ready(
-            AdvisorSwitches(userOn: false, workspaceEnabled: false, canManageWorkspace: false))),
-        actions: actions)
-    }
-    .formStyle(.grouped)
+    return LookFixtures.settings(
+      NativeStack(
+        spacing: Theme.Spacing.medium,
+        views: [
+          AdvisorSettingsPane(
+            state: AdvisorViewState(
+              settings: .ready(
+                AdvisorSwitches(userOn: true, workspaceEnabled: true, canManageWorkspace: true))),
+            actions: actions
+          ).makeView(in: values),
+          AdvisorSettingsPane(
+            state: AdvisorViewState(
+              settings: .ready(
+                AdvisorSwitches(userOn: false, workspaceEnabled: false, canManageWorkspace: false))),
+            actions: actions
+          ).makeView(in: values),
+        ]))
   }
 
   /// Admin › General's Omni Advisor groups: the workspace switch, a custom prompt and the last
   /// Run now.
-  static var advisorAdmin: some View {
+  static func advisorAdmin(in values: NativeViewContext) -> NativeView {
     var actions = AdvisorActions()
     actions.setEnabled = { _, _ in }
     actions.savePrompt = { $0 }
@@ -68,7 +72,9 @@ extension SweepLookFixtures {
         prompt: "Read the user's sessions from the last day.\nPost at most three items.",
         overridden: true),
       runSummary: "Started 1 run. Skipped: bo@example.com (already running).")
-    return Form { AdvisorAdminSections(state: state, actions: actions) }
-      .formStyle(.grouped)
+    return LookFixtures.settings(
+      NativeStack(
+        spacing: Theme.Spacing.medium,
+        views: [AdvisorAdminSections(state: state, actions: actions).makeView(in: values)]))
   }
 }

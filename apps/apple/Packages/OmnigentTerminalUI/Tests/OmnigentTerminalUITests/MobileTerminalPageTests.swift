@@ -1,6 +1,5 @@
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
   import UIKit
 
@@ -9,43 +8,22 @@
   @MainActor
   @Suite(.serialized)
   struct MobileTerminalPageTests {
-    @Observable final class Route {
+    final class Route {
       var active: TerminalSurfaceController
       var opened: [String] = []
       init(_ active: TerminalSurfaceController) { self.active = active }
     }
 
-    private struct SessionPage: View {
-      let route: Route
-      var body: some View {
-        SessionTerminalView(controller: route.active)
-          .environment(
-            \.openTerminalURL,
-            TerminalLinkOpener { [active = route.active] _ in
-              route.opened.append(active === route.active ? "current" : "previous")
-              return true
-            })
+    private func opener(_ route: Route) -> TerminalLinkOpener {
+      TerminalLinkOpener { [active = route.active] _ in
+        route.opened.append(active === route.active ? "current" : "previous")
+        return true
       }
     }
 
-    @Test func switchingSessionsKeepsTheRightKeyboardAndLinkRoute() async throws {
-      let echo = EchoTerminalConnection()
-      let first = try TerminalSurfaceController(connection: echo)
-      let secondEcho = EchoTerminalConnection()
-      let second = try TerminalSurfaceController(connection: secondEcho)
-      let route = Route(first)
-      let screen = try InProcessWindow(SessionPage(route: route))
-      defer { screen.close() }
-      await screen.settle()
-      let page = try #require(screen.views(MobileTerminalPage.self).first)
-      let tap = try #require(
-        first.view.gestureRecognizers?.compactMap { $0 as? UITapGestureRecognizer }.first)
-      #expect(page.hitTest(CGPoint(x: 30, y: 160), with: nil) === first.view)
-      first.view.tapped(tap)
-      first.view.insertText("first")
-      await screen.settle()
-      #expect(
-        first.view.isFirstResponder && String(bytes: echo.received, encoding: .utf8) == "first")
+    private func exerciseSearch(_ first: TerminalSurfaceController, in screen: InProcessWindow)
+      async throws
+    {
       first.startSearch()
       await screen.settle()
       let bar = try #require(screen.views(MobileTerminalFind.self).first)
@@ -62,7 +40,31 @@
           try #require(escape.action), to: nil, from: escape, for: nil))
       await screen.settle()
       #expect(first.search == nil && first.view.isFirstResponder)
+    }
+
+    @Test func switchingSessionsKeepsTheRightKeyboardAndLinkRoute() async throws {
+      let echo = EchoTerminalConnection()
+      let first = try TerminalSurfaceController(connection: echo)
+      let secondEcho = EchoTerminalConnection()
+      let second = try TerminalSurfaceController(connection: secondEcho)
+      let route = Route(first)
+      let session = SessionTerminalView(controller: route.active, opener: opener(route))
+      let screen = try InProcessWindow(view: session)
+      defer { screen.close() }
+      await screen.settle()
+      let page = try #require(screen.views(MobileTerminalPage.self).first)
+      let tap = try #require(
+        first.view.gestureRecognizers?.compactMap { $0 as? UITapGestureRecognizer }.first)
+      #expect(page.hitTest(CGPoint(x: 30, y: 160), with: nil) === first.view)
+      first.view.tapped(tap)
+      first.view.insertText("first")
+      await screen.settle()
+      #expect(
+        first.view.isFirstResponder && String(bytes: echo.received, encoding: .utf8) == "first")
+      try await exerciseSearch(first, in: screen)
       route.active = second
+      session.show(second)
+      session.openTerminalURL = opener(route)
       await screen.settle()
       #expect(screen.views(MobileTerminalPage.self).first === page)
       #expect(
@@ -84,7 +86,7 @@
       let echo = EchoTerminalConnection()
       let controller = try TerminalSurfaceController(connection: echo)
       let screen = try InProcessWindow(
-        SessionTerminalView(controller: controller), width: 390, height: 670)
+        view: SessionTerminalView(controller: controller), width: 390, height: 670)
       defer { screen.close() }
       await screen.settle()
       let mountedGrid = try #require(controller.gridSize)
@@ -130,7 +132,7 @@
       let echo = EchoTerminalConnection(readOnly: true)
       let controller = try TerminalSurfaceController(connection: echo)
       let screen = try InProcessWindow(
-        SessionTerminalView(controller: controller), width: 340, height: 580)
+        view: SessionTerminalView(controller: controller), width: 340, height: 580)
       defer { screen.close() }
       await screen.settle()
       #expect(screen.views(UILabel.self).contains { $0.accessibilityLabel == "Read-only terminal" })

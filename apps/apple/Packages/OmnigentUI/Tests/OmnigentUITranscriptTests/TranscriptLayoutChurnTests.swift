@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -71,13 +71,15 @@
     private func shortPane(
       _ pane: TranscriptPane, _ conversation: LiveConversation,
       limits: LayoutScrollBudget.Limits = .init()
-    ) async throws -> OffscreenWindow<AnyView> {
+    ) async throws -> OffscreenWindow<NSView> {
       // These start from where the opening leaves the reader; its framing wait runs a tenth as long.
       Theme.Timing.scale = 0.1
       defer { Theme.Timing.scale = 1 }
       TranscriptScrollState.layoutScrollLimits = limits
       let window = transcriptScreen(
-        DockedTranscriptHost(conversation: conversation, pane: pane), width: Self.wide,
+        { context in
+          DockedTranscriptHost(conversation: conversation, pane: pane).makeView(in: context)
+        }, width: Self.wide,
         height: Self.height)
       TranscriptScrollState.layoutScrollLimits = .init()
       try await letOpeningEnd(window)
@@ -87,11 +89,11 @@
     }
 
     /// Changes the pane's size many times a frame apart, as dragging a window's corner does.
-    private func resize(_ pane: TranscriptPane, in window: OffscreenWindow<AnyView>) {
+    private func resize(_ pane: TranscriptPane, in window: OffscreenWindow<NSView>) async {
       for index in 0..<Self.dragSteps {
         pane.width = 380 + CGFloat((index * 53) % 400)
         pane.dock = 40 + CGFloat((index * 17) % 130)
-        window.settle(0.016)
+        await window.settleTasks(limit: .milliseconds(100))
       }
     }
 
@@ -106,17 +108,17 @@
       let pane = TranscriptPane(width: Self.wide, dock: 60)
       let window = try await shortPane(pane, conversation, limits: limits)
       defer { window.close() }
-      let changes: [(name: String, change: () -> Void)] = [
+      let changes: [(name: String, change: () async -> Void)] = [
         ("narrower", { pane.width = 420 }),
         ("dock grew", { pane.dock = 150 }),
         ("plan", { conversation.state.sections = [self.plan()] }),
         ("narrowest", { pane.width = 260 }),
         ("dock fills", { pane.dock = Self.height - 40 }),
-        ("resized", { self.resize(pane, in: window) }),
+        ("resized", { await self.resize(pane, in: window) }),
       ]
       for (name, change) in changes {
         let before = HangTrace.tallies()
-        change()
+        await change()
         try await letTasksRun(window, milliseconds: 300)
         let during = churn(since: before)
         let settled = HangTrace.tallies()
@@ -126,8 +128,6 @@
       }
     }
 
-    /// Measuring the distance moves the position, which is layout changing with nothing new;
-    /// so each look comes once, after layout had time to rest and to forget the drag's heights.
     @Test("A reader at the end is still there after the window was dragged to many sizes")
     func resizeKeepsEnd() async throws {
       let conversation = unevenSession(turns: 80)
@@ -135,13 +135,17 @@
       let window = try await shortPane(pane, conversation)
       defer { window.close() }
       let viewport = TranscriptScrollDriver(screen: window)
-      #expect(await window.waitUntil { viewport.distanceToEnd() < 2 })
+      // The reference list leaves its trailing spacer beyond the bottom row.
+      func atEnd() -> Bool {
+        abs(viewport.maximumOffset - viewport.offset - Theme.Spacing.extraLarge) < 2
+      }
+      #expect(await window.waitUntil { atEnd() })
       let before = HangTrace.tallies()
-      resize(pane, in: window)
+      await resize(pane, in: window)
       pane.dock = 100
       try await letTasksRun(window, milliseconds: Int(FollowedHeights.memory * 1000) + 500)
       let dragged = churn(since: before)
-      #expect(viewport.distanceToEnd() < 2, "\(dragged)")
+      #expect(atEnd(), "\(dragged)")
       // A step of the drag takes at most one scroll for its width and one for its dock.
       #expect(dragged.scrolls <= 2 * Self.dragSteps)
 
@@ -151,7 +155,7 @@
       conversation.append(TranscriptFixture.answer("late", "A late answer", responseID: "late"))
       #expect(try await window.waitUntil { try window.shows("A late answer") })
       try await letTasksRun(window, milliseconds: 500)
-      #expect(viewport.distanceToEnd() < 2, "\(churn(since: late))")
+      #expect(atEnd(), "\(churn(since: late))")
     }
   }
 #endif

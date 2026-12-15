@@ -1,56 +1,49 @@
-public import SwiftUI
+public import Foundation
+public import OmnigentPlatform
 
-/// Otto, the Omnigent mascot, drawn from the web's vector art. Otto's pupils can follow a gaze
-/// offset (the web's tracking eyes), and `isWorking` adds the gentle bob of the working
-/// indicator, which Core Animation runs (``LoopingIndicator``). Both are still under Reduce
-/// Motion.
-public struct OttoView: View {
-  private let gaze: CGSize
-  private let isWorking: Bool
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
-  /// Creates the mascot.
-  /// - Parameters:
-  ///   - gaze: Where Otto looks, each axis from -1 to 1; a working Otto looks ahead.
-  ///   - isWorking: Bob gently, as the working indicator does.
+/// The shared vector mascot. The same Core Animation layers handle gaze and activity.
+public struct OttoView {
+  /// Horizontal and vertical offset for the eyes when idle.
+  public var gaze: CGSize
+  /// Whether Otto shows activity with a gentle bob.
+  public var isWorking: Bool
+
+  /// Creates Otto with an initial gaze and activity state.
   public init(gaze: CGSize = .zero, isWorking: Bool = false) {
     self.gaze = gaze
     self.isWorking = isWorking
   }
 
-  /// The mascot.
-  public var body: some View {
-    Group {
-      if isWorking {
-        LoopingIndicator(shape: .otto, motion: .bob(amplitude: 2, duration: 0.8))
-      } else {
-        canvas
-      }
-    }
-    .aspectRatio(1, contentMode: .fit)
-    .accessibilityElement()
-    .accessibilityLabel("Otto")
-    .accessibilityAddTraits(.isImage)
+  /// Builds the vector artwork and exposes it as one accessible image.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let host = LoopingLayerHost()
+    update(host, in: context)
+    #if os(macOS)
+      host.setAccessibilityElement(true)
+      host.setAccessibilityLabel("Otto")
+      host.setAccessibilityRole(.image)
+    #else
+      host.isAccessibilityElement = true
+      host.accessibilityLabel = "Otto"
+      host.accessibilityTraits = .image
+    #endif
+    return host
   }
 
-  private var canvas: some View {
-    Canvas { context, size in
-      let scale = min(size.width, size.height) / 1_024
-      let origin = CGPoint(
-        x: (size.width - 1_024 * scale) / 2, y: (size.height - 1_024 * scale) / 2)
-      let maxOffset: CGFloat = 9.3
-      let pupil = CGSize(
-        width: reduceMotion ? 0 : max(-1, min(1, gaze.width)) * maxOffset,
-        height: reduceMotion ? 0 : max(-1, min(1, gaze.height)) * maxOffset)
-      for (index, part) in OttoArt.parts.enumerated() {
-        var transform = CGAffineTransform(translationX: origin.x, y: origin.y)
-          .scaledBy(x: scale, y: scale)
-        if part.role == .pupil {
-          transform = transform.translatedBy(x: pupil.width, y: pupil.height)
-        }
-        context.fill(OttoPaths.shared.path(index).applying(transform), with: .color(part.fill))
-      }
-    }
+  /// Updates the existing layers while respecting Reduce Motion and window activity.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    guard let host = view as? LoopingLayerHost else { return }
+    host.gaze = isWorking || context.accessibilityReduceMotion ? .zero : gaze
+    host.configure(
+      shape: .otto, motion: .bob(amplitude: 2, duration: 0.8),
+      colors: LoopingColors(.secondary, for: .otto, in: context),
+      isAnimating: isWorking && !context.accessibilityReduceMotion && context.windowIsActive)
   }
 }
 
@@ -59,19 +52,19 @@ public struct OttoView: View {
 final class OttoPaths {
   static let shared = OttoPaths()
 
-  private let paths: [Path]
+  private let paths: [CGPath]
 
   private init() {
     paths = OttoArt.parts.map { SVGPath.parse($0.path) }
   }
 
-  func path(_ index: Int) -> Path { paths[index] }
+  func path(_ index: Int) -> CGPath { paths[index] }
 }
 
 /// A parser for the absolute `M`, `L`, `C` and `Z` path commands the mascot art uses.
 nonisolated enum SVGPath {
-  static func parse(_ data: String) -> Path {
-    var path = Path()
+  static func parse(_ data: String) -> CGPath {
+    let path = CGMutablePath()
     var numbers: [CGFloat] = []
     var command: Character?
     var token = ""
@@ -83,7 +76,7 @@ nonisolated enum SVGPath {
     for character in data {
       if character.isLetter, character != "e" {
         endNumber()
-        if let command { apply(command, numbers, to: &path) }
+        if let command { apply(command, numbers, to: path) }
         numbers.removeAll(keepingCapacity: true)
         command = character
       } else if character == " " || character == "," {
@@ -96,11 +89,11 @@ nonisolated enum SVGPath {
       }
     }
     endNumber()
-    if let command { apply(command, numbers, to: &path) }
+    if let command { apply(command, numbers, to: path) }
     return path
   }
 
-  private static func apply(_ command: Character, _ numbers: [CGFloat], to path: inout Path) {
+  private static func apply(_ command: Character, _ numbers: [CGFloat], to path: CGMutablePath) {
     func point(_ index: Int) -> CGPoint { CGPoint(x: numbers[index], y: numbers[index + 1]) }
     switch command {
     case "M", "L":

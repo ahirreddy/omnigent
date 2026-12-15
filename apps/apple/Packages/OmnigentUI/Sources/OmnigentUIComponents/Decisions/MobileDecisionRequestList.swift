@@ -1,9 +1,9 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
   /// The phone sheet and the expanded dock use the same ordered decisions and selection action.
-  struct MobileDecisionRequestList: UIViewRepresentable {
+  struct MobileDecisionRequestList: NativeControlConfiguration {
     let cards: [DecisionCard]
     let model: DecisionDockModel
     let selected: String?
@@ -22,11 +22,13 @@
       self.select = select
     }
 
-    func makeUIView(context: Context) -> MobileDecisionRequestTable {
+    typealias Coordinator = Void
+    typealias Control = MobileDecisionRequestTable
+    func makeControl(context: Context) -> MobileDecisionRequestTable {
       MobileDecisionRequestTable(sheet: sheet)
     }
 
-    func updateUIView(_ view: MobileDecisionRequestTable, context: Context) {
+    func refresh(_ view: MobileDecisionRequestTable, context: Context) {
       let rows = cards.map { card in
         MobileDecisionRequestTable.Row(
           card: card, phase: model.state.phase(of: card),
@@ -36,8 +38,8 @@
       view.apply(rows, font: codeFont, environment: context.environment, select: select)
     }
 
-    func sizeThatFits(
-      _ proposal: ProposedViewSize, uiView: MobileDecisionRequestTable, context: Context
+    func measure(
+      _ proposal: ControlSizeLimit, control uiView: MobileDecisionRequestTable, context: Context
     ) -> CGSize? {
       guard !sheet, let width = proposal.width, width.isFinite else { return nil }
       return CGSize(width: width, height: uiView.dockHeight(at: width))
@@ -53,13 +55,13 @@
     }
 
     private struct Style: Equatable {
-      let type: DynamicTypeSize
-      let direction: LayoutDirection
+      let type: InterfaceTextSize
+      let direction: InterfaceDirection
       let width: LayoutWidth
       let bold: Bool
       let increasedContrast: Bool
       let theme: OmnigentTheme
-      let scheme: ColorScheme
+      let scheme: InterfaceScheme
       let enabled: Bool
       let links: Bool
       let prefix: String
@@ -70,7 +72,7 @@
     private var rows: [String: Row] = [:]
     private var order: [String] = []
     private var rowStyle: Style?
-    private var environment = EnvironmentValues()
+    private var environment = NativeViewContext()
     private var select: ((String) -> Void)?
     private let measuring = MobileDecisionRequestCell()
     private var heights: [String: CGFloat] = [:]
@@ -102,7 +104,7 @@
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     func apply(
-      _ next: [Row], font: MessageCodeFont, environment: EnvironmentValues,
+      _ next: [Row], font: MessageCodeFont, environment: NativeViewContext,
       select: @escaping (String) -> Void
     ) {
       self.environment = environment

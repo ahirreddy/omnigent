@@ -6,13 +6,32 @@
   import OmnigentViewTesting
   import OmnigentViewTextReading
   @testable import OmnigentUITestSupport
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
 
   @MainActor
   struct RemoteHostHistoryTests {
+    func hostManager(
+      _ provider: RemoteHostProvider, history: RemoteHostLaunchHistory, server: String
+    ) -> NSView {
+      let root = NativeSlot(frame: .zero)
+      var context = NativeViewContext(view: root)
+      context.appearsActive = true
+      context.remoteHostProviderSource = RemoteHostProviderSource(history: history) { provider }
+      root.content = ConnectHostSheet(serverURL: server) {}.makeView(in: context)
+      return root
+    }
+
+    func hostInventory(_ list: RemoteHostList) -> OffscreenWindow<NSView> {
+      let root = NativeSlot(frame: .zero)
+      var context = NativeViewContext(view: root)
+      context.appearsActive = true
+      root.content = NativeScrollPane(content: list.makeView(in: context))
+      return OffscreenWindow(root, width: 640, height: 500)
+    }
+
     @Test("An active terminal survives dismissing the manager; metadata survives restarting Omni")
     func history() async throws {
       let suite = UUID().uuidString
@@ -24,7 +43,7 @@
       var send: (@MainActor (RemoteHostEvent) -> Void)?
       let provider = RemoteHostProvider(name: "Test", instanceTypes: []) { _, _, _, emit in
         send = emit
-        return AnyView(Text("Setup"))
+        return NSTextField(labelWithString: "Setup")
       }
       let terminal = try history.start(
         .launch("large"), name: "build", server: server, provider: provider)
@@ -51,7 +70,7 @@
     }
     @Test("Launching a remote host uses the chosen instance type and this sheet's server")
     func remoteHostPicker() async throws {
-      let choices = NewSessionOptionLog()
+      var choices: [String] = []
       let suite = UUID().uuidString
       let defaults = try #require(UserDefaults(suiteName: suite))
       defer { defaults.removePersistentDomain(forName: suite) }
@@ -60,24 +79,24 @@
       func run(
         _ task: RemoteHostOperation, _: String, _ url: URL,
         _ emit: @escaping @MainActor (RemoteHostEvent) -> Void
-      ) -> AnyView {
-        choices.events.append("\(task.detail ?? "") \(url.absoluteString)")
+      ) -> NSView {
+        choices.append("\(task.detail ?? "") \(url.absoluteString)")
         emit(.hostname("test-machine"))
-        return AnyView(Text("Interactive prompt"))
+        return NSTextField(labelWithString: "Interactive prompt")
       }
       let provider = RemoteHostProvider(name: "Compute", instanceTypes: sizes, run: run)
-      let sheet = ConnectHostSheet(serverURL: "https://example.test") {}
-        .environment(
-          \.remoteHostProviderSource, RemoteHostProviderSource(history: history) { provider })
-      let screen = OffscreenWindow(ComposerSheetHost(sheet: sheet))
+      let manager = hostManager(provider, history: history, server: "https://example.test")
+      let screen = OffscreenWindow(manager, width: 640, height: 540)
       defer { screen.close() }
       await screen.drainTasks()
       let menu = try screen.menu(at: 0)
       try screen.choose("Large", in: menu)
-      try screen.tapButton(1)
+      let launch = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first { $0.title == "Launch Host" })
+      try screen.click(launch)
       await screen.drainTasks()
       #expect(try screen.shows("Interactive prompt"))
-      #expect(choices.events == ["Large https://example.test"])
+      #expect(choices == ["Large https://example.test"])
     }
 
     @Test("A cached host offers restart and each extension period for that exact instance")
@@ -93,12 +112,10 @@
         supportsNames: true, canRestart: true, extensionModes: ["default", "overnight", "workweek"]
       ) { operation, name, _, _ in
         if operation == .extend("overnight") { target = name }
-        return AnyView(Text("Extension output"))
+        return NSTextField(labelWithString: "Extension output")
       }
-      let sheet = ConnectHostSheet(serverURL: "https://example.test") {}
-        .environment(
-          \.remoteHostProviderSource, RemoteHostProviderSource(history: history) { provider })
-      let screen = OffscreenWindow(ComposerSheetHost(sheet: sheet))
+      let manager = hostManager(provider, history: history, server: "https://example.test")
+      let screen = OffscreenWindow(manager, width: 640, height: 540)
       defer { screen.close() }
       #expect(try await screen.waitUntil { try screen.shows("worker.example.test") })
       let actions = try screen.menu(at: 1)
@@ -126,13 +143,10 @@
         name: "Compute", instanceTypes: ["small"], canRestart: true, live: live
       ) { operation, name, server, _ in
         if operation == .connect { target = "\(name) on \(server.absoluteString)" }
-        return AnyView(Text("Host connection"))
+        return NSTextField(labelWithString: "Host connection")
       }
-      let sheet = ConnectHostSheet(serverURL: "https://example.test") {}
-        .environment(
-          \.remoteHostProviderSource, RemoteHostProviderSource(history: history) { provider })
-      let screen = OffscreenWindow(
-        ComposerSheetHost(sheet: sheet.environment(\.scenePhase, .active)))
+      let manager = hostManager(provider, history: history, server: "https://example.test")
+      let screen = OffscreenWindow(manager, width: 640, height: 600)
       defer { screen.close() }
       #expect(try await screen.waitUntil { try screen.shows("Running") })
       #expect(try screen.shows("node.example.test"))
@@ -227,12 +241,13 @@
           return [.action(.init(title: "Connect Omni") { chosen.append(name) })]
         }
       }
-      let screen = OffscreenWindow(actions(for: "first"))
+      let controls = actions(for: "first").makeView()
+      let screen = OffscreenWindow(controls)
       defer { screen.close() }
       let button = try #require(screen.allViews.compactMap { $0 as? MacDeferredMenuButton }.first)
       #expect(opened.isEmpty)
       try screen.choose("Connect Omni", in: screen.menu(at: 0))
-      screen.host.rootView = actions(for: "second")
+      controls.apply(actions(for: "second"), in: .init())
       screen.settle()
       #expect(screen.allViews.contains(button))
       #expect(opened == ["first"])
@@ -255,16 +270,16 @@
       let provider = RemoteHostProvider(
         name: "Compute", instanceTypes: ["small", "large"], knownInstances: hosts,
         canRestart: true, extensionModes: ["overnight"], live: live
-      ) { _, _, _, _ in AnyView(EmptyView()) }
+      ) { _, _, _, _ in NSView() }
       var operations: [RemoteHostOperation] = []
       var targets: [String] = []
-      let screen = OffscreenWindow(
-        Form {
-          RemoteHostList(provider: provider, defaultType: "small", records: []) { operation, name in
-            operations.append(operation)
-            targets.append(name)
-          }
-        }.formStyle(.grouped).environment(\.scenePhase, .active))
+      let list = RemoteHostList(
+        provider: provider, defaultType: "small", records: []
+      ) { operation, name in
+        operations.append(operation)
+        targets.append(name)
+      }
+      let screen = hostInventory(list)
       defer { screen.close() }
       #expect(try await screen.waitUntil { try screen.shows("small · east") })
       try screen.type("second", intoField: 0)
@@ -283,6 +298,7 @@
       try screen.choose("Start", in: beforeRefresh)
       try choose("Overnight", in: "Extend", on: screen)
       try choose("Diagnostics", in: "Tools", on: screen)
+      SystemSideEffects.answer(alert: .alertSecondButtonReturn, for: screen.window)
       try choose("Stop…", on: screen)
       await screen.drainTasks()
       try choose("Restart…", on: screen)
@@ -309,7 +325,8 @@
             title: "Worker", live: true, hostname: reading.report?.hostname, reading: reading))
       }
       present("running")
-      let screen = OffscreenWindow(view(), width: 320, height: 140)
+      let controls = view().makeView()
+      let screen = OffscreenWindow(controls, width: 320, height: 140)
       defer { screen.close() }
       let field = try #require(screen.allViews.compactMap { $0 as? HostSummaryField }.first)
       #expect(field.isSelectable && !field.isEditable)
@@ -320,7 +337,7 @@
       editor.setSelectedRange(NSRange(hostname, in: editor.string))
       present("shutting down")
       reading.receive(.failure(URLError(.timedOut)))
-      screen.host.rootView = view()
+      controls.apply(view(), in: .init())
       screen.settle()
       #expect(field.currentEditor() === editor)
       let range = try #require(Range(editor.selectedRange(), in: editor.string))
@@ -330,7 +347,7 @@
       #expect(field.stringValue.contains("small · east"))
     }
 
-    private func refreshHosts(in screen: OffscreenWindow<some View>) throws {
+    private func refreshHosts(in screen: OffscreenWindow<NSView>) throws {
       try screen.withAccessibilityTree {
         let button = try screen.accessibilityElement("remote-host-refresh")
         let action = NSSelectorFromString("accessibilityPerformPress")
@@ -340,7 +357,7 @@
     }
 
     private func checkHostnameCopy(
-      _ hostname: String, throughResizeOf screen: OffscreenWindow<some View>
+      _ hostname: String, throughResizeOf screen: OffscreenWindow<NSView>
     ) throws {
       let field = try #require(
         screen.allViews.compactMap { $0 as? HostSummaryField }
@@ -363,7 +380,7 @@
     }
 
     private func choose(
-      _ title: String, in submenu: String? = nil, on screen: OffscreenWindow<some View>
+      _ title: String, in submenu: String? = nil, on screen: OffscreenWindow<NSView>
     ) throws {
       let actions = try screen.menu(at: 0)
       if let submenu {

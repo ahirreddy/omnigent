@@ -1,5 +1,5 @@
 import CoreText
-import SwiftUI
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
@@ -24,12 +24,12 @@ final class ToolDiffDocument {
     let added: PlatformColor
     let removed: PlatformColor
 
-    init(_ font: Font, in environment: EnvironmentValues) {
-      self.font = font.resolve(in: environment.fontResolutionContext).ctFont as PlatformFont
-      primary = PlatformColor(ThemeColor.primary.resolve(in: environment))
-      secondary = PlatformColor(ThemeColor.secondary.resolve(in: environment))
-      added = PlatformColor(ThemeColor.diffAdded.resolve(in: environment))
-      removed = PlatformColor(ThemeColor.diffRemoved.resolve(in: environment))
+    init(_ font: NativeFont, in environment: NativeViewContext) {
+      self.font = font
+      primary = ThemeColor.primary.resolve(in: environment)
+      secondary = ThemeColor.secondary.resolve(in: environment)
+      added = ThemeColor.diffAdded.resolve(in: environment)
+      removed = ThemeColor.diffRemoved.resolve(in: environment)
     }
   }
 
@@ -43,7 +43,7 @@ final class ToolDiffDocument {
 
   @discardableResult
   func show(
-    _ next: ArraySlice<DiffSummary.Line>, font: Font, in environment: EnvironmentValues,
+    _ next: ArraySlice<DiffSummary.Line>, font: NativeFont, in environment: NativeViewContext,
     selection: NSRange? = nil, restoreSelection: ((NSRange) -> Void)? = nil
   ) -> Bool {
     let style = Appearance(font, in: environment)

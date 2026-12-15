@@ -5,18 +5,16 @@
   /// gives its own.
   @MainActor
   struct TranscriptTableAssistive {
-    /// Keyboard navigation reaches every control: a message takes focus, as a SwiftUI one made
-    /// focusable for activation does.
+    /// Full Keyboard Access allows the message itself to take focus.
     var keyboardNavigates: @MainActor () -> Bool = {
       NSApplication.shared.isFullKeyboardAccessEnabled
     }
-    /// VoiceOver is on: every message shows its actions, as a SwiftUI row's do.
+    /// VoiceOver keeps message actions visible.
     var voiceOverIsOn: @MainActor () -> Bool = { NSWorkspace.shared.isVoiceOverEnabled }
   }
 
-  /// A text cell's keyboard focus, as a SwiftUI message row's: with keyboard navigation on, the
-  /// message takes focus, which reveals its actions and rings it, and they stay shown while
-  /// focus moves on to one of them.
+  /// Keyboard focus rings the message and reveals its actions. Keep them visible as focus
+  /// moves from the message to one of its controls.
   extension TranscriptTableTextCell {
     static var assistive = TranscriptTableAssistive()
 

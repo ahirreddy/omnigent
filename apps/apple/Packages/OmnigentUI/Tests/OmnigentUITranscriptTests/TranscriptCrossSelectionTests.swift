@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -27,7 +27,9 @@
             TranscriptFixture.answer("last", "After Ω tail"),
           ]))
       let screen = transcriptScreen(
-        TableTranscriptHost(conversation: conversation, actions: actions),
+        { context in
+          TableTranscriptHost(conversation: conversation, actions: actions).makeView(in: context)
+        },
         width: CGFloat(width), height: 550)
       defer { screen.close() }
       try await letOpeningEnd(screen)
@@ -45,16 +47,18 @@
       #expect(origin.tryToPerform(#selector(NSText.copy(_:)), with: nil))
       #expect(pasteboard.string(forType: .string) == expected)
       #expect(try screen.shows("Reply"))
-      let buttons = screen.controlFrames
+      let reply = try #require(screen.visibleTranscriptButton("selection-reply"))
+      let ask = try #require(screen.visibleTranscriptButton("selection-side-chat"))
+      let popup = try #require(unsafe reply.superview)
+      #expect(unsafe popup === ask.superview)
+      let frame = screen.host.convert(popup.bounds, from: popup)
       let quoteBounds = try #require(origin.dragSelection?.rect)
       let anchor = screen.host.convert(quoteBounds, from: nil)
-      let targets = buttons.filter {
-        $0.minY > anchor.maxY - 2 && $0.minY < anchor.maxY + 12
-          || $0.maxY > anchor.minY - 12 && $0.maxY < anchor.minY + 2
-      }.sorted { $0.minX < $1.minX }
-      try #require(targets.count == 2, "\(targets) near \(anchor), all \(buttons)")
-      let target = targets[reverse ? 1 : 0]
-      try screen.click(CGPoint(x: target.midX, y: target.midY))
+      #expect(
+        abs(frame.maxY - anchor.minY) <= Theme.Spacing.small + 1
+          || abs(frame.minY - anchor.maxY) <= Theme.Spacing.small + 1)
+      #expect(reply.frame.midX < ask.frame.midX)
+      try screen.click(reverse ? ask : reply)
       try await letTasksRun(screen)
       #expect(log.entries == [(reverse ? "ask " : "reply ") + expected])
       #expect(first.selectedRange().length == 0)
@@ -79,7 +83,9 @@
       var actions = ConversationActions()
       actions.replyWithSelection = { _ in }
       let screen = transcriptScreen(
-        TableTranscriptHost(conversation: conversation, actions: actions),
+        { context in
+          TableTranscriptHost(conversation: conversation, actions: actions).makeView(in: context)
+        },
         width: 440, height: 700)
       defer { screen.close() }
       try await letOpeningEnd(screen)
@@ -103,19 +109,22 @@
     }
 
     @Test("Dragging out of one transcript into another never quotes its text")
-    func separatePanes() throws {
-      func pane(_ text: String) -> some View {
-        ScrollView {
-          MessageMarkdown(text: text).environment(\.messageTextRenderer, .textKit).padding(20)
-        }.transcriptSelectionPopup(reply: { _ in }, ask: nil)
-      }
+    func separatePanes() async throws {
+      var actions = ConversationActions()
+      actions.replyWithSelection = { _ in }
       let screen = transcriptScreen(
-        HStack {
-          pane("First pane here")
-          pane("Second pane there")
-        },
-        width: 700, height: 260)
+        { context in
+          let panes = NativeStack(.horizontal, alignment: .fill)
+          for text in ["First pane here", "Second pane there"] {
+            let state = ConversationViewState(
+              header: TranscriptFixture.header, rows: [TranscriptFixture.answer("row", text)])
+            let pane = TranscriptView(state: state, actions: actions, scrollToLatestRequest: 0)
+            panes.append(pane.makeView(in: context), share: 1)
+          }
+          return panes
+        }, width: 700, height: 260)
       defer { screen.close() }
+      try await letOpeningEnd(screen)
       let first = try editor(containing: "First", in: screen)
       let other = try editor(containing: "Second", in: screen)
       try drag(from: point(at: 3, in: first), to: point(at: 5, in: other), in: screen.window)
@@ -123,7 +132,7 @@
       #expect(other.selectedRange().length == 0)
     }
 
-    private func editor(containing word: String, in screen: OffscreenWindow<AnyView>) throws
+    private func editor(containing word: String, in screen: OffscreenWindow<NSView>) throws
       -> MessageTextKitView
     {
       if let content = MessageTextFixture.contentViews(in: screen).first(where: {

@@ -1,7 +1,6 @@
 #if os(macOS)
   import AppKit
   import OmnigentPlatform
-  import SwiftUI
 
   /// A code block's controls, as ``CodeBlockView`` draws them: Wrap, Download and a Copy button
   /// that says "Copied" for a moment. The text draws the language beside them.
@@ -113,7 +112,7 @@
         if copyButton.imagePosition != position { copyButton.imagePosition = position }
       }
       for button in [copyButton, downloadButton, wrapButton] {
-        // Copy is as wide as its icon, the gap and its title, unrounded, as SwiftUI lays it out.
+        // Size the Copy button to its icon, gap and label before rounding.
         let content =
           button === copyButton && button.imagePosition != .imageOnly
           ? copyWidth : 0

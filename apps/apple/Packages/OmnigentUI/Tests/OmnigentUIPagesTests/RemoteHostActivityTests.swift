@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
@@ -11,10 +11,10 @@
     @Test("Activity labels wrap beside the live terminal button in either layout direction")
     func activityRowLayout() throws {
       let view = HostActivityView(frame: .zero)
-      var environment = EnvironmentValues()
+      var environment = NativeViewContext()
       let summary = String(repeating: "Checking connected resources ", count: 4)
       let live = MacHostActivityRow(name: "worker", summary: summary, date: "Today", open: {})
-      for direction in [LayoutDirection.leftToRight, .rightToLeft] {
+      for direction in [InterfaceDirection.leftToRight, .rightToLeft] {
         environment.layoutDirection = direction
         view.show(live, environment: environment)
         let wide = view.place(at: 640, apply: false)
@@ -42,7 +42,7 @@
       let other = try #require(URL(string: "https://example.test/second"))
       let provider = RemoteHostProvider(name: "Test", instanceTypes: []) { operation, _, _, emit in
         if operation == .stop { emit(.exited(0)) }
-        return AnyView(Text("Terminal output for \(operation.label)"))
+        return NSTextField(labelWithString: "Terminal output for \(operation.label)")
       }
       let oldest = try history.start(
         .tool(id: "check", title: "Diagnostics"), name: "worker", server: server, provider: provider
@@ -53,11 +53,9 @@
       _ = try history.start(
         .tool(id: "other", title: "Other operation"), name: "other", server: other,
         provider: provider)
-      let sheet = ConnectHostSheet(serverURL: server.absoluteString) {}
-        .environment(
-          \.remoteHostProviderSource, RemoteHostProviderSource(history: history) { provider })
       for _ in 0..<2 {
-        let screen = OffscreenWindow(sheet, width: 640, height: 500)
+        let manager = hostManager(provider, history: history, server: server.absoluteString)
+        let screen = OffscreenWindow(manager, width: 640, height: 500)
         defer { screen.close() }
         await screen.drainTasks()
         let scroll = try #require(

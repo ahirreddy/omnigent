@@ -1,11 +1,17 @@
 import Foundation
 import OmnigentCoreFFI
 import OmnigentDeepLinks
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentTerminalStores
 import OmnigentUIComponents
 import OmnigentWorkspaceUI
-import SwiftUI
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// The right panel's content for one conversation, as the web's workspace rail has it: Files,
 /// Changes and Search over the core's workspace reads, files and diffs opening as panel tabs,
@@ -31,13 +37,16 @@ struct WorkspacePanelSlots {
   /// Starts a side chat; `nil` hides it.
   var newSideChat: (@MainActor () -> Void)?
   /// The Agents tab; `nil` lists the conversation's own sub-agents.
-  var agents: AnyView?
+  var agents: NativeView?
   /// The Tasks tab; `nil` hides it.
   var tasks: TasksSlot?
   /// The conversation's composer, for path references and "Ask About This".
   let composer: ComposerStore?
   /// Shows a failure, such as a path that would not open.
   var report: @MainActor (String) -> Void = { _ in }
+
+  var context = NativeViewContext()
+  var views = WorkspacePanelViews()
 
   private func commitLauncher(_ panel: SessionPanelStore) -> (@MainActor (String) -> Void)? {
     guard panel.usesHostPullRequests, let url = panel.openPullRequest,
@@ -58,7 +67,8 @@ struct WorkspacePanelSlots {
       slots.pullRequests = PullRequestAdapter.state(panel)
       slots.refreshPullRequests = { Task { await panel.reloadPullRequests() } }
       slots.pullRequestPanel = PullRequestPanelSlots.extras(
-        panel, canEdit: canEdit, sandbox: pullRequestSandbox, openCommitInTab: commitLauncher(panel)
+        panel, canEdit: canEdit, sandbox: pullRequestSandbox,
+        openCommitInTab: commitLauncher(panel), in: context
       )
       if panel.usesHostPullRequests, let open = tabRoutes?.openPullRequest {
         slots.pullRequestPanel.actions.select = { open($0) }
@@ -78,19 +88,26 @@ struct WorkspacePanelSlots {
     if canEdit, let composer {
       actions.ask = { span in WorkspaceReviewAdapter.ask(span, composer) }
     }
-    slots.files = WorkspaceDownloadDestination.panel(workspace, actions: actions, report: report) {
+    let source = WorkspaceDownloadDestination.Source(
+      workspace: workspace, actions: actions, report: report)
+    slots.files = WorkspaceDownloadDestination.panel(
+      source, in: context, reusing: views.files
+    ) {
       FileTreeView(
         model: workspace.tree, source: workspace.source, actions: $0, sandbox: fileSandbox)
     }
+    views.files = slots.files as? WorkspaceDownloadDestination
     let openDiff: (ChangedFile) -> Void = { file in
       Task { await workspace.open(.diff(path: file.path)) }
     }
-    slots.changes = WorkspaceDownloadDestination.panel(workspace, actions: actions, report: report)
-    {
+    slots.changes = WorkspaceDownloadDestination.panel(
+      source, in: context, reusing: views.changes
+    ) {
       ChangedFilesList(
         model: workspace.changes, source: workspace.source, actions: $0, sandbox: fileSandbox,
         onOpen: openDiff)
     }
+    views.changes = slots.changes as? WorkspaceDownloadDestination
     if panel?.offersContentSearch == true {
       let openMatch: (OmnigentWorkspaceUI.ContentMatch) -> Void = { match in
         Task { await workspace.open(.file(path: match.path, line: match.line)) }
@@ -103,18 +120,31 @@ struct WorkspacePanelSlots {
         slots.setContentSearch(search(actions))
       #else
         slots.search = WorkspaceDownloadDestination.panel(
-          workspace, actions: actions, report: report, content: search)
+          source, in: context, reusing: views.search,
+          content: search)
+        views.search = slots.search as? WorkspaceDownloadDestination
       #endif
     }
-    slots.documents = Self.documents(workspace, actions: actions, report: report)
+    slots.documents = Self.documents(
+      workspace, actions: actions, report: report, in: context, views: views)
     return slots
   }
 
   /// The open files and diffs as panel tabs.
   static func documents(
     _ workspace: WorkspaceBrowserModel, actions: WorkspaceActions,
-    report: @escaping @MainActor (String) -> Void = { _ in }
+    report: @escaping @MainActor (String) -> Void = { _ in },
+    in context: NativeViewContext = .init(), views: WorkspacePanelViews = WorkspacePanelViews()
   ) -> InspectorDocuments {
+    var values = context
+    values.workspaceMarkdownRenderer = WorkspaceActionsAdapter.markdownRenderer
+    let viewer = WorkspaceDownloadDestination.panel(
+      .init(workspace: workspace, actions: actions, report: report),
+      in: values, reusing: views.documents
+    ) {
+      WorkspaceDocumentView(model: workspace, actions: $0)
+    }
+    views.documents = viewer
     let find = { (id: String) in workspace.openDocuments.first { $0.tabID == id } }
     return InspectorDocuments(
       tabs: workspace.openDocuments.map(tab),
@@ -129,13 +159,9 @@ struct WorkspacePanelSlots {
       },
       closeGroup: { kept in Task { await workspace.closeDocuments(except: kept) } },
       showPanel: { workspace.hideDocument() },
-      content: WorkspaceDownloadDestination.panel(workspace, actions: actions, report: report) {
-        WorkspaceDocumentView(model: workspace, actions: $0)
-          .environment(\.workspaceMarkdownRenderer, WorkspaceActionsAdapter.markdownRenderer)
-      })
+      content: viewer)
   }
 
-  /// A file tab shows the file's symbol; a diff tab the changes symbol.
   static func tab(_ document: WorkspaceDocument) -> InspectorDocumentTab {
     let name = WorkspacePaths.name(of: document.path)
     switch document {

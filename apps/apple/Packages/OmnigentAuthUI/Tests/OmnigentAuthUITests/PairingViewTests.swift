@@ -3,7 +3,6 @@
   import Foundation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentAuthUI
@@ -12,7 +11,7 @@
   @MainActor
   @Suite("Pairing views", .serialized)
   struct PairingViewTests {
-    private func hosted(_ servers: [String]) -> OffscreenWindow<PairingSettingsView> {
+    private func hosted(_ servers: [String]) -> OffscreenWindow<NSView> {
       OffscreenWindow(PairingSettingsView(servers: servers), width: 520, height: 620)
     }
 
@@ -106,7 +105,6 @@
 #if os(iOS)
   import UIKit
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
   @testable import OmnigentAuthUI
 
@@ -149,9 +147,8 @@
 
     @Test("The native camera button switches direction and hides for a single camera")
     func switchButton() throws {
-      let scanner = PairingCameraController()
-      scanner.loadViewIfNeeded()
-      let button = try #require(scanner.view.subviews.compactMap { $0 as? UIButton }.first)
+      let scanner = PairingCameraView(frame: .zero)
+      let button = try #require(scanner.subviews.compactMap { $0 as? UIButton }.first)
       scanner.update(forward: ["fixture.outer"], backward: ["fixture.rear"])
       #expect(!button.isHidden)
       #expect(button.configuration?.title == "Use Forward Camera")
@@ -193,8 +190,9 @@
         ],
         readCameraCode: { _ in nil },
         disconnect: { calls.append("disconnect " + $0) }, forget: { calls.append("forget " + $0) })
-      let screen = try InProcessWindow(
-        Form { PairedMacsSection() }.environment(\.phonePairingActions, actions))
+      var options = AuthViewOptions()
+      options.phonePairingActions = actions
+      let screen = try InProcessWindow(view: PairedMacsSection().makeView(options: options))
       defer { screen.close() }
       await screen.settle()
       #expect(!screen.labels.contains("Disconnect " + second))
@@ -210,11 +208,19 @@
       var scanner = PairingScannerSheet(
         validator: ServerURLValidator { .success($0) }, connect: { calls.append($0) })
       scanner.camera = { receive in
-        AnyView(
-          VStack {
-            Button("Scan unsupported server") { receive("unsupported fixture") }
-            Button("Scan test code") { receive("camera fixture") }
-          })
+        let stack = UIStackView()
+        stack.axis = .vertical
+        stack.distribution = .fillEqually
+        for (title, code) in [
+          ("Scan unsupported server", "unsupported fixture"),
+          ("Scan test code", "camera fixture"),
+        ] {
+          let button = UIButton(
+            type: .system, primaryAction: UIAction(title: title) { _ in receive(code) })
+          button.accessibilityLabel = title
+          stack.addArrangedSubview(button)
+        }
+        return stack
       }
       let actions = PhonePairingActions(
         servers: [],
@@ -225,7 +231,9 @@
             calls.append("install")
           }
         }, disconnect: { _ in }, forget: { _ in })
-      let screen = try InProcessWindow(scanner.environment(\.phonePairingActions, actions))
+      var options = AuthViewOptions()
+      options.phonePairingActions = actions
+      let screen = try InProcessWindow(view: scanner.makeView(options: options))
       defer { screen.close() }
       await screen.settle()
       try await screen.activate("Scan unsupported server")

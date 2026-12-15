@@ -1,15 +1,15 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
   extension MacSidebarNavigationTests {
-    func checkServerMenu<Content: View>(
-      _ menu: NSMenu, server: NSButton, screen: OffscreenWindow<Content>, managed: ServerChoice,
+    func checkServerMenu(
+      _ menu: NSMenu, server: NSButton, screen: OffscreenWindow<NSView>, managed: ServerChoice,
       recent: ServerChoice
     ) throws {
       menu.update()
@@ -54,31 +54,28 @@
       appearance.open = { calls.append("appearance") }
       let settings = SettingsScreenPresenter()
       settings.open = { calls.append("settings") }
-      var fullSettings: OpenSettingsScreenAction?
-      func header() -> some View {
-        SidebarHeader(state: state, actions: actions)
-          .environment(\.usesAppKitSidebarRows, true)
-          .environment(
-            \.openAppearanceSettings, OpenAppearanceSettingsAction(presenter: appearance)
-          )
-          .environment(\.openSettingsScreen, fullSettings)
+      var context = NativeViewContext()
+      context.openAppearanceSettings = OpenAppearanceSettingsAction(presenter: appearance)
+      func header() -> MacSidebarHeader {
+        SidebarHeader(state: state, actions: actions).content(in: context)
       }
-      let screen = OffscreenWindow(header(), width: 280, height: 60)
+      let view = header().makeView(in: context)
+      let screen = OffscreenWindow(view, width: 280, height: 60)
       defer { screen.close() }
       let button = try control("server-switcher", in: screen)
       let menu = try screen.openMenu(button)
       state.servers = [first, renamed]
       actions.switchServer = { calls.append($0.name) }
       actions.addServer = { calls.append("new connect") }
-      fullSettings = OpenSettingsScreenAction(presenter: settings)
-      screen.host.rootView = header()
+      context.openSettingsScreen = OpenSettingsScreenAction(presenter: settings)
+      view.apply(header(), in: context)
       screen.settle()
       try screen.choose(second.name, in: menu)
       try screen.choose(removed.name, in: menu)
       try screen.choose("Connect to New Server…", in: menu)
       try screen.choose("Appearance…", in: menu)
       state.currentServerID = second.id
-      screen.host.rootView = header()
+      view.apply(header(), in: context)
       screen.settle()
       try screen.choose(second.name, in: menu)
       try screen.choose("Sign Out of Team", in: menu)

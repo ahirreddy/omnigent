@@ -1,11 +1,12 @@
+import AppKit
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
 import OmnigentViewTextReading
-import SwiftUI
 import Testing
 import UniformTypeIdentifiers
 
@@ -72,10 +73,7 @@ struct NewSessionWiringTests {
       var destinations: [SettingsDestination] = []
     }
     let asked = Asked()
-    let openURL = OpenURLAction { url in
-      asked.urls.append(url)
-      return .handled
-    }
+    let openURL: @MainActor (URL) -> Void = { asked.urls.append($0) }
     let toWeb = try #require(page.container.importSessions(openURL, nil))
     toWeb()
     #expect(asked.urls.map(\.path) == ["/settings/import"])
@@ -96,7 +94,8 @@ struct NewSessionWiringTests {
     try await eventually("the list") { connection.sessionList.isLoaded }
     let form = try isolatedForm()
     let screen = OffscreenWindow(
-      NewSessionContainer(connection: connection, form: form) { _ in }, width: 900, height: 700)
+      NewSessionContainer(connection: connection, form: form) { _ in }.makeView(in: .init()),
+      width: 900, height: 700)
     defer { screen.close() }
     try await settle(screen, until: "the folder listing") {
       !server.requests("GET", "/v1/hosts/mac/filesystem").isEmpty
@@ -108,8 +107,7 @@ struct NewSessionWiringTests {
       in: menu(screen, at: point, offering: "Create Custom Agent\u{2026}"))
     try await settle(screen, untilShowing: "Create Custom Agent")
     try CustomAgentsScreenTests().fillIn("mine", in: screen)
-    // The sheet's last button is clicked where it rests: on a busy machine it is still sliding in.
-    try screen.clickControl(at: screen.restingControlFrames().count - 1)
+    try click("create-agent-submit", in: screen)
     try await settle(screen, until: "the draft", timeout: .seconds(15)) { form.startsPendingAgent }
     #expect(form.pendingChoice?.name == "mine")
   }

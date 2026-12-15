@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -49,7 +49,7 @@
     private func sheet(
       _ draft: EditedValue<AutomationDraftState>, prompt: String = "",
       template: AutomationTriggerTemplate? = nil
-    ) -> OffscreenWindow<AutomationEditorSheet> {
+    ) -> OffscreenWindow<NSView> {
       SystemSideEffects.reset()
       var context = AutomationEditorContext(
         agents: [AutomationOption(id: "a1", name: "Claude Code")], supportsSessionModes: true,
@@ -59,7 +59,8 @@
       let log = log
       return OffscreenWindow(
         AutomationEditorSheet(
-          draft: draft.binding, context: context, save: { log.record("save") }, cancel: {}),
+          draft: draft.binding, context: context, save: { log.record("save") }, cancel: {}
+        ).makeView(in: .init()),
         width: 900, height: 1_500)
     }
 

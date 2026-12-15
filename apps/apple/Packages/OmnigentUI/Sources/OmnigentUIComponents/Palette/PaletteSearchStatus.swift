@@ -1,5 +1,4 @@
 import Foundation
-import SwiftUI
 
 /// What the palette's server search is asked: the query, how many matches, and which attempt
 /// (Retry searches the same query again).

@@ -7,10 +7,10 @@ import Testing
 
 #if os(macOS)
   import AppKit
+  import OmnigentPlatform
   import OmnigentViewTesting
   import OmnigentViewTextReading
   import PDFKit
-  import SwiftUI
 #endif
 
 /// The PDF and video viewers, as the web's `PdfViewer` and `VideoPlayer` show them.
@@ -160,11 +160,12 @@ struct MediaViewerTests {
       return document.dataRepresentation() ?? Data()
     }
 
-    private func viewer(_ preview: FilePreview, path: String) -> OffscreenWindow<FileViewerView> {
+    private func viewer(_ preview: FilePreview, path: String) -> OffscreenWindow<NSView> {
       OffscreenWindow(
         FileViewerView(
           file: WorkspaceFile(path: path, byteCount: 100, preview: preview),
-          source: SampleWorkspaceDataSource()),
+          source: SampleWorkspaceDataSource()
+        ).makeView(),
         width: 700, height: 500)
     }
 
@@ -197,7 +198,8 @@ struct MediaViewerTests {
       var downloads: [String] = []
       let screen = OffscreenWindow(
         WorkspaceVideoView(
-          path: "rec/demo.mp4", source: source, download: { downloads.append($0) }),
+          path: "rec/demo.mp4", source: source, download: { downloads.append($0) }
+        ).makeView(),
         width: 900, height: 600)
       defer { screen.close() }
       await screen.settleTasks()
@@ -208,6 +210,51 @@ struct MediaViewerTests {
       #expect(try screen.shows("0:05"))
       #expect(source.chapterReads == ["rec/demo.mp4"])
       #expect(downloads.isEmpty, "nothing downloads until asked")
+      #expect(source.videoReads.isEmpty)
+      let chooser = try #require(screen.allViews.compactMap { $0 as? WorkspaceMenuButton }.first)
+      #expect(chooser.commands().map(\.title) == ["Download video", "Download annotations (.vtt)"])
+      chooser.commands().last?.perform()
+      #expect(downloads == ["rec/demo.mp4.chapters.vtt"])
+      let toggle = try #require(
+        screen.allViews.compactMap { $0 as? WorkspaceButton }.first {
+          $0.accessibilityIdentifier() == "workspace.video.actions-toggle"
+        })
+      toggle.performClick(nil)
+      screen.settle()
+      #expect(!(try screen.shows("Open the settings")))
+      toggle.performClick(nil)
+      screen.settle()
+      #expect(try screen.shows("Open the settings"))
+      #expect(source.chapterReads == ["rec/demo.mp4"])
+    }
+
+    @Test("Inline video cards fit the Markdown column and use the current URL handler")
+    func inlineVideo() throws {
+      var opened: [URL] = []
+      var context = NativeViewContext()
+      context.openURL = { opened.append($0) }
+      let url = try #require(URL(string: "https://example.org/movie.mp4"))
+      let video = RemoteVideoView(url: url, title: "Movie")
+      let view = video.makeView(in: context)
+      let screen = OffscreenWindow(view, width: 320, height: 244)
+      defer { screen.close() }
+      #expect(view.contentSizeThatFits(width: 720) == CGSize(width: 320, height: 244))
+      #expect(try screen.shows("Play video"))
+      let open = try #require(
+        screen.allViews.compactMap { $0 as? WorkspaceButton }.first {
+          $0.accessibilityIdentifier() == "remote.video.open"
+        })
+      #expect(opened.isEmpty)
+      open.performClick(nil)
+      #expect(opened == [url])
+      let replacement = url.appendingPathExtension("mov")
+      RemoteVideoView(url: replacement, title: "Another movie").update(view, context: context)
+      open.performClick(nil)
+      #expect(opened == [url, replacement])
+      let compact = WorkspaceVideoView(
+        path: "movie.mp4", source: ChapteredSource(), download: nil,
+        compact: true)
+      #expect(compact.makeView().contentSizeThatFits(width: 280) == CGSize(width: 280, height: 244))
     }
   #endif
 }
@@ -224,6 +271,7 @@ private final class ReadLog {
   private final class ChapteredSource: WorkspaceDataSource {
     private let sample = SampleWorkspaceDataSource()
     var chapterReads: [String] = []
+    var videoReads: [String] = []
 
     // swiftlint:disable:next async_without_await
     func videoChapters(_ path: String) async -> VideoChapters {
@@ -237,6 +285,12 @@ private final class ReadLog {
     }
 
     // swiftlint:disable async_without_await
+    func readVideo(_ path: String, offset: UInt64, length: UInt64) async throws(WorkspaceFailure)
+      -> WorkspaceVideoChunk
+    {
+      videoReads.append(path)
+      throw WorkspaceFailure(.runnerOffline, message: "asleep")
+    }
     func listDirectory(_ path: String, after cursor: String?) async throws(WorkspaceFailure)
       -> DirectoryPage
     { try await sample.listDirectory(path, after: cursor) }

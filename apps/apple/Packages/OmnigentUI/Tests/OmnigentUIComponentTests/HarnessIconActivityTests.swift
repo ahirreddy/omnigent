@@ -1,19 +1,20 @@
 #if os(macOS)
   import OmnigentViewTesting
-  import SwiftUI
+  import AppKit
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
   /// A Claude session's row with its mark in `style`.
-  struct HarnessActivityRow: View {
+  struct HarnessActivityRow {
     let style: HarnessIconStyle
     var attention = SessionAttentionState.idle
     var hasLiveSandbox = false
     var isArchived = false
 
-    var body: some View {
+    var row: SessionRow {
       let session = SessionSummary(
         id: "s", title: "Fix the build", updatedAt: 0, isArchived: isArchived,
         attention: attention)
@@ -74,7 +75,8 @@
         RenderSupport.shows(
           orange,
           in: try RenderSupport.render(
-            row, width: 280, height: 32, scheme: .dark, layout: .regular))
+            width: 280, height: 32, scheme: .dark, layout: .regular
+          ) { row.row.makeView(in: $0) })
       }
       #expect(try shown(HarnessActivityRow(style: .colorWhileActive, attention: .working)))
       #expect(try shown(HarnessActivityRow(style: .colorWhileActive, hasLiveSandbox: true)))
@@ -91,18 +93,18 @@
       "A row's mark turns to color as its session starts and back as it stops",
       arguments: [false, true])
     func rowFollowsActivity(reduceMotion: Bool) throws {
-      func row(_ attention: SessionAttentionState) -> some View {
-        HarnessActivityRow(style: .colorWhileActive, attention: attention)
-          .frame(width: 280, height: 32)
-          .environment(\._accessibilityReduceMotion, reduceMotion)
+      let context = NativeViewContext().setting(\.accessibilityReduceMotion, reduceMotion)
+      func row(_ attention: SessionAttentionState) -> SessionRow {
+        HarnessActivityRow(style: .colorWhileActive, attention: attention).row
       }
-      let screen = OffscreenWindow(row(.idle), width: 280, height: 32)
+      let face = row(.idle).makeView(in: context)
+      let screen = OffscreenWindow(face, width: 280, height: 32)
       defer { screen.close() }
       #expect(!RenderSupport.shows(orange, in: try RenderSupport.capture(screen.host)))
       let showsOrange = { RenderSupport.shows(orange, in: try RenderSupport.capture(screen.host)) }
-      screen.host.rootView = row(.working)
+      face.apply(row(.working), in: context)
       #expect(try MainLoop.settle(until: { try showsOrange() }))
-      screen.host.rootView = row(.idle)
+      face.apply(row(.idle), in: context)
       #expect(try MainLoop.settle(until: { try !showsOrange() }))
     }
 
@@ -113,13 +115,14 @@
       func agent(_ style: HarnessIconStyle?) throws -> RenderSupport.Rendered {
         let store = try #require(UserDefaults(suiteName: "harness-icon-\(UUID())"))
         if let style { store.set(style.rawValue, forKey: InterfacePreferences.harnessIconKey) }
-        return try RenderSupport.render(
-          ConfigurationMenu(
+        return try RenderSupport.render(width: 600, height: 40, scheme: .dark, layout: .regular) {
+          var context = $0
+          context.composerLayoutStyle = .card
+          context.settingsDefaults = store
+          return ConfigurationMenu(
             configuration: configuration, actions: ComposerActionLog().actions, showsAgent: true
-          )
-          .environment(\.composerLayoutStyle, .card)
-          .defaultAppStorage(store),
-          width: 600, height: 40, scheme: .dark, layout: .regular)
+          ).makeView(in: context)
+        }
       }
       #expect(RenderSupport.shows(orange, in: try agent(nil)))
       #expect(RenderSupport.shows(orange, in: try agent(.colorWhileActive)))

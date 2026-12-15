@@ -2,12 +2,18 @@ import Foundation
 import Observation
 import OmnigentCoreFFI
 import OmnigentDeepLinks
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentTerminalStores
 import OmnigentUIComponents
 import OmnigentWorkspaceUI
-import SwiftUI
 import UniformTypeIdentifiers
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// What the conversation's alert reports. An object, so closures made in an earlier render add
 /// to the same list.
@@ -25,7 +31,7 @@ extension ConversationContainer {
 }
 
 /// A transcript in the web's `.jsonl` export format, for the save panel.
-struct TranscriptExport: FileDocument {
+struct TranscriptExport: Sendable {
   static let contentType = contentType(forExtension: "jsonl")
   static var readableContentTypes: [UTType] { [contentType] }
 
@@ -74,15 +80,25 @@ struct TranscriptExport: FileDocument {
     }
   }
 
-  // coverage:off only SwiftUI's save panel can make these; the flow testExportSavesTheTranscript
-  init(configuration: ReadConfiguration) throws {
-    try self.init(fileContents: configuration.file.regularFileContents)
+  @MainActor
+  func save(
+    _ name: String, in context: NativeViewContext,
+    finished: @escaping @MainActor (Result<URL, any Error>) -> Void
+  ) {
+    guard let view = context.presentationAnchor else {
+      finished(.failure(CocoaError(.fileWriteUnknown)))
+      return
+    }
+    #if os(macOS)
+      MessageTextExport.save(
+        fileContents, name: name, type: Self.contentType, from: view, finished: finished)
+    #else
+      do { try view.exportDocument(fileContents, filename: name) } catch {
+        finished(.failure(error))
+      }
+    #endif
   }
 
-  func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-    FileWrapper(regularFileWithContents: fileContents)
-  }
-  // coverage:on
 }
 
 extension ConversationContainer {
@@ -218,7 +234,16 @@ extension ConversationContainer {
 
   /// The right panel's content, with a side chat started and failures reported through `routes`.
   func workspaceSlots(routes: SessionToolsAdapter.Routes) -> WorkspaceSlots {
-    WorkspacePanelSlots(
+    let adapter = AgentTreePanelHost(conversation: conversation, open: routes.openSession)
+    let agents: NativeView
+    if let view = workspaceViews.agents {
+      adapter.update(view, in: context)
+      agents = view
+    } else {
+      agents = adapter.makeView(in: context)
+      workspaceViews.agents = agents
+    }
+    return WorkspacePanelSlots(
       workspace: workspace,
       sessionURL: SidebarAdapter.webURL(server: server, sessionID: conversation.sessionID),
       panel: panel, terminals: terminals, tabRoutes: tabRoutes,
@@ -227,9 +252,10 @@ extension ConversationContainer {
       pullRequestSandbox: .of(conversation.header),
       fileSandbox: fileSandbox,
       newSideChat: SessionToolsAdapter.sideChat(conversation, routes: routes),
-      agents: AgentTreeAdapter.panel(conversation, open: routes.openSession),
+      agents: agents,
       tasks: tasksSlot(report: routes.report),
-      composer: conversation.composer, report: routes.report
+      composer: conversation.composer, report: routes.report, context: context,
+      views: workspaceViews
     ).slots
   }
 

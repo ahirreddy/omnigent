@@ -1,5 +1,5 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
 import Testing
 
 @testable import OmnigentUIComponents
@@ -104,9 +104,8 @@ extension WorkspaceFileLinksTests {
     await links.check([missing, partial, offline, invalid])
     #expect(links.link(for: partial) == nil && links.link(for: offline) == nil && reports.isEmpty)
     let open = links.openURLAction(
-      fallback: .init { _ in
+      fallback: { _ in
         Issue.record("workspace link escaped")
-        return .handled
       })
     open(try #require(links.link(for: missing)))
     open(try #require(links.link(for: invalid)))

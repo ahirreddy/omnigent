@@ -3,7 +3,6 @@
   import Foundation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
   import WebKit
 
@@ -37,7 +36,7 @@
 
     @Test("a link in an HTML preview opens in the browser, never in the preview")
     func previewLink() async throws {
-      let coordinator = HTMLPreview(html: "").makeCoordinator()
+      let coordinator = HTMLPreview.Coordinator()
       let url = try #require(URL(string: "https://example.com/page"))
       let policy = await coordinator.webView(
         WKWebView(), decidePolicyFor: NavigationStub(type: .linkActivated, url: url))
@@ -51,7 +50,8 @@
         <body style="margin:0"><a href="https://example.com/page" \
         style="display:block;width:400px;height:300px">docs</a></body>
         """
-      let screen = OffscreenWindow(HTMLPreview(html: html), width: 400, height: 300)
+      let screen = OffscreenWindow(
+        HTMLPreview(html: html).makeView() as NSView, width: 400, height: 300)
       defer { screen.close() }
       let webView = try #require(screen.allViews.compactMap { $0 as? WKWebView }.first)
       // WebKit starts a process for the page; its first load can outlast one round of polling.
@@ -71,7 +71,7 @@
 
     @Test("the preview's own load goes ahead without opening anything")
     func previewLoad() async throws {
-      let coordinator = HTMLPreview(html: "").makeCoordinator()
+      let coordinator = HTMLPreview.Coordinator()
       let url = try #require(URL(string: "about:blank"))
       let policy = await coordinator.webView(
         WKWebView(), decidePolicyFor: NavigationStub(type: .other, url: url))
@@ -88,7 +88,8 @@
         preview: .text(TextPreview(text: text, lineCount: 1)))
       let screen = OffscreenWindow(
         FileViewerView(
-          file: file, source: SampleWorkspaceDataSource(), review: ReviewFixtures.context(spy: spy)),
+          file: file, source: SampleWorkspaceDataSource(), review: ReviewFixtures.context(spy: spy)
+        ).makeView(),
         width: 900, height: 400)
       defer { screen.close() }
       let lineMenu = try stride(from: 10, to: 400, by: 6).lazy

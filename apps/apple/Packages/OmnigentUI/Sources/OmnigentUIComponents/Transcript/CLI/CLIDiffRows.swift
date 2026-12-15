@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 /// One file's change as the Codex CLI lists it under an edit: its lines numbered, each added,
 /// removed or unchanged, with a gap between two hunks.
@@ -112,58 +112,12 @@ nonisolated struct CLIDiffFile: Hashable, Sendable {
 
 /// A file's changed lines under an edit: numbers dim, added lines green and removed lines red
 /// on a faint band, as the Codex CLI draws a patch.
-struct CLIDiffRows: View {
-  let rows: [CLIDiffFile.Row]
-  @Environment(\.cliPalette) private var palette
-  private(set) var size = CLIFontSize()
-
-  var body: some View {
-    let digits = rows.compactMap(\.number).max().map { "\($0)".count } ?? 0
-    VStack(alignment: .leading, spacing: 0) {
-      ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-        HStack(alignment: .firstTextBaseline, spacing: 0) {
-          if digits > 0 {
-            Text(verbatim: row.number.map(String.init) ?? "")
-              .foregroundStyle(palette.dim.color)
-              .frame(width: size.character * CGFloat(digits), alignment: .trailing)
-              .padding(.trailing, size.character)
-          }
-          Text(verbatim: Self.sign(row.kind)).frame(width: size.character, alignment: .leading)
-          Text(verbatim: row.text.isEmpty ? " " : row.text)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-        .foregroundStyle(color(row.kind).color)
-        .padding(.vertical, size.lineSpacing / 2)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(band(row.kind))
-      }
-    }
-    .cliFont()
-    .textSelection(.enabled)
-  }
-
+enum CLIDiffRows {
   nonisolated static func sign(_ kind: DiffLineKind?) -> String {
     switch kind {
     case .added: "+"
     case .removed: "-"
     default: " "
-    }
-  }
-
-  private func color(_ kind: DiffLineKind?) -> SRGB {
-    switch kind {
-    case .added: palette.added
-    case .removed: palette.failure
-    case .context: palette.body
-    default: palette.dim
-    }
-  }
-
-  private func band(_ kind: DiffLineKind?) -> Color {
-    switch kind {
-    case .added: palette.added.color.opacity(0.12)
-    case .removed: palette.failure.color.opacity(0.12)
-    default: .clear
     }
   }
 }

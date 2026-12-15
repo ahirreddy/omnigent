@@ -1,231 +1,250 @@
-public import SwiftUI
+import OmnigentPlatform
 
 #if os(macOS)
-  internal import AppKit
+  import AppKit
+#else
+  import UIKit
 #endif
 
-/// The certificate-error interstitial shown over the page. Proceeding is offered only when the
-/// error is overridable and the app allows overrides.
-struct BrowserCertificateInterstitial: View {
-  let prompt: BrowserCertificatePrompt
-  let allowsProceeding: Bool
-  let resolve: (Bool) -> Void
+/// Selectable details remain reachable even in a short split pane.
+final class BrowserMessagePanel: NativeLayoutView {
+  private let icon = BrowserImageView()
+  private let heading: BrowserLabel
+  private let actions: [BrowserButton]
+  #if os(macOS)
+    private let scroll = NSScrollView()
+    private let message = NSTextField(wrappingLabelWithString: "")
+  #else
+    private let scroll = UITextView()
+  #endif
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: 14) {
-      Label("Your connection is not private", systemImage: "exclamationmark.shield.fill")
-        .font(.title2.bold())
-        .foregroundStyle(.red)
-      Text(
-        "\(prompt.url?.host(percentEncoded: false) ?? "This site") may be impersonating the real site. \(prompt.message)"
-      )
-      .textSelection(.enabled)
-      if !prompt.subject.isEmpty || !prompt.issuer.isEmpty {
-        Text(
-          "Certificate: \(prompt.subject), issued by \(prompt.issuer). Error \(prompt.errorCode)."
-        )
-        .font(.caption.monospaced())
-        .foregroundStyle(.secondary)
-        .textSelection(.enabled)
-      }
-      HStack {
-        Button("Go Back") { resolve(false) }
-          .keyboardShortcut(.defaultAction)
-          .accessibilityIdentifier("browser.certificate.back")
-        if prompt.isOverridable, allowsProceeding {
-          Button("Proceed to \(prompt.url?.host(percentEncoded: false) ?? "the site") (unsafe)") {
-            resolve(true)
-          }
-          .accessibilityIdentifier("browser.certificate.proceed")
-        }
-      }
+  static func unavailable(
+    requested: BrowserEngineKind, error: BrowserError, controller: BrowserController
+  ) -> BrowserMessagePanel {
+    var buttons: [BrowserButton] = []
+    if requested != .system {
+      buttons.append(
+        BrowserButton("Use \(BrowserEngineKind.system.displayName)", style: .primary) {
+          controller.switchEngine(to: .system)
+        })
     }
-    .padding(32)
-    .frame(maxWidth: 560)
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .background(.background)
-    .accessibilityIdentifier("browser.certificate.interstitial")
+    buttons.append(BrowserButton("Retry") { controller.retry() })
+    let panel = BrowserMessagePanel(
+      title: "\(requested.displayName) is unavailable",
+      message: error.localizedDescription, actions: buttons)
+    panel.identify("browser.engineUnavailable")
+    return panel
   }
-}
 
-/// "Popup blocked" with a way to open it anyway.
-struct BrowserBlockedPopupBanner: View {
-  let blocked: BrowserBlockedPopup
-  let open: () -> Void
-  let dismiss: () -> Void
-
-  var body: some View {
-    HStack(spacing: 8) {
-      Label(
-        "Popup blocked: \(blocked.url?.absoluteString ?? "a window")",
-        systemImage: "rectangle.on.rectangle.slash"
-      )
-      .lineLimit(1)
-      if blocked.url != nil {
-        Button("Open", action: open)
-      }
-      Button("Dismiss", systemImage: "xmark", action: dismiss)
-        .labelStyle(.iconOnly)
+  static func certificate(
+    _ prompt: BrowserCertificatePrompt, allowsProceeding: Bool, resolve: @escaping (Bool) -> Void
+  ) -> BrowserMessagePanel {
+    let back = BrowserButton("Go Back", identifier: "browser.certificate.back", style: .primary) {
+      resolve(false)
     }
-    .font(.callout)
-    .padding(8)
-    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-    .padding(8)
-    .accessibilityIdentifier("browser.popupBlocked")
-  }
-}
-
-/// Toolbar button that shows the downloads list.
-struct BrowserDownloadsButton: View {
-  let presenter: BrowserPromptPresenter
-  @State private var showing = false
-
-  var body: some View {
-    Button("Downloads", systemImage: "arrow.down.circle") { showing.toggle() }
-      .popover(isPresented: $showing) {
-        BrowserDownloadsView(
-          center: presenter.downloadCenter, settings: presenter.downloadSettings
-        )
-        .frame(width: 380, height: 320)
-      }
-      .accessibilityIdentifier("browser.downloads")
-  }
-}
-
-/// The downloads list with progress, Reveal in Finder, Cancel, and the download settings.
-public struct BrowserDownloadsView: View {
-  private let center: BrowserDownloadCenter
-  @Bindable private var settings: BrowserDownloadSettings
-  private let profileIdentifier: String?
-
-  /// Creates the view.
-  /// - Parameters:
-  ///   - center: The downloads.
-  ///   - settings: Folder and ask-first settings.
-  ///   - profileIdentifier: Shows only that profile's downloads; nil shows all.
-  public init(
-    center: BrowserDownloadCenter, settings: BrowserDownloadSettings,
-    profileIdentifier: String? = nil
-  ) {
-    self.center = center
-    self.settings = settings
-    self.profileIdentifier = profileIdentifier
-  }
-
-  /// The view body.
-  public var body: some View {
-    let items = profileIdentifier.map(center.items(profileIdentifier:)) ?? center.items
-    VStack(alignment: .leading, spacing: 0) {
-      if items.isEmpty {
-        ContentUnavailableView("No Downloads", systemImage: "arrow.down.circle")
-      } else {
-        List(items) { download in
-          BrowserDownloadRow(download: download)
-        }
-      }
-      Divider()
-      BrowserDownloadSettingsView(settings: settings)
-        .padding(10)
+    #if os(macOS)
+      back.keyEquivalent = "\r"
+    #endif
+    var actions = [back]
+    let host = prompt.url?.host(percentEncoded: false)
+    if prompt.isOverridable && allowsProceeding {
+      actions.append(
+        BrowserButton(
+          "Proceed to \(host ?? "the site") (unsafe)",
+          identifier: "browser.certificate.proceed"
+        ) { resolve(true) })
     }
-    .accessibilityIdentifier("browser.downloadsList")
+    let message = "\(host ?? "This site") may be impersonating the real site. \(prompt.message)"
+    let certificate =
+      prompt.subject.isEmpty && prompt.issuer.isEmpty
+      ? ""
+      : "Certificate: \(prompt.subject), issued by \(prompt.issuer). Error \(prompt.errorCode)."
+    let panel = BrowserMessagePanel(
+      title: "Your connection is not private",
+      message: message, detail: certificate, actions: actions)
+    panel.identify("browser.certificate.interstitial")
+    return panel
   }
-}
 
-struct BrowserDownloadRow: View {
-  let download: BrowserDownload
-  @State private var error: BrowserError?
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 4) {
-      HStack {
-        Text(download.destination.lastPathComponent).lineLimit(1)
-        Spacer()
-        if download.state.isFinal {
-          #if os(macOS)
-            if download.state == .complete {
-              Button("Show in Finder", systemImage: "magnifyingglass") {
-                NSWorkspace.shared.activateFileViewerSelecting([download.destination])
-              }
-              .labelStyle(.iconOnly)
-            }
-          #endif
-        } else {
-          Button("Cancel", systemImage: "xmark.circle") {
-            do throws(BrowserError) {
-              try download.cancel()
-            } catch let failure {
-              error = failure
-            }
-          }
-          .labelStyle(.iconOnly)
-        }
-      }
-      if let fraction = download.fractionCompleted {
-        ProgressView(value: fraction)
-      } else if !download.state.isFinal {
-        ProgressView().progressViewStyle(.linear)
-      }
-      Text(statusText).font(.caption).foregroundStyle(.secondary)
-      if let error {
-        Text(error.localizedDescription).font(.caption).foregroundStyle(.red)
-      }
+  private init(title: String, message text: String, detail: String? = nil, actions: [BrowserButton])
+  {
+    self.actions = actions
+    heading = BrowserLabel.browserLabel(title, lines: 0)
+    super.init(frame: .zero)
+    heading.font = .preferredFont(forTextStyle: .title2)
+    let name = detail == nil ? "exclamationmark.triangle" : "exclamationmark.shield.fill"
+    let body = NSMutableAttributedString(
+      string: text,
+      attributes: [
+        .font: NativeFont.preferredFont(forTextStyle: .body),
+        .foregroundColor: heading.textColor ?? .systemGray,
+      ])
+    if let detail, !detail.isEmpty {
+      body.append(
+        NSAttributedString(
+          string: "\n\n\(detail)",
+          attributes: [
+            .font: NativeFont.monospacedSystemFont(ofSize: 12, weight: .regular),
+            .foregroundColor: NativeColor.systemGray,
+          ]))
     }
-    .buttonStyle(.borderless)
+    if detail != nil { heading.textColor = .systemRed }
+    #if os(macOS)
+      icon.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+        .withSymbolConfiguration(.init(pointSize: 24, weight: .medium))
+      icon.contentTintColor = heading.textColor
+      message.attributedStringValue = body
+      message.isSelectable = true
+      scroll.documentView = message
+      scroll.hasVerticalScroller = true
+      scroll.autohidesScrollers = true
+      scroll.drawsBackground = false
+    #else
+      backgroundColor = .systemBackground
+      icon.image = UIImage(systemName: name)
+      icon.contentMode = .scaleAspectFit
+      icon.tintColor = heading.textColor
+      scroll.backgroundColor = .clear
+      scroll.isEditable = false
+      scroll.isSelectable = true
+      scroll.textContainerInset = .zero
+      scroll.textContainer.lineFragmentPadding = 0
+      scroll.attributedText = body
+    #endif
+    addSubview(icon)
+    addSubview(heading)
+    addSubview(scroll)
+    for button in actions { addSubview(button) }
   }
 
-  private var statusText: String { Self.statusText(download) }
-
-  /// The line under the download's progress.
-  static func statusText(_ download: BrowserDownload) -> String {
-    let received = ByteCountFormatter.string(
-      fromByteCount: download.receivedBytes, countStyle: .file)
-    switch download.state {
-    case .inProgress:
-      let total = download.totalBytes.map {
-        ByteCountFormatter.string(fromByteCount: $0, countStyle: .file)
-      }
-      return total.map { "\(received) of \($0)" } ?? received
-    case .paused: return "Paused at \(received)"
-    case .complete: return "Done, \(received)"
-    case .cancelled: return "Cancelled"
-    case .failed(let reason): return "Failed: \(reason)"
-    }
-  }
-}
-
-/// Save folder and ask-first switch.
-public struct BrowserDownloadSettingsView: View {
-  @Bindable private var settings: BrowserDownloadSettings
-
-  /// Creates the view.
-  public init(settings: BrowserDownloadSettings) {
-    self.settings = settings
-  }
-
-  /// The view body.
-  public var body: some View {
-    VStack(alignment: .leading, spacing: 6) {
-      HStack {
-        Text("Save to \(settings.directory.lastPathComponent)").lineLimit(1)
-        #if os(macOS)
-          Button("Change…") { chooseFolder() }
-        #endif
-      }
-      Toggle("Ask where to save each download", isOn: $settings.askBeforeDownload)
-        .accessibilityIdentifier("browser.downloads.ask")
-    }
-    .font(.callout)
-  }
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
 
   #if os(macOS)
-    private func chooseFolder() {
-      let panel = NSOpenPanel()
-      panel.canChooseDirectories = true
-      panel.canChooseFiles = false
-      panel.directoryURL = settings.directory
-      if panel.runModal() == .OK, let url = panel.url {
-        settings.directory = url
-      }
+    override func draw(_ dirtyRect: NSRect) {
+      NSColor.windowBackgroundColor.setFill()
+      dirtyRect.fill()
     }
   #endif
+
+  override func arrange(in rect: CGRect) {
+    let width = max(1, min(rect.width - 48, 520))
+    let left = floor((rect.width - width) / 2)
+    let titleHeight = max(28, heading.contentSizeThatFits(width: width - 40).height)
+    #if os(macOS)
+      let height = message.contentSizeThatFits(width: width).height
+      let step: CGFloat = 32
+    #else
+      let height = ceil(
+        scroll.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
+      let step: CGFloat = 44
+    #endif
+    let widths = actions.map { max(88, ceil($0.intrinsicContentSize.width) + 8) }
+    let stacked = widths.reduce(0, +) + CGFloat(actions.count - 1) * 8 > width
+    let footer = stacked ? CGFloat(actions.count) * (step + 6) - 6 : step
+    let messageHeight = min(height, max(0, rect.height - titleHeight - footer - 52))
+    let top = max(0, floor((rect.height - titleHeight - footer - messageHeight - 28) / 2))
+    icon.frame = CGRect(
+      x: isLayoutRightToLeft ? left + width - 30 : left, y: top, width: 30, height: 28)
+    heading.frame = CGRect(
+      x: isLayoutRightToLeft ? left : left + 40, y: top, width: max(1, width - 40),
+      height: titleHeight)
+    scroll.frame = CGRect(x: left, y: heading.frame.maxY + 14, width: width, height: messageHeight)
+    #if os(macOS)
+      let room = max(1, scroll.contentSize.width)
+      message.frame = CGRect(
+        x: 0, y: 0, width: room, height: message.contentSizeThatFits(width: room).height)
+    #endif
+    var offset: CGFloat = 0
+    for (button, intrinsic) in zip(actions, widths) {
+      let span = stacked ? width : intrinsic
+      let start = isLayoutRightToLeft ? left + width - span : left
+      let displacement = stacked ? 0 : (isLayoutRightToLeft ? -offset : offset)
+      button.frame = CGRect(
+        x: start + displacement, y: scroll.frame.maxY + 14 + (stacked ? offset : 0),
+        width: span, height: step)
+      offset += stacked ? step + 6 : span + 8
+    }
+  }
+}
+
+final class BrowserBanner: NativeLayoutView {
+  private let label: BrowserLabel
+  private let icon = BrowserImageView()
+  private let actions: [BrowserButton]
+  #if os(macOS)
+    private let material = NSVisualEffectView()
+  #else
+    private let material = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
+  #endif
+
+  convenience init(error: BrowserError, dismiss: (() -> Void)? = nil) {
+    let button = dismiss.map { BrowserButton("Dismiss", icon: "xmark", style: .plain, action: $0) }
+    self.init(
+      text: error.localizedDescription, symbol: "exclamationmark.triangle.fill",
+      actions: button.map { [$0] } ?? [], lines: 3)
+    identify(dismiss == nil ? "browser.errorBanner" : "browser.tab.errorBanner")
+  }
+
+  convenience init(
+    blocked: BrowserBlockedPopup, open: @escaping () -> Void, dismiss: @escaping () -> Void
+  ) {
+    var actions: [BrowserButton] = []
+    if blocked.url != nil { actions.append(BrowserButton("Open", action: open)) }
+    actions.append(BrowserButton("Dismiss", icon: "xmark", style: .plain, action: dismiss))
+    self.init(
+      text: "Popup blocked: \(blocked.url?.absoluteString ?? "a window")",
+      symbol: "rectangle.on.rectangle.slash", actions: actions)
+    identify("browser.popupBlocked")
+  }
+
+  private init(text: String, symbol: String, actions: [BrowserButton], lines: Int = 1) {
+    self.actions = actions
+    label = BrowserLabel.browserLabel(text, lines: lines)
+    super.init(frame: .zero)
+    label.font = .preferredFont(forTextStyle: .callout)
+    #if os(macOS)
+      material.material = .popover
+      material.blendingMode = .withinWindow
+      material.wantsLayer = true
+      material.layer?.cornerRadius = 8
+      material.layer?.masksToBounds = true
+      icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+      label.toolTip = text
+    #else
+      material.layer.cornerRadius = 8
+      material.clipsToBounds = true
+      icon.image = UIImage(systemName: symbol)
+      icon.contentMode = .scaleAspectFit
+    #endif
+    for view in [material, icon, label] as [BrowserPlatformView] { addSubview(view) }
+    for button in actions { addSubview(button) }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    let room = actions.reduce(CGFloat(44)) { $0 + max(32, $1.intrinsicContentSize.width) + 8 }
+    let width = min(limit.width ?? 480, ceil(label.intrinsicContentSize.width) + room)
+    let text = label.contentSizeThatFits(width: max(1, width - room))
+    return CGSize(width: width, height: max(actions.isEmpty ? 30 : 48, text.height + 16))
+  }
+
+  override func arrange(in rect: CGRect) {
+    material.place(in: rect)
+    let rtl = isLayoutRightToLeft
+    icon.frame = CGRect(x: rtl ? rect.width - 28 : 8, y: rect.midY - 10, width: 20, height: 20)
+    var offset: CGFloat = 8
+    for button in actions.reversed() {
+      let width = max(32, button.intrinsicContentSize.width)
+      button.frame = CGRect(
+        x: rtl ? offset : rect.width - offset - width, y: 2, width: width, height: rect.height - 4)
+      offset += width + 8
+    }
+    let width = max(1, rect.width - offset - 36)
+    let height = min(rect.height, label.contentSizeThatFits(width: width).height)
+    label.frame = CGRect(
+      x: rtl ? offset : 36, y: floor(rect.midY - height / 2), width: width, height: height)
+  }
 }

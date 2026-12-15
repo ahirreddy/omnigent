@@ -1,20 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
-
-  struct MacSourceText: NSViewRepresentable {
-    let viewer: CodeTextView
-    let font: NSFont
-    let gutterFont: NSFont
-    let lineHeight: CGFloat
-
-    func makeNSView(context: Context) -> MacSourceScrollView { MacSourceScrollView() }
-
-    func updateNSView(_ scroll: MacSourceScrollView, context: Context) {
-      scroll.locale = context.environment.locale
-      scroll.show(self, scheme: context.environment.colorScheme)
-    }
-  }
+  import OmnigentPlatform
 
   final class MacSourceScrollView: NSScrollView, NSTextViewDelegate {
     var locale = Locale.current
@@ -28,7 +14,7 @@
     private var colors: [SyntaxToken: NSColor] = [:]
     private var highlighter: SyntaxHighlighter?
     private var styled = IndexSet()
-    private var scheme: ColorScheme?
+    private var scheme: InterfaceScheme?
     private var font: NSFont?
     private var comments: [UInt64: [FileCommentLine]] = [:]
     private var linkIDs: [URL: String] = [:]
@@ -87,7 +73,7 @@
       fatalError("init(coder:) is not supported")
     }
 
-    func show(_ next: MacSourceText, scheme: ColorScheme) {
+    func show(_ next: SourcePresentation, scheme: InterfaceScheme) {
       let previous = viewer
       let viewer = next.viewer
       self.viewer = viewer
@@ -119,7 +105,7 @@
       viewportChanged()
     }
 
-    private func applyStyle(_ next: MacSourceText, scheme: ColorScheme, newText: Bool) {
+    private func applyStyle(_ next: SourcePresentation, scheme: InterfaceScheme, newText: Bool) {
       let viewer = next.viewer
       self.scheme = scheme
       font = next.font
@@ -128,7 +114,7 @@
       highlighter =
         viewer.preview.skipHighlighting
         ? nil : viewer.preview.language.map { SyntaxHighlighter(language: $0) }
-      backgroundColor = scheme == .dark ? NSColor(Color.black.opacity(0.15)) : .white
+      backgroundColor = scheme == .dark ? NSColor.black.withAlphaComponent(0.15) : .white
       gutter?.font = next.gutterFont
       gutter?.ruleThickness = CGFloat(max(2, String(lines.text.count).count)) * 7.5 + 22
       let paragraph = NSMutableParagraphStyle()
@@ -230,7 +216,7 @@
         }
       }
       sourceView.markedRect = marked.flatMap { visibleLines.contains($0) ? lineRect($0) : nil }
-      if let scheme { sourceView.markedColor = NSColor(WorkspaceTheme.matchBackground(scheme)) }
+      if let scheme { sourceView.markedColor = WorkspaceTheme.matchBackground(scheme) }
       if let gutter {
         gutter.markedRect = sourceView.markedRect.map { gutter.convert($0, from: sourceView) }
         gutter.markedColor = sourceView.markedColor
@@ -279,7 +265,7 @@
         if let cached = colors[span.token] {
           color = cached
         } else {
-          color = NSColor(WorkspaceTheme.tokenColor(span.token, scheme))
+          color = WorkspaceTheme.tokenColor(span.token, scheme)
           colors[span.token] = color
         }
         layoutEngine.addTemporaryAttribute(.foregroundColor, value: color, forCharacterRange: range)

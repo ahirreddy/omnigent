@@ -1,7 +1,6 @@
 #if os(iOS)
   import OmnigentPlatform
-  import SwiftUI
-  import UIKit
+  public import UIKit
   import UniformTypeIdentifiers
 
   /// A drawn code header: unwrapping hands the row to the horizontally scrollable code view.
@@ -66,7 +65,7 @@
 
     override func layoutSubviews() {
       super.layoutSubviews()
-      // As the SwiftUI header pads its controls: a medium margin, a small gap between them.
+      // Match the header’s outer margin and the spacing between controls.
       let target = Theme.Control.target
       let top = Theme.Spacing.extraSmall
       let copyWidth = max(target, copyButton.intrinsicContentSize.width.rounded(.up))
@@ -121,7 +120,7 @@
 
   extension UIView {
     /// Presents `controller` over the front-most controller of this view's window.
-    func presentFromFront(_ controller: UIViewController, animated: Bool = true) {
+    public func presentFromFront(_ controller: UIViewController, animated: Bool = true) {
       var front = window?.rootViewController
       while let presented = front?.presentedViewController, !presented.isBeingDismissed {
         front = presented

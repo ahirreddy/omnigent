@@ -1,16 +1,19 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
-  extension PaletteSurface: NSViewRepresentable {
-    func makeNSView(context: Context) -> MacCommandPalette { MacCommandPalette(self) }
+  extension PaletteSurface: NativeControlConfiguration {
+    typealias Coordinator = Void
+    typealias Control = MacCommandPalette
+    func makeControl(context: Context) -> MacCommandPalette { MacCommandPalette(self) }
 
-    func updateNSView(_ view: MacCommandPalette, context: Context) {
+    func refresh(_ view: MacCommandPalette, context: Context) {
       view.update(self, environment: context.environment)
     }
   }
 
   final class MacCommandPalette: NSView {
+    private var surface: PaletteSurface
     private let table = MacPaletteTable()
     private let search: MacSearchField.Field
     private let editor: SearchField.Coordinator
@@ -22,6 +25,7 @@
     private var emptyState: PaletteEmptyState?
 
     init(_ source: PaletteSurface) {
+      surface = source
       editor = source.searchField.makeCoordinator()
       search = source.searchField.makeTextField(delegate: editor)
       super.init(frame: .zero)
@@ -45,6 +49,19 @@
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+      if let editor = unsafe window?.firstResponder as? NSTextView, editor.hasMarkedText() {
+        return super.performKeyEquivalent(with: event)
+      }
+      if let input = event.charactersIgnoringModifiers,
+        surface.handle(
+          input, modifiers: event.modifierFlags.intersection([.command, .control, .option, .shift]))
+      {
+        return true
+      }
+      return super.performKeyEquivalent(with: event)
+    }
 
     private func installLayout() {
       let header = bars.header
@@ -90,7 +107,8 @@
       ])
     }
 
-    func update(_ next: PaletteSurface, environment: EnvironmentValues) {
+    func update(_ next: PaletteSurface, environment: NativeViewContext) {
+      surface = next
       next.searchField.update(
         search, coordinator: editor, enabled: environment.isEnabled, size: .large)
       bars.update(next, enabled: environment.isEnabled)

@@ -1,6 +1,5 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
   /// The heading and optional connection notice above the URL field.
   final class MacServerPickerHeader: NSView {
@@ -40,10 +39,10 @@
 
     func update(
       banner value: AuthBanner?, retry: @escaping @MainActor () -> Void,
-      environment: EnvironmentValues
+      environment: AuthLayout
     ) {
       let direction: NSUserInterfaceLayoutDirection =
-        environment.layoutDirection == .rightToLeft ? .rightToLeft : .leftToRight
+        environment.rtl ? .rightToLeft : .leftToRight
       if direction != userInterfaceLayoutDirection || banner != value {
         measured = nil
         needsLayout = true

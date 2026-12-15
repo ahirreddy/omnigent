@@ -1,11 +1,11 @@
 import Foundation
 import OmnigentCoreFFI
-import OmnigentStores
 import OmnigentTestSupport
 import OmnigentUIComponents
 import Testing
 
 @testable import OmnigentAppUI
+@testable import OmnigentStores
 
 /// Session families through the connected window: the rows, the folders, the collapsed state
 /// and the palette.
@@ -119,6 +119,57 @@ struct SidebarFamiliesWiringTests {
     #expect(!restored.sidebarState.collapsedFamilies.contains(pinned))
     #expect(preferences["another-server\nviewer"].isEmpty)
     #expect(preferences["server\nanother-viewer"].isEmpty)
+  }
+
+  @Test("A previously closed status group survives moving the family and reopening the app")
+  func restoreGroupedFamily() throws {
+    let defaults = try scratchDefaults()
+    let account = "https://example.test\nviewer"
+    let project = SidebarFamilyScope.project("work").key(family: "lead")
+    let pinned = SidebarFamilyScope.section("Pinned").key(family: "lead")
+    defaults.set(
+      ["section:Working\nlead", project, pinned],
+      forKey: "omnigent:sidebar-collapsed-families:\(account)")
+    let store = SidebarFamilyDisclosures(defaults: defaults)
+    let current = SidebarFamilyScope.section("Done").key(family: "lead")
+    #expect(store[account] == [current, project, pinned])
+    store[account].remove(current)
+    #expect(SidebarFamilyDisclosures(defaults: defaults)[account] == [project, pinned])
+  }
+
+  @Test("Nested disclosure follows the visible list across refresh, offline and restart")
+  func retainedDisclosure() async throws {
+    let session = try await signedInSession(familyServer())
+    let connection = session.connection
+    let defaults = try scratchDefaults()
+    let url = "https://example.test"
+    let account = "\(url)\nviewer"
+    func window() -> ConnectedServerView {
+      connectedView(
+        session, WindowSelection(),
+        sidebar: SidebarModel(families: SidebarFamilyDisclosures(defaults: defaults)))
+    }
+    connection.apply(.connectionChanged(phase: .disconnected))
+    connection.apply(.savedListShown(serverUrl: url, viewerId: nil))
+    let view = window()
+    let toggle = try #require(view.sidebarActions.setFamilyCollapsed)
+    let key = SidebarFamilyScope.section("Sessions").key(family: "lead")
+    toggle(key, true)
+    #expect(window().collapsedFamilies == [key])
+    connection.apply(.savedListShown(serverUrl: url, viewerId: "viewer"))
+    #expect(view.collapsedFamilies.isEmpty)
+    toggle(key, true)
+    #expect(window().collapsedFamilies == [key])
+
+    connection.apply(.offlineChanged(serverUrl: url))
+    connection.apply(.savedListShown(serverUrl: nil, viewerId: nil))
+    #expect(view.sidebarState.disclosureAccount == account)
+    #expect(view.sidebarState.collapsedFamilies == [key])
+    toggle(key, false)
+    #expect(window().collapsedFamilies.isEmpty)
+    connection.apply(.offlineChanged(serverUrl: nil))
+    connection.apply(.savedListShown(serverUrl: url, viewerId: "other"))
+    #expect(window().collapsedFamilies.isEmpty)
   }
 
   @Test("A nested session's palette row names its project and the session it's nested under")

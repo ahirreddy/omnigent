@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -12,12 +12,12 @@
   @MainActor
   struct SidebarRowEventTests {
     /// The title field of the row being renamed in place; the search field is not it.
-    private func renameField(_ screen: OffscreenWindow<SidebarHarness>) -> NSTextField? {
+    private func renameField(_ screen: OffscreenWindow<NSView>) -> NSTextField? {
       screen.allViews.compactMap { $0 as? NSTextField }
         .first { $0.isEditable && !($0 is NSSearchField) }
     }
 
-    private func beginRename(_ screen: OffscreenWindow<SidebarHarness>) throws -> NSTextField {
+    private func beginRename(_ screen: OffscreenWindow<NSView>) throws -> NSTextField {
       let point = try screen.center(ofRow: SidebarFixture.betaRow)
       try screen.click(point, clickCount: 1)
       try screen.click(point, clickCount: 2)
@@ -57,24 +57,18 @@
     func folderAccessibilityAction() throws {
       let spy = SidebarSpy(SidebarFixture.state)
       let home = GroupSortFixture.home
-      let pages = ProjectFolderPages(
-        visibleCount: 0, hasMore: false, isLoading: false, isLoaded: true, showMore: {}, load: nil)
-      // The folder outside a list, where the accessibility tree reaches it.
-      let folder = ProjectFolder(
-        project: home, sessions: [], isExpanded: .constant(false), pages: pages,
-        menu: ProjectMenu(
-          project: home, projects: [home], sort: .recent, actions: spy.actions, rename: {},
-          confirmDelete: {}),
-        drop: { _ in false }, row: { _, _ in EmptyView() },
-        layout: SidebarFamilyLayout(
-          rows: [], scope: .project(home.id), state: spy.state, setCollapsed: nil))
-      let screen = OffscreenWindow(folder.frame(width: 280), width: 300, height: 80)
+      spy.state.projects = [home]
+      let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 800)
       defer { screen.close() }
-      try screen.withAccessibilityTree {
-        let element = try screen.accessibilityElement("sidebar-project-home")
-        let action = try screen.customAction("New session in project", of: element)
-        #expect(action.handler?() == true)
-      }
+      let folder = try #require(
+        screen.allViews.compactMap { $0 as? MacSidebarProjectCell }.first {
+          $0.accessibilityIdentifier() == "sidebar-project-home"
+        })
+      let action = try #require(
+        folder.accessibilityCustomActions()?.first {
+          $0.name == "New session in project"
+        })
+      #expect(action.handler?() == true)
       screen.settle()
       #expect(spy.calls == ["new in home"])
     }

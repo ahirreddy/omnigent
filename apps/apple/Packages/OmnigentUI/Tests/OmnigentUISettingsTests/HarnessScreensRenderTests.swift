@@ -1,6 +1,5 @@
 #if os(macOS)
   import Foundation
-  import SwiftUI
   import Testing
 
   @testable import OmnigentUIComponents

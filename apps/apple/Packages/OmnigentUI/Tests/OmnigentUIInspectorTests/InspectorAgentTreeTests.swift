@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -36,22 +36,22 @@
 
     private func panel(
       _ state: AgentTreeState, log: Log = Log(), canOpen: Bool = true, canRefresh: Bool = true
-    ) -> OffscreenWindow<AnyView> {
+    ) -> OffscreenWindow<NSView> {
       var actions = AgentTreeActions()
       if canOpen { actions.open = { log.opened.append($0) } }
       if canRefresh { actions.refresh = { log.refreshes += 1 } }
       return OffscreenWindow(
-        AnyView(AgentTreePanel(state: state, actions: actions)), width: 500, height: 500)
+        AgentTreePanel(state: state, actions: actions).makeView(), width: 500, height: 500)
     }
 
-    private func button(_ id: String, in screen: OffscreenWindow<AnyView>) throws -> NSButton {
+    private func button(_ id: String, in screen: OffscreenWindow<NSView>) throws -> NSButton {
       try #require(
         screen.allViews.compactMap { $0 as? NSButton }.first {
           !$0.isHiddenOrHasHiddenAncestor && $0.accessibilityIdentifier() == id
         })
     }
 
-    private func showsRowText(_ text: String, in screen: OffscreenWindow<AnyView>) -> Bool {
+    private func showsRowText(_ text: String, in screen: OffscreenWindow<NSView>) -> Bool {
       screen.allViews.compactMap { $0 as? NSTextField }.contains {
         !$0.isHiddenOrHasHiddenAncestor && $0.stringValue == text
       }
@@ -106,9 +106,9 @@
       updated.nodes[1].preview = "Review complete"
       updated.nodes[1].routedModel = "review-model"
       updated.nodes[1].costLabel = "~$0.02"
-      screen.host.rootView = AnyView(
-        AgentTreePanel(
-          state: updated, actions: AgentTreeActions(open: { log.opened.append($0) })))
+      let view = try #require(screen.host.subviews.first)
+      AgentTreePanel(state: updated, actions: AgentTreeActions(open: { log.opened.append($0) }))
+        .update(view, in: .init())
       screen.settle()
       #expect(try button("agents.child-child", in: screen) === explorer)
       #expect(explorer.isAccessibilitySelected())
@@ -216,18 +216,17 @@
 
     private final class Opened { var ids: [String] = [] }
 
-    private func panelOnGraph(_ opened: Opened? = nil) throws -> OffscreenWindow<AnyView> {
+    private func panelOnGraph(_ opened: Opened? = nil) throws -> OffscreenWindow<NSView> {
       var actions = AgentTreeActions()
       if let opened { actions.open = { opened.ids.append($0) } }
       let screen = OffscreenWindow(
-        AnyView(AgentTreePanel(state: tree, actions: actions)), width: 700, height: 500)
+        AgentTreePanel(state: tree, actions: actions).makeView(), width: 700, height: 500)
       let picker = try #require(screen.controlFrames.first)
       try screen.click(CGPoint(x: picker.maxX - 6, y: picker.midY))
       return screen
     }
 
-    private func card(_ id: String, in screen: OffscreenWindow<AnyView>) throws -> AgentGraphButton
-    {
+    private func card(_ id: String, in screen: OffscreenWindow<NSView>) throws -> AgentGraphButton {
       try #require(
         screen.allViews.compactMap { $0 as? AgentGraphButton }.first {
           $0.accessibilityIdentifier() == "agent-graph.\(id)"
@@ -235,7 +234,7 @@
     }
 
     /// The three zoom buttons are at the end of the toolbar.
-    private func zoomButton(_ screen: OffscreenWindow<AnyView>, fromLast offset: Int) throws {
+    private func zoomButton(_ screen: OffscreenWindow<NSView>, fromLast offset: Int) throws {
       try screen.clickControl(at: screen.controlFrames.count - 1 - offset)
     }
 
@@ -305,10 +304,11 @@
             name: "Worker \(index)", activity: .working, statusLabel: "Working"))
       }
       let opened = Opened()
-      func graph() -> AnyView {
-        AnyView(AgentTreeGraph(state: state, open: { opened.ids.append($0) }))
+      func graph() -> AgentTreeGraph {
+        AgentTreeGraph(state: state, open: { opened.ids.append($0) })
       }
-      let screen = OffscreenWindow(graph(), width: 380, height: 280)
+      let view = graph().makeView()
+      let screen = OffscreenWindow(view, width: 380, height: 280)
       defer { screen.close() }
       let last = try card("agent-23", in: screen)
       let scroll = try #require(last.enclosingScrollView)
@@ -320,7 +320,7 @@
       state.nodes[state.nodes.count - 1].activity = .failed
       state.nodes[state.nodes.count - 1].statusLabel = "Failed"
       state.nodes[state.nodes.count - 1].statusDetail = "Build failed"
-      screen.host.rootView = graph()
+      graph().update(view, in: .init())
       screen.settle()
       #expect(try card("agent-23", in: screen) === last)
       #expect(screen.window.firstResponder === last)
@@ -338,13 +338,14 @@
         .needsYou, .failed, .disconnected, .done, .idle, .other,
       ]
       let tiles = try activities.map {
-        try RenderSupport.picture(AgentStatusTile(activity: $0), width: 40, height: 40)
+        try RenderSupport.picture(AgentStatusTile(activity: $0).makeView(), width: 40, height: 40)
       }
       #expect(Set(tiles).count == activities.count)
       let spinner = try RenderSupport.picture(
-        AgentStatusTile(activity: .working), width: 40, height: 40)
+        AgentStatusTile(activity: .working).makeView(), width: 40, height: 40)
       #expect(!tiles.contains(spinner))
-      _ = try RenderSupport.picture(AgentStatusTile(activity: .launching), width: 40, height: 40)
+      _ = try RenderSupport.picture(
+        AgentStatusTile(activity: .launching).makeView(), width: 40, height: 40)
 
       let cards = try AgentTreeActivity.allCases.map { activity in
         let state = AgentTreeState(
@@ -354,7 +355,7 @@
           ],
           currentID: "root")
         return try RenderSupport.picture(
-          AgentTreeGraph(state: state, open: nil), width: 300, height: 300)
+          AgentTreeGraph(state: state, open: nil).makeView(), width: 300, height: 300)
       }
       #expect(Set(cards).count > 4)
     }

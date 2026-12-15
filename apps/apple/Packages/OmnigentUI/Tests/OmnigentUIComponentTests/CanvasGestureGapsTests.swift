@@ -1,7 +1,6 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
 
   @testable import OmnigentUIComponents
@@ -19,26 +18,13 @@
     }
 
     private func page(_ cards: [CanvasCard], _ actions: CanvasActions = CanvasActions())
-      -> OffscreenWindow<CanvasView>
+      -> OffscreenWindow<NSView>
     {
       OffscreenWindow(
         CanvasView(
           state: CanvasViewState(boards: [board], activeBoard: "main", cards: cards),
-          actions: actions), width: 900, height: 700)
-    }
-
-    /// Clicks across the board until `open` reports the card, and returns where.
-    private func findCard(
-      _ screen: OffscreenWindow<CanvasView>, opened: () -> Bool
-    ) throws -> CGPoint {
-      for row in stride(from: 160, to: 680, by: 60) {
-        for column in stride(from: 40, to: 880, by: 80) {
-          let point = CGPoint(x: column, y: row)
-          try screen.click(point)
-          if opened() { return point }
-        }
-      }
-      throw OffscreenWindowError.notFound("the card")
+          actions: actions
+        ).makeView(), width: 900, height: 700)
     }
 
     @Test("Dragging a card reports where it lands, once, and a click still opens it")
@@ -50,13 +36,33 @@
       actions.open = { opened.append($0) }
       let screen = page([card("a")], actions)
       defer { screen.close() }
-      let point = try findCard(screen) { !opened.isEmpty }
+      let target = try #require(screen.allViews.compactMap { $0 as? CanvasCardView }.first)
+      let point = target.convert(
+        CGPoint(x: target.bounds.midX, y: target.bounds.midY), to: screen.host)
+      try screen.click(point)
+      #expect(opened == ["a"])
       #expect(moves.isEmpty, "a click isn't a drag")
       try screen.dragGesture(from: point, to: CGPoint(x: point.x + 90, y: point.y + 40))
       let left = CanvasGeometry.moved(0, by: 90)
       let top = CanvasGeometry.moved(0, by: 40)
       #expect(moves == ["a \(left) \(top)"])
       #expect(opened == ["a"], "a drag doesn't open it")
+    }
+
+    @Test("Keyboard activation follows a reused card's latest action")
+    func activateAfterUpdate() throws {
+      var opened: [String] = []
+      let state = CanvasViewState(boards: [board], activeBoard: "main", cards: [card("a")])
+      let view = CanvasView(state: state, actions: CanvasActions()).makeView()
+      let screen = OffscreenWindow(view, width: 900, height: 700)
+      defer { screen.close() }
+      let target = try #require(screen.allViews.compactMap { $0 as? CanvasCardView }.first)
+      #expect(screen.window.makeFirstResponder(target))
+      CanvasView(state: state, actions: CanvasActions { opened.append($0) }).update(
+        view, in: .init())
+      try screen.press(keyCode: 49, characters: " ")
+      try screen.press(keyCode: 36, characters: "\r")
+      #expect(opened == ["a", "a"])
     }
 
     @Test("Pinching zooms the board, and the fit no longer follows the cards")

@@ -1,39 +1,16 @@
-public import SwiftUI
+import Foundation
+import OmnigentPlatform
 
-extension View {
-  /// The Rename Session prompt: the title, Rename and Cancel. The title is trimmed and must be
-  /// 1 to 120 characters, as the server requires.
-  /// - Parameters:
-  ///   - renaming: The session being renamed; `nil` hides the prompt.
-  ///   - text: The edited title.
-  ///   - rename: Saves the new title.
-  /// - Returns: The view with the prompt.
-  public func sessionRenamePrompt(
-    _ renaming: Binding<SessionSummary?>, text: Binding<String>,
-    rename: (@MainActor (SessionSummary, String) -> Void)?
-  ) -> some View {
-    let trimmed = text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
-    return alert(
-      "Rename Session",
-      isPresented: Binding(
-        get: { renaming.wrappedValue != nil }, set: { if !$0 { renaming.wrappedValue = nil } })
-    ) {
-      TextField("Title", text: text)
-      Button("Rename") {
-        if let session = renaming.wrappedValue { rename?(session, trimmed) }
-        renaming.wrappedValue = nil
-      }
-      .disabled(trimmed.isEmpty || trimmed.count > 120)
-      Button("Cancel", role: .cancel) { renaming.wrappedValue = nil }
-    }
-    .focusesAlertField(isPresented: renaming.wrappedValue != nil)
-  }
-}
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// "Created by <session>" under the header for an independent worker, "Sub-agent of <session>"
 /// for a sub-agent, or "Side chat of <session>" for a side chat, linking to that session (the
 /// web's `CreatedBySession` and breadcrumb).
-struct SessionOriginBar: View {
+struct SessionOriginBar {
   enum Relation {
     case createdBy
     case subagentOf
@@ -68,24 +45,34 @@ struct SessionOriginBar: View {
   let origin: CreatingSession
   let open: @MainActor (String) -> Void
 
-  var body: some View {
-    HStack(spacing: Theme.Spacing.extraSmall) {
-      Text(relation.label)
-        .foregroundStyle(.secondary)
-      Button(origin.title ?? "another session") { open(origin.id) }
-        .buttonStyle(.plain)
-        .foregroundStyle(.tint)
-        .lineLimit(1)
-        .help(relation.help)
-        .accessibilityIdentifier(relation.identifier)
-      Spacer(minLength: 0)
-    }
-    .font(.caption)
-    .padding(.horizontal, Theme.Spacing.large)
-    .padding(.vertical, Theme.Spacing.small)
-    // A bar of its own: the transcript scrolls under it, not through it.
-    .background { ThemeCanvas(isBar: true) }
-    .overlay(alignment: .bottom) { Divider() }
-    .accessibilityElement(children: .contain)
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let stack = NativeStack(.vertical)
+    let line = NativeStack(
+      .horizontal, spacing: Theme.Spacing.extraSmall,
+      insets: .init(horizontal: Theme.Spacing.large, vertical: Theme.Spacing.small),
+      alignment: .center)
+    line.append(
+      contentLabel(relation.label, font: context.font(.caption1), color: .secondaryText, lines: 1))
+    let button = ContentAction(origin.title ?? "another session", in: context) { open(origin.id) }
+    button.identify(relation.identifier)
+    button.explain(relation.help)
+    #if os(macOS)
+      button.font = context.font(.caption1)
+      button.lineBreakMode = .byTruncatingTail
+      button.alignment = .left
+    #else
+      button.contentHorizontalAlignment = .leading
+      button.configuration?.titleLineBreakMode = .byTruncatingTail
+      button.configuration?.titleTextAttributesTransformer = .init { incoming in
+        var attributes = incoming
+        attributes.font = context.font(.caption1)
+        return attributes
+      }
+    #endif
+    line.append(button, share: 1)
+    stack.backdrop = ThemeBackdrop(.canvas, in: context)
+    stack.append(line)
+    stack.append(contentDivider())
+    return stack
   }
 }

@@ -1,6 +1,12 @@
 public import Foundation
 import Observation
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 extension RemoteHostInventory {
   /// Independent sources for the provider's configured aliases and per-host SSH files.
@@ -83,17 +89,25 @@ struct RemoteHostAlias: Identifiable, Equatable {
   }
 }
 
-struct RemoteHostAliasDetail: View {
+struct RemoteHostAliasDetail {
   let alias: RemoteHostAlias
   var showsName = true
 
-  var body: some View {
-    VStack(alignment: .leading) {
-      if showsName { Text(alias.id).textSelection(.enabled) }
-      Text(label).font(.caption).foregroundStyle(.secondary)
-    }
-    .accessibilityElement(children: .combine)
-    .accessibilityIdentifier("remote-host-alias-\(alias.id)")
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let stack = NativeStack(.vertical, spacing: 3)
+    let description = context.formDetail(label)
+    let name: NativeView? =
+      showsName ? contentLabel(alias.id, font: context.font(.body), selectable: true) : nil
+    if let name { stack.append(name) }
+    stack.append(description)
+    // The layout stack is transparent to accessibility.
+    let value = name ?? description
+    let identifier = "remote-host-alias-\(alias.id)"
+    value.identify(identifier)
+    #if os(macOS)
+      (value as? NSTextField)?.cell?.setAccessibilityIdentifier(identifier)
+    #endif
+    return stack
   }
 
   private var label: String {

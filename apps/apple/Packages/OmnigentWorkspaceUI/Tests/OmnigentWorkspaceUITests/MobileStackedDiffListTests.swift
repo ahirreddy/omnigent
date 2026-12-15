@@ -1,6 +1,5 @@
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
   import UIKit
 
@@ -65,7 +64,8 @@
         target: target, range: offsets.location..<(offsets.location + offsets.length))
       var choices: [DiffLineSelection] = []
       content.annotations.select = { choices.append($0) }
-      let screen = try InProcessWindow(StackedDiffList(content: content), width: 390, height: 350)
+      let screen = try InProcessWindow(
+        view: StackedDiffList(content: content).makeView(), width: 390, height: 350)
       defer { screen.close() }
       await screen.settle()
       let line = try row(added, in: screen)
@@ -90,6 +90,48 @@
       #expect(line.editor == nil)
     }
 
+    @Test("Review controls update in place and a scroll request is acknowledged once")
+    func revision() async throws {
+      var content = patch()
+      let next = "Sources/Helper.swift"
+      let hunk = SampleDiffs.Hunk(
+        old: 1, new: 1, lines: Array(repeating: .context("code"), count: 50))
+      content.files.append(.init(diff: SampleDiffs.diff(path: next, hunks: [hunk])))
+      var actions = StackedDiffActions()
+      var expanded: [DiffExpansion] = []
+      var visible: [String] = []
+      var tokens: [Int] = []
+      actions.expand = { _, _, direction in expanded.append(direction) }
+      actions.topFileChanged = { visible.append($0) }
+      actions.scrolled = { tokens.append($0) }
+      content.annotations.files[path] = { $0 ?? UITextField() }
+      let root = StackedDiffList(content: content, actions: actions).makeView()
+      let screen = try InProcessWindow(view: root, width: 390, height: 350)
+      defer { screen.close() }
+      await screen.settle()
+      #expect(visible.last == path)
+      let field = try #require(screen.views(UITextField.self).first)
+      field.text = "Draft"
+      let button = try #require(
+        screen.views(UIButton.self).first {
+          $0.accessibilityLabel == "Show lines above"
+        })
+      button.sendActions(for: .primaryActionTriggered)
+      #expect(expanded == [.above])
+      content.annotations.headers[path] = { $0 ?? UILabel() }
+      StackedDiffList(content: content, actions: actions).update(root)
+      await screen.settle()
+      #expect(screen.views(UITextField.self).first === field)
+      #expect(field.text == "Draft")
+      content.scroll = .init(token: 3, target: .file(next))
+      for _ in 0..<2 {
+        StackedDiffList(content: content, actions: actions).update(root)
+        await screen.settle()
+      }
+      #expect(visible.last == next)
+      #expect(tokens == [3])
+    }
+
     @Test("iPad split cells keep their side, changed span, and separate review targets")
     func split() async throws {
       var content = patch()
@@ -97,7 +139,8 @@
       var choices: [DiffLineSelection] = []
       content.annotations.select = { choices.append($0) }
       let screen = try InProcessWindow(
-        StackedDiffList(content: content), width: 960, height: 350, horizontalSizeClass: .regular)
+        view: StackedDiffList(content: content).makeView(), width: 960, height: 350,
+        horizontalSizeClass: .regular)
       defer { screen.close() }
       await screen.settle()
       let left = try row(removed, in: screen)

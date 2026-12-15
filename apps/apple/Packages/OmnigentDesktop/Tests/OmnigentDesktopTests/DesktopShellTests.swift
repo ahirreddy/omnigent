@@ -1,9 +1,10 @@
 #if os(macOS)
+  import Observation
+  import OmnigentPlatform
   import AppKit
   import Foundation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentDesktop
@@ -14,21 +15,13 @@
   struct ServerWindowTests {
     init() { DesktopSideEffects.reset() }
 
-    /// A window's content whose state a test changes by swapping the root view.
-    struct Content: View {
-      let id: Binding<ServerWindowID>
-      let desktop: DesktopController
-      var isReady = false
-      var viewed: String?
-      var unread = 0
-      var actions = ServerWindowActions()
-      let onRoute: (DeepLinkRoute) -> Void
-
-      var body: some View {
-        Color.clear.serverWindow(
-          id, desktop: desktop, isReady: isReady, viewedSessionID: viewed, unreadCount: unread,
-          actions: actions, onRoute: onRoute)
-      }
+    func makeContent(
+      id: NativeValue<ServerWindowID>, desktop: DesktopController,
+      isReady: Bool = false, onRoute: @escaping @MainActor (DeepLinkRoute) -> Void
+    ) -> ServerWindowContent {
+      ServerWindowContent(
+        id: id, desktop: desktop,
+        status: { ServerWindowStatus(isReady: isReady) }, onRoute: onRoute)
     }
 
     @Test("a window registers itself, reports changes and is forgotten when it closes")
@@ -37,15 +30,15 @@
       defer { fixture.cleanUp() }
       let window = ServerWindowID.newWindow(serverURL: try url("https://a.test"))
       let registry = fixture.desktop.registry
-      let content = { (ready: Bool, viewed: String?, unread: Int) in
-        Content(
-          id: .constant(window), desktop: fixture.desktop, isReady: ready, viewed: viewed,
-          unread: unread, onRoute: { _ in })
-      }
-      let screen = OffscreenWindow(content(false, nil, 0), width: 200, height: 100)
+      let content = makeContent(id: .constant(window), desktop: fixture.desktop) { _ in }
+      let screen = OffscreenWindow(content, width: 200, height: 100)
       await flush(screen)
       #expect(registry.entry(window.instance)?.isReady == false)
-      screen.host.rootView = content(true, "s1", 3)
+      content.update(
+        id: .constant(window),
+        status: {
+          ServerWindowStatus(isReady: true, viewedSessionID: "s1", unreadCount: 3)
+        }, onRoute: { _ in })
       await flush(screen)
       let entry = try #require(registry.entry(window.instance))
       #expect(entry.isReady)
@@ -62,80 +55,91 @@
       let window = ServerWindowID.newWindow(serverURL: try url("https://a.test"))
       fixture.desktop.registry.deliver(.conversation(sessionID: "s1"), to: window.instance)
       var received: [DeepLinkRoute] = []
-      let content = { (ready: Bool) in
-        Content(
-          id: .constant(window), desktop: fixture.desktop, isReady: ready,
-          onRoute: { received.append($0) })
+      let content = makeContent(id: .constant(window), desktop: fixture.desktop) {
+        received.append($0)
       }
-      let screen = OffscreenWindow(content(false), width: 200, height: 100)
+      let screen = OffscreenWindow(content, width: 200, height: 100)
       defer { screen.close() }
       await flush(screen)
       #expect(received.isEmpty, "not signed in yet")
-      screen.host.rootView = content(true)
+      content.update(
+        id: .constant(window), status: { ServerWindowStatus(isReady: true) },
+        onRoute: { received.append($0) })
       await flush(screen)
       #expect(received == [.conversation(sessionID: "s1")])
       #expect(fixture.desktop.registry.pendingRoute(for: window.instance) == nil)
     }
 
-    /// A window's root that passes its selection on without reading it, and counts its renders.
-    private struct ShownContent: View {
-      let id: ServerWindowID
-      let desktop: DesktopController
-      let shown: ShownWindow
-      @State private var selection: String?
-
-      var body: some View {
-        shown.rootRenders += 1
-        return Color.clear
-          .serverWindow(
-            .constant(id), desktop: desktop, selection: $selection,
-            status: { viewed in
-              ServerWindowStatus(isReady: true, viewedSessionID: viewed, unreadCount: shown.unread)
-            },
-            onRoute: { _ in }
-          )
-          .onAppear { shown.select = { selection = $0 } }
-      }
+    private func shownContent(
+      binding: WindowBinding, desktop: DesktopController,
+      owner: ServerWindowOwner, shown: ShownWindow
+    ) -> NSView {
+      shown.rootRenders += 1
+      return ServerWindowContent(
+        id: NativeValue.constant(binding).id, desktop: desktop, owner: owner,
+        status: {
+          ServerWindowStatus(
+            isReady: true, viewedSessionID: shown.selection, unreadCount: shown.unread)
+        }, onRoute: { _ in })
     }
 
-    /// What a test changes in a ``ShownContent`` window, and what the window counted.
+    @Observable
+    final class WindowBinding {
+      var id: ServerWindowID
+      init(_ id: ServerWindowID) { self.id = id }
+    }
+
+    /// What a test changes in a server window, and what the window counted.
     @Observable
     final class ShownWindow {
       var unread = 0
       @ObservationIgnored var rootRenders = 0
-      @ObservationIgnored var select: (String?) -> Void = { _ in }
+      var selection: String?
     }
 
-    @Test("a session or a badge that changes is reported without rendering the window's root")
-    func reportsWithoutTheRoot() async throws {
+    @Test(
+      "a session or a badge that changes is reported without rendering the window's root",
+      arguments: [ServerWindowOwner.scene, .appKit])
+    func reportsWithoutTheRoot(owner: ServerWindowOwner) async throws {
       let fixture = try DesktopFixture()
       defer { fixture.cleanUp() }
       let window = ServerWindowID.newWindow(serverURL: try url("https://a.test"))
       let registry = fixture.desktop.registry
+      let binding = WindowBinding(window)
       let shown = ShownWindow()
       let screen = OffscreenWindow(
-        ShownContent(id: window, desktop: fixture.desktop, shown: shown), width: 200, height: 100)
+        shownContent(binding: binding, desktop: fixture.desktop, owner: owner, shown: shown),
+        width: 200, height: 100)
       defer { screen.close() }
       await flush(screen)
+      if owner == .appKit {
+        #expect(registry.commandWindow(for: screen.window) == nil)
+        registry.attach(screen.window, to: window)
+      }
+      #expect(registry.commandWindow(for: screen.window) == window.instance)
       let rendersAtRest = shown.rootRenders
       #expect(registry.entry(window.instance)?.viewedSessionID == nil)
 
-      shown.select("s1")
+      shown.selection = "s1"
       await flush(screen)
       #expect(registry.entry(window.instance)?.viewedSessionID == "s1")
       shown.unread = 4
       await flush(screen)
       #expect(registry.entry(window.instance)?.unreadCount == 4)
       #expect(shown.rootRenders == rendersAtRest, "the root read neither")
+      binding.id = window.rebound(to: nil)
+      await flush(screen)
+      #expect(registry.entry(window.instance)?.id == binding.id)
+      #expect(registry.entry(window.instance)?.isReady == false)
     }
 
     @Test("the frame autosave name is taken once, and a second window lets it be")
     func frameAutosave() throws {
       let name = "OmnigentTest-\(UUID().uuidString)"
-      let first = OffscreenWindow(Color.clear.windowFrameAutosave(name), width: 200, height: 100)
+      let first = OffscreenWindow(ServerWindowAttachment.autosave(name), width: 200, height: 100)
       defer { first.close() }
       #expect(first.window.frameAutosaveName == name)
-      let second = OffscreenWindow(Color.clear.windowFrameAutosave(name), width: 200, height: 100)
+      let second = OffscreenWindow(ServerWindowAttachment.autosave(name), width: 200, height: 100)
       defer { second.close() }
       #expect(second.window.frameAutosaveName.isEmpty)
     }
@@ -143,7 +147,9 @@
     @Test("the minimum-size wrapper shows and places its content")
     func minimumSize() throws {
       let screen = OffscreenWindow(
-        WindowMinimumSize(CGSize(width: 100, height: 50)) { Text(verbatim: "inside") },
+        WindowMinimumSize(CGSize(width: 100, height: 50)) {
+          NSTextField(labelWithString: "inside")
+        },
         width: 300, height: 200)
       defer { screen.close() }
       #expect(try screen.allText().contains("inside"))

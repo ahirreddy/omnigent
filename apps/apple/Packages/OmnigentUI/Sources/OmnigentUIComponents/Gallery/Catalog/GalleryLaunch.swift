@@ -1,5 +1,5 @@
 public import Foundation
-import SwiftUI
+import OmnigentPlatform
 
 /// How the gallery was asked to start, from launch arguments and the environment.
 ///
@@ -207,7 +207,7 @@ public enum GallerySnapshotExport {
     preferences.paletteID = options.themeID
     let job = CatalogExportJob(
       entries: entries, directory: directory,
-      schemes: options.appearances.map { $0 == "dark" ? ColorScheme.dark : .light },
+      schemes: options.appearances.map { $0 == "dark" ? InterfaceScheme.dark : .light },
       screens: options.devices.compactMap(CatalogScreen.init(id:)), framed: options.frames,
       preferences: preferences, increaseContrast: options.accessibility.contains("contrast"),
       reduceTransparency: options.accessibility.contains("reduce-transparency"),

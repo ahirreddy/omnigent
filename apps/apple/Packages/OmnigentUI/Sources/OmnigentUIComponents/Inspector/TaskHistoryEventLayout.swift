@@ -1,4 +1,4 @@
-import SwiftUI
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
@@ -23,6 +23,31 @@ final class TaskHistoryEventLayout {
     }
   }
 
+  struct Columns {
+    let dot: CGRect
+    let label: CGRect
+    let time: CGRect
+  }
+
+  func columns(for line: Line, in frame: CGRect, rtl: Bool) -> Columns {
+    func directed(_ rect: CGRect) -> CGRect {
+      rtl
+        ? CGRect(x: frame.width - rect.maxX, y: rect.minY, width: rect.width, height: rect.height)
+        : rect
+    }
+    let gap = Theme.Spacing.small
+    let time = CGRect(
+      x: stacked ? 6 + gap : frame.maxX - line.timeWidth,
+      y: stacked ? frame.maxY - lineHeight : frame.minY,
+      width: line.timeWidth, height: lineHeight)
+    let label = CGRect(
+      x: 6 + gap, y: frame.minY,
+      width: max(0, frame.width - 6 - 2 * gap - (stacked ? 0 : time.width)),
+      height: frame.height - (stacked ? lineHeight + gap : 0))
+    let dot = CGRect(x: 0, y: frame.minY + ceil(font.ascender) - 6, width: 6, height: 6)
+    return Columns(dot: directed(dot), label: directed(label), time: directed(time))
+  }
+
   final class Line {
     let entry: TaskHistoryLine
     let text: NSAttributedString
@@ -31,7 +56,7 @@ final class TaskHistoryEventLayout {
     let tint: PlatformColor
     private var heights = BoundedCache<CGFloat, CGFloat>(limit: 3)
 
-    init(_ entry: TaskHistoryLine, layout: TaskHistoryEventLayout, environment: EnvironmentValues) {
+    init(_ entry: TaskHistoryLine, layout: TaskHistoryEventLayout, environment: NativeViewContext) {
       self.entry = entry
       let label = NSMutableAttributedString(
         string: entry.label,
@@ -51,7 +76,7 @@ final class TaskHistoryEventLayout {
           .font: layout.timeFont, .foregroundColor: layout.secondary,
         ])
       timeWidth = ceil(time.size().width)
-      tint = PlatformColor(TaskStyle.segment(entry.state).resolve(in: environment))
+      tint = TaskStyle.segment(entry.state).resolve(in: environment)
     }
 
     func messageHeight(width: CGFloat) -> CGFloat {
@@ -73,16 +98,16 @@ final class TaskHistoryEventLayout {
   private(set) var restart = NSAttributedString()
   private(set) var stacked = false
   private var previousStyle: InspectorTaskAppearance?
-  private var weight: LegibilityWeight?
+  private var weight: InterfaceTextWeight?
   private var locale: Locale?
   private var layouts = BoundedCache<CGFloat, Geometry>(limit: 4)
   private var entries: [TaskHistoryLine] = []
   var lineHeight: CGFloat { ceil(font.ascender - font.descender + font.leading) }
 
-  func update(_ next: [TaskHistoryLine], environment: EnvironmentValues) -> Bool {
+  func update(_ next: [TaskHistoryLine], environment: NativeViewContext) -> Bool {
     let style = InspectorTaskAppearance(environment, expanded: true, flashed: false)
-    let ink = PlatformColor(ThemeColor.primary.resolve(in: environment))
-    let muted = PlatformColor(Theme.secondary.resolve(in: environment))
+    let ink = ThemeColor.primary.resolve(in: environment)
+    let muted = Theme.secondary.resolve(in: environment)
     let restyle =
       style != previousStyle || weight != environment.legibilityWeight
       || primary != ink || secondary != muted || environment.locale != locale
@@ -107,20 +132,22 @@ final class TaskHistoryEventLayout {
     return true
   }
 
-  private func updateFonts(_ environment: EnvironmentValues) {
+  private func updateFonts(_ environment: NativeViewContext) {
     #if os(macOS)
-      let separatorFont = NSFont.preferredFont(forTextStyle: .caption2)
-      let timeWeight = NSFont.Weight.regular
+      let context = environment
+      font = context.font(.caption1)
+      let separatorFont = context.font(.caption2)
+      let timeWeight: NSFont.Weight = environment.legibilityWeight == .bold ? .bold : .regular
     #else
       let traits = UITraitCollection(
-        preferredContentSizeCategory: UIContentSizeCategory(environment.dynamicTypeSize))
+        preferredContentSizeCategory: environment.dynamicTypeSize.category)
       let caption = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traits)
       let bold = environment.legibilityWeight == .bold
       font = bold ? .boldSystemFont(ofSize: caption.pointSize) : caption
       let timeWeight = bold ? UIFont.Weight.bold : .regular
       let separatorFont = UIFont.preferredFont(forTextStyle: .caption2, compatibleWith: traits)
-      stacked = environment.dynamicTypeSize.isAccessibilitySize
     #endif
+    stacked = environment.dynamicTypeSize.isAccessibilitySize
     timeFont = .monospacedDigitSystemFont(ofSize: font.pointSize, weight: timeWeight)
     restart = NSAttributedString(
       string: String(localized: "Restarted", locale: environment.locale),

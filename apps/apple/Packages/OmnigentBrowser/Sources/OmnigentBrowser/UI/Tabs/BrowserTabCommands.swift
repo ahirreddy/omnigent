@@ -1,127 +1,213 @@
 #if os(macOS)
-  import OmnigentPlatform
-  public import SwiftUI
+  public import AppKit
+  typealias BrowserModifiers = NSEvent.ModifierFlags
+#else
+  import UIKit
+  typealias BrowserModifiers = UIKeyModifierFlags
+#endif
 
-  /// Menu commands for the focused browser tab, for apps that put browser actions in the menu
-  /// bar. Add to a scene's `.commands`; `BrowserTabContentView` publishes the focused tab. Every
-  /// item is disabled while no browser tab is focused, so the app's own shortcuts win elsewhere.
-  public struct BrowserTabCommands: Commands {
-    @WindowCommandValue(\.browserTab) private var tab
-    @WindowCommandValue(\.browserTabSheet) private var sheet
+/// The same command table backs the menu bar and the tab-local shortcuts.
+struct BrowserKeyCommand {
+  let title: String
+  let key: String
+  let modifiers: BrowserModifiers
+  let perform: (BrowserTabController) -> Void
+
+  init(
+    _ title: String, _ key: String, _ modifiers: BrowserModifiers = .command,
+    perform: @escaping (BrowserTabController) -> Void
+  ) {
+    self.title = title
+    self.key = key
+    self.modifiers = modifiers
+    self.perform = perform
+  }
+
+  #if os(macOS)
+    static let alternate: BrowserModifiers = [.command, .option]
+  #else
+    static let alternate: BrowserModifiers = [.command, .alternate]
+  #endif
+
+  static let navigation: [Self] = [
+    Self("Open Location", "l") { $0.model.focusOmnibox() },
+    Self("Reload Page", "r") { $0.model.reload() },
+    Self("Reload Ignoring Cache", "r", [.command, .shift]) { $0.model.reloadIgnoringCache() },
+  ]
+  static let find: [Self] = [
+    Self("Find…", "f") { $0.model.findSeedingSelection() },
+    Self("Find Next", "g") { tab in Task { await tab.model.findNext(forward: true) } },
+    Self("Find Previous", "g", [.command, .shift]) { tab in
+      Task { await tab.model.findNext(forward: false) }
+    },
+  ]
+  static let zoom: [Self] = [
+    Self("Zoom In", "+") { $0.model.zoomIn() },
+    Self("Zoom Out", "-") { $0.model.zoomOut() },
+    Self("Actual Size", "0") { $0.model.resetZoom() },
+  ]
+  static let library: [Self] = [
+    Self("Bookmark This Page", "d") { $0.model.toggleBookmark() },
+    Self("Show History", "y") { $0.presentSheet(.history) },
+  ]
+  static let page: [Self] = [
+    Self("Print…", "p") { $0.model.printPage() },
+    Self("View Source", "u", alternate) { $0.model.viewSource() },
+    Self("Developer Tools", "i", alternate) { $0.model.showDevTools() },
+  ]
+  static let shortcuts: [Self] =
+    navigation + find + zoom + library + page + [
+      Self("Zoom In", "=") { $0.model.zoomIn() },
+      Self("Reset Text Size", "0", .control) { $0.model.resetZoom() },
+    ]
+}
+
+#if os(macOS)
+  nonisolated final class BrowserMenuItem: NSMenuItem {
+    private let run: @MainActor () -> Void
+
+    @MainActor init(
+      title: String, key: String = "", modifiers: NSEvent.ModifierFlags = .command,
+      action: @escaping @MainActor () -> Void
+    ) {
+      run = action
+      super.init(title: title, action: #selector(invoke), keyEquivalent: key)
+      keyEquivalentModifierMask = modifiers
+      target = self
+    }
+
+    @available(*, unavailable)
+    required init(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    @MainActor @objc private func invoke() { if isEnabled { run() } }
+  }
+
+  /// The active browser tab's native menu. Other windows keep their own key equivalents.
+  public nonisolated final class BrowserTabMenu: NSMenu, NSMenuDelegate {
+    private let activeTab: @MainActor () -> BrowserTabController?
     private let includesFindAndZoom: Bool
+    private weak var renderedTab: BrowserTabController?
+    private var extensionIDs: [String] = []
+    private var prepareForShortcut: @MainActor () -> Bool = { false }
 
-    /// Creates the commands.
-    /// - Parameter includesFindAndZoom: Include Find and Zoom; pass `false` when the app's Edit
-    ///   and View menus already route Command-F, Command-G and Command-0/+/- to the page.
-    public init(includesFindAndZoom: Bool = true) {
+    /// Omit Find and Zoom when the app's Edit and View menus already route them.
+    @MainActor public init(
+      includesFindAndZoom: Bool = true, activeTab: @escaping @MainActor () -> BrowserTabController?
+    ) {
       self.includesFindAndZoom = includesFindAndZoom
-    }
-
-    /// The menus.
-    public var body: some Commands {
-      CommandMenu("Browser") {
-        BrowserTabCommandItems(
-          tab: tab, sheet: sheet, includesFindAndZoom: includesFindAndZoom)
+      self.activeTab = activeTab
+      super.init(title: "Browser")
+      delegate = self
+      autoenablesItems = false
+      prepareForShortcut = { [weak self] in
+        guard let self, let tab else { return false }
+        if tab !== renderedTab || extensionIDs != tab.model.extensionCommands.map(\.id) {
+          rebuild()
+        }
+        return true
       }
-    }
-  }
-
-  /// The Browser menu's items, disabled while no browser tab is focused.
-  struct BrowserTabCommandItems: View {
-    let tab: BrowserTabModel?
-    let sheet: Binding<BrowserTabSheet?>?
-    let includesFindAndZoom: Bool
-
-    var body: some View {
-      Group { items }.disabled(tab == nil)
+      rebuild()
     }
 
-    @ViewBuilder private var items: some View {
-      Button("Open Location") { tab?.focusOmnibox() }
-        .keyboardShortcut("l")
-      Button("Reload Page") { tab?.reload() }
-        .keyboardShortcut("r")
-      Button("Reload Ignoring Cache") { tab?.reloadIgnoringCache() }
-        .keyboardShortcut("r", modifiers: [.command, .shift])
+    @available(*, unavailable)
+    required init(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    @MainActor private var tab: BrowserTabController? {
+      guard let current = activeTab(), current.commandsActive else { return nil }
+      return current
+    }
+
+    /// Refreshes checkmarks, the mute label and the current profile's extension commands.
+    @MainActor public func menuNeedsUpdate(_ menu: NSMenu) { rebuild() }
+
+    /// AppKit can route a shortcut before opening the menu in the newly selected tab.
+    public override func performKeyEquivalent(with event: NSEvent) -> Bool {
+      let prepare = prepareForShortcut
+      let active = MainActor.assumeIsolated { prepare() }
+      return active && super.performKeyEquivalent(with: event)
+    }
+
+    @MainActor private func rebuild() {
+      let current = tab
+      renderedTab = current
+      let model = current?.model
+      removeAllItems()
+      add(BrowserKeyCommand.navigation)
       if includesFindAndZoom {
-        Divider()
-        Button("Find…") { tab?.findSeedingSelection() }
-          .keyboardShortcut("f")
-        Button("Find Next") { Task { await tab?.findNext(forward: true) } }
-          .keyboardShortcut("g")
-        Button("Find Previous") { Task { await tab?.findNext(forward: false) } }
-          .keyboardShortcut("g", modifiers: [.command, .shift])
-        Divider()
-        Button("Zoom In") { tab?.zoomIn() }
-          .keyboardShortcut("+")
-        Button("Zoom Out") { tab?.zoomOut() }
-          .keyboardShortcut("-")
-        Button("Actual Size") { tab?.resetZoom() }
-          .keyboardShortcut("0")
+        addItem(.separator())
+        add(BrowserKeyCommand.find)
+        addItem(.separator())
+        add(BrowserKeyCommand.zoom)
       }
-      if let tab, tab.offersDesignTools {
-        Divider()
-        ForEach(BrowserDesignTool.allCases, id: \.self) { tool in
-          Toggle(
-            tool.title,
-            isOn: Binding(
-              get: { tab.designTools.tool == tool }, set: { _ in tab.designTools.toggle(tool) }))
+      if let model { addTools(for: model) }
+      addItem(.separator())
+      add(model?.isMuted == true ? "Unmute Tab" : "Mute Tab") { $0.model.toggleMute() }
+      add(BrowserKeyCommand.library)
+      add("Show Bookmarks") { $0.presentSheet(.bookmarks) }
+      add("Clear Browsing Data…") { $0.presentSheet(.clearData) }
+      addItem(.separator())
+      add(BrowserKeyCommand.page)
+      for item in items where !item.isSeparatorItem { item.isEnabled = current != nil }
+    }
+
+    @MainActor private func add(_ commands: [BrowserKeyCommand]) {
+      for command in commands {
+        let item = BrowserMenuItem(
+          title: command.title, key: command.key, modifiers: command.modifiers
+        ) { [weak self] in
+          if let tab = self?.tab { command.perform(tab) }
+        }
+        addItem(item)
+      }
+    }
+
+    @MainActor private func add(_ title: String, action: @escaping (BrowserTabController) -> Void) {
+      addItem(
+        BrowserMenuItem(title: title) { [weak self] in
+          if let tab = self?.tab { action(tab) }
+        })
+    }
+
+    @MainActor private func addTools(for model: BrowserTabModel) {
+      if model.offersDesignTools {
+        addItem(.separator())
+        for tool in BrowserDesignTool.allCases {
+          add(tool.title) { $0.model.designTools.toggle(tool) }
+          items.last?.state = model.designTools.tool == tool ? .on : .off
         }
       }
-      if let tab, !tab.extensionCommands.isEmpty {
-        Divider()
-        BrowserExtensionCommandItems(tab: tab)
+      let entries = model.extensionCommands
+      extensionIDs = entries.map(\.id)
+      if !entries.isEmpty { addItem(.separator()) }
+      for entry in entries {
+        let command = entry.command
+        let title = command.opensPopup ? "Open" : command.summary
+        let label = "\(entry.item.name): \(title.isEmpty ? command.name : title)"
+        let shortcut = command.shortcut
+        let key = shortcut.flatMap(BrowserExtensionCommandItems.key) ?? ""
+        let modifiers = shortcut.map(BrowserExtensionCommandItems.modifiers) ?? []
+        addItem(
+          BrowserMenuItem(title: label, key: key, modifiers: modifiers) { [weak self] in
+            self?.tab?.model.runExtensionCommand(command, of: entry.item)
+          })
       }
-      Divider()
-      Button(tab?.isMuted == true ? "Unmute Tab" : "Mute Tab") { tab?.toggleMute() }
-      Button("Bookmark This Page") { tab?.toggleBookmark() }
-        .keyboardShortcut("d")
-      Button("Show History") { sheet?.wrappedValue = .history }
-        .keyboardShortcut("y")
-      Button("Show Bookmarks") { sheet?.wrappedValue = .bookmarks }
-      Button("Clear Browsing Data…") { sheet?.wrappedValue = .clearData }
-      Divider()
-      Button("Print…") { tab?.printPage() }
-        .keyboardShortcut("p")
-      Button("View Source") { tab?.viewSource() }
-        .keyboardShortcut("u", modifiers: [.command, .option])
-      Button("Developer Tools") { tab?.showDevTools() }
-        .keyboardShortcut("i", modifiers: [.command, .option])
     }
   }
 
-  /// The loaded extensions' keyboard commands, with their suggested shortcuts. Chromium has no
-  /// window to catch them in, so the menu bar does and the tab runs them.
-  struct BrowserExtensionCommandItems: View {
-    let tab: BrowserTabModel
-
-    var body: some View {
-      ForEach(tab.extensionCommands) { entry in
-        let title = entry.command.opensPopup ? "Open" : entry.command.summary
-        let item = Button("\(entry.item.name): \(title.isEmpty ? entry.command.name : title)") {
-          tab.runExtensionCommand(entry.command, of: entry.item)
-        }
-        if let shortcut = entry.command.shortcut, let key = Self.key(shortcut) {
-          item.keyboardShortcut(key, modifiers: Self.modifiers(shortcut))
-        } else {
-          item
-        }
-      }
-    }
-
-    static let namedKeys: [String: KeyEquivalent] = [
-      "up": .upArrow, "down": .downArrow, "left": .leftArrow, "right": .rightArrow,
-      "home": .home, "end": .end, "pageup": .pageUp, "pagedown": .pageDown,
-      "delete": .deleteForward, "space": .space, "comma": ",", "period": ".",
+  enum BrowserExtensionCommandItems {
+    static let namedKeys: [String: String] = [
+      "up": "\u{f700}", "down": "\u{f701}", "left": "\u{f702}", "right": "\u{f703}",
+      "home": "\u{f729}", "end": "\u{f72b}", "pageup": "\u{f72c}", "pagedown": "\u{f72d}",
+      "delete": "\u{f728}", "space": " ", "comma": ",", "period": ".",
     ]
 
-    static func key(_ shortcut: BrowserExtensionShortcut) -> KeyEquivalent? {
+    static func key(_ shortcut: BrowserExtensionShortcut) -> String? {
       if let named = namedKeys[shortcut.key] { return named }
-      return shortcut.key.count == 1 ? shortcut.key.first.map { KeyEquivalent($0) } : nil
+      return shortcut.key.count == 1 ? shortcut.key : nil
     }
 
-    static func modifiers(_ shortcut: BrowserExtensionShortcut) -> EventModifiers {
-      var modifiers: EventModifiers = []
+    static func modifiers(_ shortcut: BrowserExtensionShortcut) -> NSEvent.ModifierFlags {
+      var modifiers: NSEvent.ModifierFlags = []
       if shortcut.command { modifiers.insert(.command) }
       if shortcut.control { modifiers.insert(.control) }
       if shortcut.option { modifiers.insert(.option) }

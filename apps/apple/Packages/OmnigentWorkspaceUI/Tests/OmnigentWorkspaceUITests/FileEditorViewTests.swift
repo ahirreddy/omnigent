@@ -3,7 +3,6 @@
   import Foundation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentWorkspaceUI
@@ -16,20 +15,23 @@
     private func hosted(
       _ editor: FileEditor, markdown: Bool = false, review: FileReviewContext? = nil,
       comment: @escaping (FileTextSpan) -> Void = { _ in }
-    ) -> OffscreenWindow<FileEditorView> {
+    ) -> OffscreenWindow<NSView> {
       OffscreenWindow(
         FileEditorView(
-          editor: editor, language: .swift, isMarkdown: markdown, review: review, comment: comment),
+          editor: editor, language: .swift, isMarkdown: markdown, review: review, comment: comment
+        ).makeView(),
         width: 760, height: 360)
     }
 
-    private func textView<Content: View>(_ screen: OffscreenWindow<Content>) throws -> NSTextView {
+    private func textView<Content>(_ screen: OffscreenWindow<Content>) throws -> NSTextView {
       try #require(screen.allViews.compactMap { $0 as? NSTextView }.first)
     }
 
     /// Revert then Save, the save bar's plain buttons.
-    private func saveBarButtons<Content: View>(_ screen: OffscreenWindow<Content>) -> [NSButton] {
-      Array(screen.appKitButtons.prefix(2))
+    private func saveBarButtons<Content>(_ screen: OffscreenWindow<Content>) -> [NSButton] {
+      screen.appKitButtons.filter {
+        ["workspace.editor.revert", "workspace.editor.save"].contains($0.accessibilityIdentifier())
+      }
     }
 
     @Test("the save bar shows nothing to do until there is an edit")
@@ -54,7 +56,8 @@
       let unsaved = try shownString(screen)
       #expect(unsaved.contains("Unsaved"), "read: \(unsaved)")
       try screen.click(saveBarButtons(screen)[1])
-      #expect(await settle(screen) { editor.status == .saved })
+      #expect(
+        await settle(screen) { editor.status == .saved && (try? screen.shows("Saved")) == true })
       #expect(!editor.isDirty)
       let saved = try shownString(screen)
       #expect(saved.contains("Saved"), "read: \(saved)")
@@ -109,16 +112,13 @@
       #expect(editor.status == .saved)
     }
 
-    /// Keep Mine and its neighbor, the banner's buttons on the first row.
-    private func bannerButtons<Content: View>(_ screen: OffscreenWindow<Content>) -> [CGRect] {
-      screen.controlFrames.filter { $0.maxY < 30 }
-    }
-
-    private func clickBanner<Content: View>(_ screen: OffscreenWindow<Content>, _ index: Int) throws
-    {
-      let buttons = bannerButtons(screen)
-      try #require(buttons.count == 2, "\(buttons)")
-      try screen.click(CGPoint(x: buttons[index].midX, y: buttons[index].midY))
+    private func clickBanner<Content>(_ screen: OffscreenWindow<Content>, _ index: Int) throws {
+      let buttons = screen.appKitButtons.filter {
+        ["workspace.editor.keepMine", "workspace.editor.loadLatest"].contains(
+          $0.accessibilityIdentifier())
+      }
+      try #require(buttons.count == 2)
+      try screen.click(buttons[index])
     }
 
     @Test("a change made elsewhere offers Keep Mine and Load Latest")
@@ -137,7 +137,8 @@
       try clickBanner(screen, 1)
       #expect(await settle(screen) { editor.conflict == nil })
       #expect(editor.text == "theirs\n")
-      #expect(try textView(screen).string == "theirs\n")
+      let text = try textView(screen)
+      #expect(await settle(screen) { text.string == "theirs\n" })
     }
 
     @Test("Keep Mine writes the edit over the change")

@@ -1,9 +1,15 @@
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
 import OmnigentWorkspaceUI
-import SwiftUI
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Places the open PR's review threads and local comments on its stacked diff, as the web's
 /// `reviewThreadAnnotations` and `PullRequestFileSection` do: a thread or comment on a line the
@@ -57,11 +63,12 @@ enum ReviewThreadsAdapter {
 
   /// The annotations for `files` with `permissions`.
   static func annotations(
-    _ panel: SessionPanelStore, files: [StackedDiffFile], permissions: Permissions
+    _ panel: SessionPanelStore, files: [StackedDiffFile], permissions: Permissions,
+    in environment: NativeViewContext = .init()
   ) -> StackedDiffAnnotations {
     var annotations = StackedDiffAnnotations()
     guard let info = panel.detail.value, info.pullRequest != nil else { return annotations }
-    let context = placement(panel, info: info, permissions: permissions)
+    let context = placement(panel, info: info, permissions: permissions, in: environment)
     for file in files { place(file, context, into: &annotations) }
     annotations.selection = panel.newReviewThread.map(selection)
     if permissions.canCreate || permissions.canCommentLocally {
@@ -79,6 +86,7 @@ enum ReviewThreadsAdapter {
 
   /// What placing one file's threads and comments needs.
   struct Placement {
+    let environment: NativeViewContext
     let threads: [ReviewThread]
     let localComments: [LocalReviewComment]
     /// The threads were read at the revision the diff shows.
@@ -96,11 +104,13 @@ enum ReviewThreadsAdapter {
   }
 
   static func placement(
-    _ panel: SessionPanelStore, info: PullRequestInfo, permissions: Permissions
+    _ panel: SessionPanelStore, info: PullRequestInfo, permissions: Permissions,
+    in environment: NativeViewContext = .init()
   ) -> Placement {
     let pullRequest = info.pullRequest
     let page = panel.reviewThreads.value
     return Placement(
+      environment: environment,
       threads: info.capabilities.reviewThreads ? page?.threads ?? [] : [],
       localComments: panel.openLocalComments,
       matching: page.map {
@@ -111,7 +121,7 @@ enum ReviewThreadsAdapter {
       newThread: panel.newReviewThread.map { newThreadState($0, panel, permissions) },
       replies: panel.reviewReplies, permissions: permissions, caps: info.capabilities,
       earlierShown: panel.changesView.shownEarlierComments,
-      actions: actions(panel, permissions: permissions, caps: info.capabilities),
+      actions: actions(panel, permissions: permissions, caps: info.capabilities, in: environment),
       localActions: localActions(panel, canEdit: permissions.canEdit),
       isEarlier: { panel.isEarlier($0) }, viewer: panel.viewedScope?()?.user)
   }
@@ -154,18 +164,18 @@ enum ReviewThreadsAdapter {
     let newAnchor = draft.map(newThreadAnchor)
     let anchors = Set(placed.keys).union(placedLocal.keys).union(newAnchor.map { [$0] } ?? [])
     for anchor in anchors {
-      annotations.lines[anchor] = AnyView(
-        PullRequestReviewThreadsView(
-          threads: placed[anchor] ?? [],
-          newThread: anchor == newAnchor ? context.newThread : nil,
-          localComments: placedLocal[anchor] ?? [], actions: context.actions,
-          localActions: context.localActions))
+      annotations.lines[anchor] = PullRequestReviewThreadsView(
+        threads: placed[anchor] ?? [],
+        newThread: anchor == newAnchor ? context.newThread : nil,
+        localComments: placedLocal[anchor] ?? [], actions: context.actions,
+        localActions: context.localActions
+      ).reviewSlot(in: context.environment)
     }
     if !unplaced.isEmpty || !unplacedLocal.isEmpty {
-      annotations.files[file.path] = AnyView(
-        PullRequestReviewThreadsView(
-          threads: unplaced, localComments: unplacedLocal, actions: context.actions,
-          localActions: context.localActions))
+      annotations.files[file.path] = PullRequestReviewThreadsView(
+        threads: unplaced, localComments: unplacedLocal, actions: context.actions,
+        localActions: context.localActions
+      ).reviewSlot(in: context.environment)
     }
   }
 
@@ -195,18 +205,24 @@ enum ReviewThreadsAdapter {
   }
 
   private static func actions(
-    _ panel: SessionPanelStore, permissions: Permissions, caps: PullRequestCapabilities
+    _ panel: SessionPanelStore, permissions: Permissions, caps: PullRequestCapabilities,
+    in environment: NativeViewContext
   ) -> PullRequestReviewActions {
     var actions = PullRequestReviewActions()
     actions.commentTools = { thread, id in
-      PublishedCommentControl.view(panel, canEdit: permissions.canEdit, thread: thread, id: id)
+      PublishedCommentControl.view(
+        panel, canEdit: permissions.canEdit, thread: thread, id: id, in: environment)
     }
     actions.resolution = { thread in
       guard permissions.canEdit, let action = panel.resolutionAction(thread) else { return nil }
-      return AnyView(
-        Button(action == .resolve ? "Resolve conversation" : "Reopen conversation") {
-          Task { await panel.setThreadResolution(action == .resolve, thread: thread) }
-        }.disabled(panel.pendingEdit != nil || panel.hasUnconfirmedPullRequestWrite))
+      let button = ContentAction(
+        action == .resolve ? "Resolve conversation" : "Reopen conversation", in: environment
+      ) {
+        Task { await panel.setThreadResolution(action == .resolve, thread: thread) }
+      }
+      button.isEnabled =
+        environment.isEnabled && panel.pendingEdit == nil && !panel.hasUnconfirmedPullRequestWrite
+      return button
     }
     actions.isBusy = panel.pendingEdit != nil || panel.hasUnconfirmedPullRequestWrite
     if panel.offersPendingReview {
@@ -245,5 +261,21 @@ enum ReviewThreadsAdapter {
     actions.edit = { id, body, done in Task { done(await panel.editLocalComment(id, body: body)) } }
     actions.delete = { id in Task { await panel.deleteLocalComment(id) } }
     return actions
+  }
+}
+
+extension PullRequestFileActionsView: PageContent {}
+extension PullRequestUnavailableCommentsView: PageContent {}
+extension PullRequestReviewThreadsView: PageContent {}
+
+extension PageContent {
+  func reviewSlot(in context: NativeViewContext) -> WorkspaceReviewSlot {
+    { reusable in
+      if let reusable {
+        self.update(reusable, in: context)
+        return reusable
+      }
+      return self.makeView(in: context)
+    }
   }
 }

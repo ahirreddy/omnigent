@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -27,10 +27,7 @@
       SystemSideEffects.reset()
       let log = SheetLog()
       let actions = ShareActions(addGrant: { log.calls.append("add \($0) \($1.rawValue)") })
-      let view = Color.clear.sheet(isPresented: .constant(true)) {
-        ShareSheet(state: ShareViewState(), actions: actions) { log.calls.append("done") }
-      }
-      let screen = OffscreenWindow(AnyView(view), width: 700, height: 700)
+      let screen = inspectorShareSheet(ShareViewState(), actions, log: log)
       defer { screen.close() }
       // The sheet opens with the Add people field focused, whose own Return adds a person.
       _ = screen.activeWindow.makeFirstResponder(nil)

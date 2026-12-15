@@ -1,178 +1,63 @@
-import OmnigentPlatform
-public import SwiftUI
+public import OmnigentPlatform
 
-/// The Workflows page (the web's `/workflows`): the title with New workflow, a search once there
-/// is anything to search, the caller's workflows, and those shared with them. A row opens the
-/// workflow's page; its menu runs, clones, deletes or makes an automation of it.
-public struct WorkflowsView: View {
-  private let state: WorkflowsViewState
-  private let actions: WorkflowsActions
-  @State private var search = ""
-  @State private var creating = false
-  @Environment(\.layoutWidth) private var layoutWidth
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
-  /// Creates the page.
-  /// - Parameters:
-  ///   - state: The lists.
-  ///   - actions: What the page can do.
+/// Workflows owned by the caller and shared with them.
+public struct WorkflowsView {
+  fileprivate let state: WorkflowsViewState
+  fileprivate let actions: WorkflowsActions
+
+  /// Pairs the workflow list with its available actions.
   public init(state: WorkflowsViewState, actions: WorkflowsActions) {
     self.state = state
     self.actions = actions
   }
 
-  /// The page.
-  public var body: some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: 0) {
-        header.padding(.bottom, Theme.Spacing.extraLarge)
-        if state.hasAnyWorkflow || !search.isEmpty {
-          SearchField("Search workflows", text: $search, identifier: "workflows-search")
-            .controlSize(.large)
-            .padding(.bottom, Theme.Spacing.large)
-        }
-        if let error = state.actionError {
-          AutomationErrorBanner(
-            message: error, actionTitle: actions.dismissError == nil ? nil : "Dismiss",
-            action: actions.dismissError
-          )
-          .padding(.bottom, Theme.Spacing.large)
-        }
-        yours
-        if let shared = state.shared { sharedSection(shared) }
-      }
-      .padding(.horizontal, AutomationStyle.gutter(layoutWidth))
-      .padding(.vertical, Theme.Spacing.extraLarge)
-      .frame(maxWidth: Theme.inboxWidth, alignment: .leading)
-      .frame(maxWidth: .infinity)
-    }
-    .themeCanvas()
-    .navigationTitle("Workflows")
-    .onChange(of: search) { actions.search?(search) }
-    .sheet(isPresented: $creating) {
-      NewWorkflowSheet(create: actions.create, nameTaken: actions.nameTaken) { creating = false }
-    }
-    .workflowDeleteConfirmation(state.deletePrompt, actions: actions)
+  /// Builds the workflows page.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let page = WorkflowsPage(frame: .zero)
+    update(page, in: context)
+    return page
   }
 
-  /// The title and what workflows are, with New workflow on the right.
-  private var header: some View {
-    HStack(alignment: .top, spacing: Theme.Spacing.large) {
-      VStack(alignment: .leading, spacing: Theme.Spacing.extraSmall) {
-        Text("Workflows").font(AutomationStyle.pageTitle)
-          .accessibilityAddTraits(.isHeader)
-        Text("Reusable step-by-step routines that agents can run for you.")
-          .font(AutomationStyle.detail).foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
-      }
-      Spacer(minLength: 0)
-      if actions.create != nil {
-        // A phone keeps the title whole: New shows as its symbol.
-        if layoutWidth == .compact {
-          newButton.labelStyle(.iconOnly).buttonBorderShape(.circle)
-        } else {
-          newButton
+  /// Refreshes the displayed workflows and their actions.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    guard let page = view as? WorkflowsPage else { return }
+    page.input = self
+    page.show(in: context)
+  }
+
+  fileprivate func header(in context: NativeViewContext) -> NativeView {
+    let bar = NativeStack(.horizontal, spacing: Theme.Spacing.large, alignment: .start)
+    let intro = NativeStack(
+      spacing: Theme.Spacing.extraSmall,
+      views: [
+        context.pageHeading("Workflows"),
+        contentLabel(
+          "Reusable step-by-step routines that agents can run for you.",
+          font: context.font(.callout), color: .secondaryText),
+      ])
+    bar.append(intro, share: 1)
+    if let create = actions.create {
+      let new = ContentAction(
+        "New workflow", symbol: "plus", iconOnly: context.layoutWidth == .compact, in: context
+      ) {
+        context.presentSheet("New workflow", showsDone: false) { sheet in
+          NewWorkflowSheet(create: create, nameTaken: actions.nameTaken, close: sheet.dismiss)
+            .makeView(in: sheet)
         }
       }
+      new.explain("New workflow")
+      bar.append(new.pageButton(primary: true).named("workflows-new"))
     }
+    return bar
   }
 
-  private var newButton: some View {
-    Button("New workflow", systemImage: "plus") { creating = true }
-      .buttonStyle(.borderedProminent)
-      .controlSize(.large)
-      .fixedSize()
-      .help("New workflow")
-      .accessibilityIdentifier("workflows-new")
-  }
-
-  @ViewBuilder private var yours: some View {
-    let list = state.yours
-    if let error = list.loadError {
-      AutomationErrorBanner(
-        message: "Couldn\u{2019}t load workflows.", detail: error,
-        actionTitle: actions.retry == nil ? nil : "Retry", action: actions.retry
-      )
-      .accessibilityIdentifier("workflows-load-error")
-    } else if list.isLoading {
-      AutomationLoadingRow(title: "Loading workflows\u{2026}")
-    } else if list.rows.isEmpty {
-      // The shared list may yet have workflows.
-      if state.shared.map({ $0.rows.isEmpty && !$0.isLoading && !$0.hasMore }) ?? true {
-        emptyState
-      }
-    } else {
-      rows(list.rows).accessibilityIdentifier("workflows-list")
-    }
-    if list.loadError == nil, list.hasMore, let more = actions.loadMore {
-      moreButton("Load more workflows", isLoading: list.isLoadingMore, action: more)
-        .accessibilityIdentifier("workflows-more")
-    }
-  }
-
-  @ViewBuilder private func sharedSection(_ shared: WorkflowListState) -> some View {
-    if let error = shared.loadError {
-      AutomationErrorBanner(
-        message: "Couldn\u{2019}t load the workflows shared with you.", detail: error,
-        actionTitle: actions.retryShared == nil ? nil : "Retry", action: actions.retryShared
-      )
-      .padding(.top, Theme.Spacing.section)
-      .accessibilityIdentifier("workflows-shared-load-error")
-    } else if !shared.rows.isEmpty || shared.hasMore {
-      VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-        Text("Shared with you").font(AutomationStyle.sectionTitle)
-          .accessibilityAddTraits(.isHeader)
-        rows(shared.rows)
-        if shared.hasMore, let more = actions.loadMoreShared {
-          moreButton("Load more shared workflows", isLoading: shared.isLoadingMore, action: more)
-        }
-      }
-      .padding(.top, Theme.Spacing.section)
-      .accessibilityElement(children: .contain)
-      .accessibilityIdentifier("workflows-shared")
-    }
-  }
-
-  private func rows(_ rows: [WorkflowRowState]) -> some View {
-    LazyVStack(spacing: Theme.Spacing.small) {
-      ForEach(rows) { row in
-        WorkflowRowView(row: row, actions: rowActions(row), isCloning: state.isCloning)
-      }
-    }
-  }
-
-  private func moreButton(
-    _ title: String, isLoading: Bool, action: @escaping @MainActor () -> Void
-  ) -> some View {
-    Button(action: action) {
-      HStack(spacing: Theme.Spacing.small) {
-        if isLoading { ProgressView().controlSize(.mini) }
-        Text(isLoading ? "Loading\u{2026}" : title)
-      }
-    }
-    .controlSize(.small)
-    .disabled(isLoading)
-    .frame(maxWidth: .infinity)
-    .padding(.top, Theme.Spacing.medium)
-  }
-
-  /// The system's empty state: none yet, or none matching the search.
-  @ViewBuilder private var emptyState: some View {
-    if state.hasAnyWorkflow {
-      ContentUnavailableView("No workflows found", systemImage: "magnifyingglass")
-        .frame(maxWidth: .infinity).padding(.vertical, Theme.Spacing.section)
-        .accessibilityIdentifier("workflows-empty")
-    } else {
-      ContentUnavailableView {
-        Label("No workflows yet", systemImage: "flowchart")
-      } description: {
-        Text("Create a workflow to get started.")
-      }
-      .frame(maxWidth: .infinity).padding(.vertical, Theme.Spacing.section)
-      .accessibilityIdentifier("workflows-empty")
-    }
-  }
-
-  private func rowActions(_ row: WorkflowRowState) -> WorkflowRowView.Actions {
+  fileprivate func rowActions(_ row: WorkflowRowState) -> WorkflowRowView.Actions {
     let id = row.id
     var rowActions = WorkflowRowView.Actions()
     if let open = actions.open { rowActions.open = { open(id) } }
@@ -186,9 +71,156 @@ public struct WorkflowsView: View {
   }
 }
 
-/// One workflow's card: its name, whether it is a draft or whose it is, two lines of what it
-/// does, and its menu, which the row's context menu repeats.
-struct WorkflowRowView: View {
+private final class WorkflowsPage: AdaptivePage {
+  var input: WorkflowsView?
+  private let page = PageColumn(spacing: Theme.Spacing.large)
+  private let header = NativeSlot()
+  private let searchField = NativeSlot()
+  private let error = NativeSlot()
+  private let yours = WorkflowList(frame: .zero)
+  private let shared = WorkflowList(frame: .zero)
+  private var search = ""
+  private var presented: WorkflowDeletePrompt?
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    addSubview(NativeScrollPane(content: page))
+    for part in [header, searchField, error, yours, shared] { page.fields.append(part) }
+    attachmentDidChange = { [weak self] attached in
+      if attached { self?.showConfirmation() }
+    }
+  }
+
+  override func render() {
+    guard let input else { return }
+    let state = input.state
+    page.applyGutter(in: context)
+    page.fields.backdrop = ThemeBackdrop(.canvas, in: context)
+    header.content = input.header(in: context)
+    searchField.isHidden = !state.hasAnyWorkflow && search.isEmpty
+    let binding = NativeValue(
+      get: { [weak self] in self?.search ?? "" },
+      set: { [weak self] next in
+        guard let self, self.search != next else { return }
+        self.search = next
+        self.input?.actions.search?(next)
+      })
+    searchField.mount(
+      SearchField("Search workflows", text: binding, identifier: "workflows-search"), in: context)
+    error.content = state.actionError.map {
+      AutomationErrorBanner(message: $0, actionTitle: "Dismiss", action: input.actions.dismissError)
+        .makeView(in: context)
+    }
+    error.isHidden = error.content == nil
+    yours.show(state.yours, shared: false, source: input, in: context)
+    if let list = state.shared {
+      shared.show(list, shared: true, source: input, in: context)
+    } else {
+      shared.isHidden = true
+    }
+    showConfirmation()
+    invalidateMeasurement()
+  }
+
+  private func showConfirmation() {
+    guard let input, let prompt = input.state.deletePrompt else {
+      presented = nil
+      return
+    }
+    guard contentIsAttached, presented != prompt else { return }
+    let cancel: @MainActor () -> Void = { [weak self] in self?.input?.actions.cancelDelete?() }
+    let shown: Bool
+    switch prompt {
+    case .checking:
+      presented = nil
+      return
+    case .ready:
+      shown = context.confirm(
+        prompt.automationsTitle ?? "Delete workflow?",
+        message: prompt.message, accept: "Delete workflow", destructive: true, onCancel: cancel
+      ) { [weak self] in
+        guard let self, self.input?.state.deletePrompt == prompt else { return }
+        self.input?.actions.confirmDelete?(prompt.id)
+      }
+    case .checkFailed:
+      shown = context.confirm(
+        "Couldn’t check which automations use this workflow.",
+        message: "", accept: "Retry", onCancel: cancel
+      ) { [weak self] in
+        self?.input?.actions.retryDeleteCheck?()
+      }
+    }
+    if shown { presented = prompt }
+  }
+}
+
+private final class WorkflowList: NativeSlot {
+  private let rows = RequestCardList<NativeSlot>(frame: .zero)
+
+  func show(
+    _ list: WorkflowListState, shared: Bool, source: WorkflowsView, in context: NativeViewContext
+  ) {
+    let body = NativeStack(spacing: Theme.Spacing.small)
+    let actions = source.actions
+    let more = shared ? actions.loadMoreShared : actions.loadMore
+    if let error = list.loadError {
+      let message =
+        shared ? "Couldn’t load the workflows shared with you." : "Couldn’t load workflows."
+      let banner = AutomationErrorBanner(
+        message: message, detail: error, actionTitle: "Retry",
+        action: shared ? actions.retryShared : actions.retry)
+      body.append(
+        banner.makeView(in: context).named(
+          shared ? "workflows-shared-load-error" : "workflows-load-error"))
+    } else if list.isLoading && !shared {
+      body.append(AutomationLoadingRow(title: "Loading workflows…").makeView(in: context))
+    } else if shared && list.rows.isEmpty && !list.hasMore {
+      isHidden = true
+      return
+    } else {
+      if shared {
+        body.identify("workflows-shared")
+        body.append(context.formHeading("Shared with you"))
+      }
+      if !list.rows.isEmpty {
+        rows.identify(shared ? nil : "workflows-list")
+        rows.show(
+          list.rows, make: { NativeSlot() },
+          update: { card, model in
+            let config = WorkflowRowView(
+              row: model, actions: source.rowActions(model), isCloning: source.state.isCloning)
+            card.content = config.makeView(in: context)
+          })
+        body.append(rows)
+      } else if !shared,
+        source.state.shared.map({ $0.rows.isEmpty && !$0.isLoading && !$0.hasMore }) ?? true
+      {
+        body.append(emptyState(source.state.hasAnyWorkflow, in: context).named("workflows-empty"))
+      }
+    }
+    if list.hasMore, list.loadError == nil, let more {
+      let title = shared ? "Load more shared workflows" : "Load more workflows"
+      let button = ContentAction(list.isLoadingMore ? "Loading…" : title, in: context, action: more)
+      button.isEnabled = context.isEnabled && !list.isLoadingMore
+      if !shared { button.identify("workflows-more") }
+      body.append(button)
+    }
+    content = body
+    isHidden = false
+  }
+
+  private func emptyState(_ hasAny: Bool, in context: NativeViewContext) -> NativeView {
+    if hasAny {
+      return inspectorEmpty("No workflows found", symbol: "magnifyingglass", in: context)
+    }
+    return inspectorCentered(
+      contentIcon("flowchart", size: 34), context.formHeading("No workflows yet"),
+      contentLabel(
+        "Create a workflow to get started.", font: context.font(.callout), color: .secondaryText))
+  }
+}
+
+struct WorkflowRowView {
   struct Actions {
     var open: (@MainActor () -> Void)?
     var run: (@MainActor () -> Void)?
@@ -200,112 +232,69 @@ struct WorkflowRowView: View {
   let row: WorkflowRowState
   let actions: Actions
   var isCloning = false
-  @State private var isHovered = false
 
-  var body: some View {
-    HStack(spacing: Theme.Spacing.medium) {
-      VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
-        Text(row.name).font(AutomationStyle.cardTitle).lineLimit(1)
-        if row.isDraft {
-          Text("Draft \u{00B7} No saved plan").font(.caption.weight(.medium))
-            .foregroundStyle(.secondary)
-            .accessibilityIdentifier("workflow-draft-\(row.id)")
-        }
-        if let owner = row.sharedBy {
-          Text("Shared by \(owner)").font(.caption.weight(.medium)).foregroundStyle(.secondary)
-            .accessibilityIdentifier("workflow-owner-\(row.id)")
-        }
-        Text(row.description).font(AutomationStyle.detail).foregroundStyle(.secondary)
-          .lineLimit(2)
-      }
-      Spacer(minLength: 0)
-      if row.isBusy { ProgressView().controlSize(.small) }
-      Menu {
-        menuItems
-      } label: {
-        Label("Actions", systemImage: "ellipsis.circle")
-          .labelStyle(.iconOnly)
-          .imageScale(.large)
-          .foregroundStyle(isHovered ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
-          .frame(width: Theme.Control.target, height: Theme.Control.target)
-          .contentShape(Rectangle())
-      }
-      .menuStyle(.button)
-      .buttonStyle(.borderless)
-      .menuIndicator(.hidden)
-      .fixedSize()
-      .disabled(row.isBusy)
-      .help("Actions")
-      .accessibilityLabel("Actions for \(row.name)")
-      .accessibilityIdentifier("workflow-menu-\(row.id)")
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let lines = NativeStack(spacing: Theme.Spacing.tiny)
+    lines.append(contentLabel(row.name, font: context.font(.headline), lines: 1))
+    if row.isDraft {
+      lines.append(context.formDetail("Draft · No saved plan").named("workflow-draft-\(row.id)"))
     }
-    .padding(.vertical, Theme.Spacing.medium)
-    .padding(.leading, Theme.Spacing.large)
-    .padding(.trailing, Theme.Spacing.small)
-    .automationCard(isHighlighted: isHovered)
-    .contentShape(Rectangle())
-    .onHover { isHovered = $0 }
-    .onTapGesture { actions.open?() }
-    .contextMenu {
-      if !row.isBusy { menuItems }
+    if let owner = row.sharedBy {
+      lines.append(context.formDetail("Shared by \(owner)").named("workflow-owner-\(row.id)"))
     }
-    .accessibilityElement(children: .contain)
-    .accessibilityAddTraits(.isButton)
-    .accessibilityIdentifier("workflow-\(row.id)")
+    lines.append(
+      contentLabel(row.description, font: context.font(.callout), color: .secondaryText, lines: 2))
+    let card = NativeStack(
+      .horizontal, spacing: Theme.Spacing.medium,
+      insets: .init(
+        top: Theme.Spacing.medium, leading: Theme.Spacing.large,
+        bottom: Theme.Spacing.medium, trailing: Theme.Spacing.small))
+    let open = PressableContent(
+      lines, label: [row.name, row.description].joined(separator: ", "), in: context
+    ) {
+      actions.open?()
+    }
+    open.button.identify("workflow-\(row.id)")
+    card.append(open, share: 1)
+    if row.isBusy { card.append(inspectorSpinner()) }
+    let menu = contentMenu("Actions for \(row.name)", symbol: "ellipsis.circle", in: context) {
+      entries
+    }
+    menu.explain("Actions")
+    menu.isEnabled = context.isEnabled && !row.isBusy
+    card.append(menu.named("workflow-menu-\(row.id)"), fixed: Theme.Control.target)
+    return PageCard(card, in: context) { _ in row.isBusy ? [] : entries }
   }
 
-  @ViewBuilder private var menuItems: some View {
+  var entries: [TabMenuEntry] {
+    var menu: [TabMenuEntry] = []
     if let run = actions.run {
-      Button("Run", systemImage: "play", action: run).disabled(row.isDraft)
-        .accessibilityIdentifier("workflow-run")
+      menu.append(
+        .action(
+          .init(
+            title: "Run", symbol: "play", identifier: "workflow-run", enabled: !row.isDraft,
+            run: run)))
     }
     if let create = actions.createAutomation {
-      Button("Create automation", systemImage: "clock", action: create).disabled(row.isDraft)
-        .accessibilityIdentifier("workflow-create-automation")
+      menu.append(
+        .action(
+          .init(
+            title: "Create automation", symbol: "clock", identifier: "workflow-create-automation",
+            enabled: !row.isDraft, run: create)))
     }
     if let clone = actions.clone {
-      Button("Clone", systemImage: "doc.on.doc", action: clone).disabled(isCloning)
-        .accessibilityIdentifier("workflow-clone")
+      menu.append(
+        .action(
+          .init(
+            title: "Clone", symbol: "doc.on.doc", identifier: "workflow-clone", enabled: !isCloning,
+            run: clone)))
     }
     if let delete = actions.delete {
-      Divider()
-      Button("Delete", systemImage: "trash", role: .destructive, action: delete)
-        .accessibilityIdentifier("workflow-delete")
+      if !menu.isEmpty { menu.append(.divider) }
+      menu.append(
+        .action(.init(title: "Delete", symbol: "trash", identifier: "workflow-delete", run: delete))
+      )
     }
-  }
-}
-
-extension View {
-  /// The Delete confirmation for a workflow, once the automations that run it are checked.
-  func workflowDeleteConfirmation(
-    _ prompt: WorkflowDeletePrompt?, actions: WorkflowsActions
-  ) -> some View {
-    let ready = prompt.flatMap { prompt -> WorkflowDeletePrompt? in
-      if case .ready = prompt { return prompt }
-      return nil
-    }
-    let failed = prompt.flatMap { prompt -> WorkflowDeletePrompt? in
-      if case .checkFailed = prompt { return prompt }
-      return nil
-    }
-    let dismiss = { actions.cancelDelete?() }
-    return
-      alert(
-        ready?.automationsTitle ?? "Delete workflow?",
-        isPresented: Binding(get: { ready != nil }, set: { if !$0 { dismiss() } }),
-        presenting: ready
-      ) { prompt in
-        Button("Delete workflow", role: .destructive) { actions.confirmDelete?(prompt.id) }
-        Button("Cancel", role: .cancel) { dismiss() }
-      } message: { prompt in
-        Text(prompt.message)
-      }
-      .alert(
-        "Couldn\u{2019}t check which automations use this workflow.",
-        isPresented: Binding(get: { failed != nil }, set: { if !$0 { dismiss() } })
-      ) {
-        Button("Retry") { actions.retryDeleteCheck?() }
-        Button("Cancel", role: .cancel) { dismiss() }
-      }
+    return menu
   }
 }

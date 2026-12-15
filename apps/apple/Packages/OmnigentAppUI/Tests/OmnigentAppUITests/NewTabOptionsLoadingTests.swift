@@ -1,4 +1,5 @@
 import Foundation
+import OmnigentPlatform
 import OmnigentRemoteBrowser
 import OmnigentTestSupport
 import OmnigentUIComponents
@@ -10,7 +11,6 @@ import Testing
 
 #if os(macOS)
   import AppKit
-  import SwiftUI
 #endif
 
 /// What the + menu offers is read when a session shows, without its New Tab page.
@@ -26,7 +26,7 @@ struct NewTabOptionsLoadingTests {
     let session = ServerSession(
       connection: connection, remoteBrowser: FixtureRemoteBrowser(latency: .milliseconds(1)))
     let screen = OffscreenWindow(
-      AppWindowRoot(session: session, selection: WindowSelection(.session("conv_a"))),
+      AppWindowRoot(session: session, selection: WindowSelection(.session("conv_a"))).makeView(),
       width: 1200, height: 800)
     defer { screen.close() }
     try await settle(screen, until: "the session's options") {
@@ -123,9 +123,9 @@ struct NewTabOptionsLoadingTests {
     #expect(presented && session.tabs.currentSessionID == nil)
     #if os(macOS)
       let screen = OffscreenWindow(
-        Color.clear.modifier(
-          SessionlessNewTab(
-            tabs: window, isPresented: Binding(get: { presented }, set: { presented = $0 }))),
+        SessionlessNewTab(
+          tabs: window, isPresented: NativeValue(get: { presented }, set: { presented = $0 })
+        ).makeView(in: .init()),
         width: 600, height: 520)
       defer { screen.close() }
       try #require(await screen.waitUntil { screen.window.attachedSheet is SessionlessTabPanel })
@@ -140,7 +140,8 @@ struct NewTabOptionsLoadingTests {
       #expect(button.accessibilityPerformPress())
     #else
       let screen = OffscreenWindow(
-        SessionlessNewTabPage(tabs: window, close: { presented = false }), width: 460, height: 430)
+        SessionlessNewTabPage(tabs: window, close: { presented = false }).makeView(in: .init()),
+        width: 460, height: 430)
       defer { screen.close() }
       try await settle(screen, untilShowing: "/work/conv_b")
       try screen.click(try center(of: "newtab-remote-session/conv_b", in: screen))

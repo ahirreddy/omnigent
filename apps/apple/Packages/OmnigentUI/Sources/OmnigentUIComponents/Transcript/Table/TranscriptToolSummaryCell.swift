@@ -5,7 +5,6 @@
 #endif
 
 #if os(macOS) || os(iOS)
-  import SwiftUI
 
   /// The native disclosure for a grouped tool row in regular chat.
   final class TranscriptToolSummaryCell: LoopingPlatformView {

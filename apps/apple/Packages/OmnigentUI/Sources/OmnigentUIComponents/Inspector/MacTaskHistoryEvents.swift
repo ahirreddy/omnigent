@@ -1,34 +1,18 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
-
-  struct MacTaskHistoryEvents: NSViewRepresentable {
-    let entries: [TaskHistoryLine]
-
-    func makeNSView(context: Context) -> MacTaskHistoryDocument { MacTaskHistoryDocument() }
-
-    func updateNSView(_ document: MacTaskHistoryDocument, context: Context) {
-      document.show(entries, environment: context.environment)
-    }
-
-    func sizeThatFits(
-      _ proposal: ProposedViewSize, nsView: MacTaskHistoryDocument, context: Context
-    )
-      -> CGSize?
-    {
-      guard let width = proposal.width, width.isFinite else { return nil }
-      return CGSize(width: width, height: nsView.layoutLines(width: width).height)
-    }
-  }
+  import OmnigentPlatform
 
   final class MacTaskHistoryDocument: NSView {
     private let content = TaskHistoryEventLayout()
+    private var rtl = false
     private var gap: CGFloat { Theme.Spacing.small }
     private var restart: NSAttributedString { content.restart }
     override var isFlipped: Bool { true }
 
-    func show(_ entries: [TaskHistoryLine], environment: EnvironmentValues) {
-      guard content.update(entries, environment: environment) else { return }
+    func show(_ entries: [TaskHistoryLine], environment: NativeViewContext) {
+      let direction = environment.layoutDirection == .rightToLeft
+      guard content.update(entries, environment: environment) || rtl != direction else { return }
+      rtl = direction
       setAccessibilityElement(true)
       setAccessibilityRole(.group)
       needsDisplay = true
@@ -41,7 +25,9 @@
     override func draw(_ dirtyRect: NSRect) {
       let geometry = layoutLines(width: bounds.width)
       let separatorSize = restart.size()
-      for (line, frame) in zip(content.lines, geometry.frames) {
+      for index in geometry.firstVisible(at: dirtyRect.minY)..<content.lines.count {
+        let line = content.lines[index]
+        let frame = geometry.frames[index]
         if line.entry.restarted {
           let separator = CGRect(
             x: 0, y: frame.minY - gap - ceil(separatorSize.height),
@@ -52,17 +38,11 @@
         }
         if frame.maxY <= dirtyRect.minY { continue }
         if frame.minY >= dirtyRect.maxY { break }
+        let columns = content.columns(for: line, in: frame, rtl: rtl)
         line.tint.setFill()
-        let dot = CGRect(x: 0, y: frame.minY + ceil(content.font.ascender) - 6, width: 6, height: 6)
-        NSBezierPath(ovalIn: dot).fill()
-        let time = CGRect(
-          x: frame.maxX - line.timeWidth, y: frame.minY, width: line.timeWidth,
-          height: content.lineHeight)
-        let label = CGRect(
-          x: dot.maxX + gap, y: frame.minY,
-          width: max(0, time.minX - dot.maxX - 2 * gap), height: frame.height)
-        line.text.draw(with: label, options: [.usesLineFragmentOrigin, .usesFontLeading])
-        line.time.draw(in: time)
+        NSBezierPath(ovalIn: columns.dot).fill()
+        line.text.draw(with: columns.label, options: [.usesLineFragmentOrigin, .usesFontLeading])
+        line.time.draw(in: columns.time)
       }
     }
 

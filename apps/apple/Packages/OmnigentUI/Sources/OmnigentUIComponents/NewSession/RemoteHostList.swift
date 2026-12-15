@@ -1,206 +1,268 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
 
-/// Provider inventory in Host Manager, including machines remembered by this server's history.
-struct RemoteHostList: View {
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+struct RemoteHostList {
   let provider: RemoteHostProvider
-  let defaultType: String
+  let defaultType: NativeValue<String>
   let records: [RemoteHostRecord]
   let run: (RemoteHostOperation, String) -> Void
-  @State private var readings: RemoteHostReadings
-  @State private var search = ""
-  @State private var showsArchived = false
-  @State private var refreshID = 0
-  @State private var pending: Confirmation?
-  @State private var forwardHost: String?
-  @Environment(\.locale) private var locale
-  @Environment(\.scenePhase) private var phase
-
-  private struct Confirmation {
-    let operation: RemoteHostOperation
-    let name: String
-    let message: String
-  }
+  private let readings: RemoteHostReadings
+  private let search = NativeValue.local("")
+  private let archived = NativeValue.local(false)
+  private var context = NativeViewContext()
+  private var locale: Locale { context.locale }
 
   init(
     provider: RemoteHostProvider, defaultType: String, records: [RemoteHostRecord],
     run: @escaping (RemoteHostOperation, String) -> Void
   ) {
-    self.defaultType = defaultType
+    self.init(provider: provider, defaultType: .constant(defaultType), records: records, run: run)
+  }
+
+  init(
+    provider: RemoteHostProvider, defaultType: NativeValue<String>, records: [RemoteHostRecord],
+    run: @escaping (RemoteHostOperation, String) -> Void
+  ) {
     self.provider = provider
+    self.defaultType = defaultType
     self.records = records
     self.run = run
-    _readings = State(initialValue: RemoteHostReadings(known: provider.knownInstances))
+    readings = RemoteHostReadings(known: provider.knownInstances)
+  }
+
+  func makeView(in context: NativeViewContext) -> NativeView {
+    var scoped = self
+    scoped.context = context
+    return scoped.inventory()
   }
 
   private var historical: Set<String> {
     Set(records.filter { $0.hostname != nil || $0.exitCode == 0 }.map(\.name))
   }
 
-  var body: some View {
-    let names = historical.union(readings.discovered.keys).sorted()
-    let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
-    let aliases = readings.aliases
-    let inventoryCount = names.count + aliases.unmatched.count
-    let unmatched = aliases.matching(term)
-    let matches =
-      term.isEmpty
-      ? names
-      : names.filter { name in
-        [displayName(name), hostname(for: name), aliases.byHost[name]?.id].compactMap { $0 }
-          .contains { $0.localizedCaseInsensitiveContains(term) }
+  private func inventoryHeader(for form: NativeStack) -> NativeView {
+    let header = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
+    header.append(context.formHeading(provider.live == nil ? "Known hosts" : "Hosts"), share: 1)
+    if let live = provider.live {
+      let watch = VisibleActivity()
+      form.attachmentDidChange = { attached in
+        watch.update(
+          { _ in
+            while !Task.isCancelled {
+              await readings.refresh(live, historical: historical)
+              do { try await Task.sleep(for: .seconds(30)) } catch { return }
+            }
+          }, attached: attached, in: context)
       }
-    if !names.isEmpty || provider.live != nil || !search.isEmpty {
-      Section {
-        if let error = readings.discoveryError { Text(error).foregroundStyle(.secondary) }
-        if let error = aliases.configError {
-          Text("Configured hosts: \(error)").foregroundStyle(.secondary)
-        }
-        if let error = aliases.sshError {
-          Text("SSH aliases: \(error)").foregroundStyle(.secondary)
-        }
-        if !names.isEmpty || !aliases.unmatched.isEmpty || !search.isEmpty {
-          SearchField(
-            String(localized: "Find hosts by name or hostname", locale: locale), text: $search,
-            identifier: "remote-host-search"
-          )
-          #if os(macOS)
-            .background {
-              if inventoryCount > Self.eagerRowLimit { MacHostInventoryScrollAnchor() }
+      let button = ContentAction(
+        "Refresh hosts", symbol: "arrow.clockwise", iconOnly: true, in: context
+      ) {
+        Task { await readings.refresh(live, historical: historical) }
+      }.named("remote-host-refresh")
+      header.append(
+        ObservedContent(
+          reading: { readings.refreshing },
+          render: { working in
+            button.isEnabled = !working && context.isEnabled
+            if working {
+              return NativeStack(
+                .horizontal, views: [LoadingCaptionView(title: "Checking…"), button])
             }
-          #endif
-        }
-        if matches.isEmpty && unmatched.isEmpty {
-          Text(term.isEmpty ? "No hosts found on this Mac." : "No matching hosts.")
-            .foregroundStyle(.secondary)
-        }
-        if term.isEmpty {
-          let archivedNames = matches.filter { aliases.byHost[$0]?.state == .archived }
-          let archivedAliases = unmatched.filter { $0.state == .archived }
-          hostRows(
-            matches.filter { aliases.byHost[$0]?.state != .archived },
-            aliases: unmatched.filter { $0.state != .archived }, inventoryCount: inventoryCount)
-          if !archivedNames.isEmpty || !archivedAliases.isEmpty {
-            DisclosureGroup(
-              "Archived hosts (\(archivedNames.count + archivedAliases.count))",
-              isExpanded: $showsArchived
-            ) {
-              hostRows(archivedNames, aliases: archivedAliases, inventoryCount: inventoryCount)
-            }
+            return button
+          }))
+    }
+    return header
+  }
+
+  private func inventory() -> NativeView {
+    if historical.isEmpty, readings.discovered.isEmpty, provider.live == nil {
+      return NativeSlot(frame: .zero)
+    }
+    let form = context.formSection()
+    let header = inventoryHeader(for: form)
+    form.append(header)
+    form.append(
+      ObservedContent {
+        let messages = [
+          readings.discoveryError, readings.aliases.configError.map { "Configured hosts: \($0)" },
+          readings.aliases.sshError.map { "SSH aliases: \($0)" },
+        ].compactMap(\.self)
+        return messages.isEmpty ? nil : context.formDetail(messages.joined(separator: "\n"))
+      })
+    let filter = SearchField(
+      String(localized: "Find hosts by name or hostname", locale: locale),
+      text: search, identifier: "remote-host-search"
+    ).makeView(in: context)
+    form.append(filter)
+    #if os(macOS)
+      form.append(MacHostInventoryScrollAnchor().makeView(in: context), fixed: 0)
+    #endif
+    form.append(ObservedContent(reading: { results() }, render: { matches in rows(matches) }))
+    form.append(
+      ObservedContent(
+        reading: { readings.updated },
+        render: { date in
+          date.map {
+            context.formDetail("Checked \($0.formatted(date: .omitted, time: .standard))")
           }
-        } else {
-          hostRows(matches, aliases: unmatched, inventoryCount: inventoryCount)
+        }))
+    return form
+  }
+
+  private enum Entry: Equatable {
+    case machine(String)
+    case alias(RemoteHostAlias)
+  }
+
+  private struct Matches: Equatable {
+    var active: [Entry] = []
+    var archived: [Entry] = []
+    var searching = false
+  }
+
+  private func results() -> Matches {
+    let term = search.value.trimmingCharacters(in: .whitespacesAndNewlines)
+    let aliases = readings.aliases
+    var matches = Matches(searching: !term.isEmpty)
+    for name in historical.union(readings.discovered.keys).sorted() {
+      if !term.isEmpty {
+        let parts = [displayName(name), hostname(for: name), aliases.byHost[name]?.id].compactMap {
+          $0
         }
-      } header: {
-        InventoryHeader(live: provider.live != nil, readings: readings) { refreshID += 1 }
-      } footer: {
-        InventoryFooter(readings: readings)
+        guard parts.contains(where: { $0.localizedCaseInsensitiveContains(term) }) else { continue }
       }
-      .task(id: refreshID) {
-        guard let inventory = provider.live, phase != .background else { return }
-        while !Task.isCancelled {
-          await readings.refresh(inventory, historical: historical)
-          do { try await Task.sleep(for: .seconds(30)) } catch { return }
-        }
-      }
-      .onChange(of: phase) { _, _ in refreshID += 1 }
-      .alert(
-        "\(pending?.operation.label ?? "") \(displayName(pending?.name ?? ""))?",
-        isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
-        presenting: pending
-      ) { action in
-        Button(action.operation.label, role: .destructive) { run(action.operation, action.name) }
-        Button("Cancel", role: .cancel) {}
-      } message: { action in
-        Text(action.message)
+      if term.isEmpty, aliases.byHost[name]?.state == .archived {
+        matches.archived.append(.machine(name))
+      } else {
+        matches.active.append(.machine(name))
       }
     }
+    for alias in aliases.matching(term) {
+      if term.isEmpty, alias.state == .archived {
+        matches.archived.append(.alias(alias))
+      } else {
+        matches.active.append(.alias(alias))
+      }
+    }
+    return matches
+  }
+
+  private func rows(_ matches: Matches) -> NativeView {
+    if matches.active.isEmpty, matches.archived.isEmpty {
+      return context.formDetail(
+        matches.searching ? "No matching hosts." : "No hosts found on this Mac.")
+    }
+    let stack = NativeStack(.vertical, spacing: Theme.Spacing.large)
+    if !matches.active.isEmpty { stack.append(hostRows(matches.active)) }
+    if !matches.archived.isEmpty {
+      stack.append(
+        contentDisclosure(
+          "Archived hosts (\(matches.archived.count))", expanded: archived, in: context
+        ) {
+          hostRows(matches.archived)
+        })
+    }
+    return stack
+  }
+
+  private func hostRows(_ entries: [Entry]) -> NativeView {
+    func row(_ index: Int) -> NativeView {
+      switch entries[index] {
+      case .machine(let name): hostRow(name)
+      case .alias(let alias): RemoteHostAliasDetail(alias: alias).makeView(in: context)
+      }
+    }
+    #if os(macOS)
+      if entries.count > 8 {
+        return MacInventoryColumn(count: entries.count, estimatedHeight: 104, build: row)
+      }
+    #endif
+    return NativeStack(.vertical, spacing: Theme.Spacing.large, views: entries.indices.map(row))
+  }
+
+  private func hostActions(_ name: String) -> NativeView {
+    #if os(macOS)
+      return MacRemoteHostActions(name: displayName(name)) { commands(for: name) }.makeView(
+        in: context)
+    #else
+      return contentMenu("Actions", iconOnly: false, in: context) { commands(for: name) }
+    #endif
+  }
+
+  private func hostRow(_ name: String) -> NativeView {
+    let reading = readings.reading(for: name)
+    let summary = ObservedContent(
+      reading: {
+        RemoteHostSummary(
+          title: displayName(name), live: provider.live != nil,
+          hostname: hostname(for: name), reading: reading)
+      },
+      render: { value in
+        #if os(macOS)
+          return MacRemoteHostSummary(summary: value).makeView(in: context)
+        #else
+          let details = NativeStack(
+            .vertical, spacing: 3, views: [context.formHeading(value.title)])
+          for detail in [
+            value.status, value.hostname, value.hardware, value.shutdown, value.launched,
+            value.failure,
+          ].compactMap(\.self) {
+            details.append(
+              contentLabel(
+                detail, font: context.font(.caption1), color: .secondaryText, selectable: true))
+          }
+          return details
+        #endif
+      })
+    let actions = hostActions(name)
+    let stack = NativeStack(
+      .vertical, spacing: Theme.Spacing.small, views: [ContentPair(summary, actions)])
+    stack.append(
+      ObservedContent(
+        reading: { readings.aliases.byHost[name] },
+        render: { value in
+          value.map { RemoteHostAliasDetail(alias: $0, showsName: false).makeView(in: context) }
+        }))
+    if let read = provider.live?.resources {
+      stack.append(
+        ObservedContent(
+          reading: { reading.report?.state.lowercased() == "running" },
+          render: { running in
+            running ? RemoteHostResources(name: name, read: read).makeView(in: context) : nil
+          }))
+    }
+    if let load = provider.live?.portHistory {
+      stack.append(
+        RemoteHostPortHistory(name: name, load: load) { local, remote in
+          run(.forward(local: local, remote: remote, reverse: false), name)
+        }.makeView(in: context))
+    }
+    return stack
   }
 
 }
 
 extension RemoteHostList {
-  @ViewBuilder
-  private func hostRows(_ names: [String], aliases: [RemoteHostAlias], inventoryCount: Int)
-    -> some View
-  {
-    #if os(macOS)
-      // Keep a short inventory ready for the first scroll, even when its live reports grow taller.
-      if inventoryCount <= Self.eagerRowLimit {
-        formRows(names, aliases: aliases)
-      } else if !names.isEmpty || !aliases.isEmpty {
-        LazyVStack(alignment: .leading, spacing: 0) {
-          ForEach(names, id: \.self) { name in
-            inventoryRow(first: name == names.first, last: name == names.last && aliases.isEmpty) {
-              hostRow(name)
-            }
-          }
-          ForEach(aliases) { alias in
-            inventoryRow(
-              first: names.isEmpty && alias.id == aliases.first?.id,
-              last: alias.id == aliases.last?.id
-            ) {
-              RemoteHostAliasDetail(alias: alias)
-            }
-          }
-        }
-      }
-    #else
-      formRows(names, aliases: aliases)
-    #endif
-  }
-
-  @ViewBuilder
-  private func formRows(_ names: [String], aliases: [RemoteHostAlias]) -> some View {
-    ForEach(names, id: \.self) { name in hostRow(name) }
-    ForEach(aliases) { alias in RemoteHostAliasDetail(alias: alias) }
-  }
-
-  #if os(macOS)
-    private static let eagerRowLimit = 8
-
-    private func inventoryRow(
-      first: Bool, last: Bool, @ViewBuilder content: () -> some View
-    ) -> some View {
-      // The grouped form supplies the outer insets. Match its spacing between hosts.
-      VStack(alignment: .leading, spacing: 0) {
-        content()
-          .padding(.top, first ? 0 : 10)
-          .padding(.bottom, last ? 0 : 10)
-        if !last { Divider() }
-      }
+  private func forward(_ name: String) {
+    context.presentSheet("Forward Port", size: CGSize(width: 380, height: 320)) { sheet in
+      RemoteHostForwardForm(name: displayName(name)) { local, remote, reverse in
+        run(.forward(local: local, remote: remote, reverse: reverse), name)
+      }.makeView(in: sheet)
     }
-  #endif
+  }
 
-  private func hostRow(_ name: String) -> some View {
-    HStack(alignment: .top) {
-      VStack(alignment: .leading) {
-        details(name)
-        if let alias = readings.aliases.byHost[name] {
-          RemoteHostAliasDetail(alias: alias, showsName: false)
-        }
-        if readings.reading(for: name).report?.state.lowercased() == "running",
-          let read = provider.live?.resources
-        {
-          RemoteHostResources(name: name, read: read)
-        }
-        if let load = provider.live?.portHistory {
-          RemoteHostPortHistory(name: name, load: load) { local, remote in
-            run(.forward(local: local, remote: remote, reverse: false), name)
-          }
-        }
-      }
-      Spacer()
-      actions(name).fixedSize()
-        .popover(
-          isPresented: Binding(
-            get: { forwardHost == name }, set: { if !$0 { forwardHost = nil } })
-        ) {
-          RemoteHostForwardForm(name: displayName(name)) { local, remote, reverse in
-            forwardHost = nil
-            run(.forward(local: local, remote: remote, reverse: reverse), name)
-          }
-        }
+  private func confirm(operation: RemoteHostOperation, name: String, message: String) {
+    context.confirm(
+      "\(operation.label) \(displayName(name))?", message: message, accept: operation.label,
+      destructive: true
+    ) {
+      run(operation, name)
     }
   }
 
@@ -208,45 +270,6 @@ extension RemoteHostList {
     if let live = readings.reading(for: name).report?.hostname, !live.isEmpty { return live }
     if let cached = readings.discovered[name], !cached.isEmpty { return cached }
     return records.first { $0.name == name && $0.hostname?.isEmpty == false }?.hostname
-  }
-
-  private func details(_ name: String) -> some View {
-    let summary = RemoteHostSummary(
-      title: displayName(name), live: provider.live != nil,
-      hostname: hostname(for: name), reading: readings.reading(for: name))
-    #if os(macOS)
-      // This multi-line block aligns at its bounds. Looking up the field's text baselines
-      // would typeset every host's full status again whenever the sheet changes width.
-      return MacRemoteHostSummary(summary: summary)
-        .alignmentGuide(.firstTextBaseline) { $0[.top] }
-        .alignmentGuide(.lastTextBaseline) { $0[.bottom] }
-    #else
-      return VStack(alignment: .leading, spacing: 3) {
-        HStack {
-          Text(summary.title).fontWeight(.medium)
-          if let status = summary.status { Text(status).font(.caption).foregroundStyle(.secondary) }
-        }
-        if let hostname = summary.hostname {
-          Text(hostname).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-        }
-        if let hardware = summary.hardware { Text(hardware).font(.caption) }
-        if let shutdown = summary.shutdown { Text(shutdown).font(.caption) }
-        if let launched = summary.launched {
-          Text(launched).font(.caption).foregroundStyle(.secondary)
-        }
-        if let failure = summary.failure {
-          Text(failure).font(.caption).foregroundStyle(.secondary)
-        }
-      }
-    #endif
-  }
-
-  private func actions(_ name: String) -> some View {
-    #if os(macOS)
-      MacRemoteHostActions(name: displayName(name)) { commands(for: name) }
-    #else
-      Menu("Actions") { TabContextMenuItems(entries: commands(for: name)) }
-    #endif
   }
 
   private func commands(for name: String) -> [TabMenuEntry] {
@@ -260,7 +283,7 @@ extension RemoteHostList {
       entries += [
         action("Start") { run(.powerOn(instanceType(for: name)), name) },
         action("Connect Omni") { run(.connect, name) },
-        action("Forward Port…") { forwardHost = name },
+        action("Forward Port…") { forward(name) },
       ]
     }
     entries.append(action("Start and connect") { run(.start(instanceType(for: name)), name) })
@@ -273,13 +296,13 @@ extension RemoteHostList {
     if provider.canRestart {
       entries.append(
         action("Stop…") {
-          pending = Confirmation(
+          confirm(
             operation: .stop, name: name, message: "Running work on this host will be interrupted.")
         })
       entries.append(
         action("Restart…") {
           let size = instanceType(for: name)
-          pending = Confirmation(
+          confirm(
             operation: .restart(size), name: name,
             message:
               "Running work will be interrupted. Omni will reconnect after the host restarts as \(size)."
@@ -298,7 +321,7 @@ extension RemoteHostList {
       .init(title: tool.title) {
         let operation = RemoteHostOperation.tool(id: tool.id, title: tool.title)
         if let message = tool.confirmation {
-          pending = Confirmation(operation: operation, name: name, message: message)
+          confirm(operation: operation, name: name, message: message)
         } else {
           run(operation, name)
         }
@@ -320,37 +343,8 @@ extension RemoteHostList {
         return size
       }
     }
-    return defaultType
+    return defaultType.value
   }
 
   private func displayName(_ name: String) -> String { name.isEmpty ? "Default instance" : name }
-}
-
-private struct InventoryHeader: View {
-  let live: Bool
-  let readings: RemoteHostReadings
-  let refresh: () -> Void
-
-  var body: some View {
-    HStack {
-      Text(live ? "Hosts" : "Known hosts")
-      Spacer()
-      if live {
-        if readings.refreshing { ProgressView().controlSize(.small) }
-        Button("Refresh hosts", systemImage: "arrow.clockwise", action: refresh)
-          .labelStyle(.iconOnly).buttonStyle(.borderless).disabled(readings.refreshing)
-          .accessibilityIdentifier("remote-host-refresh")
-      }
-    }
-  }
-}
-
-private struct InventoryFooter: View {
-  let readings: RemoteHostReadings
-
-  var body: some View {
-    if let updated = readings.updated {
-      Text("Checked \(updated.formatted(date: .omitted, time: .standard))")
-    }
-  }
 }

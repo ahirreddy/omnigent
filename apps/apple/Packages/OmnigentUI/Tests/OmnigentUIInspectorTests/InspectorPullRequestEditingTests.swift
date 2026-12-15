@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -58,7 +58,8 @@
       ]
       state.timelinePartial = true
       let screen = OffscreenWindow(
-        AnyView(PullRequestCommentsView(state: state, extras: spy.extras, open: spy.open)),
+        PullRequestCommentsView(state: state, extras: spy.extras, open: spy.open).makeView(
+          in: .init()),
         width: 600, height: 400)
       defer { screen.close() }
       for line in [
@@ -80,25 +81,14 @@
         $0.count > 5 ? "A comment can be at most 5 characters." : nil
       }
       let screen = OffscreenWindow(
-        AnyView(
-          PullRequestCommentsView(
-            state: state, extras: extras, open: nil, keptDraft: .constant("Looks too long"))),
+        PullRequestCommentsView(
+          state: state, extras: extras, open: nil, keptDraft: .constant("Looks too long")
+        ).makeView(in: .init()),
         width: 600, height: 300)
       defer { screen.close() }
-      #expect(screen.firstTextField?.stringValue == "Looks too long")
+      #expect(
+        screen.allViews.compactMap { $0 as? NSTextView }.contains { $0.string == "Looks too long" })
       #expect(try screen.shows("A comment can be at most 5 characters."))
-    }
-
-    /// Holds the description draft the detail view would.
-    private struct DescriptionHost: View {
-      let state: PullRequestDetailViewState
-      let extras: PullRequestPanelExtras
-      @State private var draft: PullRequestDescriptionDraft?
-
-      var body: some View {
-        PullRequestDescriptionSection(state: state, extras: extras, draft: $draft)
-          .padding()
-      }
     }
 
     @Test("An editor changes the title in place; an unchanged title just closes")
@@ -110,7 +100,9 @@
         done(true)
       }
       let screen = OffscreenWindow(
-        AnyView(PullRequestDetailHeader(state: editable(), extras: extras).padding()),
+        NativeStack(
+          insets: .init(16),
+          views: [PullRequestDetailHeader(state: editable(), extras: extras).makeView(in: .init())]),
         width: 600, height: 120)
       defer { screen.close() }
       // The pencil.
@@ -133,19 +125,22 @@
       var extras = PullRequestPanelExtras()
       extras.actions.editDetails = { _, _, _ in }
       let header = OffscreenWindow(
-        AnyView(PullRequestDetailHeader(state: PullRequestFixture.detail, extras: extras)),
+        PullRequestDetailHeader(state: PullRequestFixture.detail, extras: extras).makeView(
+          in: .init()),
         width: 600, height: 120)
       defer { header.close() }
       #expect(header.controlFrames.isEmpty)
       let description = OffscreenWindow(
-        AnyView(DescriptionHost(state: PullRequestFixture.detail, extras: extras)),
+        PullRequestDescriptionSection(
+          state: PullRequestFixture.detail, extras: extras, draft: .local(nil)
+        ).makeView(in: .init()),
         width: 600, height: 200)
       defer { description.close() }
       #expect(description.controlFrames.isEmpty)
     }
 
     @Test("The description opens in an editor that saves its Markdown, with Attach")
-    func editsDescription() throws {
+    func editsDescription() async throws {
       var saved: [String?] = []
       var extras = PullRequestPanelExtras()
       extras.actions.editDetails = { _, body, done in
@@ -154,23 +149,29 @@
       }
       extras.actions.attach = { _, _ in }
       let screen = OffscreenWindow(
-        AnyView(DescriptionHost(state: editable { $0.canAttach = true }, extras: extras)),
+        PullRequestDescriptionSection(
+          state: editable { $0.canAttach = true }, extras: extras, draft: .local(nil)
+        ).makeView(in: .init()),
         width: 600, height: 480)
       defer { screen.close() }
       #expect(try screen.shows("No description provided."))
-      try screen.clickControl(at: 0)
-      #expect(try screen.shows("Write"))
-      #expect(try screen.shows("Preview"))
-      // Save is the last control; unchanged, it just closes.
-      try screen.clickControl(at: screen.controlFrames.count - 1)
+      try screen.clickElement("pr-edit-description")
+      await screen.settleTasks()
+      let segments = try #require(screen.segmentedControls.first)
+      #expect(
+        (0..<segments.segmentCount).map { segments.label(forSegment: $0) } == ["Write", "Preview"])
+      try screen.clickElement("pr-save-description")
+      await screen.settleTasks()
       #expect(saved.isEmpty)
       #expect(try screen.shows("No description provided."))
 
-      try screen.clickControl(at: 0)
+      try screen.clickElement("pr-edit-description")
+      await screen.settleTasks()
       let editor = try #require(screen.allViews.first { $0 is NSTextView && $0.frame.height > 40 })
       try screen.click(editor)
       try screen.type("Ships the rows")
-      try screen.clickControl(at: screen.controlFrames.count - 1)
+      try screen.clickElement("pr-save-description")
+      await screen.settleTasks()
       #expect(saved == ["Ships the rows"])
     }
 
@@ -187,10 +188,9 @@
     func previewOpensOne() throws {
       var opened: [String] = []
       let screen = OffscreenWindow(
-        AnyView(
-          ComposerPullRequestPreview(pullRequests: [PullRequestFixture.summary()]) {
-            opened.append($0)
-          }),
+        ComposerPullRequestPreview(pullRequests: [PullRequestFixture.summary()]) {
+          opened.append($0)
+        }.makeView(in: .init()),
         width: 400, height: 200)
       defer { screen.close() }
       let button = try #require(

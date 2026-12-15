@@ -1,5 +1,5 @@
+import Foundation
 import OmnigentWorkspaceUI
-import SwiftUI
 
 extension MarkdownBlock {
   @MainActor func highlighting(_ query: String) -> Self {

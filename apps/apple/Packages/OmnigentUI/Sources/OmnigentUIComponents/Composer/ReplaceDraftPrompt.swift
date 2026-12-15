@@ -1,27 +1,25 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
 
-/// Edit and resend's question when the composer already holds a draft (the web's
-/// `ReplaceDraftDialog`): Replace draft loads the sent message, Keep draft drops it.
-struct ReplaceDraftPrompt: ViewModifier {
-  /// A sent message is waiting on the answer.
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+struct ReplaceDraftPrompt {
   let isAsking: Bool
   let replace: (@MainActor () -> Void)?
   let keep: (@MainActor () -> Void)?
 
-  func body(content: Content) -> some View {
-    content.alert(
+  @discardableResult
+  func present(in context: NativeViewContext) -> Bool {
+    guard isAsking, let replace else { return false }
+    return context.confirm(
       "Replace your draft?",
-      // Either button answers; Escape is the cancel button's.
-      isPresented: Binding(get: { isAsking && replace != nil }, set: { _ in })
-    ) {
-      Button("Keep draft", role: .cancel) { keep?() }
-        .accessibilityIdentifier("replace-draft-keep")
-      Button("Replace draft") { replace?() }
-        .accessibilityIdentifier("replace-draft-confirm")
-    } message: {
-      Text(
+      message:
         "The composer already has an unsent message. Editing this message replaces that text "
-          + "and its attachments.")
-    }
+        + "and its attachments.", accept: "Replace draft", identifier: "replace-draft-confirm",
+      cancel: "Keep draft", onCancel: { keep?() }, action: replace)
   }
 }

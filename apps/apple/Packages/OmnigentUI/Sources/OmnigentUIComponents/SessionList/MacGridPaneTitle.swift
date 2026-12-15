@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
   import UniformTypeIdentifiers
 
   /// The pane title owns both its press and its scoped, in-app drag.
@@ -29,7 +29,7 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-    func show(_ source: SessionGridPaneBar, in environment: EnvironmentValues) {
+    func show(_ source: SessionGridPaneBar, in environment: NativeViewContext) {
       select = source.select
       if cellID != source.cell.id || grid != source.grid || account != source.account {
         cancelPress()

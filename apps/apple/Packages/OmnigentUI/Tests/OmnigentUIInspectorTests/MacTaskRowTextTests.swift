@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -16,7 +16,7 @@
         stateLabel: "Running", detail: .started(since: now, text: "Compiling"),
         runningSince: now)
       let view = MacTaskRowTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 55))
-      view.show(row, emphasized: true, environment: EnvironmentValues(), now: now)
+      view.show(row, emphasized: true, environment: NativeViewContext(), now: now)
       let field = try #require(
         view.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "1s" })
       let height = view.textHeight(width: 300)
@@ -36,7 +36,7 @@
       let view = MacTaskRowTextView()
       let clock = TaskRowClock()
       func update() {
-        view.show(row, emphasized: true, environment: EnvironmentValues(), now: now)
+        view.show(row, emphasized: true, environment: NativeViewContext(), now: now)
         clock.set(view, active: true)
       }
       update()

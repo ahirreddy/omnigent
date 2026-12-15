@@ -1,62 +1,76 @@
-import SwiftUI
+import OmnigentPlatform
 
-/// An existing interactive playground, filling the detail.
-struct CatalogLiveCanvas: View {
-  let make: @MainActor (CatalogContext) -> AnyView
-  @Bindable var settings: CatalogSettings
-  let screen: CatalogScreen
-  @State private var content: AnyView?
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
-  var body: some View {
-    Group {
-      if let content {
-        content
-          .catalogTraits(settings.traits(settings.appearance.schemes[0], screen: screen))
-      } else {
-        Color.clear
+extension CatalogSession {
+  /// A full-size sample uses its window's dimensions and presentation anchor.
+  func liveView(
+    _ make: (CatalogContext) -> NativeView, screen: CatalogScreen,
+    in context: NativeViewContext
+  ) -> NativeView {
+    let traits = settings.traits(settings.appearance.schemes[0], screen: screen)
+    var model = settings.context(screen, in: context).applying(traits)
+    let root = NativeStack()
+    model.environment.presentationAnchor = root
+    #if os(macOS)
+      root.appearance = CatalogAppearanceName.appearance(for: traits)
+      root.userInterfaceLayoutDirection = model.environment.layoutDirection
+    #else
+      root.overrideUserInterfaceStyle = traits.scheme == .dark ? .dark : .light
+      root.semanticContentAttribute = traits.rightToLeft ? .forceRightToLeft : .forceLeftToRight
+      root.traitOverrides.preferredContentSizeCategory = traits.dynamicType.category
+      root.traitOverrides.accessibilityContrast = traits.increaseContrast ? .high : .normal
+    #endif
+    root.backdrop = ThemeBackdrop(.canvas, in: model.environment)
+    root.append(make(model), share: 1)
+    return root
+  }
+
+  func openState(in context: NativeViewContext) {
+    guard let entry, let state = entry.state(step) else { return }
+    let title = "\(entry.title) — \(state.title)"
+    #if os(macOS)
+      let screen = settings.screen(for: entry.canvas)
+      let layout = CatalogLayout(canvas: entry.canvas, screen: screen, framed: settings.showsFrame)
+      let view = liveView(state.make, screen: screen, in: context)
+      CatalogWindows.open(title: title, content: view, layout: layout)
+    #else
+      context.presentSheet(title, fullScreen: true) { environment in
+        self.liveView(state.make, screen: CatalogScreen(.platformDefault), in: environment)
       }
-    }
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .onAppear {
-      if content == nil {
-        content = make(settings.context(screen))
-      }
-    }
+    #endif
   }
 }
 
-#if os(iOS)
-  /// A state at this device's real size, over the whole screen.
-  struct CatalogFullScreen: View {
-    let state: CatalogState
-    @Bindable var settings: CatalogSettings
-    let canvas: CatalogCanvas
-    let close: () -> Void
-    @State private var content: AnyView?
+#if os(macOS)
+  private final class CatalogWindows: NSObject, NSWindowDelegate {
+    private static let owner = CatalogWindows()
+    private var windows: [NSWindow] = []
 
-    var body: some View {
-      Group {
-        if let content {
-          content.catalogTraits(
-            settings.traits(
-              settings.appearance.schemes[0], screen: CatalogScreen(.platformDefault)))
-        } else {
-          Color.clear
-        }
-      }
-      .themeCanvas()
-      .overlay(alignment: .topTrailing) {
-        Button("Close", systemImage: "xmark.circle.fill", action: close)
-          .labelStyle(.iconOnly)
-          .font(.title)
-          .padding()
-          .accessibilityIdentifier("gallery-full-screen-close")
-      }
-      .onAppear {
-        if content == nil {
-          content = state.make(settings.context(CatalogScreen(.platformDefault)))
-        }
-      }
+    static func open(title: String, content: NSView, layout: CatalogLayout) {
+      let size = CGSize(width: layout.width, height: layout.height ?? 720)
+      let window = NSWindow(
+        contentRect: CGRect(origin: .zero, size: size),
+        styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered,
+        defer: false)
+      window.isReleasedWhenClosed = false
+      window.contentMinSize = CGSize(width: 320, height: 240)
+      window.appearance = content.appearance
+      window.contentView = content
+      window.title = title
+      window.center()
+      window.delegate = owner
+      owner.windows.append(window)
+      window.makeKeyAndOrderFront(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+      guard let window = notification.object as? NSWindow else { return }
+      windows.removeAll { $0 === window }
     }
   }
 #endif

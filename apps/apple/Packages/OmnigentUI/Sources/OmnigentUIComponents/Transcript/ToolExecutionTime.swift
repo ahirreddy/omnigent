@@ -1,18 +1,21 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// The clock alongside an execution. A completed call keeps the span between its two records.
-struct ToolExecutionTime: View {
+struct ToolExecutionTime {
   let entry: ToolEntry
 
-  var body: some View {
-    ElapsedTimeline(start: entry.isRunning ? entry.call?.createdAt : nil) { now in
-      if let duration = Self.duration(of: entry, now: now) {
-        Text(verbatim: Self.label(duration))
-          .font(.caption.monospacedDigit())
-          .foregroundStyle(.secondary)
-          .fixedSize()
-      }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    ElapsedTimeline(
+      start: entry.isRunning ? entry.call?.createdAt : nil, font: context.font(.caption1)
+    ) { now in
+      Self.duration(of: entry, now: now).map(Self.label) ?? ""
     }
   }
 

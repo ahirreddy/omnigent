@@ -1,6 +1,7 @@
+import OmnigentPlatform
+
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
   extension TranscriptTableController {
     // MARK: Scrolling
@@ -370,7 +371,7 @@
     }
 
     /// The bars over the transcript: a toolbar or plan above, the composer below.
-    func setInsets(_ edges: EdgeInsets) {
+    func setInsets(_ edges: ContentInsets) {
       let next = NSEdgeInsets(top: edges.top, left: 0, bottom: edges.bottom, right: 0)
       guard next.top != insets.top || next.bottom != insets.bottom else { return }
       probe("transcript dock inset", "\(insets.bottom) -> \(next.bottom)")

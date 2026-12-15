@@ -1,6 +1,7 @@
 #if os(macOS)
+  import AppKit
   import Foundation
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -9,103 +10,120 @@
   @Suite("New session, fork and project screens with hostile data", .serialized)
   struct NewSessionScreensRenderTests {
     nonisolated static let screens: [ScreenCase] = [
-      ScreenCase("options-realistic", height: nil, realistic: true) {
-        NewSessionOptionsBar(options: realisticOptions, actions: optionActions)
+      ScreenCase("options-realistic", height: nil, realistic: true) { context in
+        NewSessionOptionsBar(options: realisticOptions, actions: optionActions).makeView(
+          in: context)
       },
-      ScreenCase("options-empty", height: nil, realistic: true, narrowOnly: true) {
+      ScreenCase("options-empty", height: nil, realistic: true, narrowOnly: true) { context in
         NewSessionOptionsBar(options: NewSessionOptions(), actions: NewSessionOptionActions())
+          .makeView(in: context)
       },
-      ScreenCase("options-sandbox", height: nil, narrowOnly: true) {
+      ScreenCase("options-sandbox", height: nil, narrowOnly: true) { context in
         var options = NewSessionOptions(
           isSandbox: true, repositories: realisticRepositories, profiles: SandboxProfilesState())
         options.projects = ["Docs"]
-        return NewSessionOptionsBar(options: options, actions: optionActions)
+        return NewSessionOptionsBar(options: options, actions: optionActions).makeView(in: context)
       },
-      ScreenCase("options-hostile", height: nil) {
-        NewSessionOptionsBar(options: hostileOptions, actions: optionActions)
+      ScreenCase("options-hostile", height: nil) { context in
+        NewSessionOptionsBar(options: hostileOptions, actions: optionActions).makeView(in: context)
       },
-      ScreenCase("options-sandbox-hostile", height: nil, narrowOnly: true) {
+      ScreenCase("options-sandbox-hostile", height: nil, narrowOnly: true) { context in
         NewSessionOptionsBar(
           options: NewSessionOptions(
             isSandbox: true, repositories: hostileRepositories, profiles: hostileProfiles),
-          actions: optionActions)
+          actions: optionActions
+        ).makeView(in: context)
       },
-      ScreenCase("repositories-realistic", height: nil, realistic: true) {
+      ScreenCase("repositories-realistic", height: nil, realistic: true) { context in
         SandboxRepositoriesEditor(state: realisticRepositories, actions: repositoryActions)
+          .makeView(in: context)
       },
-      ScreenCase("repositories-empty", height: nil, realistic: true, narrowOnly: true) {
+      ScreenCase("repositories-empty", height: nil, realistic: true, narrowOnly: true) { context in
         SandboxRepositoriesEditor(state: SandboxRepositoriesState(), actions: repositoryActions)
+          .makeView(in: context)
       },
       // A provider whose limit is zero or negative must still draw.
-      ScreenCase("repositories-no-limit", height: nil, narrowOnly: true) {
+      ScreenCase("repositories-no-limit", height: nil, narrowOnly: true) { context in
         SandboxRepositoriesEditor(
-          state: SandboxRepositoriesState(maxRepos: -1, problem: ""), actions: repositoryActions)
+          state: SandboxRepositoriesState(maxRepos: -1, problem: ""), actions: repositoryActions
+        ).makeView(in: context)
       },
-      ScreenCase("repositories-hostile") {
-        ScrollView {
-          SandboxRepositoriesEditor(state: hostileRepositories, actions: repositoryActions)
-        }
+      ScreenCase("repositories-hostile") { context in
+        NativeScrollPane(
+          content: SandboxRepositoriesEditor(
+            state: hostileRepositories, actions: repositoryActions
+          ).makeView(in: context))
       },
-      ScreenCase("fork-options-realistic", realistic: true) {
-        GroupedFormHost {
+      ScreenCase("fork-options-realistic", realistic: true) { context in
+        forkForm(
           ForkOptionsSections(
             options: realisticFork, actions: forkActions, startsOnHost: true, harness: "codex",
-            choices: .constant(forkChoices()))
-        }
+            choices: .constant(forkChoices())), in: context)
       },
-      ScreenCase("fork-options-empty", realistic: true, narrowOnly: true) {
-        GroupedFormHost {
+      ScreenCase("fork-options-empty", realistic: true, narrowOnly: true) { context in
+        forkForm(
           ForkOptionsSections(
             options: ForkOptions(), actions: ForkActions(forkWith: { _ in }, cancel: {}),
             startsOnHost: false,
-            choices: .constant(ForkChoices(agentID: "", directory: "", start: false)))
-        }
+            choices: .constant(ForkChoices(agentID: "", directory: "", start: false))), in: context)
       },
-      ScreenCase("fork-options-sandbox", narrowOnly: true) {
-        GroupedFormHost {
+      ScreenCase("fork-options-sandbox", narrowOnly: true) { context in
+        forkForm(
           ForkOptionsSections(
             options: realisticFork, actions: forkActions, startsOnHost: false, harness: "cursor",
-            choices: .constant(forkChoices(sandbox: true)))
-        }
+            choices: .constant(forkChoices(sandbox: true))), in: context)
       },
-      ScreenCase("fork-options-hostile") {
-        GroupedFormHost {
+      ScreenCase("fork-options-hostile") { context in
+        forkForm(
           ForkOptionsSections(
             options: hostileFork, actions: forkActions, startsOnHost: true,
             harness: HostileData.unbroken,
-            choices: .constant(forkChoices(sandbox: true, model: "0")))
-        }
+            choices: .constant(forkChoices(sandbox: true, model: "0"))), in: context)
       },
-      ScreenCase("project-settings-realistic", realistic: true) {
+      ScreenCase("project-settings-realistic", realistic: true) { context in
         ProjectSettingsSheet(
           state: realisticProject, draft: .constant(ProjectSettingsDraft()),
-          actions: projectActions)
+          actions: projectActions
+        ).makeView(in: context)
       },
-      ScreenCase("project-settings-loading", narrowOnly: true) {
+      ScreenCase("project-settings-loading", narrowOnly: true) { context in
         ProjectSettingsSheet(
           state: ProjectSettingsViewState(projectName: "", phase: .loading),
-          draft: .constant(ProjectSettingsDraft()), actions: projectActions)
+          draft: .constant(ProjectSettingsDraft()), actions: projectActions
+        ).makeView(in: context)
       },
-      ScreenCase("project-settings-failed", narrowOnly: true) {
+      ScreenCase("project-settings-failed", narrowOnly: true) { context in
         ProjectSettingsSheet(
           state: ProjectSettingsViewState(
             projectName: HostileData.unbroken, phase: .failed(HostileData.unbroken)),
-          draft: .constant(ProjectSettingsDraft()), actions: projectActions)
+          draft: .constant(ProjectSettingsDraft()), actions: projectActions
+        ).makeView(in: context)
       },
-      ScreenCase("project-settings-hostile") {
+      ScreenCase("project-settings-hostile") { context in
         ProjectSettingsSheet(
-          state: hostileProject, draft: .constant(hostileProjectDraft), actions: projectActions)
+          state: hostileProject, draft: .constant(hostileProjectDraft), actions: projectActions
+        ).makeView(in: context)
       },
       // Only the host: the sheet itself is private, and presenting it would show a window.
-      ScreenCase("project-dialogs-closed", height: nil, realistic: true, narrowOnly: true) {
-        Text("Host")
-          .modifier(
-            ProjectDialogs(
-              prompt: .constant(nil), name: .constant(HostileData.unbroken),
-              confirmingDelete: .constant(nil),
-              actions: SidebarActions(sessions: SessionListActions())))
+      ScreenCase(
+        "project-dialogs-closed", height: nil, realistic: true, narrowOnly: true
+      ) { context in
+        let dialogs = ProjectDialogs(
+          prompt: .constant(nil), name: .constant(HostileData.unbroken),
+          confirmingDelete: .constant(nil),
+          actions: SidebarActions(sessions: SessionListActions()))
+        #expect(!dialogs.present(in: context))
+        return contentLabel("Host", font: context.font(.body))
       },
     ]
+
+    private static func forkForm(_ options: ForkOptionsSections, in context: NativeViewContext)
+      -> NSView
+    {
+      let form = ForkOptionsContent(choices: options.$choices, in: context)
+      form.show(options, in: context)
+      return GroupedFormHost { form }.makeView(in: context)
+    }
 
     @Test("renders without crashing or hanging", arguments: screens)
     func render(screen: ScreenCase) throws {
@@ -118,9 +136,10 @@
       let actions = SandboxRepositoriesActions(
         setRepos: { _ in }, urlProblem: { _, _ in nil }, branchProblem: { _, _ in nil },
         repoName: { $0 }, isSameRepo: { $0 == $1 }, loadBranches: { loaded.append($0) })
-      _ = try RenderSupport.render(
-        SandboxRepositoriesEditor(state: Self.realisticRepositories, actions: actions), width: 700,
-        scheme: .light, layout: .regular)
+      _ = try RenderSupport.render(width: 700, scheme: .light, layout: .regular) { context in
+        SandboxRepositoriesEditor(state: Self.realisticRepositories, actions: actions)
+          .makeView(in: context)
+      }
       #expect(loaded == ["acme/app"], "only a GitHub repository has branches to read")
     }
   }

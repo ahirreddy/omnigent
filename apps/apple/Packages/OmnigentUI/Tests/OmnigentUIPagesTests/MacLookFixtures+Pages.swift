@@ -1,5 +1,6 @@
+import CoreGraphics
 import Foundation
-import SwiftUI
+import OmnigentPlatform
 import Testing
 
 @testable import OmnigentUIComponents
@@ -39,7 +40,7 @@ extension LookFixtures {
     return item
   }
 
-  static func inbox(_ items: [InboxItem]) -> some View {
+  static func inbox(_ items: [InboxItem], in values: NativeViewContext) -> NativeView {
     var actions = InboxActions(open: { _ in }, markRead: { _ in })
     actions.takeSuggestionAction = { _, _ in }
     actions.dismissSuggestion = { _, _ in }
@@ -48,18 +49,18 @@ extension LookFixtures {
     actions.openAutomation = { _ in }
     var state = InboxViewState(items: items, now: now)
     state.unreadSuggestionCount = 1
-    return InboxView(state: state, actions: actions)
+    return InboxView(state: state, actions: actions).makeView(in: values)
   }
 
   // MARK: Settings
 
-  static func settings(@ViewBuilder _ content: () -> some View) -> some View {
-    Form { content() }
-      .formStyle(.grouped)
+  static func settings(_ section: NativeView) -> NativeView {
+    return NativeScrollPane(
+      content: NativeStack(insets: .init(Theme.Spacing.medium), views: [section]))
   }
 
-  @ViewBuilder static var agents: some View {
-    CustomAgentsSettingsSection(
+  static func agents(in values: NativeViewContext) -> NativeView {
+    return CustomAgentsSettingsSection(
       state: CustomAgentsSettingsState(
         serverAgents: [
           CustomAgentRow(
@@ -76,18 +77,20 @@ extension LookFixtures {
             created: now.addingTimeInterval(-86_400 * 9), edited: nil),
         ]),
       actions: CustomAgentsSettingsActions(
-        create: {}, edit: { _ in }, save: { _ in }, remove: { _, _ in }, closeEditor: {}))
+        create: {}, edit: { _ in }, save: { _ in }, remove: { _, _ in }, closeEditor: {})
+    ).makeView(in: values)
   }
 
   /// Deleting a worktree session an automation runs from.
-  static var deleteAutomationSource: some View {
+  static func deleteAutomationSource(in values: NativeViewContext) -> NativeView {
     let session = SessionSummary(id: "s1", title: "Nightly dependency bump")
     return DeleteSessionsSheet(
       sessions: [session], branches: ["s1": "deps/nightly"], delete: { _ in }, cancel: {},
-      automationNotice: DeleteSessionsSheet.automationNotice(count: 1, total: 1))
+      automationNotice: DeleteSessionsSheet.automationNotice(count: 1, total: 1)
+    ).makeView(in: values)
   }
 
-  static var adminGeneral: some View {
+  static func adminGeneral(in values: NativeViewContext) -> NativeView {
     var sharing = SharingViewState(
       mode: "on", modeChoices: [], modeEditable: true, publicSharing: false,
       publicSharingEditable: true)
@@ -100,13 +103,14 @@ extension LookFixtures {
     sharing.nestedAgentDestinationsEditable = true
     var actions = ServerSettingsActions()
     actions.changeSharing = { _ in }
-    return AdminGeneralPane(sharing: sharing, actions: actions)
+    return AdminGeneralPane(sharing: sharing, actions: actions).makeView(in: values)
   }
 
-  @ViewBuilder static var sessions: some View {
-    SessionTitleInstructionsPane(
+  static func sessions(in values: NativeViewContext) -> NativeView {
+    return SessionTitleInstructionsPane(
       state: .ready(saved: "Start every title with the ticket id.", maxChars: 500),
-      actions: ServerSettingsActions())
+      actions: ServerSettingsActions()
+    ).makeView(in: values)
   }
 
   private static var catalog: HarnessCatalogState {
@@ -140,19 +144,20 @@ extension LookFixtures {
     return state
   }
 
-  @ViewBuilder static var harness: some View {
-    HarnessDetailView(
+  static func harness(in values: NativeViewContext) -> NativeView {
+    return HarnessDetailView(
       state: harnessState,
-      actions: HarnessDetailActions(back: {}, fixWarning: {}, fixCredential: {}))
+      actions: HarnessDetailActions(back: {}, fixWarning: {}, fixCredential: {})
+    ).makeView(in: values)
   }
 
-  @ViewBuilder static var pluginPage: some View {
-    HarnessPluginPage(plugin: plugin, back: {}, openSkill: { _ in })
+  static func pluginPage(in values: NativeViewContext) -> NativeView {
+    return HarnessPluginPage(plugin: plugin, back: {}, openSkill: { _ in }).makeView(in: values)
   }
 
   // MARK: Tasks
 
-  static var tasks: some View {
+  static func tasks(in values: NativeViewContext) -> NativeView {
     let started = now.addingTimeInterval(-300)
     let list = TaskListState(
       planName: "Ship the JSON flag", updatedAt: started, summary: "1 of 4 finished",
@@ -180,7 +185,8 @@ extension LookFixtures {
     return TasksPanel(
       content: TasksPanelContent(
         state: .loaded(list), taskToShow: nil, perform: { _, _ in }, stop: {},
-        continuePlan: {}, showInChat: { _ in }, retry: {}, shown: {}))
+        continuePlan: {}, showInChat: { _ in }, retry: {}, shown: {})
+    ).makeView(in: values)
   }
 
   // MARK: Viewers
@@ -207,16 +213,19 @@ extension LookFixtures {
     return data as Data
   }
 
-  static var video: some View {
-    WorkspaceVideoView(
-      path: "recordings/sign-in.mp4", source: LookChapteredSource(), download: { _ in },
-      openFile: {}
-    )
-    .padding(Theme.Spacing.medium)
+  static func video(in values: NativeViewContext) -> NativeView {
+    return NativeStack(
+      insets: .init(Theme.Spacing.medium),
+      views: [
+        WorkspaceVideoView(
+          path: "recordings/sign-in.mp4", source: LookChapteredSource(), download: { _ in },
+          openFile: {}
+        ).makeView(in: values)
+      ])
   }
 
   /// A reply linking a workspace recording and a remote one, each alone in its paragraph.
-  static var chatVideo: some View {
+  static func chatVideo(in values: NativeViewContext) -> NativeView {
     let links = WorkspaceFileLinks(
       root: { "/work/app" }, home: { "/home/dev" },
       listFolder: { _ in WorkspaceFolderListing(files: ["sign-in.mp4"]) },
@@ -231,8 +240,8 @@ extension LookFixtures {
 
       [Staging run](https://media.example.com/runs/sign-in.webm)
       """
-    return MarkdownView(reply)
-      .environment(\.workspaceFileLinks, links)
-      .padding(Theme.Spacing.medium)
+    return NativeStack(
+      insets: .init(Theme.Spacing.medium),
+      views: [MarkdownView(reply).makeView(in: values.setting(\.workspaceFileLinks, links))])
   }
 }

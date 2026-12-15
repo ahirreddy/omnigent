@@ -1,7 +1,6 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
 
   @testable import OmnigentBrowser
@@ -10,24 +9,14 @@
   @MainActor
   @Suite("Omnibox, off screen", .serialized)
   struct OmniboxViewTests {
-    private func field(
-      _ fixture: TabFixture, style: BrowserOmniboxField.Style = .toolbar
-    ) -> some View {
-      BrowserOmniboxField(model: fixture.model, environment: fixture.environment, style: style)
-        .labelStyle(.iconOnly)
-        .buttonStyle(.borderless)
-        .frame(width: 600)
-        .frame(maxHeight: .infinity, alignment: .top)
-    }
-
     @Test("the field shows the page's address, and a blank page's is empty")
-    func showsTheAddress() throws {
+    func showsTheAddress() async throws {
       let fixture = try TabFixture()
-      let screen = OffscreenWindow(field(fixture), width: 700, height: 400)
+      let screen = OffscreenWindow(fixture.addressField(), width: 700, height: 400)
       defer { screen.close() }
       #expect(screen.fields.first?.stringValue == "https://a.example/page")
       fixture.model.load(try testURL("about:blank"))
-      screen.settle()
+      await screen.catchUp()
       #expect(screen.fields.first?.stringValue.isEmpty == true)
     }
 
@@ -35,7 +24,7 @@
     func returnLoadsAnAddress() async throws {
       let fixture = try TabFixture()
       let tab = try fixture.tab
-      let screen = OffscreenWindow(field(fixture), width: 700, height: 400)
+      let screen = OffscreenWindow(fixture.addressField(), width: 700, height: 400)
       defer { screen.close() }
       try screen.focusField()
       screen.fields.first?.currentEditor()?.selectAll(nil)
@@ -54,7 +43,7 @@
     func returnSearches() throws {
       let fixture = try TabFixture()
       let tab = try fixture.tab
-      let screen = OffscreenWindow(field(fixture), width: 700, height: 400)
+      let screen = OffscreenWindow(fixture.addressField(), width: 700, height: 400)
       defer { screen.close() }
       try screen.focusField()
       screen.fields.first?.currentEditor()?.selectAll(nil)
@@ -69,7 +58,7 @@
     func escapeReverts() throws {
       let fixture = try TabFixture()
       let tab = try fixture.tab
-      let screen = OffscreenWindow(field(fixture), width: 700, height: 400)
+      let screen = OffscreenWindow(fixture.addressField(), width: 700, height: 400)
       defer { screen.close() }
       try screen.focusField()
       screen.fields.first?.currentEditor()?.selectAll(nil)
@@ -94,7 +83,7 @@
       let history = fixture.environment.history(for: fixture.model.profileID)
       history.recordVisit(url: try testURL("https://omni.example/one"), title: "One", typed: true)
       history.recordVisit(url: try testURL("https://omni.example/two"), title: "Two", typed: true)
-      let screen = OffscreenWindow(field(fixture), width: 700, height: 400)
+      let screen = OffscreenWindow(fixture.addressField(), width: 700, height: 400)
       defer { screen.close() }
       try screen.focusField()
       screen.fields.first?.currentEditor()?.selectAll(nil)
@@ -122,7 +111,7 @@
       let history = fixture.environment.history(for: fixture.model.profileID)
       let url = try testURL("https://omni.example/picked")
       history.recordVisit(url: url, title: "Picked", typed: false)
-      let screen = OffscreenWindow(field(fixture), width: 700, height: 400)
+      let screen = OffscreenWindow(fixture.addressField(), width: 700, height: 400)
       defer { screen.close() }
       try screen.focusField()
       screen.fields.first?.currentEditor()?.selectAll(nil)
@@ -138,6 +127,32 @@
       #expect(tab.loads.last == url)
     }
 
+    @Test("Arrow keys reveal suggestions below a short tab's visible area")
+    func shortTab() async throws {
+      let fixture = try TabFixture()
+      let history = fixture.environment.history(for: fixture.model.profileID)
+      for index in 1...7 {
+        history.recordVisit(
+          url: try testURL("https://match.example/\(index)"), title: "Match \(index)")
+      }
+      let screen = OffscreenWindow(fixture.addressField(), width: 700, height: 122)
+      defer { screen.close() }
+      await screen.catchUp()
+      try screen.focusField()
+      screen.selectFieldText()
+      try screen.type("match")
+      await screen.catchUp()
+      let list = try #require(
+        screen.allViews.compactMap { $0 as? BrowserOmniboxSuggestionList }.first)
+      for _ in 0..<8 { try screen.pressDownArrow() }
+      let row = try #require(
+        screen.buttons.first {
+          $0.accessibilityIdentifier() == "browser.omnibox.suggestion.\(list.selected)"
+        })
+      #expect(list.selected > 3)
+      #expect(row.visibleRect.height == row.bounds.height)
+    }
+
     @Test("an open tab's suggestion switches to it rather than loading it here")
     func openTabSuggestionSwitches() async throws {
       let fixture = try TabFixture()
@@ -146,7 +161,7 @@
       other.activate()
       var switched: [UUID] = []
       fixture.environment.onSwitchToTab = { switched.append($0) }
-      let screen = OffscreenWindow(field(fixture), width: 700, height: 400)
+      let screen = OffscreenWindow(fixture.addressField(), width: 700, height: 400)
       defer { screen.close() }
       try screen.focusField()
       screen.fields.first?.currentEditor()?.selectAll(nil)
@@ -170,14 +185,15 @@
     }
 
     @Test("a request to focus takes the keyboard, and each new tab asks for one")
-    func focusRequests() throws {
+    func focusRequests() async throws {
       let fixture = try TabFixture()
-      let screen = OffscreenWindow(field(fixture), width: 700, height: 400)
+      let screen = OffscreenWindow(fixture.addressField(), width: 700, height: 400)
       defer { screen.close() }
+      await screen.catchUp()
       #expect(fixture.model.omniboxFocusRequest == 0)
       #expect(screen.window.firstResponder is NSWindow)
       fixture.model.focusOmnibox()
-      screen.settle()
+      await screen.catchUp()
       #expect(screen.window.firstResponder is NSText)
       let (environment, _) = try makeEnvironment()
       environment.settings.newTabURL = nil
@@ -187,26 +203,26 @@
     @Test(
       "an empty page's address field takes the keyboard each time it shows; a loaded page's doesn't"
     )
-    func keyboardWhenTheTabShows() throws {
+    func keyboardWhenTheTabShows() async throws {
       let fixture = try TabFixture(url: nil)
       #expect(fixture.model.omniboxFocusRequest == 1)
       #expect(fixture.model.showsEmptyPage)
       // The tab's views are built again each time it is selected.
       for _ in 0..<2 {
-        let empty = OffscreenWindow(field(fixture), width: 700, height: 400)
-        empty.settle()
+        let empty = OffscreenWindow(fixture.addressField(), width: 700, height: 400)
+        await empty.catchUp()
         #expect(empty.window.firstResponder is NSText)
         empty.close()
       }
       fixture.model.load(try testURL("https://a.example/page"))
       #expect(!fixture.model.showsEmptyPage)
-      let loaded = OffscreenWindow(field(fixture), width: 700, height: 400)
+      let loaded = OffscreenWindow(fixture.addressField(), width: 700, height: 400)
       defer { loaded.close() }
-      loaded.settle()
+      await loaded.catchUp()
       #expect(
         loaded.window.firstResponder is NSWindow, "the page takes the keyboard, not the field")
       fixture.model.focusOmnibox()
-      loaded.settle()
+      await loaded.catchUp()
       #expect(loaded.window.firstResponder is NSText)
     }
 
@@ -222,52 +238,18 @@
     }
 
     @Test("the toolbar field's star bookmarks, and a saved icon replaces the globe")
-    func starAndIcon() throws {
+    func starAndIcon() async throws {
       let fixture = try TabFixture()
-      let screen = OffscreenWindow(field(fixture), width: 700, height: 400)
+      let screen = OffscreenWindow(fixture.addressField(), width: 700, height: 400)
       defer { screen.close() }
       #expect(screen.buttons.count == 1)
       try screen.clickButton(at: 0)
       #expect(fixture.model.isBookmarked)
       fixture.model.favicon = BrowserFavicon(pngData: Self.onePixelPNG)
-      screen.settle()
+      await screen.catchUp()
       #expect(fixture.model.favicon?.image != nil)
       try screen.clickButton(at: 0)
       #expect(!fixture.model.isBookmarked)
-    }
-
-    @Test("the pill's Clear empties the text and goes away")
-    func pillClear() throws {
-      let fixture = try TabFixture()
-      let screen = OffscreenWindow(field(fixture, style: .pill), width: 700, height: 400)
-      defer { screen.close() }
-      fixture.model.focusOmnibox()
-      screen.settle()
-      try screen.type("https://typed.example")
-      screen.settle()
-      let controls = screen.controlFrames
-      // Clear, then Cancel, then the suggestion for what was typed.
-      let clear = try #require(controls.first)
-      try screen.click(CGPoint(x: clear.midX, y: clear.midY))
-      screen.settle()
-      #expect((screen.window.firstResponder as? NSText)?.string.isEmpty == true)
-      #expect(screen.controlFrames.count < controls.count)
-    }
-
-    @Test("the pill clears while editing, and Cancel gives up")
-    func pillStyle() throws {
-      let fixture = try TabFixture()
-      let tab = try fixture.tab
-      let screen = OffscreenWindow(field(fixture, style: .pill), width: 700, height: 400)
-      defer { screen.close() }
-      #expect(screen.buttons.isEmpty)
-      fixture.model.focusOmnibox()
-      screen.settle()
-      #expect(screen.window.firstResponder is NSText)
-      #expect(!screen.controlFrames.isEmpty)
-      tab.state.estimatedProgress = 0.4
-      tab.state.isLoading = true
-      screen.settle()
     }
 
     static let onePixelPNG =

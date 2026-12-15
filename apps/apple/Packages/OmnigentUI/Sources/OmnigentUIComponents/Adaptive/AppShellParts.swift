@@ -1,4 +1,5 @@
-public import SwiftUI
+import Foundation
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
@@ -35,7 +36,7 @@ public struct ShellTabs {
 /// ``TitlebarStripSpace/isSidebarHidden``.
 @MainActor
 final class ShellColumns {
-  var visibility: NavigationSplitViewVisibility {
+  var visibility: SidebarVisibility {
     didSet { saved?.remember(visibility) }
   }
   private let saved: WindowSidebarVisibility?
@@ -45,7 +46,7 @@ final class ShellColumns {
     weak var sidebar: NSSplitViewItem?
   #endif
 
-  init(_ visibility: NavigationSplitViewVisibility, saved: WindowSidebarVisibility? = nil) {
+  init(_ visibility: SidebarVisibility, saved: WindowSidebarVisibility? = nil) {
     self.visibility = visibility
     stripSpace = TitlebarStripSpace(isSidebarHidden: visibility == .detailOnly)
     self.saved = saved
@@ -59,7 +60,7 @@ final class ShellColumns {
 
   #if os(macOS)
     /// Applies a toolbar request to this window's one-step sidebar, just as its View menu does.
-    func applySidebarRequest(_ visibility: NavigationSplitViewVisibility, in window: NSWindow?)
+    func applySidebarRequest(_ visibility: SidebarVisibility, in window: NSWindow?)
       -> Bool
     {
       guard let window, window.isVisible, !window.inLiveResize,
@@ -74,16 +75,14 @@ final class ShellColumns {
 
     /// A requested change or a concurrent resize must settle safely on both sides of the write.
     func needsLayoutAroundToggle(
-      to visibility: NavigationSplitViewVisibility, holdsAnimations: Bool, liveResize: Bool
+      to visibility: SidebarVisibility, holdsAnimations: Bool, liveResize: Bool
     ) -> Bool {
       liveResize || !holdsAnimations || !splitViewShows(visibility)
     }
   #endif
 
-  /// Whether the split view shows `visibility` already, as when AppKit collapsed the sidebar
-  /// and tells the binding. SwiftUI's own sidebar button sets the binding first, and the split
-  /// view takes the value only as the shell renders.
-  func splitViewShows(_ visibility: NavigationSplitViewVisibility) -> Bool {
+  /// The split view can finish a collapse before its owner receives the new visibility.
+  func splitViewShows(_ visibility: SidebarVisibility) -> Bool {
     #if os(macOS)
       guard let sidebar else { return false }
       return sidebar.isCollapsed == (visibility == .detailOnly)
@@ -93,171 +92,104 @@ final class ShellColumns {
   }
 }
 
-/// What the detail column is built from.
-enum ShellDetail<Detail: View> {
-  /// A detail for the selected destination.
-  case selected((SidebarDestination?) -> Detail)
-  /// A detail that reads what it shows itself.
-  case unselected(() -> Detail)
-}
-
-/// A detail built for the selection, which it reads here.
-struct SelectedDetail<Detail: View>: View {
-  @Binding var selection: SidebarDestination?
-  let detail: (SidebarDestination?) -> Detail
-
-  var body: some View {
-    detail(selection)
-  }
-}
-
-extension EnvironmentValues {
-  /// True in every reported fold posture, independent of the current pane's size class.
+extension NativeViewContext {
   var hasDeviceHinge: Bool { hingePosture != .unavailable }
 }
 
-/// Places the tabs in a phone's portrait strip, the window titlebar, or a compact switcher.
-struct TitlebarTabs: ViewModifier {
-  let tabs: ShellTabs?
-  let space: TitlebarStripSpace
-
-  @Environment(\.horizontalSizeClass) private var sizeClass
-  @Environment(\.hasDeviceHinge) private var hasHinge
-
-  #if os(iOS)
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.usesVerticalSessionToolbar) private var verticalToolbar
-    @Environment(\.verticalSizeClass) private var verticalSize
+@MainActor
+@Observable
+final class TitlebarStripSpace {
+  /// The detail column's width.
+  var detailWidth: CGFloat = 0
+  /// Whether the sidebar is hidden, which the strip and the sidebar's peek read.
+  var isSidebarHidden: Bool
+  /// The button widths the shown screen's trailing toolbar items take, if it reports them.
+  var trailingItems: Int?
+  /// Minimum space for the mounted controls before AppKit lays out their groups.
+  var controlWidth: CGFloat = 0
+  #if os(macOS)
+    /// The part of the detail width outside the strip after AppKit placed the toolbar.
+    var measuredRoom: (reserved: CGFloat, sidebarHidden: Bool)?
   #endif
 
-  private var showsPhoneStrip: Bool {
-    #if os(iOS)
-      if hasHinge { return !verticalToolbar }
-      return UIDevice.current.userInterfaceIdiom == .phone && verticalSize == .regular
-    #else
-      return false
-    #endif
-  }
-
-  func body(content: Content) -> some View {
-    // Chats sit under the strip at this width whether or not a page covers them, so a page
-    // that comes or goes changes nothing they read.
-    let hasStrip = tabs != nil && sizeClass != .compact && !hasHinge && !showsPhoneStrip
-    let shown = tabs.flatMap { $0.isShown() ? $0.content : nil }
-    let showsStrip = hasStrip && shown != nil
-    return
-      content
-      .environment(\.tabsInTitlebar, hasStrip || (showsPhoneStrip && shown != nil))
-      #if os(iOS)
-        .environment(\.usesPhoneTabMenu, showsPhoneStrip && shown != nil)
-        .backgroundPreferenceValue(PhoneTabSessionKey.self) { session in
-          if showsPhoneStrip, let shown {
-            Color.clear
-            .toolbarBackgroundVisibility(
-              reduceTransparency ? .visible : .hidden, for: .navigationBar
-            )
-            .toolbar {
-              ToolbarItem(placement: .principal) {
-                ObservationScope("phone tab strip") {
-                  let tabs = shown()
-                  TabStrip(
-                    state: tabs.state, actions: tabs.actions, isInTitlebar: true,
-                    includesControls: false
-                  )
-                  .environment(\.usesPhoneTabMenu, true)
-                  .padding(.horizontal, Theme.Spacing.extraSmall)
-                  .padding(.vertical, Theme.Spacing.extraSmall)
-                  .glassEffect(.regular, in: .capsule)
-                  .frame(minWidth: 0, idealWidth: 2 * TabMetrics.maxWidth, maxWidth: .infinity)
-                }
-              }
-              .sharedBackgroundVisibility(.hidden)
-              ToolbarItem(placement: .topBarTrailing) { newTab(shown) }
-              ToolbarItem(placement: .topBarTrailing) {
-                ObservationScope("phone tab menu") {
-                  TabStripControls(menuFor: shown(), session: session)
-                }
-              }
-            }
-          }
-        }
-      #endif
-      .toolbar { toolbar(showsPhoneStrip ? nil : shown, showsStrip: showsStrip) }
-      .modifier(TitlelessToolbar(isActive: showsStrip))
-  }
-
-  @ToolbarContentBuilder
-  private func toolbar(_ tabs: (() -> TabStripContent)?, showsStrip: Bool) -> some ToolbarContent {
-    if let tabs {
-      if showsStrip {
-        // Two branches with the same items: changing branch makes them new items, which the
-        // toolbar fits again (see `TitlebarStripAnchorView`).
-        if space.stripOffer.isMultiple(of: 2) {
-          stripItems(tabs)
-        } else {
-          // coverage:off a toolbar folds its strip only in a window on screen; the relaunch flow
-          stripItems(tabs)
-          // coverage:on
-        }
-      } else {
-        ToolbarItem(placement: Self.switcherPlacement) {
-          ObservationScope("tab switcher") {
-            let tabs = tabs()
-            #if os(iOS)
-              if hasHinge {
-                TabStripControls(switcherFor: tabs).tint(.primary)
-              } else {
-                TabSwitcherButton(state: tabs.state, actions: tabs.actions)
-              }
-            #else
-              TabSwitcherButton(state: tabs.state, actions: tabs.actions)
-            #endif
-          }
-        }
-        #if os(iOS)
-          if #available(iOS 27.1, *), hasHinge {
-            ToolbarItem(placement: .topBarTrailing) { newTab(tabs) }
-              .axisBehavior(.verticalPreferred)
-              .visibilityPriority(.low)
-          }
-        #endif
+  /// Uses the estimate until the toolbar has laid out its controls in this sidebar state.
+  func stripWidth(sidebarHidden: Bool) -> CGFloat {
+    #if os(macOS)
+      if let room = measuredRoom, room.sidebarHidden == sidebarHidden {
+        return max(TitlebarMetrics.minimumStrip, (detailWidth - room.reserved).rounded(.down))
       }
-    }
+    #endif
+    return TitlebarMetrics.stripWidth(
+      detailWidth: detailWidth, isSidebarHidden: sidebarHidden, trailingItems: trailingItems,
+      controlWidth: controlWidth)
   }
 
-  #if os(iOS)
-    private func newTab(_ tabs: @escaping () -> TabStripContent) -> some View {
-      Button("New Tab", systemImage: "plus") { tabs().actions.newTab() }
-        .imageScale(.small)
-        .tint(.primary)
-        .accessibilityIdentifier("phone-new-tab")
-    }
+  /// Counts the times the strip was offered to the toolbar again, as a new item, after the
+  /// toolbar left it out. Only the titlebar's items read it.
+  var stripOffer = 0
+  /// The strip width the last offer was made at, until the toolbar takes the strip.
+  @ObservationIgnored var offeredWidth: CGFloat?
+
+  init(isSidebarHidden: Bool = false) {
+    self.isSidebarHidden = isSidebarHidden
+  }
+}
+
+/// Room around the tab strip in the titlebar row.
+enum TitlebarMetrics {
+  #if os(macOS)
+    /// Traffic lights and the sidebar toggle, when the sidebar is hidden.
+    static let collapsedLeading: CGFloat = 150
+    /// The trailing cluster (viewers, Info, the session menu, the right-panel toggle) and the
+    /// toolbar's own margins.
+    static let trailingReserve: CGFloat = 236
+  #else
+    static let collapsedLeading: CGFloat = 64
+    /// The navigation bar's trailing group needs more room than the Mac toolbar's.
+    static let trailingReserve: CGFloat = 300
   #endif
+  /// The strip never gets narrower than this; the toolbar then moves trailing items to its
+  /// overflow menu.
+  static let minimumStrip: CGFloat = 220
+  /// New Tab and the overview menu, beside the trailing items.
+  static let newTabControls: CGFloat = 64
 
-  /// The strip, then New Tab and the overview menu by the trailing items.
-  @ToolbarContentBuilder
-  private func stripItems(_ tabs: @escaping () -> TabStripContent) -> some ToolbarContent {
-    ToolbarItem(placement: .navigation) {
-      TitlebarTabStrip(tabs: tabs, space: space)
-    }
-    .sharedBackgroundVisibility(.hidden)
-    ToolbarSpacer(.flexible)
-    // New Tab sits by the trailing items, not wherever the tabs end.
-    ToolbarItem(placement: .primaryAction) {
-      ObservationScope("tab controls") {
-        let tabs = tabs()
-        TabStripControls(state: tabs.state, actions: tabs.actions)
-      }
-    }
-    .sharedBackgroundVisibility(.hidden)
+  /// Toolbar items take their ideal width, so the strip is given the detail column's width less
+  /// what sits around it: the traffic lights and sidebar toggle when the sidebar is hidden, and
+  /// the screen's trailing items (as many as it reports, else room for all of them).
+  /// - Parameters:
+  ///   - detailWidth: The detail column's width.
+  ///   - isSidebarHidden: The sidebar is hidden.
+  ///   - trailingItems: The screen's trailing button widths, if it reports them.
+  ///   - controlWidth: The mounted controls including the toolbar margins.
+  /// - Returns: The strip's width.
+  static func stripWidth(
+    detailWidth: CGFloat, isSidebarHidden: Bool, trailingItems: Int?, controlWidth: CGFloat = 0
+  ) -> CGFloat {
+    let leading = isSidebarHidden ? collapsedLeading : 0
+    let trailing = trailingItems.map { trailingWidth(items: $0) } ?? trailingReserve
+    let width = detailWidth - leading - max(trailing + newTabControls, controlWidth)
+    return max(minimumStrip, width.rounded(.down))
   }
 
-  /// Compact widths: beside the back button, where the bar never folds it into its overflow.
-  private static var switcherPlacement: ToolbarItemPlacement {
-    #if os(iOS)
-      .topBarLeading
+  /// Room for `items` trailing toolbar buttons and the toolbar's margins.
+  /// - Parameter items: Button widths (a viewer stack counts as two).
+  /// - Returns: The width to keep clear of the strip.
+  static func trailingWidth(items: Int) -> CGFloat {
+    #if os(macOS)
+      32 + 36 * CGFloat(items)
     #else
-      .automatic
+      trailingReserve
     #endif
+  }
+}
+
+/// How many button widths the detail's trailing toolbar items take, so the titlebar's tab strip
+/// reaches them instead of stopping short. `nil` when the detail does not say.
+enum TitlebarTrailingItems {
+  static let defaultValue: Int? = nil
+
+  static func reduce(value: inout Int?, nextValue: () -> Int?) {
+    value = nextValue() ?? value
   }
 }

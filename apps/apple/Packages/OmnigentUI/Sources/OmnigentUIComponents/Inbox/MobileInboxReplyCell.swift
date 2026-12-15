@@ -1,5 +1,6 @@
+import OmnigentPlatform
+
 #if os(iOS)
-  import SwiftUI
   import UIKit
 
   final class MobileInboxReplyCell: UITableViewCell, UITextViewDelegate {
@@ -78,11 +79,15 @@
         || (previous?.actions.markRead == nil) != (next.actions.markRead == nil)
       {
         input.setHint(String(localized: "Reply to \(item.sessionTitle)"))
-        editor.isHidden = item.reply == .sent || !item.canReply || next.actions.reply == nil
+        editor.isHidden = !next.showsReplyEditor
         updateEditing()
-        full.isHidden = item.fullText == nil || item.reply == .sent
+        full.isHidden = next.fullReplyText == nil
         send.configuration?.showsActivityIndicator = item.reply == .sending
-        showStatus(item)
+        let notice = next.replyNotice
+        status.text = notice?.text
+        status.accessibilityIdentifier = notice?.identifier
+        status.textColor = notice?.failed == true ? .systemRed : .secondaryLabel
+        status.isHidden = notice == nil
       }
       if input.markedTextRange == nil, input.text != next.reply {
         input.text = next.reply
@@ -103,7 +108,7 @@
     private func updateEditing() {
       guard input.isEditable != allowsEditing else { return }
       if input.isFirstResponder {
-        // Changing a focused text view synchronously reenters SwiftUI's keyboard layout.
+        // Changing a focused text view synchronously reenters the keyboard layout pass.
         Task { @MainActor [weak self] in
           guard let self, input.isEditable != allowsEditing else { return }
           input.isEditable = allowsEditing
@@ -111,23 +116,6 @@
       } else {
         input.isEditable = allowsEditing
       }
-    }
-
-    private func showStatus(_ item: InboxItem) {
-      switch item.reply {
-      case .sent:
-        status.text = String(localized: "Reply sent. The agent\u{2019}s answer will show up here.")
-        status.accessibilityIdentifier = "inbox-reply-sent-\(item.id)"
-        status.textColor = .secondaryLabel
-      case .failed(let message) where !editor.isHidden:
-        status.text = message
-        status.accessibilityIdentifier = "inbox-reply-error-\(item.id)"
-        status.textColor = .systemRed
-      default:
-        status.text = nil
-        status.accessibilityIdentifier = nil
-      }
-      status.isHidden = status.text == nil
     }
 
     override func didMoveToWindow() {
@@ -160,10 +148,7 @@
     func textViewDidChange(_ textView: UITextView) {
       guard let row, allowsEditing else { return }
       input.textChanged()
-      if row.reply != input.text {
-        row.reply = input.text
-        if case .failed = row.item.reply { row.actions.editReply?(row.item) }
-      }
+      row.editDraft(input.text)
       updateSend()
     }
 
@@ -179,15 +164,11 @@
     }
 
     private func updateSend() {
-      send.isEnabled =
-        allowsEditing && !input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      send.isEnabled = row?.canSend(input.text) == true
     }
 
     private func submit() {
-      guard let row, allowsEditing, send.isEnabled,
-        !input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      else { return }
-      row.actions.reply?(row.item, input.text)
+      if send.isEnabled { row?.submitDraft(input.text) }
     }
 
     func endDisplay() {

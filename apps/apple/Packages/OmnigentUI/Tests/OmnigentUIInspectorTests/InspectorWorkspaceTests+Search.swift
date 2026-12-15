@@ -3,7 +3,7 @@
   import OmnigentViewTesting
   import OmnigentViewTextReading
   import OmnigentWorkspaceUI
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
@@ -30,7 +30,7 @@
       try screen.click(tab)
       await screen.settleTasks()
       let panel = try #require(screen.allViews.compactMap { $0 as? MacContentSearchView }.first)
-      #expect(unsafe panel.superview is MacInspectorPanelView<AnyView>)
+      #expect(unsafe panel.superview is InspectorPanelView)
       let query = try #require(
         screen.allViews.compactMap { $0 as? NSTextField }.first { $0.isEditable })
       try screen.click(query)
@@ -62,7 +62,7 @@
         ContentSearchPanel(
           model: ContentSearchModel(source: source),
           source: source, actions: .none, onOpen: { _ in }))
-      slots.search = AnyView(Text("Custom search destination"))
+      slots.search = contentLabel("Custom search destination", font: .systemFont(ofSize: 14))
       let host = WorkspaceHost()
       host.tab = .search
       let screen = workspacePanel(host) { _ in slots }

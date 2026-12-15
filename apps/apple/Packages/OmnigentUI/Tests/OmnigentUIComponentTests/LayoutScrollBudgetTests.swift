@@ -1,8 +1,8 @@
 import Foundation
-import SwiftUI
 import Testing
 
 @testable import OmnigentUIComponents
+@testable import OmnigentUITestSupport
 
 /// Layout answering its own scrolls runs out of them; something happening pays for more.
 @MainActor
@@ -197,7 +197,7 @@ struct LayoutScrollBudgetTests {
     #expect(allowed == 2)
     #expect(scrolls().isEmpty)
     returnToRunLoop()
-    #expect(scrolls() == ["\(TranscriptView.bottomID) 1.0"])
+    #expect(scrolls() == ["\(StackReferenceView.bottomID) 1.0"])
     // The next turn starts with its own scrolls.
     #expect(state.allowsScroll("content height", keepsBottom: true))
     returnToRunLoop()
@@ -216,7 +216,7 @@ struct LayoutScrollBudgetTests {
     }
     #expect(scrolls().isEmpty)
     for _ in 0..<100 where scrolls().isEmpty { returnToRunLoop(0.05) }
-    #expect(scrolls() == ["\(TranscriptView.bottomID) 1.0"])
+    #expect(scrolls() == ["\(StackReferenceView.bottomID) 1.0"])
   }
 
   @Test("The scroll that waits for rest is dropped once the reader moves or is scrolling")
@@ -257,7 +257,7 @@ struct LayoutScrollBudgetTests {
     #expect(scrolls().isEmpty)
     // A new width pays for the scroll that takes the rows to it.
     state.rowWidthOffered(640)
-    #expect(scrolls() == ["\(TranscriptView.topID) 0.0"])
+    #expect(scrolls() == ["\(StackReferenceView.topID) 0.0"])
     #expect(!state.allowsScroll("content height", keepsBottom: true))
     returnToRunLoop()
   }

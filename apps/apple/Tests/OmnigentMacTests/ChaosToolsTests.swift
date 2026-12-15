@@ -186,24 +186,26 @@
 #endif
 
 #if DEBUG
-  /// A chaos run's record of toolbar swaps. The exchange is process-wide, so a test undoes it.
+  /// A chaos run's record of toolbar swaps.
   @MainActor
   struct ChaosToolbarProbeTests {
     @Test func aToolbarSwapIsLoggedWithWhatItReplaces() {
       var lines: [String] = []
-      #expect(ChaosToolbarProbe.install { lines.append($0) })
+      let probe = ChaosToolbarProbe { lines.append($0) }
       let window = NSWindow(
         contentRect: CGRect(x: -20_000, y: -20_000, width: 300, height: 200),
         styleMask: [.titled], backing: .buffered, defer: true)
       window.isReleasedWhenClosed = false
       window.title = "Probed"
+      probe.observe(window)
+      probe.observe(window)
       let toolbar = NSToolbar(identifier: "probe.toolbar")
       window.toolbar = toolbar
       window.toolbar = nil
-      #expect(ChaosToolbarProbe.install { _ in }, "the exchange was not undone")
+      probe.stop()
       #expect(window.toolbar == nil)
       window.toolbar = toolbar
-      #expect(window.toolbar === toolbar, "the original setter is back")
+      #expect(window.toolbar === toolbar)
       window.toolbar = nil
       #expect(
         lines == [

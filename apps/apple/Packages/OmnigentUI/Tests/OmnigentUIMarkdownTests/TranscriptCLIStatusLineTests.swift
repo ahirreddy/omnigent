@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -30,14 +30,14 @@
       actions: ComposerActions = ComposerActions(send: {}),
       layoutStyle: ComposerLayoutStyle = .card, layout: LayoutWidth = .regular,
       width: CGFloat = 800
-    ) throws -> OffscreenWindow<AnyView> {
+    ) throws -> OffscreenWindow<NSView> {
       try cliComposerScreen(
         state, actions: actions, layoutStyle: layoutStyle, layout: layout, width: width)
     }
 
     /// The menu holding `title`, tried control by control: the status line's menus draw as text.
     func menu(
-      holding title: String, on screen: OffscreenWindow<AnyView>
+      holding title: String, on screen: OffscreenWindow<NSView>
     ) throws -> NSMenu {
       for frame in screen.controlFrames(including: {
         ($0 as? MacApprovalMenuButton)?.isEnabled == true
@@ -110,7 +110,7 @@
     }
 
     @Test("A confirmed offline host presents the same reconnect sheet as the status control")
-    func offlineHostSheet() throws {
+    func offlineHostSheet() async throws {
       let sheets = SessionLivenessSheets()
       var state = ComposerViewState(context: ExecutionContext(host: "Worker", isHostOnline: false))
       state.liveness = SessionLivenessNotice(
@@ -122,8 +122,7 @@
       let screen = try composer(state, actions: actions)
       defer { screen.close() }
       sheets.shown = .reconnect
-      screen.settle(0.5)
-      #expect(screen.window.attachedSheet != nil)
+      #expect(await screen.waitUntil { screen.window.attachedSheet != nil })
     }
 
     @Test("A narrow window drops the folder but keeps the indicators")

@@ -1,4 +1,10 @@
-public import SwiftUI
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// Creates or edits an automation in the web dialog's order: the name as the title; for a new
 /// one, the trigger type and its schedule; the instructions or a trigger's form; where it runs,
@@ -6,12 +12,11 @@ public import SwiftUI
 /// continuity, MCP services, the schedule's end, workspace, project and cost limit). Both
 /// platforms draw it as a native form: a sheet with Cancel and Create at its bottom right on a
 /// Mac, and with them in the bar on iOS.
-public struct AutomationEditorSheet: View {
-  @Binding var draft: AutomationDraftState
+public struct AutomationEditorSheet {
+  @NativeValue var draft: AutomationDraftState
   let context: AutomationEditorContext
   let save: @MainActor () -> Void
   let cancel: @MainActor () -> Void
-  @State private var showsAdvanced = false
 
   /// Creates the sheet.
   /// - Parameters:
@@ -20,7 +25,7 @@ public struct AutomationEditorSheet: View {
   ///   - save: Save the fields.
   ///   - cancel: Close without saving.
   public init(
-    draft: Binding<AutomationDraftState>, context: AutomationEditorContext,
+    draft: NativeValue<AutomationDraftState>, context: AutomationEditorContext,
     save: @escaping @MainActor () -> Void, cancel: @escaping @MainActor () -> Void
   ) {
     _draft = draft
@@ -29,17 +34,14 @@ public struct AutomationEditorSheet: View {
     self.cancel = cancel
   }
 
-  /// The form.
-  public var body: some View {
-    layout
-      // As the web's: a problem whose fix lives under Advanced settings opens them.
-      .onChange(of: advancedNeedsAttention, initial: true) { _, needsAttention in
-        if needsAttention { showsAdvanced = true }
-      }
+  /// Builds the form for creating or editing an automation.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    AutomationEditorForm(self, in: context)
   }
 
-  private var layout: some View {
-    AutomationEditorForm(editor: self, showsAdvanced: $showsAdvanced)
+  /// Updates the available choices and validation feedback in the editor.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? AutomationEditorForm)?.show(self, in: context)
   }
 
   var title: String {
@@ -111,8 +113,8 @@ public struct AutomationEditorSheet: View {
     return context.describe(scheduleBinding.wrappedValue)
   }
 
-  var scheduleBinding: Binding<ScheduleChoice> {
-    Binding(
+  var scheduleBinding: NativeValue<ScheduleChoice> {
+    NativeValue(
       get: { draft.schedule ?? ScheduleChoice() },
       set: { draft.schedule = $0 })
   }
@@ -133,27 +135,14 @@ public struct AutomationEditorSheet: View {
 
 /// The trigger's form, the session a copy starts from, and what the type row says.
 extension AutomationEditorSheet {
-  /// The trigger's form, as form sections behind its Trigger and Instructions tabs.
-  @ViewBuilder var triggerOrPrompt: some View {
-    if let template = context.trigger, draft.trigger != nil {
-      AutomationTriggerFields(
-        trigger: triggerBinding, template: template, renderedPrompt: context.triggerPrompt,
-        mcp: context.triggerMcp, usesMcp: usesTriggerMcp,
-        switchEvent: context.switchTriggerEvent,
-        workflowField: showsWorkflowField ? workflowField : nil,
-        instructionsAreDetails: draft.workflow != nil,
-        hidesInstructions: !draft.showsInstructions, editAsPrompt: editAsPrompt)
-    }
-  }
-
-  private var triggerBinding: Binding<AutomationTriggerDraft> {
-    Binding(
+  var triggerBinding: NativeValue<AutomationTriggerDraft> {
+    NativeValue(
       get: { draft.trigger ?? AutomationTriggerDraft(source: "", event: "") },
       set: { draft.trigger = $0 })
   }
 
-  private var usesTriggerMcp: Binding<Bool> {
-    Binding(
+  var usesTriggerMcp: NativeValue<Bool> {
+    NativeValue(
       get: { context.triggerMcp.map { draft.mcpServices.contains($0.id) } ?? false },
       set: { uses in
         guard let id = context.triggerMcp?.id else { return }
@@ -162,27 +151,26 @@ extension AutomationEditorSheet {
       })
   }
 
-  private func editAsPrompt() {
+  func editAsPrompt() {
     draft.prompt = context.triggerPrompt
     draft.trigger = nil
   }
 
   var showsTriggerForm: Bool { context.trigger != nil && draft.trigger != nil }
 
-  @ViewBuilder var startsFrom: some View {
-    if let title = draft.sourceSessionTitle, draft.sourceSessionID != nil {
-      VStack(alignment: .leading, spacing: Theme.Spacing.extraSmall) {
-        Text("Starts from").fontWeight(.medium)
-        Text(title).foregroundStyle(Theme.link)
-          .accessibilityIdentifier("automation-source-session")
-        Text(
-          context.isEditing
-            ? "Each run starts with a copy of this session\u{2019}s history."
-            : "Each run starts with a copy of this session\u{2019}s history as of now."
-        )
-        .font(.callout).foregroundStyle(.secondary)
-      }
-    }
+  func startsFrom(in environment: NativeViewContext) -> NativeView? {
+    guard let title = draft.sourceSessionTitle, draft.sourceSessionID != nil else { return nil }
+    let note =
+      context.isEditing
+      ? "Each run starts with a copy of this session’s history."
+      : "Each run starts with a copy of this session’s history as of now."
+    let name = contentLabel(title, font: environment.font(.body), color: environment.controlAccent)
+    return environment.formSection(
+      "Starts from",
+      views: [
+        name.named("automation-source-session"),
+        environment.formDetail(note),
+      ])
   }
 
   var triggersUnavailable: Bool {

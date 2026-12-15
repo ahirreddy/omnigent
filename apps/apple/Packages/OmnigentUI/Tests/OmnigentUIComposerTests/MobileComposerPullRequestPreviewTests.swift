@@ -1,6 +1,6 @@
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   import UIKit
 
@@ -25,15 +25,16 @@
       var actions = ComposerActions(send: {})
       actions.extras.indicators.openPullRequests = { opened.append("tab") }
       actions.extras.indicators.openPullRequest = { opened.append($0) }
+      let view =
+        if cli {
+          CLIStatusLine(
+            state: state, actions: actions, warnings: [], showsWarnings: .constant(false)
+          ).makeView(in: .init()) as UIView
+        } else {
+          ComposerView(draft: .constant("Working draft"), state: state, actions: actions).makeView()
+        }
       let screen = try InProcessWindow(
-        Group {
-          if cli {
-            CLIStatusLine(
-              state: state, actions: actions, warnings: [], showsWarnings: .constant(false))
-          } else {
-            ComposerView(draft: .constant("Working draft"), state: state, actions: actions)
-          }
-        }, width: 940, height: 720, horizontalSizeClass: .regular)
+        view: view, width: 940, height: 720, horizontalSizeClass: .regular)
       defer { screen.close() }
       try await screen.activate("composer-pull-requests")
       #expect(opened == ["tab"])
@@ -46,13 +47,13 @@
       var opened: [String] = []
       var prefix = "first"
       var enabled = true
-      func preview() -> some View {
+      func preview() -> ComposerPullRequestPreview {
         let action: @MainActor (String) -> Void = { [prefix] in opened.append(prefix + $0) }
         return ComposerPullRequestPreview(pullRequests: requests, open: enabled ? action : nil)
       }
 
-      let host = UIHostingController(rootView: preview())
-      let screen = try InProcessWindow(controller: host, width: 420, height: 550)
+      let host = preview().makeView()
+      let screen = try InProcessWindow(view: host, width: 420, height: 550)
       defer { screen.close() }
       await screen.settle()
       let table = try #require(screen.views(MobileComposerPullRequestTable.self).first)
@@ -69,7 +70,7 @@
       requests[100].status = .merged
       requests[100].title = "Updated title"
       prefix = "second"
-      host.rootView = preview()
+      host.apply(preview())
       await screen.settle()
       #expect(table.cellForRow(at: path) === first)
       #expect(first.accessibilityLabel == "owner/repo #100, Merged, Updated title")
@@ -79,7 +80,7 @@
       let offset = table.rectForRow(at: path).minY - table.contentOffset.y
       requests.insert(request(220), at: 0)
       enabled = false
-      host.rootView = preview()
+      host.apply(preview())
       await screen.settle()
       let moved = IndexPath(row: 101, section: 0)
       let cell = try #require(table.cellForRow(at: moved) as? MobileComposerPullRequestCell)
@@ -95,20 +96,19 @@
     func sizing() async throws {
       var request = request(12)
       request.numberPrefix = "!"
-      func preview(_ size: DynamicTypeSize, rtl: Bool) -> some View {
-        ComposerPullRequestPreview(pullRequests: [request])
-          .environment(\.dynamicTypeSize, size)
-          .environment(\.layoutDirection, rtl ? .rightToLeft : .leftToRight)
-          .fixedSize(horizontal: false, vertical: true)
-      }
-      let host = UIHostingController(rootView: preview(.medium, rtl: false))
-      let screen = try InProcessWindow(controller: host, width: 375, height: 500)
+      var context = NativeViewContext()
+      context.dynamicTypeSize = .init(.medium)
+      let source = ComposerPullRequestPreview(pullRequests: [request])
+      let host = source.makeView(in: context)
+      let screen = try InProcessWindow(view: NativeStack(views: [host]), width: 375, height: 500)
       defer { screen.close() }
       await screen.settle()
       let table = try #require(screen.views(MobileComposerPullRequestTable.self).first)
       let small = table.bounds.height
       #expect(small >= 44 && small < 120)
-      host.rootView = preview(.accessibility3, rtl: true)
+      context.dynamicTypeSize = .init(.accessibilityExtraLarge)
+      context.isRightToLeft = true
+      host.apply(source, in: context)
       await screen.settle()
       #expect(table.bounds.height > small && table.bounds.height <= 320)
       let cell = try #require(table.visibleCells.first as? MobileComposerPullRequestCell)

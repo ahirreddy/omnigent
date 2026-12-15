@@ -1,6 +1,7 @@
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
+  import Observation
+  import OmnigentPlatform
   import Testing
   import UIKit
 
@@ -11,33 +12,43 @@
     @Observable final class Plan {
       var task = TaskRowState(
         id: "plan", number: 1, name: "Build", state: .running,
-        stateLabel: "Running", dependsOn: ["Review"], goal: "Read **this goal**")
+        stateLabel: "Running", dependsOn: ["Review"])
+    }
+
+    private func toggleHistory(in screen: InProcessWindow) async throws {
+      let toggle = try #require(
+        screen.views(UIButton.self).first { $0.accessibilityIdentifier == "tasks-row-history-plan" }
+      )
+      toggle.sendActions(for: .touchUpInside)
+      await screen.settle()
     }
 
     @Test(
       "Expanded events draw the viewport and keep the reader on the same entry during a live update",
-      arguments: [393, 930])
-    func history(width: Int) async throws {
+      arguments: [393, 930], ["Read **this goal**", "```swift\nprint(1)\n```"])
+    func history(width: Int, goal: String) async throws {
       let plan = Plan()
+      plan.task.goal = goal
       plan.task.history = (0..<140).map { index in
         TaskHistoryLine(
           id: String(index), label: "Event \(index)", state: .done,
           text: "Finished step \(index)", date: Date(timeIntervalSince1970: 120 * Double(index)),
           restarted: index.isMultiple(of: 7))
       }
+      var context = NativeViewContext()
+      context.layoutWidth = width < 600 ? .compact : .regular
+      let host = reader(plan).makeView(in: context)
       let screen = try InProcessWindow(
-        Reader(plan: plan), width: CGFloat(width), height: 600,
+        view: host, width: CGFloat(width), height: 600,
         horizontalSizeClass: width < 600 ? .compact : .regular)
       defer { screen.close() }
       await screen.settle()
       let table = try #require(screen.views(UITableView.self).first)
-      let toggle = try #require(
-        screen.views(UIButton.self).first { $0.accessibilityIdentifier == "tasks-row-history-plan" }
-      )
-      toggle.sendActions(for: .touchUpInside)
-      await screen.settle()
+      try await toggleHistory(in: screen)
       #expect(table.numberOfRows(inSection: 0) == 3)
       let document = try #require(screen.views(MobileTaskHistoryDocument.self).first)
+      let card = try #require(document.superview as? TaskHistoryCard)
+      #expect(card.subviews.contains { $0.accessibilityIdentifier == "tasks-step-description" })
       let item = try #require(document.accessibilityElement(at: 70) as? UIAccessibilityElement)
       #expect(document.accessibilityElementCount() == 140)
       #expect(item.accessibilityLabel?.hasPrefix("Restarted, Event 70 · Finished step 70") == true)
@@ -52,6 +63,7 @@
         TaskHistoryLine(
           id: "140", label: "Next", state: .running,
           text: nil, date: .now, restarted: false))
+      reader(plan).update(host, in: context)
       await screen.settle()
       #expect(document.accessibilityElementCount() == 141)
       #expect(document.accessibilityElement(at: 70) as? UIAccessibilityElement === item)
@@ -60,12 +72,43 @@
       #expect(abs(before.minY - after.minY) <= 1)
       table.setContentOffset(.zero, animated: false)
       await screen.settle()
-      let close = try #require(
-        screen.views(UIButton.self).first { $0.accessibilityIdentifier == "tasks-row-history-plan" }
-      )
-      close.sendActions(for: .touchUpInside)
-      await screen.settle()
+      try await toggleHistory(in: screen)
       #expect(table.numberOfRows(inSection: 0) == 2)
+    }
+
+    @Test("A reused history cell resizes its Markdown goal and keeps the native events in order")
+    func reuseHistory() throws {
+      let cell = MobileTaskHistoryCell(style: .default, reuseIdentifier: "history")
+      let screen = try InProcessWindow(view: cell, width: 393, height: 640)
+      defer { screen.close() }
+      var task = Plan().task
+      task.history = [
+        TaskHistoryLine(
+          id: "run", label: "Started", state: .running, text: nil, date: .now, restarted: false)
+      ]
+      func present(_ goal: String, formatted: Bool) throws -> [UIView] {
+        task.goal = goal
+        cell.show(task, formatted: formatted, environment: NativeViewContext())
+        cell.card.place(width: 393)
+        return try #require(cell.card.accessibilityElements as? [UIView])
+      }
+      let code = "```swift\nprint(1)\n```"
+      let rich = try present(code, formatted: true)
+      #expect(rich.count == 3)
+      let goal = try #require(rich.first { $0.accessibilityIdentifier == "tasks-step-description" })
+      let events = try #require(rich.last as? MobileTaskHistoryDocument)
+      #expect(goal is any UIContentView)
+      #expect(goal.frame.height > 0 && events.frame.minY > goal.frame.maxY)
+      let initial = events.frame.minY
+      let longer = try present(
+        code + "\n\n" + String(repeating: "Install the package. ", count: 30), formatted: true)
+      #expect(longer.contains { $0 === goal })
+      #expect(events.frame.minY > initial && events.frame.minY > goal.frame.maxY)
+      task.id = "review"
+      let plain = try present("Check the package.", formatted: false)
+      #expect(plain.last === events)
+      #expect(!cell.card.subviews.contains(goal))
+      #expect(plain.contains { $0.accessibilityIdentifier == "tasks-step-description" })
     }
 
     private func checkPageReuse(_ document: MobileTaskHistoryDocument, in table: UITableView) throws
@@ -87,17 +130,14 @@
       }
     }
 
-    private struct Reader: View {
-      let plan: Plan
-      var body: some View {
-        TasksPanel(
-          content: TasksPanelContent(
-            state: .loaded(
-              TaskListState(
-                summary: "Progress", fromPlan: true, rows: [plan.task])),
-            perform: { _, _ in }, stop: {}, continuePlan: {}, showInChat: { _ in }, retry: {},
-            shown: {}))
-      }
+    private func reader(_ plan: Plan) -> TasksPanel {
+      TasksPanel(
+        content: TasksPanelContent(
+          state: .loaded(
+            TaskListState(
+              summary: "Progress", fromPlan: true, rows: [plan.task])),
+          perform: { _, _ in }, stop: {}, continuePlan: {}, showInChat: { _ in }, retry: {},
+          shown: {}))
     }
 
     @Test("Activating a segment reveals its task in the inspector table")
@@ -108,12 +148,13 @@
           state: .ready, stateLabel: "Ready")
       }
       let screen = try InProcessWindow(
-        TasksPanel(
+        view: TasksPanel(
           content: TasksPanelContent(
             state: .loaded(
               TaskListState(summary: "Progress", fromPlan: true, rows: rows)),
             perform: { _, _ in }, stop: {}, continuePlan: {}, showInChat: { _ in },
-            retry: {}, shown: {})))
+            retry: {}, shown: {})
+        ).makeView())
       defer { screen.close() }
       await screen.settle()
       let target = try #require(
@@ -133,7 +174,7 @@
       defer { screen.close() }
       screen.controller.view.addSubview(doc)
       doc.frame = screen.controller.view.bounds
-      var environment = EnvironmentValues()
+      var environment = NativeViewContext()
       environment.dynamicTypeSize = .large
       let started = TaskHistoryLine(
         id: "start", label: "Started", state: .running,
@@ -141,7 +182,7 @@
       doc.show([started], environment: environment)
       let element = try #require(doc.accessibilityElement(at: 0) as? UIAccessibilityElement)
       let normal = element.accessibilityFrameInContainerSpace.height
-      environment.dynamicTypeSize = .accessibility3
+      environment.dynamicTypeSize = CatalogTextSize.accessibility3.native
       environment.layoutDirection = .rightToLeft
       var earlier = started
       earlier.id = "earlier"
@@ -167,8 +208,8 @@
       defer { screen.close() }
       screen.controller.view.addSubview(view)
       view.frame = CGRect(x: 0, y: 0, width: 220, height: 14)
-      func apply(_ direction: LayoutDirection) {
-        var environment = EnvironmentValues()
+      func apply(_ direction: InterfaceDirection) {
+        var environment = NativeViewContext()
         environment.layoutDirection = direction
         let destination = run.sessionID
         view.show(

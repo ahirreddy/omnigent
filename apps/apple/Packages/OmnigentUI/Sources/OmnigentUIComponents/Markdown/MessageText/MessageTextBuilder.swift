@@ -1,5 +1,3 @@
-import SwiftUI
-
 #if canImport(AppKit)
   import AppKit
 #else
@@ -83,12 +81,11 @@ nonisolated struct MessageTextBuilder {
     var mark: MessageBlockMark?
     var lineBreak: NSLineBreakMode = .byWordWrapping
     var keepsDefaultTabs = false
-    /// Its line's extra height goes under its glyphs, as SwiftUI sets text; a line with no
-    /// text (a code block's header, a rule) takes it all as line height.
+    /// Extra height goes under the glyphs. An empty line takes it all as line height.
     var spacesUnderGlyphs = true
     /// A line with no text of its own, which a copy leaves out with its line break.
     var isPlaceholder = false
-    /// A line holding typeset math grows to fit it, as SwiftUI's does.
+    /// A line holding typeset math grows to fit the expression.
     var fitsMath = false
   }
 
@@ -220,10 +217,8 @@ nonisolated extension MessageTextBuilder {
   /// Appends `paragraph`, with the list marker waiting for it, if any.
   mutating func emit(_ paragraph: Paragraph, in context: Context) {
     let style = NSMutableParagraphStyle()
-    // SwiftUI's exact line height puts a line's extra height under its glyphs. TextKit puts
-    // a taller line's above them, so the extra is line spacing, which TextKit adds above
-    // every line but the text's first: a paragraph's spacing before trades the extra above
-    // its first line for the one under the paragraph before.
+    // TextKit adds line spacing above the glyphs, except on the first line.
+    // Adjust paragraph spacing to keep that space below each line.
     let glyphs =
       paragraph.spacesUnderGlyphs
       ? Self.glyphHeight(
@@ -284,8 +279,7 @@ nonisolated extension MessageTextBuilder {
     return content.length
   }
 
-  /// Leaves a list marker or a placeholder line out of a copy, as the SwiftUI renderer's marker
-  /// isn't part of its text.
+  /// Excludes list markers and placeholder lines from copied text.
   private func omitFromCopy(_ range: NSRange, markerLength: Int, isPlaceholder: Bool) {
     let omitted =
       isPlaceholder ? range : NSRange(location: range.location, length: markerLength)
@@ -294,8 +288,7 @@ nonisolated extension MessageTextBuilder {
   }
 
   /// The height of a line's glyphs in `font`, at most `lineHeight`.
-  /// SwiftUI's exact line height sets the baseline the font's size below the line's top, on
-  /// the pixel; TextKit sets it the font's descent, to the point, above the glyphs' bottom.
+  /// The baseline snaps to a display pixel. TextKit rounds the descent to a point.
   static func glyphHeight(_ font: PlatformFont, lineHeight: CGFloat, scale: CGFloat) -> CGFloat {
     let scale = max(scale, 1)
     let baseline = (font.pointSize * scale).rounded() / scale
@@ -350,9 +343,8 @@ nonisolated extension MessageTextBuilder {
     return result
   }
 
-  /// Typeset math: a clear attachment that takes the image's room as SwiftUI's line does (its
-  /// whole height above the baseline), and the image in the text's color, which the layers
-  /// draw where SwiftUI does (its own baseline on the line's). A copy gives its Unicode form.
+  /// A clear attachment reserves space for the image drawn at the text baseline.
+  /// Copying the expression gives its Unicode form.
   private func math(
     _ typeset: RenderedRichBlock, unicode: String, color: PlatformColor,
     attributes: [NSAttributedString.Key: Any]

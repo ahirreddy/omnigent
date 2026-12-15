@@ -1,11 +1,17 @@
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// The schedule picker, as the web's `ScheduleFields`: the Visual | RRULE switch, then the
 /// frequency, the custom unit, interval and days, and the time, or the rule's text. The ending is
 /// ``ScheduleEndFields``, which the editor shows on its own row, as the web's Ends. Interval,
 /// custom and RRULE schedules and run-count endings need a server with anchored scheduling.
-struct ScheduleFields: View {
-  @Binding var choice: ScheduleChoice
+struct ScheduleFields {
+  @NativeValue var choice: ScheduleChoice
   var anchoredScheduling = true
   /// The minutes an Interval schedule may repeat every, from the server and where runs go.
   var minuteRange: ClosedRange<Int> = 10...21_960
@@ -16,80 +22,98 @@ struct ScheduleFields: View {
   /// Offers the RRULE editor; `nil` shows only the visual controls.
   var rules: ScheduleRuleConversion?
 
-  var body: some View {
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let controls = NativeStack(spacing: Theme.Spacing.small)
     if let rules {
-      ScheduleEditorPicker(choice: $choice, rules: rules, anchoredScheduling: anchoredScheduling)
+      let picker = ScheduleEditorPicker(
+        choice: $choice, rules: rules, anchoredScheduling: anchoredScheduling)
+      controls.append(picker.makeView(in: context))
     }
-    if choice.isRule {
-      ScheduleRuleFields(choice: $choice, rules: rules, anchoredScheduling: anchoredScheduling)
-    } else {
-      visualFields
-    }
+    controls.append(
+      ObservedContent(
+        reading: { Selection(preset: choice.preset, frequency: choice.frequency) },
+        render: { _ in
+          if choice.isRule {
+            return ScheduleRuleFields(
+              choice: $choice, rules: rules, anchoredScheduling: anchoredScheduling
+            )
+            .makeView(in: context)
+          }
+          return visualFields(in: context)
+        }))
     if showsEnding {
-      ScheduleEndFields(choice: $choice, anchoredScheduling: anchoredScheduling)
+      controls.append(
+        ScheduleEndFields(choice: $choice, anchoredScheduling: anchoredScheduling)
+          .makeView(in: context))
     }
+    return controls
   }
 
-  /// The frequency, its unit, interval and days, and the time.
-  @ViewBuilder private var visualFields: some View {
-    frequencyPicker
+  private struct Selection: Equatable {
+    let preset: ScheduleChoice.Preset
+    let frequency: ScheduleChoice.Frequency
+  }
+
+  private func visualFields(in context: NativeViewContext) -> NativeView {
+    let controls = NativeStack(spacing: Theme.Spacing.small)
+    let preset = context.formChoice(
+      "Frequency", selection: presetSelection, options: presets.map { ($0, $0.title) },
+      identifier: "automation-schedule-preset"
+    ) { value in
+      anchoredScheduling || ![.custom, .interval].contains(value) || choice.preset == value
+    }
+    controls.append(preset)
     if choice.preset == .interval {
-      Stepper(value: $choice.interval, in: minuteRange) {
-        Text("Every \(choice.interval) minutes")
-      }
-      .accessibilityIdentifier("automation-schedule-interval")
+      controls.append(
+        ScheduleStepper(
+          $choice.interval, range: minuteRange,
+          identifier: "automation-schedule-interval", in: context
+        ) { "Every \($0) minutes" })
     }
-    if choice.preset == .custom {
-      Picker("Repeats", selection: frequencySelection) {
-        ForEach(frequencies) { Text($0.title).tag($0) }
-      }
-      .disabled(!anchoredScheduling)
-      .accessibilityIdentifier("automation-schedule-custom-frequency")
-      Stepper(value: $choice.interval, in: intervalRange) {
-        Text("Every \(everyText)")
-      }
-      .disabled(!anchoredScheduling)
-      .accessibilityIdentifier("automation-schedule-custom-interval")
-    }
-    if choice.preset == .custom, choice.frequency == .yearly {
-      Picker("Month", selection: $choice.month) {
-        ForEach(1...12, id: \.self) { Text(Calendar.current.monthSymbols[$0 - 1]).tag($0) }
-      }
-    }
-    if showsWeekdays {
-      LabeledContent("On") { weekdays }
-    }
-    if choice.preset == .custom, [.monthly, .yearly].contains(choice.frequency) {
-      TextField("On", text: monthDays, prompt: Text("1, 15"))
-        .accessibilityIdentifier("automation-schedule-month-days")
-    }
-    // A minute rule has no time of day.
+    if choice.preset == .custom { appendCustom(to: controls, in: context) }
+    if showsWeekdays { controls.append(weekdays(in: context)) }
     if !isMinutely {
       if isHourly {
-        Picker("At minute", selection: $choice.minute) {
-          ForEach(0..<60, id: \.self) { Text($0 < 10 ? ":0\($0)" : ":\($0)").tag($0) }
-        }
+        controls.append(
+          context.formChoice(
+            "At minute", selection: $choice.minute,
+            options: (0..<60).map { ($0, $0 < 10 ? ":0\($0)" : ":\($0)") }))
       } else {
-        DatePicker(
-          choice.preset == .custom ? "Start time" : "Time", selection: time,
-          displayedComponents: .hourAndMinute
-        )
-        .accessibilityIdentifier("automation-schedule-time")
+        controls.append(
+          PageDatePicker(
+            choice.preset == .custom ? "Start time" : "Time", selection: time,
+            component: .time, identifier: "automation-schedule-time", in: context))
       }
     }
+    return controls
   }
 
-  /// The frequency, as a pop-up menu.
-  private var frequencyPicker: some View {
-    Picker("Frequency", selection: presetSelection) {
-      ForEach(presets) { preset in
-        Text(preset.title).tag(preset)
-          .selectionDisabled(
-            [.custom, .interval].contains(preset) && !anchoredScheduling
-              && choice.preset != preset)
-      }
+  private func appendCustom(to controls: NativeStack, in context: NativeViewContext) {
+    let editing = context.setting(\.isEnabled, context.isEnabled && anchoredScheduling)
+    controls.append(
+      editing.formChoice(
+        "Repeats", selection: frequencySelection,
+        options: frequencies.map { ($0, $0.title) },
+        identifier: "automation-schedule-custom-frequency"))
+    controls.append(
+      ScheduleStepper(
+        $choice.interval, range: intervalRange,
+        identifier: "automation-schedule-custom-interval", in: editing
+      ) { _ in "Every \(everyText)" })
+    if choice.frequency == .yearly {
+      controls.append(
+        context.formChoice(
+          "Month", selection: $choice.month,
+          options: (1...12).map { ($0, Calendar.current.monthSymbols[$0 - 1]) }))
     }
-    .accessibilityIdentifier("automation-schedule-preset")
+    if [.monthly, .yearly].contains(choice.frequency) {
+      let field = ContentField("1, 15", value: monthDays.value, in: context) {
+        monthDays.value = $0
+      }
+      field.field.identify("automation-schedule-month-days")
+      field.field.describeContent("On")
+      controls.append(ContentPair(contentLabel("On", font: context.font(.body)), field))
+    }
   }
 
   /// "1 week", "3 days".
@@ -126,8 +150,8 @@ struct ScheduleFields: View {
 
   /// As the web's `changePreset`: Interval starts at the shortest allowed interval, and Custom
   /// carries over the preset's unit and days.
-  private var presetSelection: Binding<ScheduleChoice.Preset> {
-    Binding(
+  private var presetSelection: NativeValue<ScheduleChoice.Preset> {
+    NativeValue(
       get: { choice.preset },
       set: { preset in
         let previous = choice
@@ -154,8 +178,8 @@ struct ScheduleFields: View {
   }
 
   /// Minutes start at the shortest allowed interval; leaving them starts over at 1.
-  private var frequencySelection: Binding<ScheduleChoice.Frequency> {
-    Binding(
+  private var frequencySelection: NativeValue<ScheduleChoice.Frequency> {
+    NativeValue(
       get: { choice.frequency },
       set: { frequency in
         if frequency == .minutely {
@@ -179,40 +203,45 @@ struct ScheduleFields: View {
     choice.preset == .weekly || (choice.preset == .custom && choice.frequency == .weekly)
   }
 
-  /// Monday first, as the rule counts them, in round buttons with the day's initial, as the
-  /// web's; the calendar's symbols start on Sunday.
-  private var weekdays: some View {
-    HStack(spacing: Theme.Spacing.extraSmall) {
-      ForEach(0..<7, id: \.self) { day in
-        let isOn = choice.weekdays.contains(day)
-        let name = Calendar.current.weekdaySymbols[(day + 1) % 7]
-        Button {
-          if isOn, choice.weekdays.count > 1 {
-            choice.weekdays.remove(day)
-          } else {
-            choice.weekdays.insert(day)
+  /// Monday first, matching rule indices. Calendar symbols start on Sunday.
+  private func weekdays(in context: NativeViewContext) -> NativeView {
+    let days = NativeStack(.horizontal, spacing: Theme.Spacing.extraSmall)
+    for day in 0..<7 {
+      let name = Calendar.current.weekdaySymbols[(day + 1) % 7]
+      let selected = ObservedContent(
+        reading: { choice.weekdays.contains(day) },
+        render: { chosen in
+          let button = ContentAction(String(name.prefix(1)), in: context) {
+            if choice.weekdays.contains(day), choice.weekdays.count > 1 {
+              choice.weekdays.remove(day)
+            } else {
+              choice.weekdays.insert(day)
+            }
           }
-        } label: {
-          Text(String(name.prefix(1)))
-            .font(.callout.weight(.medium))
-            .frame(width: 26, height: 26)
-            .foregroundStyle(isOn ? AnyShapeStyle(ThemeColor.onAccent) : AnyShapeStyle(.primary))
-            .background(
-              Circle().fill(isOn ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(.clear))
-            )
-            .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .help(name)
-        .accessibilityLabel(name)
-        .accessibilityAddTraits(isOn ? .isSelected : [])
-        .accessibilityIdentifier("automation-weekday-\(day)")
-      }
+          button.explain(name)
+          button.describeContent(name)
+          #if os(macOS)
+            button.bezelStyle = .circular
+            button.isBordered = chosen
+            button.bezelColor = chosen ? context.controlAccent : nil
+            button.setAccessibilitySelected(chosen)
+          #else
+            if chosen {
+              button.pageButton(primary: true)
+              button.configuration?.cornerStyle = .capsule
+              button.configuration?.contentInsets = .zero
+              button.accessibilityTraits.insert(.selected)
+            }
+          #endif
+          return button.named("automation-weekday-\(day)")
+        })
+      days.append(selected, share: 1)
     }
+    return ContentPair(contentLabel("On", font: context.font(.body)), days, minimumLeading: 50)
   }
 
-  private var time: Binding<Date> {
-    Binding(
+  private var time: NativeValue<Date> {
+    NativeValue(
       get: {
         Calendar.current.date(
           bySettingHour: choice.hour, minute: choice.minute, second: 0,
@@ -226,8 +255,8 @@ struct ScheduleFields: View {
       })
   }
 
-  private var monthDays: Binding<String> {
-    Binding(
+  private var monthDays: NativeValue<String> {
+    NativeValue(
       get: { choice.monthDays.map(String.init).joined(separator: ", ") },
       set: { text in
         let days = text.split(separator: ",").compactMap {
@@ -240,125 +269,35 @@ struct ScheduleFields: View {
 }
 
 /// The schedule's frequency and time, or a rule kept as it is until a new one is chosen.
-struct AutomationScheduleRows: View {
-  @Binding var draft: AutomationDraftState
+struct AutomationScheduleRows {
+  @NativeValue var draft: AutomationDraftState
   let context: AutomationEditorContext
 
-  var body: some View {
+  func makeView(in environment: NativeViewContext) -> NativeView {
     if let kept = draft.keptRule, draft.schedule == nil {
-      LabeledContent("Repeats", value: kept)
-      Text(
-        "This schedule can\u{2019}t be edited in this form yet. Choose a frequency to replace it."
-      )
-      .font(.callout).foregroundStyle(.red)
-      .fixedSize(horizontal: false, vertical: true)
-      Button("Choose a new schedule") { draft.schedule = ScheduleChoice() }
-        .accessibilityIdentifier("automation-schedule-replace")
-    } else {
-      ScheduleFields(
-        choice: Binding(
-          get: { draft.schedule ?? ScheduleChoice() }, set: { draft.schedule = $0 }),
-        anchoredScheduling: context.anchoredScheduling, minuteRange: context.minuteRange,
-        offersMinutes: context.offersMinutes, showsEnding: false, rules: context.ruleConversion)
-      AutomationTimeZonePicker(timezone: $draft.timezone)
-    }
-  }
-}
-
-/// When a schedule stops, as the web's Ends: never, on a date, or after a number of runs.
-struct ScheduleEndFields: View {
-  @Binding var choice: ScheduleChoice
-  var anchoredScheduling = true
-  /// On one line with its picker, as the editor's Ends row, rather than as form rows.
-  var inline = false
-
-  var body: some View {
-    if inline {
-      HStack(spacing: Theme.Spacing.small) {
-        details
-        kindPicker.labelsHidden().fixedSize()
+      let repeats = ContentPair(
+        contentLabel("Repeats", font: environment.font(.body)),
+        contentLabel(kept, font: environment.font(.body)))
+      let note = environment.formDetail(
+        "This schedule can’t be edited in this form yet. Choose a frequency to replace it.",
+        color: .systemRed)
+      let replace = ContentAction("Choose a new schedule", in: environment) {
+        draft.schedule = ScheduleChoice()
       }
-    } else {
-      kindPicker
-      details
+      return NativeStack(
+        spacing: Theme.Spacing.small,
+        views: [repeats, note, replace.named("automation-schedule-replace")])
     }
-  }
-
-  /// The web's "Ends" summary: "Never", "On date" or "After N occurrences".
-  static func summary(_ end: ScheduleChoice.End) -> String {
-    switch end {
-    case .never: "Never"
-    case .until: "On date"
-    case .count(let count): "After \(count) occurrences"
-    }
-  }
-
-  private var kindPicker: some View {
-    Picker("Ends", selection: endKind) {
-      Text("Never").tag(EndKind.never)
-      Text("On date").tag(EndKind.until)
-      if anchoredScheduling || endKind.wrappedValue == .count {
-        Text("After").tag(EndKind.count)
-          .selectionDisabled(!anchoredScheduling)
-      }
-    }
-    .accessibilityIdentifier("automation-schedule-end")
-  }
-
-  @ViewBuilder private var details: some View {
-    switch choice.end {
-    case .never:
-      EmptyView()
-    case .until(let date):
-      DatePicker(
-        "End date",
-        selection: Binding(get: { date }, set: { choice.end = .until(endOfDay($0)) }),
-        displayedComponents: .date
-      )
-      .labelsHidden(inline)
-      .accessibilityIdentifier("automation-schedule-until")
-    case .count(let count):
-      Stepper(
-        value: Binding(get: { count }, set: { choice.end = .count($0) }), in: 2...9_999
-      ) {
-        Text("\(count) occurrences").foregroundStyle(inline ? .secondary : .primary)
-      }
-      .disabled(!anchoredScheduling)
-      .fixedSize()
-      .accessibilityIdentifier("automation-schedule-count")
-    }
-  }
-
-  private enum EndKind: Hashable { case never, until, count }
-
-  private var endKind: Binding<EndKind> {
-    Binding(
-      get: {
-        switch choice.end {
-        case .never: .never
-        case .until: .until
-        case .count: .count
-        }
-      },
-      set: { kind in
-        switch kind {
-        case .never: choice.end = .never
-        case .until: choice.end = .until(endOfDay(Date().addingTimeInterval(7 * 86_400)))
-        case .count: choice.end = .count(2)
-        }
-      })
-  }
-
-  /// The web ends a schedule at the last second of the chosen day.
-  private func endOfDay(_ date: Date) -> Date {
-    let start = Calendar.current.startOfDay(for: date)
-    return Calendar.current.date(byAdding: DateComponents(day: 1, second: -1), to: start) ?? date
-  }
-}
-
-extension View {
-  /// Hides the labels when `hidden`.
-  @ViewBuilder fileprivate func labelsHidden(_ hidden: Bool) -> some View {
-    if hidden { labelsHidden() } else { self }
+    let fields = ScheduleFields(
+      choice: NativeValue(
+        get: { draft.schedule ?? ScheduleChoice() }, set: { draft.schedule = $0 }),
+      anchoredScheduling: context.anchoredScheduling, minuteRange: context.minuteRange,
+      offersMinutes: context.offersMinutes, showsEnding: false, rules: context.ruleConversion)
+    return NativeStack(
+      spacing: Theme.Spacing.small,
+      views: [
+        fields.makeView(in: environment),
+        AutomationTimeZonePicker(timezone: $draft.timezone).makeView(in: environment),
+      ])
   }
 }

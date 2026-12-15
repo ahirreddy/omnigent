@@ -1,11 +1,11 @@
 import AppKit
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentRemoteBrowser
 import OmnigentTestSupport
 import OmnigentViewTesting
 import OmnigentViewTextReading
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -19,22 +19,24 @@ final class SessionCommandsProbe {
   var commands: SessionCommandActions?
 }
 
-/// The window's root with a reader of its scene's menu commands beside it.
-struct ChromeWindowRoot: View {
-  let root: AppWindowRoot
-  let probe: SessionCommandsProbe
-
-  var body: some View {
-    root.background { CommandsReader(probe: probe) }
+extension OffscreenWindow where Content == NSView {
+  /// Read the controls inside each toolbar item in their on-screen order.
+  var toolbarControls: [NSView] {
+    var pending = (window.toolbar?.visibleItems ?? []).compactMap(\.view)
+    var controls = [NSView]()
+    while let view = pending.popLast() {
+      guard !view.isHiddenOrHasHiddenAncestor else { continue }
+      if !view.visibleRect.isEmpty { controls.append(view) }
+      pending.append(contentsOf: view.subviews)
+    }
+    return controls.sorted {
+      $0.convert($0.bounds, to: host).minX < $1.convert($1.bounds, to: host).minX
+    }
   }
 
-  private struct CommandsReader: View {
-    let probe: SessionCommandsProbe
-    @FocusedValue(\.sessionCommands) private var commands
-
-    var body: some View {
-      probe.commands = commands
-      return Color.clear.frame(width: 1, height: 1)
+  var sessionToolbarLabels: [String] {
+    toolbarControls.compactMap { control in
+      ChromeWindow.labels[control.accessibilityIdentifier()]
     }
   }
 }
@@ -44,7 +46,7 @@ struct ChromeWindowRoot: View {
 /// lists `beta-notes.txt`.
 @MainActor
 struct ChromeWindow {
-  let screen: OffscreenWindow<ChromeWindowRoot>
+  let screen: OffscreenWindow<NSView>
   let server: AppServer
   let session: ServerSession
   let probe: SessionCommandsProbe
@@ -66,7 +68,7 @@ struct ChromeWindow {
   static let share = "header-share"
   static let panelToggle = "toggle-inspector"
   /// The labels of the toolbar's buttons that AppKit draws itself, by identifier.
-  static let labels = [share: "Share", panelToggle: "Right panel"]
+  static let labels = [sessionMenu: "Session", share: "Share", panelToggle: "Right panel"]
 
   var tabs: TabStore { session.tabs.group(Self.shown) }
   var chrome: SessionChromeState { session.tabs.chrome(Self.shown) }
@@ -118,8 +120,9 @@ struct ChromeWindow {
     let root = AppWindowRoot(
       session: session, selection: WindowSelection(.session(shown)),
       tabContext: TabWindowContext(browser: browser), preferences: preferences)
-    let screen = try await titled(
-      ChromeWindowRoot(root: root, probe: probe), width: width, height: 700)
+    var context = NativeViewContext()
+    context.workspaceCommands = { [weak probe] in probe?.commands = $0?.sessionCommands }
+    let screen = try await titled(root.makeView(in: context), width: width, height: 700)
     // The toolbar places its items in the first layout pass after the window has them.
     screen.window.setContentSize(CGSize(width: width, height: 701))
     try await settle(screen, until: "the session's terminals") {
@@ -149,7 +152,9 @@ struct ChromeWindow {
   /// The toolbar's items that are on screen, by label.
   var toolbarLabels: [String] {
     let toolbar = screen.window.toolbar
-    return (toolbar?.visibleItems ?? []).map(\.label).filter { !$0.isEmpty }
+    let labels = (toolbar?.visibleItems ?? []).map(\.label)
+    let buttons = screen.toolbarControls.compactMap { ($0 as? NSButton)?.accessibilityLabel() }
+    return (labels + buttons).filter { !$0.isEmpty }
   }
 
   /// Each toolbar item's label, whether it shows and its width, and the window's, for a
@@ -162,7 +167,7 @@ struct ChromeWindow {
   }
 
   /// The session's controls the toolbar shows now, in order.
-  var sessionControls: [String] { toolbarLabels.filter(Self.controls.contains) }
+  var sessionControls: [String] { screen.sessionToolbarLabels }
 
   /// The toolbar's item objects: a switch that updates them in place keeps every one.
   var toolbarItems: [ObjectIdentifier] {
@@ -173,30 +178,8 @@ struct ChromeWindow {
   /// a control of the tab strip), from the top left of the window's content; `nil` when the
   /// titlebar has none.
   func controlFrame(_ identifier: String) -> CGRect? {
-    // AppKit draws a plain button item itself, under its item's label.
-    if let label = Self.labels[identifier],
-      let view = screen.window.toolbar?.visibleItems?.first(where: { $0.label == label })?.view
-    {
-      return view.convert(view.bounds, to: screen.host)
-    }
-    // SwiftUI builds its accessibility tree once an assistive client says it is there.
-    let setter = NSSelectorFromString("accessibilitySetValue:forAttribute:")
-    _ = unsafe NSApp.perform(setter, with: true, with: "AXEnhancedUserInterface")
-    defer { _ = unsafe NSApp.perform(setter, with: false, with: "AXEnhancedUserInterface") }
-    screen.settle(0.2)
-    var pending: [Any] = (screen.window.toolbar?.visibleItems ?? []).compactMap(\.view)
-    var seen = Set<ObjectIdentifier>()
-    while let node = pending.popLast() {
-      guard let object = node as? NSObject, seen.insert(ObjectIdentifier(object)).inserted,
-        let element = object as? any NSAccessibilityProtocol & NSObject
-      else { continue }
-      if element.accessibilityIdentifier() == identifier {
-        let inWindow = screen.window.convertFromScreen(element.accessibilityFrame())
-        return screen.host.convert(inWindow, from: nil)
-      }
-      pending.append(contentsOf: element.accessibilityChildren() ?? [])
-    }
-    return nil
+    let view = screen.toolbarControls.first { $0.accessibilityIdentifier() == identifier }
+    return view.map { $0.convert($0.bounds, to: screen.host) }
   }
 
   /// Whether the titlebar has a control with this accessibility identifier.
@@ -223,41 +206,25 @@ struct ChromeWindow {
     screen.settle(0.2)
   }
 
-  /// The controls in the titlebar's tab strip, left to right: the switch's Chat and Terminal
-  /// sides lead the session's chat tab, which is first and has no Close button.
-  var stripControls: [CGRect] {
-    screen.window.recalculateKeyViewLoop()
-    screen.settle(0.05)
-    let items = screen.window.toolbar?.visibleItems ?? []
-    guard let strip = items.compactMap(\.view).max(by: { $0.frame.width < $1.frame.width })
-    else { return [] }
-    var found: [CGRect] = []
-    var pending: [NSView] = [strip]
-    while let view = pending.popLast() {
-      let name = String(describing: type(of: view))
-      let isControl = name == "KeyViewProxy" || name == "SwiftUIAppKitButton"
-      if isControl, !view.isHiddenOrHasHiddenAncestor {
-        let frame = view.convert(view.bounds, to: screen.host)
-        if !found.contains(where: { $0.origin == frame.origin }) { found.append(frame) }
-      }
-      pending.append(contentsOf: view.subviews)
-    }
-    return found.sorted { $0.minX < $1.minX }
-  }
-
-  /// The Chat and Terminal sides of the switch on the session's chat tab: the strip's controls
-  /// of a side's size, left to right.
+  /// The two mode buttons on the session’s chat tab, left to right.
   var switchSides: [CGRect] {
-    let side = TabViewModeSwitch.side
-    return stripControls.filter {
-      abs($0.width - side.width) < 1 && abs($0.height - side.height) < 1
+    let identifiers = [SessionViewMode.chat, .terminal].map(TabViewModeSwitch.identifier)
+    return screen.toolbarControls.compactMap { view in
+      guard identifiers.contains(view.accessibilityIdentifier()) else {
+        return nil
+      }
+      return view.convert(view.bounds, to: screen.host)
     }
   }
 
   /// Clicks the Chat or the Terminal side of the switch on the session's chat tab.
   func click(mode: SessionViewMode) throws {
     let sides = switchSides
-    try #require(sides.count == 2, "the switch's sides among \(stripControls)")
+    try #require(sides.count == 2, "the mode switch in \(toolbarLabels)")
+    for frame in sides {
+      #expect(abs(frame.width - TabViewModeSwitch.side.width) < 1)
+      #expect(abs(frame.height - TabViewModeSwitch.side.height) < 1)
+    }
     let frame = sides[mode == .chat ? 0 : 1]
     try screen.click(CGPoint(x: frame.midX, y: frame.midY))
     screen.settle(0.2)
@@ -274,9 +241,9 @@ struct ChromeWindow {
   /// The right panel's split view, beside the tabs: not the sidebar's. Built once the panel
   /// first shows.
   var panelSplit: NSSplitView? {
-    let splits = screen.allViews.compactMap { $0 as? NSSplitView }
-    let outer = splits.first { $0.isVertical && $0.arrangedSubviews.count >= 2 }
-    return splits.first { $0 !== outer && $0.arrangedSubviews.count == 2 }
+    screen.allViews.compactMap { $0 as? NSSplitView }.first {
+      $0.delegate is InspectorSplitController
+    }
   }
 
   /// The right panel's column while it shows.
@@ -299,9 +266,9 @@ struct ChromeWindow {
 
   /// How many right panels the window has built, shown or not.
   var panelSplits: Int {
-    let splits = screen.allViews.compactMap { $0 as? NSSplitView }
-    let outer = splits.first { $0.isVertical && $0.arrangedSubviews.count >= 2 }
-    return splits.count { $0 !== outer && $0.arrangedSubviews.count == 2 }
+    screen.allViews.compactMap { $0 as? NSSplitView }.count {
+      $0.delegate is InspectorSplitController
+    }
   }
 
   /// The right panel's frame, from the top left of the window's content.

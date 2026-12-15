@@ -1,30 +1,30 @@
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
 
 /// The Usage page over ``PagesStore``: the report narrowed to the chosen days by the core.
-struct UsageAdapter: View {
+struct UsageAdapter: PageAdapter {
   let connection: ConnectionStore
   let open: (String) -> Void
-  @State private var window = UsageMapping.Window(range: .month, start: nil, end: nil)
+  var local = NativeValue.local(UsageMapping.Window(range: .month, start: nil, end: nil))
+  var identity: AnyHashable { ObjectIdentifier(connection) }
 
-  var body: some View {
-    if let pages = connection.pages {
-      UsageView(
-        state: UsageMapping.state(pages.usage, window: window, now: .now), actions: actions(pages)
-      )
-      .task { await pages.loadUsage() }
-    } else {
-      ContentUnavailableView("Usage is unavailable", systemImage: "creditcard")
+  func render(in page: PageAdapterContent<Self>) {
+    guard let pages = connection.pages else {
+      page.unavailable("Usage is unavailable", symbol: "creditcard")
+      return
     }
+    let state = UsageMapping.state(pages.usage, window: local.value, now: .now)
+    page.show(UsageView(state: state, actions: actions(pages)))
+    page.load("usage", key: ObjectIdentifier(pages)) { await pages.loadUsage() }
   }
 
   func actions(_ pages: PagesStore) -> UsageActions {
     var actions = UsageActions { formatCostUsd(costUsd: $0) }
     actions.setRange = { range, start, end in
-      window = UsageMapping.Window(range: range, start: start, end: end)
+      local.value = UsageMapping.Window(range: range, start: start, end: end)
     }
     actions.openSession = { open($0) }
     actions.retry = { Task { await pages.loadUsage() } }

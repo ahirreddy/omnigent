@@ -1,5 +1,11 @@
 import Foundation
 
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
 struct PaletteEmptyState: Equatable {
   let title: String
   let detail: String?
@@ -19,6 +25,29 @@ struct PaletteSurface {
   let changeScope: (PaletteScope) -> Void
   let showActions: (() -> Void)?
   let locale: Locale
+  let switchRecent: ((Int) -> Void)?
+
+  func handle(_ input: String, modifiers: ShortcutModifiers) -> Bool {
+    if modifiers.isEmpty {
+      if input == ShortcutKey.escape.input {
+        return searchField.escape?() ?? false
+      }
+      guard input == ShortcutKey.upArrow.input || input == ShortcutKey.downArrow.input else {
+        return false
+      }
+      searchField.moveSelection?(input == ShortcutKey.downArrow.input)
+      return true
+    }
+    if modifiers == .control, let switchRecent, input == "[" || input == "]" {
+      switchRecent(input == "]" ? 1 : -1)
+      return true
+    }
+    guard input == ShortcutKey.return.input, modifiers == .command || modifiers == .control,
+      let show = showActions
+    else { return false }
+    show()
+    return true
+  }
 
   var keyHelp: String {
     back == nil

@@ -1,7 +1,6 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
 
   @testable import OmnigentTerminalUI
@@ -13,26 +12,26 @@
       let surface = try NeverShownSurface()
       #expect(await surface.ready())
       var destination = ""
-      func page(_ name: String) -> some View {
-        SessionTerminalView(controller: surface.controller)
-          .environment(
-            \.openTerminalURL,
-            TerminalLinkOpener { _ in
-              destination = name
-              return true
-            })
+      func opener(_ name: String) -> TerminalLinkOpener {
+        TerminalLinkOpener { _ in
+          destination = name
+          return true
+        }
       }
-      let first = OffscreenWindow(page("first"), width: 480, height: 180)
+      let origin = SessionTerminalView(controller: surface.controller, opener: opener("first"))
+      let first = OffscreenWindow(origin, width: 480, height: 180)
       first.settle()
       let previous = try #require(first.allViews.compactMap { $0 as? MacTerminalPage }.first)
       #expect(unsafe surface.view.superview === previous)
 
-      let second = OffscreenWindow(page("second"), width: 360, height: 220)
+      let second = OffscreenWindow(
+        SessionTerminalView(controller: surface.controller, opener: opener("second")), width: 360,
+        height: 220)
       defer { second.close() }
       second.settle()
       let current = try #require(second.allViews.compactMap { $0 as? MacTerminalPage }.first)
-      // SwiftUI may update and dismantle the source pane after the destination has mounted.
-      first.host.rootView = page("old")
+      // The previous pane can refresh and detach after the destination has mounted.
+      origin.openTerminalURL = opener("old")
       first.settle()
       first.close()
       second.settle()
@@ -56,9 +55,11 @@
       controller.startSearch()
       controller.remoteCopied("allowed only once", policy: .ask)
       controller.report(String(repeating: "long detail ", count: 30))
-      for direction in [LayoutDirection.leftToRight, .rightToLeft] {
+      for direction in [NSUserInterfaceLayoutDirection.leftToRight, .rightToLeft] {
+        let session = SessionTerminalView(controller: controller)
+        session.userInterfaceLayoutDirection = direction
         let screen = OffscreenWindow(
-          SessionTerminalView(controller: controller).environment(\.layoutDirection, direction),
+          session,
           width: 210, height: 350)
         defer { screen.close() }
         screen.settle()

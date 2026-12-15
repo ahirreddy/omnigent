@@ -1,20 +1,24 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
-  struct MobileShortcutGuide: UIViewControllerRepresentable {
+  struct MobileShortcutGuide: NativeControlConfiguration {
     let groups: [ShortcutGroup]
     let dismiss: () -> Void
+    let standalone: Bool
 
+    typealias Coordinator = Controller
     func makeCoordinator() -> Controller { Controller(style: .insetGrouped) }
 
-    func makeUIViewController(context: Context) -> UINavigationController {
+    typealias Control = UIViewController
+    func makeControl(context: Context) -> UIViewController {
+      guard standalone else { return context.coordinator }
       let navigation = UINavigationController(rootViewController: context.coordinator)
       navigation.navigationBar.prefersLargeTitles = true
       return navigation
     }
 
-    func updateUIViewController(_ navigation: UINavigationController, context: Context) {
+    func refresh(_ navigation: UIViewController, context: Context) {
       context.coordinator.update(groups, dismiss: dismiss)
     }
 

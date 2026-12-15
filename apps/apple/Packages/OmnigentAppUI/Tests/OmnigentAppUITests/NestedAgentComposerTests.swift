@@ -1,12 +1,12 @@
 import AppKit
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
 import OmnigentViewTextReading
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -18,7 +18,7 @@ import Testing
 struct NestedAgentComposerTests {
   private func composer(
     _ server: AppServer, sourceID: String = "conv_src", drafts: [String: String] = [:]
-  ) async throws -> (OffscreenWindow<NewSessionContainer>, NestedRoutes) {
+  ) async throws -> (OffscreenWindow<NSView>, NestedRoutes) {
     SystemSideEffects.reset()
     let connection = try await signedInStore(server)
     try await eventually("the session list") { connection.sessionList.isLoaded }
@@ -32,16 +32,17 @@ struct NestedAgentComposerTests {
           routes.opened.append($0)
           routes.notices.append($1)
         },
-        continueInNewSession: { routes.continued += 1 }),
+        continueInNewSession: { routes.continued += 1 }
+      ).makeView(in: .init()),
       width: 900, height: 700)
     try await pause(screen, .milliseconds(150))
     return (screen, routes)
   }
 
   private func typeAndStart(
-    _ screen: OffscreenWindow<NewSessionContainer>, _ server: AppServer, text: String = "hello"
+    _ screen: OffscreenWindow<NSView>, _ server: AppServer, text: String = "hello"
   ) async throws -> [String: Any] {
-    let field = try #require(screen.allViews.first { $0 is NSTextView })
+    let field = try #require(screen.allViews.first { ($0 as? NSTextView)?.isEditable == true })
     try screen.click(field)
     try screen.type(text)
     try screen.press(keyCode: 36, characters: "\r")
@@ -150,11 +151,13 @@ struct NestedAgentComposerTests {
     #expect(creation.composerDrafts[""] == "keep me")
 
     let next = OffscreenWindow(
-      NewSessionContainer(connection: connection, form: try isolatedForm()) { _ in },
+      NewSessionContainer(connection: connection, form: try isolatedForm()) { _ in }.makeView(
+        in: .init()),
       width: 900, height: 700)
     defer { next.close() }
     try await settle(next, until: "the new session's composer") {
-      (next.allViews.first { $0 is NSTextView } as? NSTextView)?.string == "keep me"
+      (next.allViews.first { ($0 as? NSTextView)?.isEditable == true } as? NSTextView)?.string
+        == "keep me"
     }
     #expect(creation.composerDrafts[""] == nil, "the draft is handed over once")
   }
@@ -166,7 +169,7 @@ struct NestedAgentComposerTests {
     let connection = routes.connection
     defer { screen.close() }
     try await settle(screen, untilShowing: "mac · app")
-    let field = try #require(screen.allViews.first { $0 is NSTextView })
+    let field = try #require(screen.allViews.first { ($0 as? NSTextView)?.isEditable == true })
     try screen.click(field)
     try screen.type("plan")
     try await pause(screen)

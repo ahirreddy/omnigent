@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
+  import OmnigentPlatform
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
 
   @testable import OmnigentBrowser
@@ -17,6 +17,18 @@
       (environment, provider) = try makeEnvironment(engine: engine)
       model = environment.makeTab(url: try url.map(testURL))
       model.activate()
+    }
+
+    func addressField() -> NSView {
+      let field = BrowserOmniboxField(model: model, environment: environment)
+      let host = NativeStack(insets: ContentInsets(horizontal: 50, vertical: 0))
+      host.append(field, fixed: 30)
+      field.installSuggestions(in: host)
+      return host
+    }
+
+    func controller() -> BrowserTabController {
+      BrowserTabController(model: model, environment: environment, keyboardShortcuts: false)
     }
 
     var tab: FakeTab {
@@ -51,26 +63,25 @@
 
     /// The editable text fields, top to bottom and left to right.
     var fields: [NSTextField] {
-      allViews.compactMap { $0 as? NSTextField }.filter(\.isEditable)
-        .sorted { frame(of: $0).origin.isBefore(frame(of: $1).origin) }
+      allViews.compactMap { $0 as? NSTextField }.filter {
+        $0.isEditable && !$0.isHiddenOrHasHiddenAncestor
+      }
+      .sorted { frame(of: $0).origin.isBefore(frame(of: $1).origin) }
     }
 
-    /// A `Menu`'s items, built as for opening it but without opening it.
+    /// The native menu, prepared without tracking events or displaying it.
     /// - Parameter index: The menu's position among the popup buttons, top to bottom.
     /// - Returns: The menu; run an item with `choose(_:in:)`.
     /// - Throws: `OffscreenWindowError.notFound` when there is no such menu.
     func popupMenu(at index: Int = 0) throws -> NSMenu {
-      let popups = allViews.compactMap { $0 as? NSPopUpButton }
-        .sorted { frame(of: $0).origin.isBefore(frame(of: $1).origin) }
+      let popups = allViews.compactMap { $0 as? NSPopUpButton }.filter {
+        !$0.isHiddenOrHasHiddenAncestor
+      }
+      .sorted { frame(of: $0).origin.isBefore(frame(of: $1).origin) }
       guard popups.indices.contains(index), let menu = popups[index].menu else {
         throw OffscreenWindowError.notFound("menu \(index) of \(popups.count)")
       }
-      // SwiftUI fills the menu when its button's cell says it will show; nothing is shown here.
-      let willShow = Selector(("popUpButtonCell:willShowMenu:"))
-      guard let delegate = menu.delegate as? NSObject, delegate.responds(to: willShow) else {
-        throw OffscreenWindowError.notFound("a SwiftUI menu at \(index)")
-      }
-      _ = delegate.perform(willShow, with: popups[index].cell, with: menu)
+      menu.delegate?.menuNeedsUpdate?(menu)
       return menu
     }
 
@@ -106,41 +117,6 @@
         await catchUp()
         settle(0.05)
       }
-    }
-
-    /// Buttons of the default style over a platform view, which SwiftUI draws itself and marks
-    /// only with a focus ring view; `controlFrames` doesn't list them.
-    var drawnButtons: [CGRect] {
-      allViews.filter { String(describing: Swift.type(of: $0)) == "_FocusRingView" }
-        .map { frame(of: $0) }
-        .sorted { $0.origin.isBefore($1.origin) }
-    }
-
-    /// Clicks a button by its position in `drawnButtons`.
-    func clickDrawnButton(at index: Int) throws {
-      let found = drawnButtons
-      guard found.indices.contains(index) else {
-        throw OffscreenWindowError.notFound("drawn button \(index) of \(found.count)")
-      }
-      try click(CGPoint(x: found[index].midX, y: found[index].midY))
-    }
-
-    /// The menu a right click on a list row would open: the table answers for its rows.
-    /// - Parameter point: A point in the row, from the top left of the window.
-    /// - Returns: The first menu up the view tree.
-    /// - Throws: `OffscreenWindowError.eventUnavailable` when AppKit declines the event.
-    func rowMenu(at point: CGPoint) throws -> NSMenu? {
-      let event = NSEvent.mouseEvent(
-        with: .rightMouseDown, location: host.convert(point, to: nil), modifierFlags: [],
-        timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 1,
-        clickCount: 1, pressure: 1)
-      guard let event else { throw OffscreenWindowError.eventUnavailable }
-      var view = host.hitTest(host.convert(point, to: host.superview))
-      while let current = view {
-        if let menu = current.menu(for: event) { return menu }
-        view = current.superview
-      }
-      return nil
     }
 
     /// Selects the focused field's text, so typing replaces it.

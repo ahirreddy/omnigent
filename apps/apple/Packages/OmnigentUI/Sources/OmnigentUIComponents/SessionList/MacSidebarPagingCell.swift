@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// The scoped server search and paging actions at the end of the sessions table.
   final class MacSidebarPagingCell: NSTableCellView {
@@ -15,7 +15,7 @@
       let enabled: Bool
       let size: CGFloat
       let bold: Bool
-      let direction: LayoutDirection
+      let direction: InterfaceDirection
     }
 
     private var rendered: Appearance?
@@ -67,7 +67,7 @@
       return NSSize(width: NSView.noIntrinsicMetric, height: max(Theme.Control.sidebarRow, height))
     }
 
-    func show(_ next: SidebarPagingCommands, environment: EnvironmentValues, fontSize: CGFloat) {
+    func show(_ next: SidebarPagingCommands, environment: NativeViewContext, fontSize: CGFloat) {
       let previous = commands.nextPage
       commands = next
       if next.nextPage == nil || (previous != nil && previous?.scope != next.nextPage?.scope) {

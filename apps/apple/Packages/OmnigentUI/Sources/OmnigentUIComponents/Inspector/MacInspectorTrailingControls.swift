@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   final class MacInspectorCommandBar: NSView {
     private var open: MacInspectorPullDown.Button?
@@ -13,7 +13,7 @@
 
     func show(
       _ model: InspectorTrailingControls, sections: [InspectorMenuSection], isMaximized: Bool,
-      environment: EnvironmentValues
+      environment: NativeViewContext
     ) {
       let prior = controls
       let newDirection = environment.layoutDirection == .rightToLeft
@@ -42,7 +42,7 @@
     }
 
     private func install<Face: MacInspectorCommand>(
-      _ button: inout Face.Button?, face: Face?, environment: EnvironmentValues
+      _ button: inout Face.Button?, face: Face?, environment: NativeViewContext
     ) {
       guard let face else {
         button?.removeFromSuperview()
@@ -117,7 +117,7 @@
   @MainActor private protocol MacInspectorCommand {
     associatedtype Button: NSButton
     func makeButton() -> Button
-    func update(_ button: Button, in environment: EnvironmentValues)
+    func update(_ button: Button, in environment: NativeViewContext)
   }
 
   private struct MacInspectorPullDown: MacInspectorCommand {
@@ -133,14 +133,14 @@
       return button
     }
 
-    func update(_ button: Button, in environment: EnvironmentValues) {
+    func update(_ button: Button, in environment: NativeViewContext) {
       let label = String(localized: title, locale: environment.locale)
       if button.toolTip != label {
         button.toolTip = label
         button.setAccessibilityLabel(label)
         button.cell?.setAccessibilityLabel(label)
       }
-      button.contentTintColor = NSColor(ThemeColor.mutedText.resolve(in: environment))
+      button.contentTintColor = ThemeColor.mutedText.resolve(in: environment)
       let locale = environment.locale
       button.populate = { populate($0, locale) }
     }
@@ -175,7 +175,7 @@
       return button
     }
 
-    func update(_ button: Button, in environment: EnvironmentValues) {
+    func update(_ button: Button, in environment: NativeViewContext) {
       button.toggle = toggle
       let title = String(
         localized: isMaximized ? "Exit full screen" : "Full screen",
@@ -196,7 +196,7 @@
         button.setAccessibilityHelp(help)
         button.cell?.setAccessibilityHelp(help)
       }
-      button.contentTintColor = NSColor(ThemeColor.mutedText.resolve(in: environment))
+      button.contentTintColor = ThemeColor.mutedText.resolve(in: environment)
     }
 
     final class Button: NSButton {

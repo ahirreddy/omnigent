@@ -5,6 +5,7 @@ import Testing
 
 #if os(iOS)
   import OmnigentViewTesting
+  import OmnigentPlatform
   import UIKit
 #endif
 
@@ -207,6 +208,31 @@ extension TurnRailTests {
   }
 
   #if os(iOS)
+    @Test("An iPad rail leaves chat touches alone and disappears in a compact pane")
+    func nativeOverlay() throws {
+      let parent = UIView(frame: CGRect(x: 0, y: 0, width: 600, height: 400))
+      let surface = TurnRailSurface(frame: .zero)
+      let model = TurnRailModel()
+      let source = TurnRail(model: model, jump: { _ in }, preview: { $0 }, loadOlder: {})
+      var environment = NativeViewContext()
+      environment.layoutWidth = .regular
+      surface.mount(source, in: parent, environment: environment)
+      #expect(surface.isHidden)
+      model.setTurns(rail(0..<10, active: 0).turns)
+      let scroll = try #require(surface.subviews.compactMap { $0 as? TurnRailMobileScroll }.first)
+      #expect(scroll.frame.midY == parent.bounds.midY)
+      #expect(surface.point(inside: CGPoint(x: 8, y: 200), with: nil))
+      #expect(!surface.point(inside: CGPoint(x: 80, y: 200), with: nil))
+      environment.layoutDirection = .rightToLeft
+      surface.mount(source, in: parent, environment: environment)
+      #expect(scroll.frame.maxX == parent.bounds.maxX)
+      #expect(surface.point(inside: CGPoint(x: 592, y: 200), with: nil))
+      #expect(!surface.point(inside: CGPoint(x: 8, y: 200), with: nil))
+      environment.layoutWidth = .compact
+      surface.mount(source, in: parent, environment: environment)
+      #expect(surface.superview == nil && model.surface == nil)
+    }
+
     @Test("Short iPad histories can be pulled for earlier turns")
     func nativeShortHistory() throws {
       let view = TurnRailMobileScroll()

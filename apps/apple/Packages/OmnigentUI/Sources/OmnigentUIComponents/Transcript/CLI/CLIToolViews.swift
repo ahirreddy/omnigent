@@ -1,33 +1,34 @@
+import Foundation
 import OmnigentPlatform
-import SwiftUI
 
-/// A run of tool calls as the cells the Codex CLI draws: "Ran git status" with its output on
-/// the `└` branch, "Explored" over the files read and searched, "Edited App.swift (+3 -1)" over
-/// its changed lines. A cell's actions are in its context menu.
-struct CLIToolLines: View, Equatable {
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+struct CLIToolLines: Equatable {
   let entries: [ToolEntry]
 
-  static func == (lhs: Self, rhs: Self) -> Bool { lhs.entries == rhs.entries }
-
-  var body: some View {
+  func makeView(in context: NativeViewContext) -> NativeView {
     let agents = entries.filter(CLIAgentTool.isAgent)
-    VStack(alignment: .leading, spacing: CLIMetrics.blockGap) {
-      ForEach(CLIToolCell.cells(for: entries.filter { !CLIAgentTool.isAgent($0) })) { cell in
-        switch cell {
-        case .explored(let steps): CLIExploredCell(steps: steps)
-        case .call(let step): CLIToolLine(step: step)
-        }
+    let stack = NativeStack(.vertical, spacing: CLIMetrics.blockGap)
+    for cell in CLIToolCell.cells(for: entries.filter { !CLIAgentTool.isAgent($0) }) {
+      switch cell {
+      case .explored(let steps): stack.append(CLIExploredCell(steps: steps).makeView(in: context))
+      case .call(let step): stack.append(CLIToolLine(step: step).makeView(in: context))
       }
-      // Agents run side by side: every start, then each finish, as the CLI logs them.
-      ForEach(agents) { CLIAgentLine(entry: $0, phase: .started) }
-      ForEach(agents.filter { !$0.isRunning }) { CLIAgentLine(entry: $0, phase: .finished) }
     }
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier(entries.first.map { "tool-group-\($0.id)" } ?? "tool-group")
+    for entry in agents {
+      stack.append(CLIAgentLine(entry: entry, phase: .started).makeView(in: context))
+    }
+    for entry in agents where !entry.isRunning {
+      stack.append(CLIAgentLine(entry: entry, phase: .finished).makeView(in: context))
+    }
+    return stack.named(entries.first.map { "tool-group-\($0.id)" } ?? "tool-group")
   }
 }
 
-/// Tools that start a sub-agent.
 nonisolated enum CLIAgentTool {
   static let names: Set<String> = [
     "spawn_agent", "agent", "task", "subagent", "sub_agent", "delegate", "start_agent",
@@ -39,7 +40,7 @@ nonisolated enum CLIAgentTool {
 }
 
 /// "Started `/root/sample_list`" or "Completed `/root/sample_list`" for a sub-agent tool.
-struct CLIAgentLine: View {
+struct CLIAgentLine {
   enum Phase {
     case started
     case finished
@@ -47,7 +48,6 @@ struct CLIAgentLine: View {
 
   let entry: ToolEntry
   let phase: Phase
-  @Environment(\.cliPalette) private var palette
 
   private var subject: String {
     let summary = entry.call?.activity?.summary ?? entry.primary?.activity?.summary ?? ""
@@ -55,7 +55,8 @@ struct CLIAgentLine: View {
     return first.isEmpty ? (entry.primary?.activity?.title ?? "agent") : first
   }
 
-  var body: some View {
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let palette = context.cliPalette
     var line = CLILineText()
     switch phase {
     case .started: line.append("Started", bold: true)
@@ -69,7 +70,7 @@ struct CLIAgentLine: View {
     return CLIBulletLine(
       line: line, marker: entry.isFailure && phase == .finished ? palette.failure : nil
     )
-    .transcriptColumn()
+    .makeView(in: context)
     .cliActions(
       output.isEmpty || phase == .started
         ? []
@@ -77,9 +78,9 @@ struct CLIAgentLine: View {
           CLIAction(
             title: "Copy result", systemImage: "doc.on.clipboard",
             identifier: "tool-copy-output-\(entry.id)", perform: { Pasteboard.copy(output) })
-        ]
+        ], in: context
     )
-    .accessibilityIdentifier("tool-\(entry.id)-\(phase == .started ? "started" : "finished")")
+    .named("tool-\(entry.id)-\(phase == .started ? "started" : "finished")")
   }
 }
 
@@ -179,77 +180,95 @@ extension CLIToolStep {
 
 /// One tool call's cell: its header line, then what it left on the `└` branch: a command's
 /// first lines of output, an edit's changed lines, a plan's steps.
-struct CLIToolLine: View {
+struct CLIToolLine {
   /// The output lines a cell shows before "… +N lines".
   static let previewLines = 3
   /// The lines of a command after its first that a cell shows.
   static let commandLines = 2
 
   let step: CLIToolStep
-  @RowDisclosure private var disclosure
-  private var disclosureKey: String { "cli-tool-\(step.id)" }
-  private var isExpanded: Bool {
-    get { disclosure.choice(disclosureKey) ?? false }
-    nonmutating set { disclosure.choose(newValue, for: disclosureKey) }
-  }
-  @Environment(\.cliPalette) private var palette
-  @Environment(\.transcriptAppearance) private var appearance
-  private(set) var size = CLIFontSize()
 
   private var entry: ToolEntry { step.entry }
 
-  var body: some View {
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let expanded = RowDisclosure(context).binding("cli-tool-\(step.id)")
     let files = step.files
-    VStack(alignment: .leading, spacing: size.lineSpacing) {
-      CLIBulletLine(
-        line: step.line(files, palette: palette), marker: step.marker(palette),
-        isLive: entry.isRunning, glyph: step.glyph,
-        spokenPrefix: entry.isFailure && !step.isEdit ? "Failed: " : "")
-      if isExpanded, appearance.outputRendering == .rich {
-        rich
-      } else {
-        detail(files)
+    return ObservedContent(
+      reading: { expanded.value },
+      render: { shown in
+        let palette = context.cliPalette
+        let stack = NativeStack(.vertical, spacing: CLIFontSize(context).lineSpacing)
+        stack.append(
+          CLIBulletLine(
+            line: step.line(files, palette: palette), marker: step.marker(palette),
+            isLive: entry.isRunning, glyph: step.glyph,
+            spokenPrefix: entry.isFailure && !step.isEdit ? "Failed: " : ""
+          )
+          .makeView(in: context))
+        if shown, context.transcriptAppearance.outputRendering == .rich {
+          appendRich(to: stack, in: context)
+        } else {
+          appendDetails(files, expanded: expanded, to: stack, in: context)
+        }
+        if shown {
+          let attachments = (entry.call?.attachments ?? []) + (entry.result?.attachments ?? [])
+          if !attachments.isEmpty {
+            stack.append(AttachmentStrip(attachments: attachments).makeView(in: context))
+          }
+        }
+        let controls = CLIToolStep.actions(for: [step], isExpanded: shown) {
+          expanded.value.toggle()
+        }
+        return stack.cliActions(controls, in: context)
       }
-      if isExpanded {
-        AttachmentStrip(
-          attachments: (entry.call?.attachments ?? []) + (entry.result?.attachments ?? []))
-      }
-    }
-    .transcriptColumn()
-    .cliActions(
-      CLIToolStep.actions(for: [step], isExpanded: isExpanded) { isExpanded.toggle() }
-    )
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("tool-\(entry.id)")
+    ).named("tool-\(entry.id)")
   }
 
-  @ViewBuilder
-  private func detail(_ files: [CLIDiffFile]) -> some View {
+  private func appendDetails(
+    _ files: [CLIDiffFile], expanded: NativeValue<Bool>, to stack: NativeStack,
+    in context: NativeViewContext
+  ) {
+    func add(_ detail: CLIWorkDetail) {
+      let content = NativeCLIText(.detail(detail), in: context)
+      content.onMore = { _ in expanded.value = true }
+      stack.append(content)
+    }
     if case .command(let script) = step.call, !step.isEdit {
-      CLICommandLines(
-        lines: Array(CLIShell.lines(script).dropFirst()),
-        showsAll: disclosure.binding(disclosureKey))
+      let lines = Array(CLIShell.lines(script).dropFirst())
+      if !lines.isEmpty {
+        add(
+          .commandLines(lines, limit: Self.commandLines, showsAll: expanded.value, action: step.id))
+      }
     }
     if case .plan(let note, let steps) = step.call {
-      CLIPlanSteps(note: note, steps: steps)
+      add(.plan(note: note, steps: steps))
     } else if !files.isEmpty, !entry.isFailure {
-      CLIDiffFiles(files: files, showsAll: disclosure.binding(disclosureKey))
+      add(
+        .diff(
+          files, limit: expanded.value ? CLIDiffFiles.maxRows : CLIDiffFiles.previewRows,
+          action: step.id))
     } else if let output = step.output {
-      CLIOutputTree(
-        text: output, limit: Self.previewLines, showsAll: disclosure.binding(disclosureKey))
+      add(
+        .tree(
+          CLIWorkTree(
+            text: output, color: context.cliPalette.dim, limit: Self.previewLines,
+            showsAll: expanded.value, action: step.id)))
     } else if !entry.isRunning {
-      CLIOutputTree(text: "(no output)", limit: 1, showsAll: .constant(true))
+      add(
+        .tree(
+          CLIWorkTree(
+            text: "(no output)", color: context.cliPalette.dim, limit: 1, showsAll: true,
+            action: step.id)))
     }
   }
 
-  /// Rich rendering opens the chat's cards: the diff, then the call's and the result's sections.
-  @ViewBuilder private var rich: some View {
-    if let diff = step.diff { DiffView(diff: diff) }
-    if let call = entry.call?.activity, !call.details.isEmpty {
-      DetailSectionsView(sections: call.details, rowID: entry.call?.id ?? entry.id)
-    }
-    if let result = entry.result?.activity {
-      DetailSectionsView(sections: result.details, rowID: entry.result?.id ?? entry.id)
+  private func appendRich(to stack: NativeStack, in context: NativeViewContext) {
+    if let diff = step.diff { stack.append(DiffView(diff: diff).makeView(in: context)) }
+    for row in [entry.call, entry.result].compactMap(\.self) {
+      if let activity = row.activity, !activity.details.isEmpty {
+        stack.append(
+          DetailSectionsView(sections: activity.details, rowID: row.id).makeView(in: context))
+      }
     }
   }
 }

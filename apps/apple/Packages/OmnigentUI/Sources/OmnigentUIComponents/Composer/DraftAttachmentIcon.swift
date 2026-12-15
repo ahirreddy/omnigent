@@ -1,5 +1,11 @@
+import Foundation
 import QuartzCore
-import SwiftUI
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 final class DraftAttachmentIcon: DraftChipBase {
   private let ring = CAShapeLayer()

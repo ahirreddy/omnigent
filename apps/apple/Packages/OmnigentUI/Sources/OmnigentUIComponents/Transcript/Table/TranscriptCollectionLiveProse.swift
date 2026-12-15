@@ -2,26 +2,60 @@
   import UIKit
 
   extension TranscriptTableTextMessage {
-    var usesProseEditor: Bool { role == .answer && (row.isStreaming || decoration.showsActions) }
+    var usesProseEditor: Bool {
+      promptFold != nil || row.isStreaming
+        || (role == .answer && decoration.showsActions && supportsProseEditor)
+    }
+    var isPreparing: Bool { row.isStreaming && row.text.isEmpty }
 
     /// UITextView draws prose directly. The rich renderer owns blocks with additional controls or layers.
     var supportsProseEditor: Bool {
-      guard role == .answer, split.cited.isEmpty, entries.count == (row.isStreaming ? 2 : 1),
+      if isPreparing { return true }
+      guard role == .user ? supportsPromptFold : (hasSingleTextBody || messageAccessory != nil),
+        split.cited.isEmpty,
         runs.count == 1, let run = runs.first, run.inlineMath.isEmpty
       else { return false }
-      func draws(_ block: MarkdownBlock) -> Bool {
-        switch block {
-        case .paragraph, .heading: true
-        case .list(_, _, let items):
-          items.allSatisfy { $0.task == .none && $0.blocks.allSatisfy(draws) }
-        default: false
-        }
-      }
-      return run.blocks.allSatisfy(draws)
+      return run.blocks.allSatisfy(\.isTranscriptProse)
     }
   }
 
-  /// The mutable TextKit surface for a live answer and its final action row.
+  extension MessageTextSelectionView {
+    func configureForTranscript(delegate: any UITextViewDelegate) {
+      isEditable = false
+      isSelectable = true
+      isScrollEnabled = false
+      backgroundColor = .clear
+      textContainer.lineFragmentPadding = 0
+      linkTextAttributes = [:]
+      self.delegate = delegate
+    }
+
+    /// Replace the growing tail without moving a selection in the same message.
+    func updateTranscript(
+      _ next: MessageTextDocument, replacing previous: MessageTextDocument?, appends: Bool
+    ) {
+      guard previous !== next else { return }
+      let selected = selectedRange
+      let start =
+        appends
+        ? previous.map {
+          MessageTextDocument.unchangedPrefix(of: $0, and: next, upTo: textStorage.length)
+        } ?? 0 : 0
+      let tail = NSRange(location: start, length: next.text.length - start)
+      textStorage.replaceCharacters(
+        in: NSRange(location: start, length: textStorage.length - start),
+        with: next.text.attributedSubstring(from: tail))
+      if previous != nil, selected.location != NSNotFound, selected.length > 0 {
+        let start = min(selected.location, textStorage.length)
+        selectedRange = NSRange(
+          location: start, length: min(selected.length, textStorage.length - start))
+      }
+      let insets = UIEdgeInsets(top: next.topInset, left: 0, bottom: 0, right: 0)
+      if insets != textContainerInset { textContainerInset = insets }
+    }
+  }
+
+  /// A selectable TextKit surface for live replies, their final action rows and long prompts.
   final class TranscriptCollectionLiveProse: UIView, UITextViewDelegate {
     let textView = MessageTextSelectionView(usingTextLayoutManager: true)
     private weak var owner: TranscriptCollectionTextView?
@@ -32,57 +66,51 @@
     init(owner: TranscriptCollectionTextView) {
       self.owner = owner
       super.init(frame: .zero)
-      textView.isEditable = false
-      textView.isSelectable = true
-      textView.isScrollEnabled = false
-      textView.backgroundColor = .clear
-      textView.textContainer.lineFragmentPadding = 0
-      textView.linkTextAttributes = [:]
-      textView.delegate = self
+      textView.configureForTranscript(delegate: self)
       addSubview(textView)
     }
 
     required init?(coder: NSCoder) { nil }
 
     func show(
-      _ message: TranscriptTableTextMessage, document next: MessageTextDocument, width: CGFloat,
+      _ message: TranscriptTableTextMessage, document next: MessageTextDocument?, width: CGFloat,
       sameAnswer: Bool, appends: Bool
     ) {
       guard let owner else { return }
       if !sameAnswer { endSelecting() }
-      if document !== next {
-        let selected = textView.selectedRange
-        let storage = textView.textStorage
-        let start =
-          appends
-          ? document.map {
-            MessageTextDocument.unchangedPrefix(of: $0, and: next, upTo: storage.length)
-          } ?? 0 : 0
-        let tail = NSRange(location: start, length: next.text.length - start)
-        storage.replaceCharacters(
-          in: NSRange(location: start, length: storage.length - start),
-          with: next.text.attributedSubstring(from: tail))
-        if sameAnswer, selected.location != NSNotFound, selected.length > 0 {
-          let start = min(selected.location, storage.length)
-          textView.selectedRange = NSRange(
-            location: start, length: min(selected.length, storage.length - start))
-        }
-        document = next
+      textView.isHidden = message.isPreparing
+      guard let next else {
+        endSelecting()
+        document = nil
+        textView.attributedText = nil
+        textView.frame = .zero
+        layoutFooter(message, owner: owner, width: width)
+        return
       }
-      let insets = UIEdgeInsets(top: next.topInset, left: 0, bottom: 0, right: 0)
-      if insets != textView.textContainerInset { textView.textContainerInset = insets }
-      textView.accessibilityIdentifier = "message-text-\(message.row.id)"
+      textView.updateTranscript(next, replacing: sameAnswer ? document : nil, appends: appends)
+      document = next
+      textView.accessibilityIdentifier =
+        message.role == .answer ? "message-text-\(message.row.id)" : nil
       textView.accessibilityCustomActions = owner.messageAccessibilityActions()
       let textHeight = ceil(
         textView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
       textView.frame = CGRect(x: 0, y: 0, width: width, height: textHeight)
-      layoutFooter(message, style: owner.style, width: width, textHeight: textHeight)
+      if message.role == .user {
+        responding?.removeFromSuperview()
+        responding = nil
+        actionFooter?.removeFromSuperview()
+        actionFooter = nil
+        accessibilityElements = nil
+        frame.size = textView.frame.size
+      } else {
+        layoutFooter(message, owner: owner, width: width)
+      }
     }
 
     private func layoutFooter(
-      _ message: TranscriptTableTextMessage, style: TranscriptCollectionTextStyle, width: CGFloat,
-      textHeight: CGFloat
+      _ message: TranscriptTableTextMessage, owner: TranscriptCollectionTextView, width: CGFloat
     ) {
+      let style = owner.style
       let footer: UIView?
       let height: CGFloat
       if message.row.isStreaming {
@@ -94,7 +122,9 @@
           addSubview(status)
           status.sizeChanged = { [weak self] in self?.owner?.showAgain() }
         }
-        status.show(width: width)
+        status.show(width: width, preparing: message.isPreparing)
+        status.accessibilityCustomActions =
+          message.isPreparing ? owner.messageAccessibilityActions() : nil
         footer = status
         height = status.lineHeight
       } else {
@@ -115,7 +145,17 @@
         }
         footer = actionFooter
       }
-      let footerY = textHeight + (height > 0 ? Theme.Spacing.small : 0)
+      let column = owner.placeProseFiles(message, in: self, column: textView.frame)
+      let statusHeight = owner.placeStatus(message, in: self, column: column)
+      if owner.fileCards != nil || owner.messageStatus != nil {
+        let elements: [UIView?] = [textView, owner.fileCards, owner.messageStatus, footer]
+        accessibilityElements = elements.compactMap { $0 }
+      } else if accessibilityElements != nil {
+        accessibilityElements = nil
+      }
+      let footerY =
+        column.maxY + statusHeight
+        + (height > 0 && !message.isPreparing ? Theme.Spacing.small : 0)
       footer?.frame = CGRect(x: 0, y: footerY, width: width, height: height)
       frame.size = CGSize(width: width, height: footerY + height)
     }

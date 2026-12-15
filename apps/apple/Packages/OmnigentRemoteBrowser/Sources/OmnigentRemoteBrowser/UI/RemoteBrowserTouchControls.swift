@@ -1,351 +1,279 @@
 #if os(iOS)
   import OmnigentBrowser
   import OmnigentCoreFFI
-  import SwiftUI
+  import UIKit
+  import OmnigentPlatform
 
-  /// Safari's page menu: the session list (where the app's navigation bar is hidden), control,
-  /// the link, the zoom, the viewport and the user agent.
-  struct RemotePageMenu: View {
-    let store: RemoteBrowserStore
-    let showSessions: (@MainActor () -> Void)?
-    @Binding var editingCustomSize: Bool
-    let showVideoSettings: () -> Void
+  /// The interactive glass is confined to controls instead of covering the page's gestures.
+  final class RemoteGlass: UIVisualEffectView {
+    init(interactive: Bool = true) {
+      let glass = UIGlassEffect(style: .regular)
+      glass.isInteractive = interactive
+      super.init(effect: glass)
+      cornerConfiguration = .capsule()
+    }
 
-    var body: some View {
-      Menu {
-        RemotePageMenuItems(
-          store: store, showSessions: showSessions, editingCustomSize: $editingCustomSize,
-          showVideoSettings: showVideoSettings)
-      } label: {
-        Label("Page Menu", systemImage: "list.bullet.below.rectangle")
-          .labelStyle(.iconOnly)
-          .frame(width: 44, height: 44)
-          .contentShape(Circle())
-      }
-      .menuIndicator(.hidden)
-      .tint(.primary)
-      .accessibilityIdentifier("remote-browser.menu")
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+  }
+
+  extension UIButton {
+    func remoteButton(_ title: String, icon: String, id: String, glass: Bool = false) {
+      var style = glass ? Configuration.glass() : .plain()
+      style.contentInsets = .zero
+      style.image = UIImage(systemName: icon)
+      style.preferredSymbolConfigurationForImage = .init(textStyle: .title3)
+      style.baseForegroundColor = .label
+      style.cornerStyle = .capsule
+      configuration = style
+      accessibilityLabel = title
+      accessibilityIdentifier = "remote-browser.\(id)"
     }
   }
 
-  /// The page menu's items, apart from the menu so they can be shown and pressed without it.
-  struct RemotePageMenuItems: View {
-    let store: RemoteBrowserStore
-    let showSessions: (@MainActor () -> Void)?
-    @Binding var editingCustomSize: Bool
-    let showVideoSettings: () -> Void
+  /// Keeps the editing field mounted across page events so a redirect never disturbs the caret.
+  final class RemoteAddressPill: UIView, UITextFieldDelegate {
+    let menu = UIButton()
+    var editingChanged: (() -> Void)?
+    private(set) var editing = false
+    private let store: RemoteBrowserStore
+    private let glass = RemoteGlass()
+    private let domain = UIButton()
+    private let reload = UIButton()
+    private let field = UITextField()
+    private let clear = UIButton()
+    private let search = UIImageView(image: UIImage(systemName: "magnifyingglass"))
+    private let progress = BrowserLoadingProgress(identifier: "remote-browser.progress")
+    private let observation = NativeObservation()
 
-    var body: some View {
-      let status = RemoteControlStatus(
-        connection: store.snapshot.connection, control: store.snapshot.control)
-      if let showSessions {
-        Button("Sessions", systemImage: "sidebar.leading") { showSessions() }
-          .accessibilityIdentifier("remote-browser.menu.sessions")
+    private struct State: Equatable {
+      let url: String
+      let loading: Bool
+      let progress: Double
+      let ended: Bool
+    }
+
+    init(store: RemoteBrowserStore) {
+      self.store = store
+      super.init(frame: .zero)
+      addSubview(glass)
+      for view in [menu, domain, reload, field, clear, search] as [UIView] {
+        glass.contentView.addSubview(view)
       }
-      Section(status.message) {
-        if status.kind == .inControl {
-          Button("Hand Back to Agent", systemImage: "hand.point.up.left.fill") {
+      addSubview(progress)
+      menu.remoteButton("Page Menu", icon: "list.bullet.below.rectangle", id: "menu")
+      menu.showsMenuAsPrimaryAction = true
+      domain.accessibilityHint = "Edits the address"
+      domain.accessibilityIdentifier = "remote-browser.address"
+      domain.addTarget(self, action: #selector(beginEditing), for: .primaryActionTriggered)
+      reload.addTarget(self, action: #selector(load), for: .primaryActionTriggered)
+      setUpField()
+      showControls()
+      observation.bind {
+        let navigation = store.navigation
+        return State(
+          url: navigation.url, loading: navigation.loading, progress: navigation.progress,
+          ended: store.isEnded)
+      } update: { [weak self] in
+        self?.update($0)
+      }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    override func layoutSubviews() {
+      super.layoutSubviews()
+      glass.frame = bounds
+      let start = CGRect(x: 0, y: 2, width: 44, height: 44)
+      let end = CGRect(x: bounds.width - 44, y: 2, width: 44, height: 44)
+      let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
+      menu.frame = rtl ? end : start
+      search.frame = menu.frame
+      domain.frame = CGRect(x: 46, y: 2, width: max(0, bounds.width - 92), height: 44)
+      reload.frame = rtl ? start : end
+      clear.frame = reload.frame
+      let extra: CGFloat = clear.isHidden ? 36 : 0
+      field.frame = CGRect(
+        x: rtl ? 44 - extra : 44, y: 2, width: max(0, bounds.width - 88 + extra), height: 44)
+      progress.frame = CGRect(
+        x: 20, y: bounds.height - 2.5, width: max(0, bounds.width - 40), height: 2.5)
+    }
+
+    private func setUpField() {
+      search.contentMode = .center
+      search.tintColor = .secondaryLabel
+      search.isAccessibilityElement = false
+      field.accessibilityIdentifier = "remote-browser.address"
+      field.placeholder = "Search or enter website"
+      field.autocapitalizationType = .none
+      field.autocorrectionType = .no
+      field.keyboardType = .webSearch
+      field.returnKeyType = .go
+      field.font = .preferredFont(forTextStyle: .body)
+      field.adjustsFontForContentSizeCategory = true
+      field.delegate = self
+      field.addTarget(self, action: #selector(updateClear), for: .editingChanged)
+      clear.remoteButton("Clear", icon: "xmark.circle.fill", id: "address.clear")
+      clear.configuration?.baseForegroundColor = .secondaryLabel
+      clear.addTarget(self, action: #selector(clearText), for: .primaryActionTriggered)
+    }
+
+    private func update(_ state: State) {
+      let address = RemoteAddressDisplay(url: state.url)
+      domain.configuration = address.buttonConfiguration()
+      domain.accessibilityLabel =
+        address.isEmpty ? "Search or enter website" : "Address, \(address.domain)"
+      domain.accessibilityValue = address.isSecure ? "Secure" : nil
+      domain.isEnabled = !state.ended
+      if state.loading {
+        reload.remoteButton("Stop", icon: "xmark", id: "stop")
+      } else {
+        reload.remoteButton("Reload", icon: "arrow.clockwise", id: "reload")
+      }
+      reload.isEnabled = state.loading || !state.ended
+      progress.update(loading: state.loading, progress: state.progress)
+    }
+
+    @objc private func load() { store.navigate(store.navigation.loading ? .stop : .reload) }
+
+    @objc private func beginEditing() {
+      let url = store.navigation.url
+      field.text = url == "about:blank" ? "" : url
+      editing = true
+      showControls()
+      editingChanged?()
+      field.becomeFirstResponder()
+      field.selectAll(nil)
+    }
+
+    @objc private func clearText() {
+      field.text = ""
+      updateClear()
+    }
+
+    @objc private func updateClear() {
+      clear.isHidden = !editing || field.text?.isEmpty != false
+      setNeedsLayout()
+    }
+
+    private func showControls() {
+      for view in [menu, domain, reload] { view.isHidden = editing }
+      field.isHidden = !editing
+      search.isHidden = !editing
+      updateClear()
+    }
+
+    @objc func cancelEditing() {
+      guard editing else { return }
+      editing = false
+      field.resignFirstResponder()
+      showControls()
+      editingChanged?()
+    }
+
+    func textFieldDidEndEditing(_ textField: UITextField) { cancelEditing() }
+
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+      if store.submitAddress(textField.text ?? "") { cancelEditing() }
+      return false
+    }
+  }
+
+  /// The same buttons live in the phone toolbar or beside the address on iPad.
+  final class RemoteTouchButtons {
+    private let store: RemoteBrowserStore
+    private let back = UIButton()
+    private let forward = UIButton()
+    private let share = UIButton()
+    private let control = UIButton()
+    private let observation = NativeObservation()
+    private var glass = false
+    var buttons: [UIButton] { [back, forward, share, control] }
+
+    private struct State: Equatable {
+      let back: Bool
+      let forward: Bool
+      let link: URL?
+      let status: RemoteControlStatus
+
+      init(store: RemoteBrowserStore) {
+        let navigation = store.navigation
+        back = navigation.canGoBack && !store.isEnded
+        forward = navigation.canGoForward && !store.isEnded
+        link = RemoteAddressDisplay(url: navigation.url).isEmpty ? nil : URL(string: navigation.url)
+        status = store.controlStatus
+      }
+    }
+
+    init(store: RemoteBrowserStore) {
+      self.store = store
+      back.addAction(UIAction { _ in store.navigate(.back) }, for: .primaryActionTriggered)
+      forward.addAction(UIAction { _ in store.navigate(.forward) }, for: .primaryActionTriggered)
+      control.addAction(
+        UIAction { _ in
+          if store.controlStatus.kind == .inControl {
             store.releaseControl()
-          }
-          .accessibilityIdentifier("remote-browser.menu.handBack")
-        } else if status.canTakeOver {
-          Button("Take Over", systemImage: "hand.point.up.left") { store.takeControl() }
-            .accessibilityIdentifier("remote-browser.menu.takeOver")
-        }
-      }
-      Section {
-        Button("Copy Link", systemImage: "link") {
-          store.pasteboard.write(store.navigation.url)
-        }
-        .disabled(RemoteAddressDisplay(url: store.navigation.url).isEmpty)
-        .accessibilityIdentifier("remote-browser.copyLink")
-        if let percent = store.zoomPercent {
-          Button("Reset Zoom (\(percent)%)", systemImage: "arrow.down.right.and.arrow.up.left") {
-            store.resetZoom()
-          }
-          .accessibilityIdentifier("remote-browser.resetZoom")
-        }
-      }
-      Section {
-        Menu {
-          RemoteViewportMenuItems(store: store, editingCustomSize: $editingCustomSize)
-        } label: {
-          Label("Viewport: \(store.viewportMode.title)", systemImage: "aspectratio")
-        }
-        .accessibilityIdentifier("remote-browser.viewport")
-        RemoteMobileSiteButton(store: store)
-        Button("Video Settings", systemImage: "slider.horizontal.3", action: showVideoSettings)
-          .accessibilityIdentifier("remote-browser.video")
-      }
-      Section {
-        Label("Profile: \(store.profile)", systemImage: "server.rack")
-          .accessibilityIdentifier("remote-browser.profile")
-      }
-    }
-  }
-
-  /// The address pill: the page menu, the domain (tap to edit the full address), and reload or
-  /// stop, with the loading progress along its bottom edge. Editing shows the field with the
-  /// whole address selected; Go loads it.
-  struct RemoteAddressPill<PageMenu: View>: View {
-    let store: RemoteBrowserStore
-    @Binding var editing: Bool
-    @ViewBuilder let pageMenu: () -> PageMenu
-
-    @State private var text = ""
-    @State private var selection: TextSelection?
-    @FocusState private var focused: Bool
-
-    var body: some View {
-      let navigation = store.navigation
-      HStack(spacing: 2) {
-        if editing {
-          Image(systemName: "magnifyingglass")
-            .foregroundStyle(.secondary)
-            .frame(width: 44, height: 44)
-            .accessibilityHidden(true)
-          field
-        } else {
-          pageMenu()
-          Button {
-            editing = true
-          } label: {
-            RemoteDomainLabel(store: store)
-              .font(.body.weight(.semibold))
-              .frame(maxWidth: .infinity, minHeight: 44)
-              .contentShape(Rectangle())
-          }
-          .buttonStyle(.plain)
-          .disabled(store.isEnded)
-          .accessibilityLabel(addressLabel)
-          .accessibilityHint("Edits the address")
-          .accessibilityIdentifier("remote-browser.address")
-          reloadButton(loading: navigation.loading)
-        }
-      }
-      .frame(height: 48)
-      .glassEffect(.regular.interactive(), in: .capsule)
-      .overlay(alignment: .bottom) { progress(navigation) }
-      .frame(maxWidth: 720)
-    }
-
-    private var addressLabel: String {
-      let display = RemoteAddressDisplay(url: store.navigation.url)
-      return display.isEmpty ? "Search or enter website" : "Address, \(display.domain)"
-    }
-
-    private var field: some View {
-      HStack(spacing: 4) {
-        TextField("Search or enter website", text: $text, selection: $selection)
-          .textFieldStyle(.plain)
-          .autocorrectionDisabled()
-          .textInputAutocapitalization(.never)
-          .keyboardType(.webSearch)
-          .submitLabel(.go)
-          .focused($focused)
-          // coverage:off Return on a real keyboard; the iOS UI flows load pages by typing one
-          .onSubmit {
-            if store.submitAddress(text) { editing = false }
-          }
-          // coverage:on
-          .accessibilityIdentifier("remote-browser.address")
-        if !text.isEmpty {
-          Button("Clear", systemImage: "xmark.circle.fill") { text = "" }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .frame(width: 36, height: 44)
-            .accessibilityIdentifier("remote-browser.address.clear")
-        }
-      }
-      .padding(.trailing, 8)
-      .onAppear {
-        let url = store.navigation.url
-        text = url == "about:blank" ? "" : url
-        focused = true
-      }
-      .onChange(of: focused) { _, isFocused in
-        guard isFocused else {
-          editing = false
-          return
-        }
-        // Safari selects the whole address once the field has focus, so typing replaces it.
-        selection = TextSelection(range: text.startIndex..<text.endIndex)
-      }
-    }
-
-    @ViewBuilder private func reloadButton(loading: Bool) -> some View {
-      Group {
-        if loading {
-          Button("Stop", systemImage: "xmark") { store.navigate(.stop) }
-            .accessibilityIdentifier("remote-browser.stop")
-        } else {
-          Button("Reload", systemImage: "arrow.clockwise") { store.navigate(.reload) }
-            .disabled(store.isEnded)
-            .accessibilityIdentifier("remote-browser.reload")
-        }
-      }
-      .labelStyle(.iconOnly)
-      .buttonStyle(.plain)
-      .frame(width: 44, height: 44)
-      .contentShape(Circle())
-    }
-
-    /// A thin line along the pill's bottom edge while the page loads.
-    private func progress(_ navigation: RemoteBrowserNav) -> some View {
-      GeometryReader { proxy in
-        let fraction = navigation.loading ? max(0.05, min(navigation.progress, 1)) : 0
-        Capsule()
-          .fill(.tint)
-          .frame(width: max(0, proxy.size.width - 40) * fraction, height: 2.5)
-          .padding(.leading, 20)
-          .frame(maxHeight: .infinity, alignment: .bottom)
-      }
-      .opacity(navigation.loading ? 1 : 0)
-      .allowsHitTesting(false)
-      .accessibilityElement()
-      .accessibilityLabel("Loading")
-      .accessibilityValue(Text(navigation.progress, format: .percent.precision(.fractionLength(0))))
-      .accessibilityIdentifier("remote-browser.progress")
-    }
-  }
-
-  /// The domain with a lock for HTTPS, or "Search or enter website" with a magnifier.
-  struct RemoteDomainLabel: View {
-    let store: RemoteBrowserStore
-
-    var body: some View {
-      let display = RemoteAddressDisplay(url: store.navigation.url)
-      HStack(spacing: 4) {
-        if display.isEmpty {
-          Image(systemName: "magnifyingglass")
-            .accessibilityHidden(true)
-          Text("Search or enter website")
-        } else {
-          if display.isSecure {
-            Image(systemName: "lock.fill")
-              .font(.caption)
-              .foregroundStyle(.secondary)
-              .accessibilityLabel("Secure")
-          }
-          Text(display.domain)
-        }
-      }
-      .foregroundStyle(display.isEmpty ? .secondary : .primary)
-      .lineLimit(1)
-      .truncationMode(.middle)
-    }
-  }
-
-  /// Back, dimmed when there is nowhere to go.
-  struct RemoteBackButton: View {
-    let store: RemoteBrowserStore
-
-    var body: some View {
-      let enabled = store.navigation.canGoBack && !store.isEnded
-      Button("Back", systemImage: "chevron.backward") { store.navigate(.back) }
-        .disabled(!enabled)
-        .modifier(RemoteBarItem(enabled: enabled))
-        .accessibilityIdentifier("remote-browser.back")
-    }
-  }
-
-  /// Forward, dimmed when there is nowhere to go.
-  struct RemoteForwardButton: View {
-    let store: RemoteBrowserStore
-
-    var body: some View {
-      let enabled = store.navigation.canGoForward && !store.isEnded
-      Button("Forward", systemImage: "chevron.forward") { store.navigate(.forward) }
-        .disabled(!enabled)
-        .modifier(RemoteBarItem(enabled: enabled))
-        .accessibilityIdentifier("remote-browser.forward")
-    }
-  }
-
-  /// The share sheet for the page's address.
-  struct RemoteShareButton: View {
-    let store: RemoteBrowserStore
-
-    var body: some View {
-      let url =
-        RemoteAddressDisplay(url: store.navigation.url).isEmpty
-        ? nil : URL(string: store.navigation.url)
-      Group {
-        if let url {
-          ShareLink(item: url) { Label("Share", systemImage: "square.and.arrow.up") }
-            .modifier(RemoteBarItem(enabled: true))
-        } else {
-          Button("Share", systemImage: "square.and.arrow.up") {}
-            .disabled(true)
-            .modifier(RemoteBarItem(enabled: false))
-        }
-      }
-      .accessibilityIdentifier("remote-browser.share")
-    }
-  }
-
-  /// Take Over or Hand Back, with a glyph that says who drives: an outlined hand while the agent
-  /// browses (pink when it needs you), a filled hand on a tinted circle while you are in control.
-  struct RemoteControlButton: View {
-    let store: RemoteBrowserStore
-
-    var body: some View {
-      let status = RemoteControlStatus(
-        connection: store.snapshot.connection, control: store.snapshot.control)
-      Group {
-        if status.kind == .inControl {
-          Button("Hand Back to Agent", systemImage: "hand.point.up.left.fill") {
-            store.releaseControl()
-          }
-          .foregroundStyle(.tint)
-          .background { Circle().fill(.tint.opacity(0.18)).frame(width: 40, height: 40) }
-          .modifier(RemoteBarItem(enabled: true, styled: false))
-          .accessibilityIdentifier("remote-browser.handBack")
-        } else if status.canTakeOver {
-          Button(
-            "Take Over", systemImage: status.needsYou ? "hand.raised.fill" : "hand.point.up.left"
-          ) {
+          } else if store.controlStatus.canTakeOver {
             store.takeControl()
           }
-          .foregroundStyle(status.needsYou ? AnyShapeStyle(.pink) : AnyShapeStyle(.primary))
-          .modifier(RemoteBarItem(enabled: true, styled: false))
-          .accessibilityIdentifier("remote-browser.takeOver")
-        } else {
-          Button(
-            status.message, systemImage: status.kind == .viewing ? "eye" : "hand.point.up.left"
-          ) {}
-          .disabled(true)
-          .modifier(RemoteBarItem(enabled: false))
-          .accessibilityIdentifier("remote-browser.control")
-        }
+        }, for: .primaryActionTriggered)
+      share.addAction(UIAction { [weak self] _ in self?.shareLink() }, for: .primaryActionTriggered)
+      observation.bind {
+        State(store: store)
+      } update: { [weak self] state in
+        self?.update(state)
       }
-      .accessibilityValue(status.message)
+    }
+
+    weak var presenter: UIViewController?
+
+    private func shareLink() {
+      guard let url = State(store: store).link else { return }
+      let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+      sheet.popoverPresentationController?.sourceView = share
+      sheet.popoverPresentationController?.sourceRect = share.bounds
+      presenter?.present(sheet, animated: true)
+    }
+
+    func install(in parent: UIView, glass: Bool) {
+      guard back.superview !== parent else { return }
+      self.glass = glass
+      for button in buttons { parent.addSubview(button) }
+      back.remoteButton("Back", icon: "chevron.backward", id: "back", glass: glass)
+      forward.remoteButton("Forward", icon: "chevron.forward", id: "forward", glass: glass)
+      share.remoteButton("Share", icon: "square.and.arrow.up", id: "share", glass: glass)
+      update(State(store: store))
+    }
+
+    private func update(_ state: State) {
+      back.isEnabled = state.back
+      forward.isEnabled = state.forward
+      share.isEnabled = state.link != nil
+      let status = state.status
+      if status.kind == .inControl {
+        control.remoteButton(
+          "Hand Back to Agent", icon: "hand.point.up.left.fill", id: "handBack", glass: glass)
+        control.configuration?.baseForegroundColor = .tintColor
+        control.configuration?.background.backgroundColor = .tintColor.withAlphaComponent(0.18)
+        control.configuration?.background.backgroundInsets = .init(
+          top: 5, leading: 0, bottom: 5, trailing: 0)
+      } else if status.canTakeOver {
+        let icon = status.needsYou ? "hand.raised.fill" : "hand.point.up.left"
+        control.remoteButton("Take Over", icon: icon, id: "takeOver", glass: glass)
+        if status.needsYou { control.configuration?.baseForegroundColor = .systemPink }
+      } else {
+        let icon = status.kind == .viewing ? "eye" : "hand.point.up.left"
+        control.remoteButton(status.message, icon: icon, id: "control", glass: glass)
+      }
+      control.accessibilityValue = status.message
+      control.isEnabled = status.canTakeOver || status.kind == .inControl
     }
   }
 
-  /// A bar item: fills its share of the bottom toolbar (not the iPad bar's glass circles), dimmed
-  /// when disabled.
-  struct RemoteBarItem: ViewModifier {
-    let enabled: Bool
-    var styled = true
-    @Environment(\.remoteBarItemsFill) private var fills
-
-    func body(content: Content) -> some View {
-      Group {
-        if styled {
-          content.foregroundStyle(enabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary))
-        } else {
-          content
-        }
-      }
-      .frame(maxWidth: fills ? .infinity : nil, minHeight: fills ? 44 : nil)
-      .contentShape(Rectangle())
+  extension RemoteBrowserStore {
+    var controlStatus: RemoteControlStatus {
+      RemoteControlStatus(connection: snapshot.connection, control: snapshot.control)
     }
-  }
-
-  extension EnvironmentValues {
-    /// Whether bar items share the bottom toolbar's width.
-    @Entry var remoteBarItemsFill = true
   }
 #endif

@@ -1,18 +1,19 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   private typealias OverviewSource = NSCollectionViewDiffableDataSource<Int, MacTabOverviewRow.ID>
 
   /// The Mac overview filters and reuses its cards within a single AppKit view.
-  struct MacTabOverviewCollection: NSViewRepresentable {
+  struct MacTabOverviewCollection: NativeControlConfiguration {
     let state: TabsState
     let actions: TabActions
     let dismiss: @MainActor () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
-    func makeNSView(context: Context) -> MacOverviewSheetContent {
+    typealias Control = MacOverviewSheetContent
+    func makeControl(context: Context) -> MacOverviewSheetContent {
       makeContent(coordinator: context.coordinator)
     }
 
@@ -44,12 +45,12 @@
       return content
     }
 
-    func updateNSView(_ content: MacOverviewSheetContent, context: Context) {
+    func refresh(_ content: MacOverviewSheetContent, context: Context) {
       show(content, coordinator: context.coordinator, environment: context.environment)
     }
 
     func show(
-      _ content: MacOverviewSheetContent, coordinator: Coordinator, environment: EnvironmentValues
+      _ content: MacOverviewSheetContent, coordinator: Coordinator, environment: NativeViewContext
     ) {
       content.localize(environment.locale)
       content.empty.isHidden =
@@ -68,7 +69,7 @@
       private var parent: MacTabOverviewCollection
       private var rows: [MacTabOverviewRow] = []
       private var byID: [MacTabOverviewRow.ID: MacTabOverviewRow] = [:]
-      private var environment = EnvironmentValues()
+      private var environment = NativeViewContext()
 
       init(_ parent: MacTabOverviewCollection) {
         self.parent = parent
@@ -107,7 +108,7 @@
       }
 
       func update(
-        _ parent: MacTabOverviewCollection, environment: EnvironmentValues
+        _ parent: MacTabOverviewCollection, environment: NativeViewContext
       ) {
         if self.parent.state.tabs != parent.state.tabs {
           searchIndex.replaceTabs(parent.state.tabs)

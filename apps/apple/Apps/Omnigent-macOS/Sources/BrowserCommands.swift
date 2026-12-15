@@ -1,18 +1,15 @@
-import OmnigentAppUI
+import AppKit
+import OmnigentDesktop
 import OmnigentPlatform
 import OmnigentUIComponents
-import SwiftUI
 
-/// View > Show Browser (Option-Command-B): a browser tab in the key server window. The browser
-/// used to be its own window; it is now a tab like any other.
-struct BrowserCommands: Commands {
+/// View > Show Browser opens a new browser tab in the key server window.
+struct BrowserCommands {
   @WindowCommandValue(\.tabCommands) private var tabs
 
-  var body: some Commands {
-    CommandGroup(after: .sidebar) {
-      Button("Show Browser") { tabs?.openBrowser?() }
-        .keyboardShortcut("b", modifiers: [.command, .option])
-        .disabled(tabs?.openBrowser == nil)
-    }
+  func append(to menu: NSMenu) {
+    menu.desktopAction(
+      "Show Browser", key: "b", modifiers: [.command, .option],
+      perform: tabs?.openBrowser)
   }
 }

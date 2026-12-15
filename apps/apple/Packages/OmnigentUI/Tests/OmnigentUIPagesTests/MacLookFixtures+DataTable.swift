@@ -1,5 +1,5 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
 
 @testable import OmnigentWorkspaceUI
 
@@ -55,20 +55,21 @@ extension LookFixtures {
   }
 
   /// The file viewer on a CSV file: its header with Preview and Source, then the table.
-  static var dataTableViewer: some View {
+  static func dataTableViewer(in values: NativeViewContext) -> NativeView {
     let text = TextPreview(text: "region,month,revenue,growth,note\n", lineCount: 13)
     return FileViewerView(
       file: WorkspaceFile(
         path: "reports/sales.csv", byteCount: 1_024, preview: .text(text),
         dataTable: salesTable()),
-      source: SampleWorkspaceDataSource())
+      source: SampleWorkspaceDataSource()
+    ).makeView(in: values)
   }
 
   /// A long export's table, sorted by revenue, highest first, and filtered by region.
-  static var dataTableFiltered: some View {
+  static func dataTableFiltered(in values: NativeViewContext) -> NativeView {
     var query = DataTableQuery(sort: .init(column: 2, ascending: false))
     query.addFilter(0)
     query.filters[0].text = "north"
-    return DataTableView(table: salesTable(totalRows: 5_000), query: query)
+    return DataTableView(table: salesTable(totalRows: 5_000), query: query).makeView(in: values)
   }
 }

@@ -1,9 +1,17 @@
 import Foundation
 import Observation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+extension PendingSideChatView: PageContent {}
 
 /// The drafts of side chats whose first message has not created them yet, by tab. Not saved: a
 /// restored new side chat starts empty.
@@ -68,30 +76,35 @@ struct SideChatNumbers {
 
 /// A new side chat's tab: its draft, until the first send creates the side chat and the tab
 /// shows it (web `startPendingSideChat`).
-struct PendingSideChatTab: View {
+struct PendingSideChatTab: PageAdapter {
   let session: ServerSession
   let tabID: String
   let parentID: String
   let fail: @MainActor (String) -> Void
 
-  var body: some View {
+  var local: Void = ()
+  var identity: AnyHashable { TabPageOwner(session, parentID, tabID) }
+
+  func render(in page: PageAdapterContent<Self>) {
     let drafts = session.sideChatDrafts
     let draft = drafts.draft(tabID)
     let tabID = tabID
-    PendingSideChatView(
-      draft: Binding(
-        get: { drafts.draft(tabID).text },
-        set: { text in drafts.update(tabID) { $0.text = text } }),
-      parent: CreatingSession(
-        id: parentID, title: session.connection.sessionList.sessionWithoutActivity(parentID)?.title),
-      isStarting: draft.isStarting, failure: draft.failure, asked: draft.asked,
-      isLate: draft.isLate,
-      send: { Self.start(session: session, tabID: tabID, parentID: parentID, fail: fail) },
-      dismissFailure: { drafts.update(tabID) { $0.failure = nil } },
-      openParent: { session.tabs.showChat($0) },
-      settings: session.connection.openConversation(parentID).flatMap { parent in
-        Self.settings(parent: parent, draft: draft) { change in drafts.update(tabID, change) }
-      })
+    page.show(
+      PendingSideChatView(
+        draft: NativeValue(
+          get: { drafts.draft(tabID).text },
+          set: { text in drafts.update(tabID) { $0.text = text } }),
+        parent: CreatingSession(
+          id: parentID,
+          title: session.connection.sessionList.sessionWithoutActivity(parentID)?.title),
+        isStarting: draft.isStarting, failure: draft.failure, asked: draft.asked,
+        isLate: draft.isLate,
+        send: { Self.start(session: session, tabID: tabID, parentID: parentID, fail: fail) },
+        dismissFailure: { drafts.update(tabID) { $0.failure = nil } },
+        openParent: { session.tabs.showChat($0) },
+        settings: session.connection.openConversation(parentID).flatMap { parent in
+          Self.settings(parent: parent, draft: draft) { change in drafts.update(tabID, change) }
+        }))
   }
 
   /// Sends the tab's draft as the side chat's first message, then shows the side chat in the

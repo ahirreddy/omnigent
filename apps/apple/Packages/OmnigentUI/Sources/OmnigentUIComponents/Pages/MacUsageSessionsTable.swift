@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// A non-editable table field centres its single line within the standard row.
   private final class UsageValueFieldCell: NSTextFieldCell {
@@ -13,17 +13,18 @@
     }
   }
 
-  struct MacUsageSessionsTable: NSViewRepresentable {
+  struct MacUsageSessionsTable: NativeControlConfiguration {
     let sessions: [UsageSessionRow]
-    @Binding var order: [KeyPathComparator<UsageSessionRow>]
+    @NativeValue var order: [KeyPathComparator<UsageSessionRow>]
     let open: (@MainActor (String) -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator() }
-    func makeNSView(context: Context) -> NSScrollView { context.coordinator.scroll }
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
+    typealias Control = NSScrollView
+    func makeControl(context: Context) -> NSScrollView { context.coordinator.scroll }
+    func refresh(_ scroll: NSScrollView, context: Context) {
       context.coordinator.apply(self, environment: context.environment)
     }
-    static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
+    static func releaseControl(_ scroll: NSScrollView, coordinator: Coordinator) {
       coordinator.stopClock()
     }
 
@@ -63,6 +64,10 @@
       private var order: [KeyPathComparator<UsageSessionRow>] = []
       private var locale: Locale?
       private var enabled = false
+      private var font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
+      private var costFont = NSFont.monospacedDigitSystemFont(
+        ofSize: NSFont.systemFontSize, weight: .regular)
+      private var direction: NSUserInterfaceLayoutDirection = .leftToRight
       private var applyingOrder = false
       private var clock: Timer?
 
@@ -91,11 +96,23 @@
         scroll.documentView = table
       }
 
-      func apply(_ next: MacUsageSessionsTable, environment: EnvironmentValues) {
+      func apply(_ next: MacUsageSessionsTable, environment: NativeViewContext) {
         let newOrder = next.order
         let changed = model?.sessions != next.sessions || order != newOrder
         let canOpen = next.open != nil && environment.isEnabled
-        let appearanceChanged = locale != environment.locale || enabled != canOpen
+        let nextFont = environment.font(.body, weight: .regular)
+        let appearanceChanged =
+          locale != environment.locale || enabled != canOpen
+          || font != nextFont || direction != environment.layoutDirection
+        if appearanceChanged {
+          font = nextFont
+          costFont = .monospacedDigitSystemFont(
+            ofSize: font.pointSize,
+            weight: environment.legibilityWeight == .bold ? .semibold : .regular)
+          direction = environment.layoutDirection
+          table.userInterfaceLayoutDirection = direction
+          table.rowHeight = max(24, ceil(font.ascender - font.descender + font.leading) + 8)
+        }
         model = next
         enabled = canOpen
         if table.isEnabled != environment.isEnabled { table.isEnabled = environment.isEnabled }
@@ -139,7 +156,7 @@
         rows = next
         table.reloadData()
         guard let focused, let window else { return }
-        // Revealing a moved title can scroll the SwiftUI page. Wait for its update to finish.
+        // Revealing the title can scroll the page. Wait until the rows have their new frames.
         Task { @MainActor [weak self, weak window, weak responder] in
           guard let self, let window, unsafe table.window === window,
             window.firstResponder === responder || window.firstResponder === window
@@ -229,10 +246,14 @@
       private func configure(_ view: NSView, _ field: Column, row index: Int) {
         let row = rows[index]
         if let button = view as? NSButton {
+          button.font = font
+          button.alignment = direction == .rightToLeft ? .right : .left
           show(row.title, on: button)
           return
         }
         guard let label = view as? NSTextField else { return }
+        label.font = field == .cost ? costFont : font
+        label.alignment = direction == .rightToLeft ? .right : .left
         let text: String
         switch field {
         case .title: return

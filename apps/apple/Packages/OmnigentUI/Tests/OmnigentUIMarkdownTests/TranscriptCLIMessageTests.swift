@@ -1,7 +1,8 @@
 #if os(macOS)
+  import Foundation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -46,7 +47,8 @@
     func questionReply() throws {
       let band = transcriptScreen(
         CLIItemView(
-          item: .message(Fixture.questionReply("u")), decorations: ["u": MessageDecoration()]))
+          item: .message(Fixture.questionReply("u")), decorations: ["u": MessageDecoration()]
+        ).makeView(in:))
       defer { band.close() }
       let shown = try band.shownText()
       for text in ["\u{21AA} Re: Color?", "Blue", "Large"] {
@@ -57,11 +59,11 @@
 
     @Test("A prompt with a quote shows both the quote and the reply")
     func quotedPrompt() throws {
-      let screen = transcriptScreen(CLIUserText(text: "> It said this\nMy reply"))
+      let screen = transcriptScreen(CLIUserText(text: "> It said this\nMy reply").makeView(in:))
       defer { screen.close() }
       #expect(try screen.shows("It said this"))
       #expect(try screen.shows("My reply"))
-      let plain = transcriptScreen(CLIUserText(text: "Just text"))
+      let plain = transcriptScreen(CLIUserText(text: "Just text").makeView(in:))
       defer { plain.close() }
       #expect(try plain.shows("Just text"))
     }
@@ -84,13 +86,15 @@
         activity: Activity(kind: .unknown, title: "Audio"),
         attachments: [Attachment(id: "f", kind: .file, title: "doc.txt")], interrupted: true)
       let band = transcriptScreen(
-        CLIItemView(item: .message(row), decorations: ["u": MessageDecoration()]), actions: actions)
+        CLIItemView(item: .message(row), decorations: ["u": MessageDecoration()]).makeView(in:),
+        actions: actions)
       defer { band.close() }
       for text in ["Asked", "doc.txt", "Interrupted"] { #expect(try band.shows(text), "\(text)") }
 
       let preparing = transcriptScreen(
         CLIItemView(
-          item: .message(Row(id: "a", role: .assistant, isStreaming: true)), decorations: [:]))
+          item: .message(Row(id: "a", role: .assistant, isStreaming: true)), decorations: [:]
+        ).makeView(in:))
       defer { preparing.close() }
 
       var answer = Fixture.answer("a", "Replied")
@@ -98,8 +102,12 @@
       answer.activity = Activity(kind: .unknown, title: "Audio")
       for rendering in OutputRendering.allCases {
         let block = transcriptScreen(
-          CLIItemView(item: .message(answer), decorations: [:])
-            .transcriptAppearance(TranscriptAppearance(style: .cli, outputRendering: rendering)),
+          { context in
+            CLIItemView(item: .message(answer), decorations: [:]).makeView(
+              in: context.setting(
+                \.transcriptAppearance,
+                TranscriptAppearance(style: .cli, outputRendering: rendering)))
+          },
           actions: actions)
         defer { block.close() }
         #expect(try block.shows("Replied"), "\(rendering)")
@@ -110,11 +118,14 @@
       }
 
       let streaming = transcriptScreen(
-        CLIItemView(
-          item: .message(Row(id: "a", role: .assistant, text: "Part", isStreaming: true)),
-          decorations: [:]
-        )
-        .transcriptAppearance(TranscriptAppearance(style: .cli, outputRendering: .rich)))
+        { context in
+          CLIItemView(
+            item: .message(Row(id: "a", role: .assistant, text: "Part", isStreaming: true)),
+            decorations: [:]
+          ).makeView(
+            in: context.setting(
+              \.transcriptAppearance, TranscriptAppearance(style: .cli, outputRendering: .rich)))
+        })
       defer { streaming.close() }
       #expect(try streaming.shows("Part"))
     }
@@ -141,7 +152,7 @@
       #expect(
         CLILayout.footer([segment], durations: [:], timestamps: [:], now: Date()) == nil)
 
-      let line = transcriptScreen(CLIFooterLine(text: "Worked for 12s"))
+      let line = transcriptScreen(CLIFooterLine(text: "Worked for 12s").makeView(in:))
       defer { line.close() }
       #expect(try line.shows("Worked for 12s"))
     }

@@ -2,24 +2,17 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentTerminalUI
 
-  struct TerminalStatusFixture: NSViewRepresentable {
-    let state: TerminalConnectionState
-    var wasAttached = false
-    let retry: () -> Void
-
-    func makeNSView(context: Context) -> MacTerminalStatusView {
-      MacTerminalStatusView(frame: .zero)
-    }
-
-    func updateNSView(_ view: MacTerminalStatusView, context: Context) {
-      view.isRetryEnabled = context.environment.isEnabled
-      view.show(state, wasAttached: wasAttached, retry: retry)
-    }
+  func statusFixture(
+    state: TerminalConnectionState, wasAttached: Bool = false,
+    retry: @escaping () -> Void
+  ) -> MacTerminalStatusView {
+    let view = MacTerminalStatusView(frame: .zero)
+    view.show(state, wasAttached: wasAttached, retry: retry)
+    return view
   }
 
   /// Counts retries from the overlay's button.
@@ -33,11 +26,11 @@
     _ state: TerminalConnectionState, wasAttached: Bool = false,
     retries: RetryCounter = RetryCounter()
   )
-    -> OffscreenWindow<TerminalStatusFixture>
+    -> OffscreenWindow<NSView>
   {
     SystemSideEffects.install()
     let screen = OffscreenWindow(
-      TerminalStatusFixture(state: state, wasAttached: wasAttached) { retries.count += 1 },
+      statusFixture(state: state, wasAttached: wasAttached) { retries.count += 1 },
       width: 500, height: 320)
     screen.settle()
     return screen
@@ -45,11 +38,11 @@
 
   @Suite("The dead-terminal card and connection status", .serialized)
   struct TerminalStatusOverlayTests {
-    private func buttons(in screen: OffscreenWindow<TerminalStatusFixture>) -> [NSButton] {
+    private func buttons(in screen: OffscreenWindow<NSView>) -> [NSButton] {
       screen.allViews.compactMap { $0 as? NSButton }.filter { !$0.isHiddenOrHasHiddenAncestor }
     }
 
-    private func clickRetry(in screen: OffscreenWindow<TerminalStatusFixture>) throws {
+    private func clickRetry(in screen: OffscreenWindow<NSView>) throws {
       let button = try #require(buttons(in: screen).first)
       let frame = button.convert(button.bounds, to: screen.host)
       try screen.click(CGPoint(x: frame.midX, y: frame.midY))
@@ -150,15 +143,15 @@
   @Suite("Find in the terminal", .serialized)
   struct TerminalFindBarTests {
     private func findBar(_ controller: TerminalSurfaceController)
-      -> OffscreenWindow<MacAttachedTerminal>
+      -> OffscreenWindow<NSView>
     {
       let screen = OffscreenWindow(
-        MacAttachedTerminal(controller: controller), width: 460, height: 80)
+        SessionTerminalView(controller: controller), width: 460, height: 80)
       screen.settle()
       return screen
     }
 
-    private func button<Content: View>(_ label: String, in screen: OffscreenWindow<Content>) throws
+    private func button<Content>(_ label: String, in screen: OffscreenWindow<Content>) throws
       -> NSButton
     {
       try #require(
@@ -208,10 +201,12 @@
       let screen = OffscreenWindow(
         SessionTerminalView(controller: controller), width: 480, height: 240)
       defer { screen.close() }
-      screen.settle()
+      await screen.settleTasks()
       controller.startSearch()
-      screen.settle()
+      await screen.settleTasks()
       try screen.type("find this")
+      // Wait for the live search result before simulating a subsequent match.
+      #expect(await screen.waitUntil { controller.search?.total != nil })
       let field = try #require(
         screen.allViews.compactMap { $0 as? NSTextField }.first {
           $0.accessibilityLabel() == "Find in terminal"
@@ -220,30 +215,30 @@
       let selection = NSRange(location: 2, length: 3)
       editor.setSelectedRange(selection)
       controller.search = TerminalSearch(needle: "find this", total: 5, selected: 2)
-      screen.settle()
+      await screen.settleTasks()
       #expect(try screen.shows("3 of 5"))
       #expect(field.currentEditor() === editor)
       #expect(editor.selectedRange() == selection)
       try screen.press(keyCode: 53, characters: "\u{1b}")
-      screen.settle()
+      await screen.settleTasks()
       #expect(controller.search == nil)
       let window = try #require(unsafe controller.view.window)
       #expect(window.firstResponder === controller.view)
 
       controller.startSearch()
-      screen.settle()
+      await screen.settleTasks()
       #expect(window.makeFirstResponder(controller.view))
       #expect(controller.search != nil)
       try screen.press(keyCode: 53, characters: "\u{1b}")
-      screen.settle()
+      await screen.settleTasks()
       #expect(controller.search == nil)
       #expect(window.firstResponder === controller.view)
 
       controller.startSearch()
-      screen.settle()
+      await screen.settleTasks()
       #expect(window.makeFirstResponder(try button("Next match", in: screen)))
       try screen.press(keyCode: 53, characters: "\u{1b}")
-      screen.settle()
+      await screen.settleTasks()
       #expect(controller.search == nil)
       #expect(window.firstResponder === controller.view)
     }
@@ -252,10 +247,11 @@
     func narrowBarInBothDirections() throws {
       let surface = try NeverShownSurface()
       surface.controller.search = TerminalSearch(needle: "needle", total: 42, selected: 1)
-      for direction in [LayoutDirection.leftToRight, .rightToLeft] {
+      for direction in [NSUserInterfaceLayoutDirection.leftToRight, .rightToLeft] {
+        let session = SessionTerminalView(controller: surface.controller)
+        session.userInterfaceLayoutDirection = direction
         let screen = OffscreenWindow(
-          MacAttachedTerminal(controller: surface.controller).environment(
-            \.layoutDirection, direction),
+          session,
           width: 260, height: 40)
         defer { screen.close() }
         screen.settle()

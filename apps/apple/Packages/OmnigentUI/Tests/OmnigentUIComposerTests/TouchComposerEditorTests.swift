@@ -1,5 +1,6 @@
 #if os(iOS)
-  import SwiftUI
+  import Observation
+  import OmnigentPlatform
   import Testing
   import UIKit
 
@@ -18,7 +19,6 @@
     private func editor(_ model: Draft, width: Int) throws -> (
       UIWindow, TouchComposerTextEditor.Input
     ) {
-      @Bindable var draft = model
       var state = ComposerSamples.idle
       state.slashCommands = [SlashCommand(name: "compact")]
       state.mentions = ["🙂.swift"]
@@ -31,11 +31,13 @@
       let actions = ComposerActions(
         send: { model.calls.append("send") }, interrupt: { model.calls.append("stop") },
         extras: extras)
-      let root = ComposerView(draft: $draft.value, state: state, actions: actions)
-        .environment(\.composerLayoutStyle, .touch)
-        .environment(\.layoutWidth, width < 600 ? .compact : .regular)
-        .environment(\.dynamicTypeSize, width < 600 ? .large : .accessibility1)
-      let host = UIHostingController(rootView: root)
+      var values = NativeViewContext()
+      values.composerLayoutStyle = .touch
+      values.layoutWidth = width < 600 ? .compact : .regular
+      values.dynamicTypeSize = .init(width < 600 ? .large : .accessibilityMedium)
+      let draft = NativeValue(get: { model.value }, set: { model.value = $0 })
+      let host = UIViewController()
+      host.view = ComposerView(draft: draft, state: state, actions: actions).makeView(in: values)
       let bounds = CGRect(x: 0, y: 0, width: CGFloat(width), height: 850)
       let window: UIWindow
       if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first

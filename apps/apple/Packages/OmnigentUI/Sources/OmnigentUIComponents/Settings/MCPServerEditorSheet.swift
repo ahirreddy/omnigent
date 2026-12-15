@@ -1,5 +1,11 @@
 public import Foundation
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// A stored header or environment variable in the MCP server editor. Values are never read
 /// back: an existing one is kept, replaced or removed.
@@ -78,100 +84,151 @@ nonisolated public struct MCPServerEdit: Identifiable, Hashable, Sendable {
 
 /// Adds or changes one MCP server: its transport (new servers only), URL or command and
 /// arguments, description, and its headers or environment variables.
-struct MCPServerEditorSheet: View {
+struct MCPServerEditorSheet: SettingsContent {
   let server: MCPServerEdit
   /// Names other servers use.
   let taken: Set<String>
   let save: @MainActor (MCPServerEdit) -> Void
   let cancel: @MainActor () -> Void
 
-  @State private var edit = MCPServerEdit(isNew: true)
-
-  var body: some View {
-    NavigationStack {
-      Form {
-        Section {
-          TextField("Name", text: $edit.name, prompt: Text("docs"))
-            .disabled(!server.isNew)
-          Picker("Transport", selection: $edit.transport) {
-            Text("HTTP").tag("http")
-            Text("Command").tag("stdio")
-          }
-          .disabled(!server.isNew)
-          if edit.transport == "http" {
-            TextField("URL", text: $edit.url, prompt: Text("https://example.com/mcp"))
-          } else {
-            TextField("Command", text: $edit.command, prompt: Text("npx"))
-            TextField("Arguments", text: $edit.arguments, prompt: Text("-y @scope/server"))
-          }
-          TextField("Description", text: $edit.description)
-        }
-        credentialSection
-        if let problem {
-          Text(problem).font(.caption).foregroundStyle(Theme.failure)
-        }
-      }
-      .formStyle(.grouped)
-      .navigationTitle(server.isNew ? "Add MCP Server" : "Edit \(server.name)")
-      .toolbar {
-        ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: cancel) }
-        ToolbarItem(placement: .confirmationAction) {
-          Button("Done") {
-            save(Self.finished(edit))
-          }
-          .disabled(problem != nil)
-          .accessibilityIdentifier("mcp-server-done")
-        }
-      }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let edit = NativeValue.local(server)
+    let sheet = NativeStack(spacing: 12, insets: ContentInsets(16))
+    sheet.append(context.formHeading(server.isNew ? "Add MCP Server" : "Edit \(server.name)"))
+    let error = ObservedContent {
+      Self.problem(in: edit.value, taken: taken).map(context.settingsError)
     }
+    let content = NativeStack(
+      spacing: 16,
+      views: [
+        serverSection(edit, in: context), credentials(edit, in: context), error,
+      ])
+    sheet.append(NativeScrollPane(content: content), share: 1)
+    let close = ContentAction("Cancel", in: context, action: cancel)
     #if os(macOS)
-      .frame(width: 460, height: 460)
+      close.keyEquivalent = "\u{1B}"
     #endif
-    .onAppear { edit = server }
-  }
-
-  private var credentialTitle: String { edit.transport == "http" ? "Headers" : "Environment" }
-
-  private var credentialSection: some View {
-    Section {
-      ForEach($edit.credentials) { $credential in
-        HStack {
-          TextField("Name", text: $credential.name).disabled(credential.existing)
-          if credential.action == .replace || !credential.existing {
-            SecureField("Value", text: $credential.value)
-          } else {
-            Text(credential.action == .remove ? "Removed" : "Stored")
-              .foregroundStyle(.secondary)
-          }
-          Menu("Change") {
-            if credential.existing { Button("Keep") { credential.action = .keep } }
-            Button("Replace") { credential.action = .replace }
-            Button("Remove") {
-              if credential.existing {
-                credential.action = .remove
-              } else {
-                edit.credentials.removeAll { $0.id == credential.id }
-              }
-            }
-          }
-          .fixedSize()
-        }
-      }
-    } header: {
-      HStack {
-        Text(credentialTitle)
-        Spacer()
-        Button("Add", systemImage: "plus") {
-          edit.credentials.append(MCPCredentialEdit(name: "", action: .replace, existing: false))
-        }
-      }
-    } footer: {
-      Text("Stored values are never shown. Keep them, replace them or remove them.")
-        .font(.caption)
+    let done = SettingsSubmit("Done", identifier: "mcp-server-done", primary: true, in: context) {
+      Self.problem(in: edit.value, taken: taken) == nil
+    } action: {
+      save(Self.finished(edit.value))
     }
+    sheet.append(context.settingsActions([close, done]))
+    return sheet
   }
 
-  private var problem: String? { Self.problem(in: edit, taken: taken) }
+  private func serverSection(_ edit: NativeValue<MCPServerEdit>, in context: NativeViewContext)
+    -> NativeView
+  {
+    let values = context.setting(\.isEnabled, context.isEnabled && server.isNew)
+    let form = SettingsColumn(in: values)
+    let transport = form.choice(
+      "Transport", identifier: "mcp-server-transport",
+      selection: edit.transport, choices: ["http", "stdio"]
+    ) { $0 == "http" ? "HTTP" : "Command" }
+    let address = ObservedContent(
+      reading: { edit.value.transport },
+      render: { transport in
+        if transport == "http" {
+          return context.settingsField(
+            "URL", placeholder: "https://example.com/mcp", text: edit.url)
+        }
+        return NativeStack(
+          spacing: 10,
+          views: [
+            context.settingsField("Command", placeholder: "npx", text: edit.command),
+            context.settingsField(
+              "Arguments", placeholder: "-y @scope/server", text: edit.arguments),
+          ])
+      })
+    form.stack.append(
+      settingsGroup(
+        in: context,
+        rows: [
+          values.settingsField("Name", placeholder: "docs", text: edit.name), transport, address,
+          context.settingsField("Description", text: edit.description),
+        ]))
+    form.apply(values)
+    return form
+  }
+
+  private func credentials(_ edit: NativeValue<MCPServerEdit>, in context: NativeViewContext)
+    -> NativeView
+  {
+    let title = ObservedContent(
+      reading: { edit.value.transport },
+      render: { transport in
+        context.formHeading(transport == "http" ? "Headers" : "Environment")
+      })
+    let add = ContentAction("Add", symbol: "plus", in: context) {
+      edit.value.credentials.append(MCPCredentialEdit(name: "", action: .replace, existing: false))
+    }
+    add.identify("mcp-credential-add")
+    let fields = ObservedContent(
+      reading: { edit.value.credentials.map(\.id) },
+      render: { ids in
+        guard !ids.isEmpty else { return nil }
+        let rows = ids.map { id -> NativeView in
+          let credential = NativeValue<MCPCredentialEdit>(
+            get: {
+              edit.value.credentials.first { $0.id == id }
+                ?? MCPCredentialEdit(name: "", existing: false)
+            },
+            set: { next in
+              guard let index = edit.value.credentials.firstIndex(where: { $0.id == id }) else {
+                return
+              }
+              edit.value.credentials[index] = next
+            })
+          return credentialRow(credential, in: context) {
+            edit.value.credentials.removeAll { $0.id == id }
+          }
+        }
+        return settingsGroup(in: context, rows: rows)
+      })
+    return NativeStack(
+      spacing: 8,
+      views: [
+        context.settingsActions([add], leading: title), fields,
+        context.formDetail(
+          "Stored values are never shown. Keep them, replace them or remove them."),
+      ])
+  }
+
+  private func credentialRow(
+    _ credential: NativeValue<MCPCredentialEdit>,
+    in context: NativeViewContext, remove: @escaping @MainActor () -> Void
+  ) -> NativeView {
+    let row = NativeStack(.horizontal, spacing: 8)
+    let existing = credential.value.existing
+    let name = ContentField("Name", text: credential.name, in: context)
+    name.setEditable(context.isEnabled && !existing)
+    row.append(name, share: 1)
+    let field = ObservedContent(
+      reading: { credential.value.action },
+      render: { action in
+        if action == .replace || !existing {
+          return ContentField("Value", text: credential.field(\.value), secure: true, in: context)
+        }
+        return context.formDetail(action == .remove ? "Removed" : "Stored")
+      })
+    row.append(field, share: 1)
+    row.append(
+      context.settingsMenu("Change") {
+        var options: [TabMenuEntry] = []
+        if existing {
+          options.append(.action(.init(title: "Keep") { credential.value.action = .keep }))
+        }
+        options.append(.action(.init(title: "Replace") { credential.value.action = .replace }))
+        options.append(
+          .action(
+            .init(title: "Remove") {
+              if existing { credential.value.action = .remove } else { remove() }
+            }))
+        return options
+      })
+    return row
+  }
 
   /// The edit as saved: the spaces a paste brings along removed, and a new server named.
   static func finished(_ edit: MCPServerEdit) -> MCPServerEdit {

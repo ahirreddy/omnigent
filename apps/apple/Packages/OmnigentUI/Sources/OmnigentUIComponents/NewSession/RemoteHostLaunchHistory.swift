@@ -1,6 +1,12 @@
 import CryptoKit
 public import Foundation
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// An operation on a specific provider instance.
 public enum RemoteHostOperation: Codable, Equatable, Sendable {
@@ -88,10 +94,10 @@ struct RemoteHostRecord: Identifiable, Codable {
 /// A command's terminal can be attached to one sheet at a time.
 @Observable final class RemoteHostTerminal: Identifiable {
   let id: UUID
-  let content: AnyView
+  let content: NativeView
   var presentedBy: UUID?
 
-  init(id: UUID, content: AnyView) {
+  init(id: UUID, content: NativeView) {
     self.id = id
     self.content = content
   }

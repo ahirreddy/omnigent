@@ -1,5 +1,5 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
   /// A snapshot and the commands that apply to the displayed collection.
@@ -13,7 +13,7 @@
 
   final class MobileTabGridController: UICollectionViewController {
     private(set) var grid: MobileTabGrid?
-    private(set) var environment = EnvironmentValues()
+    private(set) var environment = NativeViewContext()
     let scope = UUID()
     private(set) var tabs: [String: TabItemState] = [:]
     private var ordered: [String] = []
@@ -47,7 +47,7 @@
 
     @objc private func textSizeChanged() { collectionView.collectionViewLayout.invalidateLayout() }
 
-    func update(_ next: MobileTabGrid, environment: EnvironmentValues) {
+    func update(_ next: MobileTabGrid, environment: NativeViewContext) {
       loadViewIfNeeded()
       let matchesChanged = grid?.matches != next.matches
       grid = next

@@ -1,7 +1,7 @@
 import Foundation
+import OmnigentPlatform
 import OmnigentTestSupport
 import OmnigentUIComponents
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -49,23 +49,23 @@ struct SessionTabGroupsTests {
     let groups = SessionTabGroups()
     groups.show(.session("a"))
     let handedToA = groups.shownPanel
-    handedToA.wrappedValue = true
+    handedToA.value = true
     #expect(groups.chrome("a").panel.isShown)
     groups.show(.session("b"))
-    #expect(!groups.shownPanel.wrappedValue, "b's own panel, closed by default")
+    #expect(!groups.shownPanel.value, "b's own panel, closed by default")
     // The inspector writing what it showed for a, late, as the session changed.
-    handedToA.wrappedValue = true
+    handedToA.value = true
     #expect(groups.chrome("b").panel.choice == nil, "b chose nothing")
-    groups.shownPanel.wrappedValue = false
+    groups.shownPanel.value = false
     #expect(groups.chrome("a").panel.isShown, "a's panel stays as it was left")
     groups.show(.usage)
     let handedToPage = groups.shownPanel
-    #expect(!handedToPage.wrappedValue, "a page has no panel")
-    handedToPage.wrappedValue = true
-    #expect(!groups.shownPanel.wrappedValue, "and takes none")
+    #expect(!handedToPage.value, "a page has no panel")
+    handedToPage.value = true
+    #expect(!groups.shownPanel.value, "and takes none")
     groups.show(.session("a"))
-    handedToPage.wrappedValue = false
-    #expect(groups.shownPanel.wrappedValue, "nor does a write from the page reach a")
+    handedToPage.value = false
+    #expect(groups.shownPanel.value, "nor does a write from the page reach a")
   }
 
   @Test("The session shown last keeps its tabs for the strip while a page covers it")

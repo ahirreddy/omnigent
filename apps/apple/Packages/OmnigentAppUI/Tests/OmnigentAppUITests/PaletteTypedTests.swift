@@ -1,11 +1,11 @@
 import AppKit
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -16,46 +16,33 @@ private final class OpenedSettings {
   var destinations: [SettingsDestination] = []
 }
 
-/// The palette over a connected window's stores, with a button that opens it as Command-K does.
-private struct PaletteWindow: View {
-  let session: ServerSession
-  let selection: WindowSelection
-  let opened: OpenedSettings
-
-  var body: some View {
-    PaletteOpenButton()
-      .modifier(PaletteAdapter(session: session, selection: selection.binding))
-      .environment(
-        \.openSettingsAt, OpenSettingsDestinationAction { opened.destinations.append($0) })
-  }
-}
-
-private struct PaletteOpenButton: View {
-  @Environment(\.openCommandPalette) private var open
-
-  var body: some View {
-    Button("Open") { open?() }
-  }
-}
-
 /// Commands typed into the presented palette and run with Return, down to what the window does.
 @MainActor
 @Suite("Palette, typed in a connected window", .serialized, .timeLimit(.minutes(1)))
 struct PaletteTypedTests {
   private func palette(
     _ session: ServerSession, _ selection: WindowSelection, _ opened: OpenedSettings
-  ) throws -> OffscreenWindow<PaletteWindow> {
-    let screen = OffscreenWindow(
-      PaletteWindow(session: session, selection: selection, opened: opened), width: 640,
-      height: 560)
-    try screen.clickControl(at: 0)
+  ) throws -> OffscreenWindow<NSView> {
+    let adapter = PaletteAdapter(session: session, selection: selection.binding)
+    let anchor = NativeSlot(frame: .zero)
+    var context = NativeViewContext(view: anchor)
+    context.presentationAnchor = anchor
+    context.openSettingsAt = OpenSettingsDestinationAction { opened.destinations.append($0) }
+    adapter.update(&context)
+    let open = try #require(context.openCommandPalette)
+    let button = ContentAction("Open", in: context) { [adapter] in
+      withExtendedLifetime(adapter) { open() }
+    }
+    anchor.content = button
+    let screen = OffscreenWindow(anchor, width: 640, height: 560)
+    try screen.click(button)
     #expect(screen.window.attachedSheet != nil)
     return screen
   }
 
   /// Types a command and runs it; the window acts once the palette has closed.
   private func run(
-    _ query: String, in screen: OffscreenWindow<PaletteWindow>, until done: () -> Bool
+    _ query: String, in screen: OffscreenWindow<NSView>, until done: () -> Bool
   ) async throws {
     try screen.type(query)
     try screen.press(keyCode: 36, characters: "\r")

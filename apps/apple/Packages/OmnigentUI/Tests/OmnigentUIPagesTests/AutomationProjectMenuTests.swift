@@ -1,4 +1,5 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
 import Testing
 
 @testable import OmnigentUIComponents

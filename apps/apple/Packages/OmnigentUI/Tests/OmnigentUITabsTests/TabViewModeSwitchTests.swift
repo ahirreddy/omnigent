@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -19,9 +19,9 @@
       return tab
     }
 
-    private func strip(_ state: TabsState, _ actions: TabActions) -> OffscreenWindow<some View> {
+    private func strip(_ state: TabsState, _ actions: TabActions) -> OffscreenWindow<NSView> {
       OffscreenWindow(
-        TabStrip(state: state, actions: actions).frame(width: 700, height: 38), width: 700,
+        TabStrip(state: state, actions: actions).makeView(), width: 700,
         height: 38)
     }
 
@@ -51,9 +51,9 @@
 
     @Test("The native switch preserves both hit targets and mirrors them for right-to-left text")
     func segmentFrames() {
-      let bounds = CGRect(x: 4, y: 6, width: 46, height: 22)
-      let left = CGRect(x: 5, y: 7, width: 22, height: 20)
-      let right = left.offsetBy(dx: 22, dy: 0)
+      let bounds = CGRect(x: 4, y: 6, width: 52, height: 24)
+      let left = CGRect(x: 5, y: 7, width: 25, height: 22)
+      let right = left.offsetBy(dx: 25, dy: 0)
       #expect(MacTabModeButtons.frame(for: .chat, in: bounds, rightToLeft: false) == left)
       #expect(MacTabModeButtons.frame(for: .terminal, in: bounds, rightToLeft: false) == right)
       #expect(MacTabModeButtons.frame(for: .chat, in: bounds, rightToLeft: true) == right)
@@ -74,8 +74,8 @@
           tabs: [], activeID: nil, isFocused: true, isSplit: false, isInTitlebar: false,
           numberedPanes: [], actions: actions, drag: nil, origin: .zero,
           dragChanged: { _, _, _, _ in }, dragEnded: { _, _ in })
-        rail.update(strip, environment: EnvironmentValues())
-        controls.update(tab: tab, environment: EnvironmentValues(), in: owner)
+        rail.update(strip, environment: NativeViewContext())
+        controls.update(tab: tab, environment: NativeViewContext(), in: owner)
       }
       show(first.actions)
       controls.showClose(true, in: owner)
@@ -116,7 +116,7 @@
       func picture(_ mode: SessionViewMode) throws -> Data {
         let state = TabsState(tabs: [self.chat(mode)], selectedID: "chat")
         return try RenderSupport.picture(
-          TabStrip(state: state, actions: TabSpy().actions), width: 320, height: 38)
+          TabStrip(state: state, actions: TabSpy().actions).makeView(), width: 320, height: 38)
       }
       let chat = try picture(.chat)
       #expect(chat != (try picture(.terminal)))
@@ -149,23 +149,17 @@
         (.terminal, "Show Chat", "view chat chat"),
       ] {
         let spy = TabSpy()
-        let view = TabItemView(
-          tab: chat(mode, isPinned: mode == .terminal), isSelected: true, width: 224,
-          actions: spy.actions, canCloseToRight: false
-        )
-        .frame(width: 300, height: 40)
-        let screen = OffscreenWindow(AnyView(view), width: 300, height: 40)
+        let tab = chat(mode, isPinned: mode == .terminal)
+        let screen = strip(TabsState(tabs: [tab], selectedID: tab.id), spy.actions)
         defer { screen.close() }
-        let menu = try #require(try screen.contextMenu(at: CGPoint(x: 150, y: 20)))
+        let point = CGPoint(x: tab.isPinned ? 20 : 150, y: 19)
+        let menu = try #require(try screen.contextMenu(at: point))
         try screen.choose(title, in: menu)
         #expect(spy.calls == [call], "\(title)")
       }
       let spy = TabSpy()
-      let view = TabItemView(
-        tab: chat(nil), isSelected: true, width: 224, actions: spy.actions, canCloseToRight: false
-      )
-      .frame(width: 300, height: 40)
-      let screen = OffscreenWindow(AnyView(view), width: 300, height: 40)
+      let tab = chat(nil)
+      let screen = strip(TabsState(tabs: [tab], selectedID: tab.id), spy.actions)
       defer { screen.close() }
       let menu = try #require(try screen.contextMenu(at: CGPoint(x: 150, y: 20)))
       #expect(menu.item(named: "Show Terminal") == nil && menu.item(named: "Show Chat") == nil)

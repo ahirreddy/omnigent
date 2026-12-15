@@ -4,7 +4,7 @@
 
   extension OffscreenWindow {
     /// Presses at `start`, moves through `points` and optionally lets go. The events go to this
-    /// window alone and follow a SwiftUI `DragGesture`; no system drag session starts.
+    /// window alone and follow a native drag; no system drag session starts.
     func dragGesture(
       from start: CGPoint, through points: [CGPoint], releases: Bool = true
     ) throws {

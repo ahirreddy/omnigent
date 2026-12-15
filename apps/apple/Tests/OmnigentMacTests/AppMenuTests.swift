@@ -7,7 +7,7 @@ import Testing
   @testable import OmnigentMacAppStore
 #endif
 
-/// The app's menus as SwiftUI built them from the scene's commands. Read only: nothing is invoked.
+/// The installed AppKit menu hierarchy and keyboard equivalents.
 /// Routing a command to a window needs a real key window, which runs in the VM.
 @MainActor
 struct AppMenuTests {

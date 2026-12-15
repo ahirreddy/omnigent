@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -11,8 +11,12 @@
   @Suite("Inspector: the changes and agents panels", .serialized)
   @MainActor
   struct InspectorPanelsTests {
-    private func window(_ view: some View) -> OffscreenWindow<AnyView> {
-      OffscreenWindow(AnyView(view.frame(width: 400, height: 500)), width: 400, height: 500)
+    private func window(_ view: AgentsPanel) -> OffscreenWindow<NSView> {
+      OffscreenWindow(view.makeView(), width: 400, height: 500)
+    }
+
+    private func window(_ view: ChangedFilesFallback) -> OffscreenWindow<NSView> {
+      OffscreenWindow(view.makeView(), width: 400, height: 500)
     }
 
     @Test("No changed files says so")
@@ -124,7 +128,8 @@
       for status in AgentTreeActivity.allCases where status != .launching {
         let state = child([("state", status.rawValue)])
         pictures.insert(
-          try RenderSupport.picture(AgentsPanel(state: state, open: nil), width: 300, height: 120))
+          try RenderSupport.picture(
+            AgentsPanel(state: state, open: nil).makeView(), width: 300, height: 120))
       }
       #expect(pictures.count == AgentTreeActivity.allCases.count - 1)
     }
@@ -158,12 +163,11 @@
     private func header(
       _ edit: (inout ConversationViewState) -> Void = { _ in }, showsTitle: Bool = true,
       width: CGFloat = 900
-    ) -> OffscreenWindow<AnyView> {
+    ) -> OffscreenWindow<NSView> {
       var state = ConversationViewState(header: SessionHeader(id: "s", title: "A session"))
       edit(&state)
-      let view = SessionHeaderView(state: state, showsTitle: showsTitle).frame(
-        width: width, height: 100)
-      return OffscreenWindow(AnyView(view), width: width, height: 100)
+      let view = SessionHeaderView(state: state, showsTitle: showsTitle).makeView()
+      return OffscreenWindow(view, width: width, height: 100)
     }
 
     @Test("It shows the title, project and status")
@@ -244,7 +248,8 @@
       func picture(_ count: Int?) throws -> Data {
         var state = ConversationViewState(header: SessionHeader(id: "s", title: "S"))
         if let count { state.sections = [viewers(count)] }
-        return try RenderSupport.picture(SessionHeaderView(state: state), width: 500, height: 60)
+        return try RenderSupport.picture(
+          SessionHeaderView(state: state).makeView(), width: 500, height: 60)
       }
       #expect(try picture(0) == picture(nil))
       #expect(try picture(1) != picture(nil))
@@ -268,9 +273,13 @@
     func compact() throws {
       func picture(_ layout: LayoutWidth) throws -> Data {
         let rendered = try RenderSupport.render(
+          width: 500, height: 60, scheme: .light, layout: layout
+        ) { context in
           SessionHeaderView(
-            state: ConversationViewState(header: SessionHeader(id: "s", title: "S"))),
-          width: 500, height: 60, scheme: .light, layout: layout)
+            state: ConversationViewState(header: SessionHeader(id: "s", title: "S"))
+          )
+          .makeView(in: context)
+        }
         return try #require(rendered.image.tiffRepresentation)
       }
       #expect(try picture(.compact) != picture(.regular))

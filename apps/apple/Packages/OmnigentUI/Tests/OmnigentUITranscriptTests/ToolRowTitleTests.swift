@@ -2,15 +2,15 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
   @MainActor
-  private func mount(_ view: NSView, width: CGFloat) -> OffscreenWindow<Color> {
-    let screen = OffscreenWindow(Color.clear, width: width, height: 320)
+  private func mount(_ view: NSView, width: CGFloat) -> OffscreenWindow<NSView> {
+    let screen = OffscreenWindow(NSView(), width: width, height: 320)
     view.frame = screen.host.bounds
     screen.host.addSubview(view)
     return screen
@@ -19,9 +19,9 @@
   @MainActor
   @Suite("Tool rows show readable titles", .serialized)
   struct ToolRowTitleTests {
-    private func call(_ tool: String, arguments: String) -> Row {
+    private func call(_ tool: String, arguments: String, id: String = "call") -> Row {
       Row(
-        id: "call", role: .tool, text: "",
+        id: id, role: .tool, text: "",
         activity: Activity(
           kind: .toolCall, title: tool, summary: arguments, status: "completed",
           details: [
@@ -40,15 +40,12 @@
     func nativeShellEligibility() {
       let entry = ToolEntry(call: call("Bash", arguments: "{}"), result: nil)
       let live = row(.execution(entry))
-      #expect(TranscriptTableCellStyle.native.drawsNatively(live))
-      #expect(!TranscriptTableCellStyle.hosted.drawsNatively(live))
+      #expect(live.usesNativeCell)
       let summary = row(.summary([entry]))
-      #expect(TranscriptTableCellStyle.native.drawsNatively(summary))
+      #expect(summary.usesNativeCell)
       #expect(summary.toolExecution == nil && summary.toolGroup?.entries == [entry])
-      #expect(!TranscriptTableCellStyle.hosted.drawsNatively(summary))
       #expect(
-        TranscriptTableCellStyle.native.drawsNatively(
-          row(.execution(ToolEntry(call: call("Read", arguments: "{}"), result: nil)))))
+        row(.execution(ToolEntry(call: call("Read", arguments: "{}"), result: nil))).usesNativeCell)
     }
 
     @Test("Older calls use a distinct native disclosure, timing and saved choice")
@@ -162,10 +159,10 @@
           return ToolEntry(call: row, result: result)
         }
         let fragments = ToolRunPresentation.fragments(entries, showsTail: true)
-        return try RenderSupport.render(
-          VStack(spacing: 0) {
-            ForEach(fragments, id: \.id) { fragment in ToolRunFragmentView(fragment: fragment) }
-          }, width: width, scheme: .light, layout: .regular)
+        return try RenderSupport.render(width: width, scheme: .light, layout: .regular) { context in
+          NativeStack(
+            views: fragments.map { ToolRunFragmentView(fragment: $0).makeView(in: context) })
+        }
       }
 
       let short = try render(0, 13, width: 240, firstLine: "pwd")
@@ -185,6 +182,9 @@
       }
     }
 
+  }
+
+  extension ToolRowTitleTests {
     @Test("A compact tool row opens the workspace file independently of its disclosure")
     func openToolFile() throws {
       let relative = "Sources/Documentation/Release Notes.md"
@@ -200,42 +200,35 @@
           "Read", arguments: #"{"file_path":"/work/sample/Sources/Documentation/Release Notes.md"}"#
         ),
         result: nil)
-      let environment = TranscriptTableEnvironment()
-      var values = EnvironmentValues()
-      values.workspaceFileLinks = links
-      environment.values = values
-      let nativeFolds = TranscriptTableFolds()
-      let native = TranscriptTableShellCell(
-        style: .init(environment: environment), folds: nativeFolds)
-      let window = mount(native, width: 240)
-      defer { window.close() }
-      native.show(self.row(.execution(entry)), version: 0, width: 240)
-      let file = native.header.fileButton
-      #expect(!file.isHidden && native.header.command.stringValue == "Read")
-      #expect(file.accessibilityLabel() == "Open file \(relative)")
-      file.performClick(nil)
-      #expect(opened == [WorkspaceFileTarget(path: relative)])
-      #expect(!nativeFolds.isExpanded(entry.disclosureKey, isLive: false))
-      let other = ToolEntry(call: call("Grep", arguments: "{}"), result: nil)
-      native.show(self.row(.execution(other)), version: 1, width: 240)
-      #expect(file.isHidden)
-      file.performClick(nil)
-      #expect(opened.count == 1)
-      opened.removeAll()
       let folds = TranscriptDisclosures()
-      let row = ToolRowView(entry: entry).environment(\.workspaceFileLinks, links)
-        .environment(\.transcriptDisclosures, folds)
-      let rendered = try RenderSupport.render(row, width: 240, scheme: .light, layout: .regular)
+      func row(in context: NativeViewContext) -> NSView {
+        ToolRowView(entry: entry).makeView(
+          in: context.setting(\.workspaceFileLinks, links).setting(\.transcriptDisclosures, folds))
+      }
+      let rendered = try RenderSupport.render(
+        width: 240, scheme: .light, layout: .regular, content: row)
       try RenderSupport.write(rendered, name: "tool-file-split")
-      let screen = OffscreenWindow(row, width: 240, height: 180)
+      let screen = transcriptScreen(row, width: 240, height: 180)
       defer { screen.close() }
+      let cell = try #require(screen.allViews.compactMap { $0 as? TranscriptTableShellCell }.first)
+      let header = cell.header
+      let file = header.fileButton
       try #require(screen.controlFrames.count == 2)
+      #expect(!file.isHidden && header.command.stringValue == "Read")
+      #expect(file.accessibilityLabel() == "Open file \(relative)")
       #expect(try screen.shows(relative))
-      try screen.clickControl(at: 0)
+      try screen.click(file)
       #expect(opened == [WorkspaceFileTarget(path: relative)])
-      #expect(folds.madeChoice("tool-call") == nil)
-      try screen.clickControl(at: 1)
-      #expect(folds.madeChoice("tool-call") == true)
+      #expect(folds.madeChoice(entry.disclosureKey) == nil)
+      // The file operand overlaps the center of the row-wide disclosure.
+      let point = header.convert(CGPoint(x: 12, y: header.bounds.midY), to: screen.host)
+      try screen.click(point)
+      #expect(folds.madeChoice(entry.disclosureKey) == true)
+      #expect(opened.count == 1)
+      let other = ToolEntry(call: call("Grep", arguments: "{}", id: "search"), result: nil)
+      cell.show(self.row(.execution(other)), version: 2, width: 240)
+      #expect(file.isHidden && !header.expanded)
+      file.performClick(nil)
       #expect(opened.count == 1)
     }
 
@@ -249,13 +242,15 @@
         open: { opened.append($0) })
       let entry = ToolEntry(call: call("Read", arguments: "file_path: ~/notes.txt"), result: nil)
       let screen = OffscreenWindow(
-        ToolRowView(entry: entry).environment(\.workspaceFileLinks, links))
+        ToolRowView(entry: entry).makeView(
+          in: NativeViewContext().setting(\.workspaceFileLinks, links)))
       defer { screen.close() }
-      try screen.clickControl(at: 0)
+      let file = try #require(screen.allViews.compactMap { $0 as? TranscriptToolFileButton }.first)
+      try screen.click(file)
       #expect(opened == [WorkspaceFileTarget(path: "/home/example/notes.txt")])
       allowed.value = false
       screen.settle()
-      #expect(screen.controlFrames.count == 1)
+      #expect(file.isHidden && screen.controlFrames.count == 1)
       try screen.clickControl(at: 0)
       #expect(opened.count == 1)
       #expect(links.toolFileTarget("~/notes.txt") == nil)
@@ -272,11 +267,14 @@
       ]
       for (tool, arguments, title, raw) in cases {
         let entry = ToolEntry(call: call(tool, arguments: arguments), result: nil)
-        let screen = OffscreenWindow(ToolRowView(entry: entry))
+        let screen = OffscreenWindow(ToolRowView(entry: entry).makeView(in: NativeViewContext()))
         defer { screen.close() }
         screen.settle()
-        #expect(try screen.shows(title), "\(tool)")
-        #expect(try !screen.shownText().contains(raw), "\(tool)")
+        let header = try #require(
+          screen.allViews.compactMap { $0 as? TranscriptTableShellHeader }.first)
+        #expect(header.command.stringValue == title)
+        #expect(header.toggle.accessibilityLabel() == title)
+        #expect(!header.command.stringValue.contains(raw))
       }
     }
   }
@@ -336,7 +334,8 @@
       screen.settle()
       #expect(document.textView.string == output + "\nnext")
       #expect(document.textView.selectedRange() == NSRange(location: 1, length: 4))
-      #expect(!screen.allViews.contains { $0 is TranscriptTablePieceView<TranscriptShellDetails> })
+      #expect(cell.subviews.contains { $0 === details })
+      #expect(cell.subviews.allSatisfy { $0 === details || $0 === cell.header })
       try screen.click(segment: 1, of: details.picker)
       #expect(choices.disclosures.madeChoice("tool-raw-call") == true)
       let raw = screen.allViews.compactMap { ($0 as? MacCodeBlock.Panel)?.textView.string }
@@ -352,9 +351,9 @@
 
     private func checkDisabledRTL(
       _ reopened: MacToolDetails, entry: ToolEntry, environment: TranscriptTableEnvironment,
-      screen: OffscreenWindow<Color>
+      screen: OffscreenWindow<NSView>
     ) throws {
-      var values = EnvironmentValues()
+      var values = NativeViewContext()
       values.layoutDirection = .rightToLeft
       values.isEnabled = false
       environment.values = values

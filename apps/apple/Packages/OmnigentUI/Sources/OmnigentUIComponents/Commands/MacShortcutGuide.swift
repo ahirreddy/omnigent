@@ -1,30 +1,18 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
-
-  struct MacShortcutGuide: NSViewRepresentable {
-    let groups: [ShortcutGroup]
-    let dismiss: () -> Void
-
-    func makeNSView(context: Context) -> MacShortcutReference { MacShortcutReference() }
-
-    func updateNSView(_ view: MacShortcutReference, context: Context) {
-      view.dismiss = dismiss
-      view.show(groups, locale: context.environment.locale)
-    }
-  }
+  import OmnigentPlatform
 
   final class MacShortcutPanel: NSPanel {
-    let guide = MacShortcutReference()
+    let guide: MacShortcutReference
 
-    init(dismiss: @escaping () -> Void) {
+    init(_ content: KeyboardShortcutsSheet) {
+      guide = content.guide
       super.init(
         contentRect: NSRect(x: 0, y: 0, width: 540, height: 620),
         styleMask: [.titled, .docModalWindow], backing: .buffered, defer: false)
       isReleasedWhenClosed = false
       isRestorable = false
-      guide.dismiss = dismiss
-      contentView = guide
+      contentView = content
       initialFirstResponder = guide.table
       defaultButtonCell = guide.done.cell as? NSButtonCell
     }

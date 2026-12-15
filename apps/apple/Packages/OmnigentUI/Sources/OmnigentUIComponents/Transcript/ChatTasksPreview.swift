@@ -1,4 +1,11 @@
-public import SwiftUI
+import Foundation
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// The chat's one-line task preview (the web's `ChatTasksPreview`): "Tasks 3/7 · Profiling the
 /// request".
@@ -41,60 +48,66 @@ nonisolated public struct ChatTasksPreviewState: Hashable, Sendable {
 
 /// The preview pinned above the chat while the session has tasks; a click opens the Tasks tab.
 /// It reads the tasks itself, so their changes draw it and not the conversation.
-struct ChatTasksPreviewBar: View {
+struct ChatTasksPreviewBar {
   let read: @MainActor () -> ChatTasksPreviewState?
   let open: @MainActor () -> Void
-  @Environment(\.hasDeviceHinge) private var hasHinge
-  @Environment(\.transcriptAppearance) private var appearance
-
-  var body: some View {
-    if let state = read() {
-      Button(action: open) { label(state) }
-        .buttonStyle(.plain)
-        .help(state.planName ?? "Show the Tasks tab")
-        .accessibilityLabel(state.accessibilityLabel)
-        .accessibilityHint("Shows the Tasks tab")
-        .accessibilityIdentifier("tasks-preview")
-        .frame(maxWidth: hasHinge ? appearance.contentWidth.maxWidth : Theme.transcriptWidth)
-        .padding(.horizontal, Theme.Spacing.medium)
-        .padding(.vertical, Theme.Spacing.extraSmall)
-    }
-  }
-
-  private func label(_ state: ChatTasksPreviewState) -> some View {
-    HStack(spacing: Theme.Spacing.small) {
-      Image(systemName: "checklist").accessibilityHidden(true)
-      Text("Tasks").fontWeight(.medium)
-      Text("\(state.finished)/\(state.total)").monospacedDigit().foregroundStyle(.secondary)
+  func makeView(in context: NativeViewContext) -> NativeView {
+    ObservedContent(reading: read) { state in
+      guard let state else { return nil }
+      let row = NativeStack(
+        .horizontal, spacing: Theme.Spacing.small,
+        insets: .init(horizontal: Theme.Spacing.medium, vertical: Theme.Spacing.small),
+        alignment: .center)
+      row.backdrop = ThemeBackdrop(
+        .card(tint: .controlTint.opacity(0.1), stroke: .controlTint.opacity(0.25)),
+        in: context, radius: Theme.Radius.large)
+      row.append(contentIcon("checklist", color: context.controlAccent))
+      row.append(contentLabel("Tasks", font: context.font(.callout, weight: .medium), lines: 1))
+      row.append(
+        contentLabel(
+          "\(state.finished)/\(state.total)",
+          font: .monospacedDigitSystemFont(
+            ofSize: context.font(.callout).pointSize, weight: .regular), color: .secondaryText,
+          lines: 1))
       if let text = state.text {
-        Text("\u{b7}").foregroundStyle(.tertiary)
-        line(text, waiting: state.isWaiting)
-          .lineLimit(1)
-          .truncationMode(.tail)
-          .frame(maxWidth: .infinity, alignment: .leading)
+        row.append(contentLabel("·", font: context.font(.callout), color: .secondaryText))
+        row.append(description(text, waiting: state.isWaiting, in: context), share: 1)
       } else {
-        Spacer(minLength: 0)
+        row.appendSpace()
       }
-      Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
-        .accessibilityHidden(true)
+      row.append(contentIcon("chevron.right", size: 12))
+      let button = PressableContent(row, label: state.accessibilityLabel, in: context, action: open)
+      button.button.identify("tasks-preview")
+      button.button.explain(state.planName ?? "Show the Tasks tab")
+      let width =
+        context.hasDeviceHinge
+        ? context.transcriptAppearance.contentWidth.maxWidth : Theme.transcriptWidth
+      return ContentColumn(
+        button, maximum: width,
+        insets: .init(
+          horizontal: Theme.Spacing.medium,
+          vertical: Theme.Spacing.extraSmall))
     }
-    .font(.callout)
-    .padding(.horizontal, Theme.Spacing.medium)
-    .padding(.vertical, Theme.Spacing.small)
-    .background(.tint.opacity(0.1), in: shape)
-    .overlay { shape.strokeBorder(.tint.opacity(0.25)) }
-    .contentShape(shape)
   }
 
-  /// "Waiting for you" stands out in the attention color, as a session that needs the user.
-  private func line(_ text: String, waiting: Bool) -> Text {
-    guard waiting else { return Text(text) }
-    let lead = ChatTasksPreviewState.waitingForYou
-    let marked = Text(lead).fontWeight(.medium).foregroundStyle(Theme.attention)
-    return Text("\(marked)\(String(text.dropFirst(lead.count)))")
-  }
-
-  private var shape: RoundedRectangle {
-    RoundedRectangle(cornerRadius: Theme.Radius.large, style: .continuous)
+  private func description(_ text: String, waiting: Bool, in context: NativeViewContext)
+    -> NativeView
+  {
+    let detail = contentLabel(text, font: context.font(.callout), lines: 1)
+    if waiting {
+      let attributed = NSMutableAttributedString(string: text)
+      let lead = ChatTasksPreviewState.waitingForYou
+      attributed.addAttributes(
+        [
+          .foregroundColor: Theme.attention.resolve(in: context),
+          .font: context.font(.callout, weight: .medium),
+        ], range: NSRange(location: 0, length: lead.utf16.count))
+      #if os(macOS)
+        detail.attributedStringValue = attributed
+      #else
+        detail.attributedText = attributed
+      #endif
+    }
+    return detail
   }
 }

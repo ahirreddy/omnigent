@@ -1,40 +1,5 @@
 #if os(iOS)
-  internal import SwiftUI
   internal import UIKit
-
-  /// The tools' layer over the page on iPhone and iPad. A tap picks or places; one finger or
-  /// Apple Pencil aims (Annotate) or draws (Draw); two fingers, or a trackpad, scroll the page;
-  /// the pointer and Pencil's hover outline; Escape on a keyboard leaves. Where the system
-  /// prefers Apple Pencil for drawing, fingers scroll and Pencil draws, as in Notes.
-  struct BrowserDesignTouchInput: UIViewRepresentable {
-    let handlers: BrowserDesignInputHandlers
-    let scrolls: Bool
-    let draws: Bool
-    /// The page's view, whose scroll view the layer moves.
-    let page: UIView?
-
-    func makeUIView(context: Context) -> BrowserDesignTouchView {
-      let view = BrowserDesignTouchView()
-      update(view)
-      return view
-    }
-
-    func updateUIView(_ view: BrowserDesignTouchView, context: Context) {
-      update(view)
-    }
-
-    static func dismantleUIView(_ view: BrowserDesignTouchView, coordinator: ()) {
-      if view.isFirstResponder { view.resignFirstResponder() }
-    }
-
-    private func update(_ view: BrowserDesignTouchView) {
-      view.handlers = handlers
-      view.scrolls = scrolls
-      view.draws = draws
-      view.page = page
-      view.applyTouchTypes()
-    }
-  }
 
   /// The touch layer's view: its gestures, Apple Pencil's double tap and the keyboard's Escape.
   final class BrowserDesignTouchView: UIView, UIPencilInteractionDelegate {

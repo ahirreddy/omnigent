@@ -1,6 +1,5 @@
-import Foundation
+public import Foundation
 public import Observation
-public import SwiftUI
 import UniformTypeIdentifiers
 
 #if os(macOS)

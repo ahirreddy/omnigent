@@ -25,13 +25,19 @@ extension ConnectionStore {
   /// The connected account or the verified owner of the saved list currently on screen.
   public var sessionListAccountID: String? {
     if let connectedServer { return connectedServer.accountId }
-    guard let server = savedListServerURL, server == shownServerURL, let viewer = savedListViewerID
-    else { return nil }
+    if offlineServerURL != nil { return offlineListAccountID }
+    return savedListAccountID
+  }
+
+  private var savedListAccountID: String? {
+    guard let server = savedListServerURL, let viewer = savedListViewerID else { return nil }
     return "\(server)\n\(viewer)"
   }
 
   func offlineChanged(_ serverURL: String?) {
     if serverURL != offlineServerURL {
+      // OfflineChanged comes before SavedListShown(nil) when the same cached rows stay visible.
+      offlineListAccountID = serverURL == savedListServerURL ? savedListAccountID : nil
       offlineServerURL = serverURL
       sessionList.paging.restoreOpenFolders(for: sessionListAccountID)
     }

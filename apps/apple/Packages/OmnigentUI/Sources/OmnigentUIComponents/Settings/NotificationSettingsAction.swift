@@ -1,4 +1,5 @@
-public import SwiftUI
+import Foundation
+public import OmnigentPlatform
 
 /// Opens Settings › Notifications on iPhone and iPad (the Mac has its Settings window). Like
 /// ``OpenAppearanceSettingsAction`` it holds no closure, so it stays equal across updates.
@@ -28,7 +29,14 @@ public final class NotificationSettingsPresenter {
   public init() {}
 }
 
-extension EnvironmentValues {
+extension NativeViewContext {
   /// Opens Settings › Notifications; `nil` hides the menu item.
-  @Entry public var openNotificationSettings: OpenNotificationSettingsAction?
+  public var openNotificationSettings: OpenNotificationSettingsAction? {
+    get { self[OpenNotificationSettingsOption.self] }
+    set { self[OpenNotificationSettingsOption.self] = newValue }
+  }
+
+  private enum OpenNotificationSettingsOption: NativeContextKey {
+    static let defaultValue: OpenNotificationSettingsAction? = nil
+  }
 }

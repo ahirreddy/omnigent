@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -20,10 +20,10 @@
 
     private func phone(
       _ state: ConversationViewState
-    ) -> (OffscreenWindow<DecisionDockScreen>, DecisionDockModelHost) {
+    ) -> (OffscreenWindow<NSView>, DecisionDockModelHost) {
       let host = DecisionDockModelHost(state)
       let screen = OffscreenWindow(
-        DecisionDockScreen(host: host, actions: log.actions, layoutWidth: .compact))
+        DecisionDockScreen(host: host, actions: log.actions, layoutWidth: .compact).makeView())
       screen.settle()
       return (screen, host)
     }
@@ -40,8 +40,7 @@
       #expect(try MainLoop.settle(until: { try screen.shows("Do two") }))
       #expect(screen.window.attachedSheet != nil)
       #expect(screen.activeWindow.frame.height >= 560)
-      // Done is the sheet's toolbar button.
-      try screen.tapButton(fromEnd: 0)
+      try screen.clickElement("decision-sheet-done")
       #expect(MainLoop.settle(until: { screen.window.attachedSheet == nil }))
     }
 
@@ -57,40 +56,52 @@
     }
 
     @Test("When nothing is left waiting the sheet closes")
-    func closesWhenEmpty() throws {
+    func closesWhenEmpty() async throws {
       let (screen, host) = phone(.requests([request("one"), request("two")]))
       defer { screen.close() }
       try screen.tapButton(0)
       #expect(MainLoop.settle(until: { screen.window.attachedSheet != nil }))
       host.state = .requests([request("one", answered: true), request("two", answered: true)])
+      await screen.settleTasks()
       #expect(MainLoop.settle(until: { screen.window.attachedSheet == nil }))
     }
 
-    private struct SheetHost: View {
-      @Bindable var host: DecisionDockModelHost
+    private struct SheetHost {
+      let host: DecisionDockModelHost
       let actions: ConversationActions
       let start: [String]
-      @State private var path: [String] = []
-      @State private var closes = 0
 
-      var body: some View {
-        Color.clear.sheet(isPresented: .constant(true)) {
-          VStack {
-            Text(verbatim: "path \(path) closes \(closes)")
-            DecisionSheet(
-              state: host.state, actions: actions, path: $path, close: { closes += 1 })
+      func makeView() -> NSView {
+        ComposerSheetHost(size: CGSize(width: 480, height: 500)) { context in
+          let path = NativeValue.local(start)
+          let closes = NativeValue.local(0)
+          let label = ObservedContent {
+            contentLabel("path \(path.value) closes \(closes.value)", font: context.font(.body))
           }
-          .frame(width: 480, height: 500)
-          .onAppear { path = start }
+          let sheet = DecisionTestSurface {
+            host.state
+          } show: { state, root in
+            if let current = root.content as? DecisionSheetControl {
+              current.refresh(state: state, actions: actions)
+            } else {
+              root.content = DecisionSheet(
+                state: state, actions: actions, path: path, close: { closes.value += 1 }
+              ).makeView(in: context)
+            }
+          }
+          let stack = NativeStack(views: [label])
+          stack.append(sheet, share: 1)
+          return stack
         }
       }
     }
 
     private func sheet(
       _ state: ConversationViewState, start: [String] = []
-    ) -> (OffscreenWindow<SheetHost>, DecisionDockModelHost) {
+    ) -> (OffscreenWindow<NSView>, DecisionDockModelHost) {
       let host = DecisionDockModelHost(state)
-      let screen = OffscreenWindow(SheetHost(host: host, actions: log.actions, start: start))
+      let screen = OffscreenWindow(
+        SheetHost(host: host, actions: log.actions, start: start).makeView())
       // The sheet is up once it shows the path its appearance set.
       _ = try? MainLoop.settle(until: { try screen.shows("path \(start) closes 0") })
       return (screen, host)
@@ -116,23 +127,22 @@
       defer { screen.close() }
       #expect(try screen.shows("Approval required"))
       #expect(try screen.shows("Do one"))
-      // Back, then the card's own Approve.
-      try screen.tapButton(1)
+      try screen.clickElement("sheet-approval-approve-one")
       #expect(log.responses == ["one:Approved"])
     }
 
     @Test("A click on a row of the list opens that request, and Back returns to the list")
-    func rowThenBack() throws {
+    func rowThenBack() async throws {
       let (screen, _) = sheet(.requests([request("one"), request("two")]))
       defer { screen.close() }
       #expect(try screen.shows("path [] closes 0"))
       #expect(try !screen.shows("Approval required"))
-      // 0 is the first request's row, 1 the second's.
-      try screen.clickRow(1)
+      try screen.clickElement("sheet-decision-select-two")
+      await screen.settleTasks()
       #expect(try MainLoop.settle(until: { try screen.shows("Approval required") }))
       #expect(try screen.shows("path [\"two\"] closes 0"))
-      // Back comes first, before the card's own buttons.
-      try screen.tapButton(0)
+      try screen.clickElement("decision-sheet-back")
+      await screen.settleTasks()
       #expect(try MainLoop.settle(until: { try !screen.shows("Approval required") }))
       #expect(try screen.shows("path [] closes 0"))
       #expect(log.responses.isEmpty)
@@ -147,30 +157,33 @@
     }
 
     @Test("Answering the open request goes back to the list; answering them all closes")
-    func returnsToList() throws {
+    func returnsToList() async throws {
       let (screen, host) = sheet(.requests([request("one"), request("two")]), start: ["one"])
       defer { screen.close() }
       #expect(try screen.shows("path [\"one\"] closes 0"))
       host.state = .requests([request("one", answered: true), request("two")])
+      await screen.settleTasks()
       #expect(try MainLoop.settle(until: { try screen.shows("path [] closes 0") }))
       host.state = .requests([request("one", answered: true), request("two", answered: true)])
+      await screen.settleTasks()
       #expect(try MainLoop.settle(until: { try screen.shows("path [] closes 1") }))
     }
 
     @Test("Another request being answered leaves the open one where it is")
-    func staysOpen() throws {
+    func staysOpen() async throws {
       let (screen, host) = sheet(.requests([request("one"), request("two")]), start: ["one"])
       defer { screen.close() }
       host.state = .requests([request("one"), request("two", answered: true)])
-      screen.settle(0.5)
+      await screen.settleTasks()
       #expect(try screen.shows("path [\"one\"] closes 0"))
     }
 
     @Test("Done closes the sheet")
-    func done() throws {
+    func done() async throws {
       let (screen, _) = sheet(.requests([request("one")]))
       defer { screen.close() }
-      try screen.tapButton(fromEnd: 0)
+      try screen.clickElement("decision-sheet-done")
+      await screen.settleTasks()
       #expect(try screen.shows("closes 1"))
     }
   }

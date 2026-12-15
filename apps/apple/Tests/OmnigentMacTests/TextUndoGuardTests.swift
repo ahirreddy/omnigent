@@ -1,5 +1,7 @@
 import AppKit
-import SwiftUI
+import Observation
+import OmnigentPlatform
+import OmnigentUIComponents
 import Testing
 
 #if OMNIGENT_CHROMIUM
@@ -18,9 +20,8 @@ struct TextUndoGuardTests {
     var text = ""
   }
 
-  private struct Editor: View {
-    @Bindable var draft: Draft
-    var body: some View { TextEditor(text: $draft.text).frame(width: 300, height: 200) }
+  private func editor(for draft: Draft) -> ContentField {
+    ContentField("Draft", text: NativeValue.constant(draft).text, lines: 1...8, in: .init())
   }
 
   private final class Marker: NSObject {
@@ -49,7 +50,7 @@ struct TextUndoGuardTests {
     return view.subviews.lazy.compactMap { find(in: $0) }.first
   }
 
-  /// Lets SwiftUI update and main-queue work run.
+  /// Allows model observation and main-queue work to run.
   private func settle() async throws {
     try await Task.sleep(for: .milliseconds(150))
   }
@@ -63,7 +64,7 @@ struct TextUndoGuardTests {
   @Test func undoAfterATextEditorIsClearedLeavesItEmpty() async throws {
     let draft = Draft()
     let (window, textView) = try await focusedTextView(
-      in: NSHostingView(rootView: Editor(draft: draft)))
+      in: editor(for: draft))
     defer { window.close() }
     try await type(Self.typed, into: textView)
     #expect(draft.text == Self.typed)
@@ -80,7 +81,7 @@ struct TextUndoGuardTests {
   @Test func otherUndoInTheWindowSurvives() async throws {
     let draft = Draft()
     let (window, textView) = try await focusedTextView(
-      in: NSHostingView(rootView: Editor(draft: draft)))
+      in: editor(for: draft))
     defer { window.close() }
     let marker = Marker()
     window.undoManager?.registerUndo(
@@ -98,7 +99,7 @@ struct TextUndoGuardTests {
   @Test func typingUndoesAndRedoes() async throws {
     let draft = Draft()
     let (window, textView) = try await focusedTextView(
-      in: NSHostingView(rootView: Editor(draft: draft)))
+      in: editor(for: draft))
     defer { window.close() }
     try await type(Self.typed, into: textView)
 
@@ -119,7 +120,7 @@ struct TextUndoGuardTests {
   @Test func typingAfterAClearUndoesOnlyThatTyping() async throws {
     let draft = Draft()
     let (window, textView) = try await focusedTextView(
-      in: NSHostingView(rootView: Editor(draft: draft)))
+      in: editor(for: draft))
     defer { window.close() }
     try await type(Self.typed, into: textView)
     draft.text = ""
@@ -136,7 +137,7 @@ struct TextUndoGuardTests {
   @Test func aDraftReplacedByALongerOneUndoesNothing() async throws {
     let draft = Draft()
     let (window, textView) = try await focusedTextView(
-      in: NSHostingView(rootView: Editor(draft: draft)))
+      in: editor(for: draft))
     defer { window.close() }
     try await type(Self.typed, into: textView)
     draft.text = "another session's much longer draft"

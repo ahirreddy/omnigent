@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -19,19 +19,24 @@
     private let lead = SessionFamilyMetrics.lead
 
     /// The fixture sidebar with Gateway open, Key Rotation selected and Loose Notes hovered.
-    private func sidebar() throws -> OffscreenWindow<SidebarHarness> {
+    private func sidebar() throws -> OffscreenWindow<NSView> {
       let spy = SidebarSpy(Fixture.state)
       UserDefaults.standard.set(
         Fixture.project.id, forKey: SidebarNavigationOrder.expandedProjectsKey)
       spy.selection = .session("keys")
       let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 320, height: 1040)
-      try screen.hoverRow(try #require(try screen.listRow(of: "loose")))
+      let row = try #require(try screen.listRow(of: "loose"))
+      let loose = try #require(
+        screen.list?.view(atColumn: 0, row: row, makeIfNecessary: false) as? MacSidebarSessionCell)
+      loose.mouseEntered(with: NSEvent())
+      screen.settle()
+      #expect(loose.face.controls?.isHidden == false)
       return screen
     }
 
     /// Session rows by id and folder rows by project id, as drawn.
     private func drawn(
-      _ screen: OffscreenWindow<SidebarHarness>, sessions: [String], folders: [String] = []
+      _ screen: OffscreenWindow<NSView>, sessions: [String], folders: [String] = []
     ) throws -> [String: DrawnRow] {
       let ids = Dictionary(
         sessions.map { ("session-row-\($0)", $0) } + folders.map { ("sidebar-project-\($0)", $0) },
@@ -51,6 +56,20 @@
 
     private func middle(_ span: ClosedRange<CGFloat>) -> CGFloat {
       (span.lowerBound + span.upperBound) / 2
+    }
+
+    private func disclosure(_ identifier: String, in screen: OffscreenWindow<NSView>)
+      throws -> CGRect
+    {
+      try screen.withAccessibilityTree {
+        let button = try #require(try screen.listElement(identifier) as? NSButton)
+        let frame = button.convert(button.bounds, to: screen.host)
+        // AppKit extends the accessibility frame beyond the button on each side.
+        let accessible = try screen.listElementFrame(identifier)
+        #expect(abs(accessible.midX - frame.midX) <= 0.5 && accessible.width >= frame.width)
+        #expect(abs(frame.width - SessionFamilyMetrics.gutter) < 0.5)
+        return frame
+      }
     }
 
     @Test("A row with children and one without line up: one icon and title x per level")
@@ -114,13 +133,10 @@
       let heads = ["rollout", "spokes", "monitor", "research"]
       let childless = ["workers", "keys", "internals", "loose"]
       let rows = try drawn(screen, sessions: heads + childless)
-      let chevrons = try screen.withAccessibilityTree {
-        try heads.map { try screen.listElementFrame("session-family-toggle-\($0)") }
-      }
-      for (id, chevron) in zip(heads, chevrons) {
+      for id in heads {
+        let chevron = try disclosure("session-family-toggle-\(id)", in: screen)
         let mark = try icon(rows[id], id)
         #expect(abs(chevron.minX - (mark.lowerBound - lead)) <= 1, "\(id)'s chevron at \(chevron)")
-        #expect(abs(chevron.width - SessionFamilyMetrics.gutter) < 0.5)
         let lead = rows[id]?.lead ?? []
         #expect(lead.count == 1, "\(id)'s gutter draws its chevron alone: \(lead)")
       }
@@ -129,37 +145,30 @@
       }
     }
 
-    @Test("A folder's icon and name sit flush left; its sessions and Show more line up outside it")
+    @Test("A folder, its sessions and Show more follow the same columns as outside sessions")
     func folderRowsLineUp() throws {
       let screen = try sidebar()
       defer { screen.close() }
       let rows = try drawn(screen, sessions: ["workers"] + Fixture.inProject, folders: ["gateway"])
       let top = try icon(rows["workers"], "workers")
       let folder = try icon(rows["gateway"], "gateway")
-      // Where a head's chevron starts, a gutter before the session icons.
-      let flushLeft = top.lowerBound - SessionFamilyMetrics.lead
-      #expect(abs(folder.lowerBound - flushLeft) <= 1.5, "folder at \(folder), top \(top)")
+      #expect(abs(middle(folder) - middle(top)) <= 1, "folder at \(folder), top \(top)")
       let name = try #require(rows["gateway"]?.title)
-      let markAndSpacing = SessionFamilyMetrics.markWidth + Theme.Spacing.small
-      #expect(abs(name - folder.lowerBound - markAndSpacing) <= 2, "name at \(name)")
+      let title = try #require(rows["workers"]?.title)
+      #expect(abs(name - title) <= 1.5, "folder name at \(name), session title at \(title)")
       for id in Fixture.inProject {
         let mark = try icon(rows[id], id)
         #expect(abs(mark.lowerBound - top.lowerBound) <= 1, "\(id) at \(mark)")
       }
-      let showMore = try screen.withAccessibilityTree {
-        try screen.listElementFrame("project-show-more-gateway")
-      }
       // Show more's button spans its row; its text starts where the sessions' icons do.
+      let more = try screen.drawnRows(["project-show-more-gateway"], in: Snapshot(screen))
       let sessions = try icon(rows["spokes"], "spokes")
-      let text = try #require(
-        try Snapshot(screen).firstInk(
-          from: sessions.lowerBound - 8, to: showMore.midX, along: showMore.midY,
-          against: CGPoint(x: sessions.lowerBound - 4, y: showMore.midY)))
+      let text = try #require(more["project-show-more-gateway"]?.marks.first?.lowerBound)
       #expect(abs(text - sessions.lowerBound) <= 1.5, "Show more at \(text)")
     }
 
-    @Test("A folder's expand button trails its row; a head's chevron leads")
-    func folderExpandButtonTrails() throws {
+    @Test("Open and closed folders share the leading disclosure gutter with family heads")
+    func folderDisclosuresLineUp() throws {
       let screen = try sidebar()
       defer { screen.close() }
       let folders = ["gateway", "tools"]
@@ -167,13 +176,14 @@
       for head in ["rollout", "monitor"] {
         #expect(rows[head]?.lead.count == 1, "\(head) leads with its chevron")
       }
-      let buttons = try screen.withAccessibilityTree {
-        try folders.map { try screen.listElementFrame("sidebar-project-toggle-\($0)") }
-      }
-      for (id, button) in zip(folders, buttons) {
+      let head = try disclosure("session-family-toggle-rollout", in: screen)
+      for id in folders {
+        let button = try disclosure("sidebar-project-toggle-\(id)", in: screen)
         let row = try #require(rows[id], "\(id) is drawn")
-        #expect(row.lead.isEmpty, "\(id) draws before its icon: \(row.lead)")
-        #expect(button.minX > row.frame.midX, "\(id)'s button at \(button) trails its row")
+        #expect(abs(button.minX - head.minX) <= 0.5)
+        #expect(row.lead.count == 1, "\(id)'s gutter draws its chevron alone: \(row.lead)")
+        let chevron = try #require(row.lead.first)
+        #expect(button.minX <= chevron.lowerBound && chevron.upperBound <= button.maxX)
       }
     }
 

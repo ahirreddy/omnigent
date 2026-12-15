@@ -3,7 +3,6 @@
   import OmnigentCoreFFI
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentRemoteBrowser
@@ -35,7 +34,7 @@
       await hosted.hostSends(HostedStore.snapshot(connection: Self.ended))
       let log = ReopenLog()
       let screen = OffscreenWindow(
-        RemoteBrowserTabView(store: hosted.store, reopen: { log.addresses.append($0) }),
+        RemoteBrowserPage(store: hosted.store, reopen: { log.addresses.append($0) }),
         width: 900, height: 600)
       defer { screen.close() }
       #expect(try screen.shows("This remote tab ended"))
@@ -56,7 +55,7 @@
       defer { hosted.finish() }
       await hosted.hostSends(HostedStore.snapshot(connection: Self.ended))
       let screen = OffscreenWindow(
-        RemoteBrowserTabView(store: hosted.store), width: 900, height: 600)
+        RemoteBrowserPage(store: hosted.store), width: 900, height: 600)
       defer { screen.close() }
       #expect(try screen.shows("This remote tab ended"))
       #expect(try !screen.shows("Reopen"))

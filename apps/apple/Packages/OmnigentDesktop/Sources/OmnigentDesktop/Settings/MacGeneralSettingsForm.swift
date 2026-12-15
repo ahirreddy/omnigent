@@ -1,66 +1,65 @@
 import AppKit
 import OmnigentPlatform
-import SwiftUI
 
-/// The General pane's scrolling document. Native controls retain their models, focus and
-/// accessibility elements; settings supplied by an edition can still use ordinary SwiftUI rows.
-struct MacGeneralSettingsForm<Content: View>: View {
-  @ViewBuilder let content: () -> Content
+/// A scrolling document that keeps the controls and their field editors across model updates.
+final class MacGeneralSettingsForm: NSScrollView {
+  private let observation = NativeObservation()
+  private let sections: (NativeViewContext) -> [DesktopSettingsSection]
+  private let owner: GeneralSettingsOwner
+  private var context: NativeViewContext
 
-  var body: some View {
-    Group(sections: content()) { sections in SettingsSectionList(sections: sections) }
-  }
-}
-
-private struct SettingsSectionList: NSViewRepresentable {
-  let sections: SectionCollection
-
-  final class Coordinator {
-    var owner = GeneralSettingsOwner()
-  }
-
-  func makeCoordinator() -> Coordinator {
-    Coordinator()
-  }
-
-  func makeNSView(context: Context) -> NSScrollView {
-    let owner = context.environment.generalSettingsOwner
-    context.coordinator.owner = owner
-    let scroll = NSScrollView()
-    scroll.scrollerStyle = .overlay
-    scroll.drawsBackground = false
-    scroll.hasVerticalScroller = true
-    scroll.autohidesScrollers = true
-    let document = owner.value?.document ?? SettingsDocument()
-    owner.value?.document = nil
-    document.autoresizingMask = [.width]
-    scroll.documentView = document
-    return scroll
+  init(
+    in context: NativeViewContext = .init(), retainsControls: Bool = false,
+    sections: @escaping (NativeViewContext) -> [DesktopSettingsSection]
+  ) {
+    self.sections = sections
+    self.context = context
+    owner = retainsControls ? context[GeneralSettingsOwner.self] : GeneralSettingsOwner()
+    super.init(frame: .zero)
+    scrollerStyle = .overlay
+    drawsBackground = false
+    hasVerticalScroller = true
+    autohidesScrollers = true
+    update(in: context)
   }
 
-  static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
-    guard let document = scroll.documentView as? SettingsDocument,
-      let owner = coordinator.owner.value, owner.scope == coordinator.owner.window
-    else { return }
-    scroll.documentView = nil
-    document.leave()
-    owner.document = document
+  required init?(coder: NSCoder) { nil }
+
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    if unsafe window != nil {
+      if documentView == nil { update(in: context) }
+    } else if let document = documentView as? SettingsDocument, let retention = owner.value,
+      retention.scope == owner.window
+    {
+      observation.cancel()
+      documentView = nil
+      document.leave()
+      retention.document = document
+    }
   }
 
-  func updateNSView(_ scroll: NSScrollView, context: Context) {
-    guard let document = scroll.documentView as? SettingsDocument else { return }
-    document.apply(sections, in: context.environment)
+  func update(in context: NativeViewContext) {
+    self.context = context
+    if documentView == nil {
+      let document = owner.value?.document ?? SettingsDocument()
+      owner.value?.document = nil
+      document.autoresizingMask = [.width]
+      documentView = document
+    }
+    observation.observe { [weak self] in
+      guard let self, let document = documentView as? SettingsDocument else { return }
+      document.apply(sections(self.context), in: self.context)
+    }
   }
 }
 
 final class SettingsDocument: NSView {
   private enum Part: Hashable {
-    case nativeSection(SectionConfiguration.ID)
-    case hostedSections(SectionConfiguration.ID)
-    case header(SectionConfiguration.ID)
-    case footer(SectionConfiguration.ID)
-    case nativeRow(Subview.ID)
-    case hostedRow(Subview.ID)
+    case header(Int)
+    case footer(Int)
+    case row(Int, Int, ObjectIdentifier)
+    case control(NativeSettingsContent.ReuseID, Int)
   }
 
   private struct Entry {
@@ -73,8 +72,6 @@ final class SettingsDocument: NSView {
 
   private var entries: [Entry] = []
   private var retained: [Part: NSView] = [:]
-  private var nativeKeys: [Part: AppKitSettingsContent.ReuseID] = [:]
-  private var parked: [AppKitSettingsContent.ReuseID: NSView] = [:]
   private var cards: [Range<Int>] = []
   private var cardFrames: [CGRect] = []
   private var separators: [CGRect] = []
@@ -113,102 +110,71 @@ final class SettingsDocument: NSView {
     cards.removeAll()
     cardFrames.removeAll()
     separators.removeAll()
-    parked.removeAll()
-    let groups = Dictionary(grouping: nativeKeys, by: \.value)
-    for (id, occurrences) in groups where occurrences.count == 1 {
-      if let key = occurrences.first?.key { parked[id] = retained[key] }
+    retained = retained.filter { key, _ in
+      if case .control(_, 0) = key { return true }
+      return false
     }
-    retained.removeAll()
-    nativeKeys.removeAll()
     subviews = []
     setAccessibilityChildren([])
   }
 
-  func apply(_ sections: SectionCollection, in environment: EnvironmentValues) {
+  func apply(_ sections: [DesktopSettingsSection], in environment: NativeViewContext) {
     entries.removeAll(keepingCapacity: true)
     cards.removeAll(keepingCapacity: true)
-    nativeKeys.removeAll(keepingCapacity: true)
-    var hosted: [SectionConfiguration] = []
-    func flushHosted() {
-      guard let first = hosted.first else { return }
-      appendHosted(
-        .hostedSections(first.id), .init(views: [], role: .rows, sections: hosted),
-        margin: 0, gap: sectionGap, in: environment)
-      hosted.removeAll(keepingCapacity: true)
-    }
-    for section in sections {
-      if let control = section.containerValues.appKitSettingsContent {
-        flushHosted()
-        appendNative(
-          .nativeSection(section.id), control, margin: 0, gap: sectionGap, in: environment)
-      } else if section.content.contains(where: { $0.containerValues.appKitSettingsContent != nil })
-      {
-        flushHosted()
-        appendRows(section, in: environment)
-      } else {
-        hosted.append(section)
+    var instances: [NativeSettingsContent.ReuseID: Int] = [:]
+    var gap: CGFloat = 20
+    for (index, section) in sections.enumerated() where !section.rows.isEmpty {
+      if let title = section.title {
+        appendLabel(.header(index), title: title, heading: true, gap: gap, in: environment)
+        gap = 10
+      }
+      let start = entries.count
+      let margin: CGFloat = section.drawsCard ? 10 : 0
+      for (row, control) in section.rows.enumerated() {
+        let part: Part
+        if let id = control.reuseID {
+          part = .control(id, instances[id, default: 0])
+          instances[id, default: 0] += 1
+        } else {
+          part = .row(index, row, control.viewType)
+        }
+        let view = retained[part] ?? control.makeView()
+        control.update(view, environment)
+        (view as? NativeLayoutView)?.sizeDidChange = { [weak self] in self?.needsLayout = true }
+        entries.append(
+          Entry(
+            key: part, view: view, margin: margin, gap: row == 0 ? gap + margin : 20,
+            height: { control.height(view, $0) }))
+      }
+      if section.drawsCard { cards.append(start..<entries.count) }
+      gap = section.drawsCard ? 40 : 0
+      if let footer = section.footer {
+        appendLabel(.footer(index), title: footer, heading: false, gap: 16, in: environment)
+        gap = 32
       }
     }
-    flushHosted()
     let current = Dictionary(uniqueKeysWithValues: entries.map { ($0.key, $0.view) })
     for (key, view) in retained where current[key] == nil { view.removeFromSuperview() }
     let ordered = entries.map(\.view)
     if !subviews.elementsEqual(ordered, by: { $0 === $1 }) {
       subviews = ordered
       setAccessibilityChildren(subviews)
-      unsafe window?.recalculateKeyViewLoop()
+      Task { @MainActor [weak self] in unsafe self?.window?.recalculateKeyViewLoop() }
     }
-    parked.removeAll()
     retained = current
     needsLayout = true
   }
 
-  private var sectionGap: CGFloat {
-    guard let last = entries.last else { return 20 }
-    switch last.key {
-    case .nativeSection: return 0
-    case .footer: return 32
-    default: return 40
-    }
-  }
-
-  private func appendRows(_ section: SectionConfiguration, in environment: EnvironmentValues) {
-    let gap = sectionGap
-    appendLabel(
-      .header(section.id), views: section.header, heading: true, gap: gap, in: environment)
-    let start = entries.count
-    let firstGap: CGFloat = section.header.isEmpty ? gap + 10 : 20
-    for row in section.content {
-      let rowGap = entries.count == start ? firstGap : 20
-      if let control = row.containerValues.appKitSettingsContent {
-        appendNative(.nativeRow(row.id), control, margin: 10, gap: rowGap, in: environment)
-      } else {
-        appendHosted(
-          .hostedRow(row.id), .init(views: [row], role: .rows),
-          margin: 10, gap: rowGap, in: environment)
-      }
-    }
-    cards.append(start..<entries.count)
-    appendLabel(
-      .footer(section.id), views: section.footer, heading: false, gap: 16, in: environment)
-  }
-
   private func appendLabel(
-    _ key: Part, views: SubviewsCollection, heading: Bool,
-    gap: CGFloat, in environment: EnvironmentValues
+    _ key: Part, title: LocalizedStringResource, heading: Bool, gap: CGFloat,
+    in environment: NativeViewContext
   ) {
-    guard let first = views.first else { return }
-    guard views.count == 1, var resource = first.containerValues.settingsFormLabel else {
-      appendHosted(
-        key, .init(views: Array(views), role: heading ? .header : .footer),
-        margin: 10, gap: gap, in: environment)
-      return
-    }
+    var resource = title
     resource.locale = environment.locale
     let label = retained[key] as? NSTextField ?? NSTextField(wrappingLabelWithString: "")
     label.font = .preferredFont(forTextStyle: heading ? .headline : .caption1)
     label.textColor = heading ? .labelColor : .secondaryLabelColor
-    label.alignment = environment.layoutDirection == .rightToLeft ? .right : .left
+    label.alignment = environment.isRightToLeft ? .right : .left
     let text = String(localized: resource)
     if label.stringValue != text { label.stringValue = text }
     if heading { label.setAccessibilityRole(.init(rawValue: "AXHeading")) }
@@ -220,47 +186,6 @@ final class SettingsDocument: NSView {
             label.cell?.cellSize(
               forBounds: CGRect(x: 0, y: 0, width: width, height: .greatestFiniteMagnitude)
             ).height ?? 0)
-        }))
-  }
-
-  private func appendNative(
-    _ key: Part, _ control: AppKitSettingsContent, margin: CGFloat,
-    gap: CGFloat, in environment: EnvironmentValues
-  ) {
-    nativeKeys[key] = control.reuseID
-    let view =
-      retained[key] ?? control.reuseID.flatMap { parked.removeValue(forKey: $0) }
-      ?? control.makeView()
-    control.update(view, environment)
-    entries.append(
-      Entry(
-        key: key, view: view, margin: margin, gap: gap,
-        height: { control.height(view, $0) }))
-  }
-
-  private func appendHosted(
-    _ key: Part, _ content: SettingsFragment, margin: CGFloat,
-    gap: CGFloat, in environment: EnvironmentValues
-  ) {
-    let existing = retained[key] as? SettingsFragmentHost
-    let measurement = existing?.controller.rootView.measurement ?? FragmentMeasurement()
-    measurement.document = self
-    let root = HostedFragment(content: content, environment: environment, measurement: measurement)
-    let host: SettingsFragmentHost
-    if let existing {
-      host = existing
-      host.controller.rootView = root
-    } else {
-      host = SettingsFragmentHost(rootView: root)
-    }
-    entries.append(
-      Entry(
-        key: key, view: host, margin: margin, gap: gap,
-        height: { width in
-          if measurement.size.width == width { return measurement.size.height }
-          return host.controller.sizeThatFits(
-            in: CGSize(width: width, height: .greatestFiniteMagnitude)
-          ).height
         }))
   }
 
@@ -303,90 +228,5 @@ final class SettingsDocument: NSView {
     }
     NSColor.separatorColor.withAlphaComponent(0.12).setFill()
     for divider in separators where divider.intersects(dirtyRect) { divider.fill() }
-  }
-}
-
-private final class FragmentMeasurement {
-  weak var document: NSView?
-  private(set) var size: CGSize = .zero
-
-  func update(_ next: CGSize) {
-    guard size != next else { return }
-    size = next
-    document?.needsLayout = true
-  }
-}
-
-private struct HostedFragment: View {
-  let content: SettingsFragment
-  let environment: EnvironmentValues
-
-  let measurement: FragmentMeasurement
-
-  var body: some View {
-    content.environment(\.self, environment)
-      .fixedSize(horizontal: false, vertical: true)
-      .onGeometryChange(for: CGSize.self, of: { $0.size }, action: { measurement.update($0) })
-  }
-}
-
-private final class SettingsFragmentHost: NSView {
-  let controller: NSHostingController<HostedFragment>
-
-  init(rootView: HostedFragment) {
-    controller = NSHostingController(rootView: rootView)
-    super.init(frame: .zero)
-    let hosted = controller.view
-    hosted.frame = bounds
-    hosted.autoresizingMask = [.width, .height]
-    addSubview(hosted)
-  }
-
-  required init?(coder: NSCoder) { nil }
-}
-
-private struct SettingsFragment: View {
-  enum Role { case header, rows, footer }
-  let views: [Subview]
-  let role: Role
-  var sections: [SectionConfiguration] = []
-
-  @ViewBuilder var body: some View {
-    if sections.isEmpty {
-      rows
-    } else {
-      VStack(alignment: .leading, spacing: 30) {
-        ForEach(sections) { section in
-          VStack(alignment: .leading, spacing: 10) {
-            if !section.header.isEmpty {
-              Self(views: Array(section.header), role: .header).rows.padding(
-                .horizontal, 10)
-            }
-            if !section.content.isEmpty {
-              Self(views: Array(section.content), role: .rows).rows.padding(10)
-                .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
-            }
-            if !section.footer.isEmpty {
-              Self(views: Array(section.footer), role: .footer).rows.padding(
-                .horizontal, 10)
-            }
-          }
-        }
-      }
-    }
-  }
-
-  private var rows: some View {
-    VStack(alignment: .leading, spacing: role == .rows ? 10 : 0) {
-      ForEach(views) { child in
-        if role == .rows, child.id != views.first?.id { Divider() }
-        child
-      }
-    }
-    .font(role == .header ? .headline : (role == .footer ? .caption : .body))
-    .foregroundStyle(role == .footer ? .secondary : .primary)
-    .toggleStyle(.switch)
-    .pickerStyle(.menu)
-    .frame(maxWidth: .infinity, alignment: .leading)
   }
 }

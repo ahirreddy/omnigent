@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 /// QuickPick actions supplied by the focused conversation and its terminal.
 @MainActor
@@ -6,11 +6,11 @@ struct FocusedPaletteCommand {
   let id: String
   let title: String
   let symbol: String
-  let shortcut: KeyboardShortcut?
+  let shortcut: AppShortcut?
   let action: KeyPath<SessionCommandActions, (@MainActor () -> Void)?>
 
   private init(
-    _ id: String, _ title: String, _ symbol: String, _ shortcut: KeyboardShortcut?,
+    _ id: String, _ title: String, _ symbol: String, _ shortcut: AppShortcut?,
     _ action: KeyPath<SessionCommandActions, (@MainActor () -> Void)?>
   ) {
     self.id = id

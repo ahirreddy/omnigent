@@ -17,7 +17,6 @@ let package = Package(
   platforms: [.iOS("26.0"), .macOS("26.0")],
   products: [
     .library(name: "OmnigentViewTesting", targets: ["OmnigentViewTesting"]),
-    // Opt-in: a test target that links this records SwiftUI's view tree in its whole process.
     .library(name: "OmnigentViewTextReading", targets: ["OmnigentViewTextReading"]),
   ],
   targets: [
@@ -28,11 +27,9 @@ let package = Package(
     ),
     // Guards the test runner's run loop from the moment a test bundle loads.
     .target(name: "OmnigentViewTestingBootstrap"),
-    // Tells SwiftUI to record its view tree, which must happen before the process's first view.
-    .target(name: "OmnigentViewDebugBootstrap"),
     .target(
       name: "OmnigentViewTextReading",
-      dependencies: ["OmnigentViewTesting", "OmnigentViewDebugBootstrap"],
+      dependencies: ["OmnigentViewTesting"],
       swiftSettings: strictSwiftSettings
     ),
     .testTarget(

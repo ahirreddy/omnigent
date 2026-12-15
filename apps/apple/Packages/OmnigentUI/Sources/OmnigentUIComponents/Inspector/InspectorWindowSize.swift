@@ -1,16 +1,18 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// Keeps a chat's width when its workspace opens, up to the screen's usable width.
-  struct InspectorWindowSize: NSViewRepresentable {
+  struct InspectorWindowSize: NativeControlConfiguration {
     var isPresented: Bool
     var width: CGFloat
     var enabled: Bool
 
-    func makeNSView(context: Context) -> Probe { Probe() }
+    typealias Coordinator = Void
+    typealias Control = Probe
+    func makeControl(context: Context) -> Probe { Probe() }
 
-    func updateNSView(_ view: Probe, context: Context) {
+    func refresh(_ view: Probe, context: Context) {
       view.update(self)
     }
 

@@ -1,6 +1,6 @@
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
   @testable import OmnigentUIComponents
@@ -12,12 +12,11 @@
   /// The style text rows draw in, from a chat environment with the TextKit renderer at 2x,
   /// which the test adds to.
   @MainActor
-  func textRowStyle(_ transform: (inout EnvironmentValues) -> Void = { _ in })
+  func textRowStyle(_ transform: (inout NativeViewContext) -> Void = { _ in })
     -> TranscriptCollectionTextStyle
   {
     let environment = TranscriptTableEnvironment()
-    var values = EnvironmentValues()
-    values.messageTextRenderer = .textKit
+    var values = NativeViewContext()
     values.layoutWidth = .compact
     values.displayScale = 2
     transform(&values)

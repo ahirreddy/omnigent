@@ -1,22 +1,8 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// Hosts the cached Ghostty surface and its native controls in a session or shell tab.
-  struct MacAttachedTerminal: NSViewRepresentable {
-    let controller: TerminalSurfaceController
-
-    func makeNSView(context: Context) -> MacTerminalPage { MacTerminalPage(frame: .zero) }
-
-    func updateNSView(_ page: MacTerminalPage, context: Context) {
-      page.show(controller, environment: context.environment)
-    }
-
-    static func dismantleNSView(_ page: MacTerminalPage, coordinator: Void) {
-      page.unmount()
-    }
-  }
-
   final class MacTerminalPage: NSView {
     private weak var controller: TerminalSurfaceController?
     private let links = TerminalLinkHandler()
@@ -39,7 +25,9 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-    func show(_ next: TerminalSurfaceController, environment: EnvironmentValues) {
+    func show(
+      _ next: TerminalSurfaceController, opener: TerminalLinkOpener?, environment: NativeViewContext
+    ) {
       if controller !== next {
         unmount()
         controller = next
@@ -51,7 +39,7 @@
         needsLayout = true
       }
       guard unsafe next.view.superview === self else { return }
-      links.bind(to: next, opener: environment.openTerminalURL)
+      links.bind(to: next, opener: opener)
       let title = next.title ?? String(localized: "Terminal")
       if accessibilityLabel() != title { setAccessibilityLabel(title) }
       let appearance = next.runtime.appearance.colorScheme

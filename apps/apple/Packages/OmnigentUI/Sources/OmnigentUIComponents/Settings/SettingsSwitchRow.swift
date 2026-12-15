@@ -1,5 +1,5 @@
+import Foundation
 import OmnigentPlatform
-import SwiftUI
 
 #if os(macOS)
   import AppKit
@@ -11,52 +11,23 @@ import SwiftUI
   typealias SettingsToggle = UISwitch
 #endif
 
-struct SettingsSwitchRow: View {
+struct SettingsSwitchRow {
   let title: LocalizedStringResource
   let detail: LocalizedStringResource
   let identifier: String
-  @Binding var isOn: Bool
+  @NativeValue var isOn: Bool
 
-  var body: some View {
-    #if os(macOS)
-      SettingsSwitchControl(row: self).id(identifier)
-    #else
-      SettingsSwitchControl(row: self).settingsSearchAnchor(identifier)
-    #endif
+  func makeView(in context: NativeViewContext = .init()) -> SettingsSwitchView {
+    let view = SettingsSwitchView(frame: .zero)
+    view.apply(self, in: context)
+    return view
   }
 }
 
-private struct SettingsSwitchControl {
-  let row: SettingsSwitchRow
-}
+final class SettingsSwitchView: SettingsSwitchBase, NativeMeasuring {
+  func preferredSize(in limit: ControlSizeLimit) -> CGSize { size(at: limit.width) }
+  override var intrinsicContentSize: CGSize { size(at: bounds.width > 0 ? bounds.width : nil) }
 
-#if os(macOS)
-  extension SettingsSwitchControl: NSViewRepresentable {
-    func makeNSView(context: Context) -> SettingsSwitchView { SettingsSwitchView(frame: .zero) }
-    func updateNSView(_ view: SettingsSwitchView, context: Context) {
-      view.apply(row, in: context.environment)
-    }
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: SettingsSwitchView, context: Context)
-      -> CGSize?
-    {
-      nsView.size(at: proposal.width)
-    }
-  }
-#else
-  extension SettingsSwitchControl: UIViewRepresentable {
-    func makeUIView(context: Context) -> SettingsSwitchView { SettingsSwitchView(frame: .zero) }
-    func updateUIView(_ view: SettingsSwitchView, context: Context) {
-      view.apply(row, in: context.environment)
-    }
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: SettingsSwitchView, context: Context)
-      -> CGSize?
-    {
-      uiView.size(at: proposal.width)
-    }
-  }
-#endif
-
-final class SettingsSwitchView: SettingsSwitchBase {
   let toggle = SettingsToggle(frame: .zero)
   private var row: SettingsSwitchRow?
   private var text = NSAttributedString(string: "")
@@ -78,30 +49,23 @@ final class SettingsSwitchView: SettingsSwitchBase {
     let secondary: PlatformColor
     let rtl: Bool
 
-    init(_ row: SettingsSwitchRow, in environment: EnvironmentValues) {
+    init(_ row: SettingsSwitchRow, in environment: NativeViewContext) {
       var titleResource = row.title
       var detailResource = row.detail
       titleResource.locale = environment.locale
       detailResource.locale = environment.locale
       title = String(localized: titleResource)
       detail = String(localized: detailResource)
-      #if os(macOS)
-        let body = NSFont.preferredFont(forTextStyle: .body)
-        let caption = NSFont.preferredFont(forTextStyle: .subheadline)
-      #else
-        let traits = UITraitCollection(
-          preferredContentSizeCategory: UIContentSizeCategory(environment.dynamicTypeSize))
-        let body = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)
-        let caption = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traits)
-      #endif
+      let body = environment.font(.body)
+      let caption = environment.font(.subheadline)
       bodyFont =
         environment.legibilityWeight == .bold
         ? .systemFont(ofSize: body.pointSize, weight: .semibold) : body
       detailFont =
         environment.legibilityWeight == .bold
         ? .systemFont(ofSize: caption.pointSize, weight: .semibold) : caption
-      primary = PlatformColor(Color(Color.primary.resolve(in: environment)))
-      secondary = PlatformColor(Color(Color.secondary.resolve(in: environment)))
+      primary = .primaryText
+      secondary = .secondaryText
       rtl = environment.layoutDirection == .rightToLeft
     }
   }
@@ -123,7 +87,7 @@ final class SettingsSwitchView: SettingsSwitchBase {
 
   required init?(coder: NSCoder) { nil }
 
-  func apply(_ row: SettingsSwitchRow, in environment: EnvironmentValues) {
+  func apply(_ row: SettingsSwitchRow, in environment: NativeViewContext) {
     if self.row?.identifier != row.identifier {
       #if os(macOS)
         toggle.setAccessibilityIdentifier(row.identifier)
@@ -144,14 +108,17 @@ final class SettingsSwitchView: SettingsSwitchBase {
     #else
       if toggle.isOn != row.isOn { toggle.setOn(row.isOn, animated: false) }
     #endif
-    let next = TextStyle(row, in: environment)
+    updateText(TextStyle(row, in: environment))
+  }
+
+  private func updateText(_ next: TextStyle) {
     guard style != next else { return }
     style = next
     let paragraph = NSMutableParagraphStyle()
     paragraph.alignment = next.rtl ? .right : .left
     paragraph.lineBreakMode = .byWordWrapping
     let label = NSMutableAttributedString(
-      string: next.title + "\n",
+      string: next.detail.isEmpty ? next.title : next.title + "\n",
       attributes: [
         .font: next.bodyFont, .foregroundColor: next.primary, .paragraphStyle: paragraph,
       ])
@@ -163,6 +130,7 @@ final class SettingsSwitchView: SettingsSwitchBase {
         ]))
     text = label
     measurement = nil
+    invalidateIntrinsicContentSize()
     #if os(macOS)
       toggle.setAccessibilityLabel(next.title)
       toggle.setAccessibilityHelp(next.detail)

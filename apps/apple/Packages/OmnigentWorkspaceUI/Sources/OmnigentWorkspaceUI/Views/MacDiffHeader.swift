@@ -1,31 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
-
-  struct MacDiffHeader: NSViewRepresentable {
-    let symbol: String
-    let name: String
-    let path: String
-    let added: UInt64
-    let removed: UInt64
-    let navigator: HunkNavigator
-    @Binding var mode: DiffLayoutMode
-    let move: (Bool) -> Void
-    let fileMenu: () -> NSMenu
-
-    func makeNSView(context: Context) -> MacDiffHeaderView { MacDiffHeaderView() }
-
-    func updateNSView(_ view: MacDiffHeaderView, context: Context) {
-      view.show(self, direction: context.environment.layoutDirection)
-    }
-
-    func sizeThatFits(
-      _ proposal: ProposedViewSize, nsView: MacDiffHeaderView, context: Context
-    ) -> CGSize? {
-      guard let width = proposal.width else { return nil }
-      return CGSize(width: width, height: nsView.arrange(width: width, place: false))
-    }
-  }
+  import OmnigentPlatform
 
   final class MacDiffHeaderView: NSView, NSMenuDelegate {
     private let glyph = NSImageView()
@@ -36,7 +11,7 @@
     private let arrows = NSSegmentedControl()
     private let modes = NSPopUpButton(frame: .zero, pullsDown: false)
     private let options = NSPopUpButton(frame: .zero, pullsDown: true)
-    private var model: MacDiffHeader?
+    private var model: DiffHeader?
     private var reversed = false
     override var isFlipped: Bool { true }
 
@@ -68,7 +43,7 @@
       }
       for layout in DiffLayoutMode.allCases {
         let item = WorkspaceMenuItem(title: layout.title) { [weak self] in
-          self?.model?.mode = layout
+          self?.model?.choose(layout)
         }
         modes.menu?.addItem(item)
       }
@@ -89,7 +64,7 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-    func show(_ next: MacDiffHeader, direction: LayoutDirection) {
+    func show(_ next: DiffHeader, direction: InterfaceDirection) {
       if model?.symbol != next.symbol {
         glyph.image = NSImage(systemSymbolName: next.symbol, accessibilityDescription: nil)
       }
@@ -135,7 +110,7 @@
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
-      guard let items = model?.fileMenu() else { return }
+      guard let items = model?.fileMenu().macMenu else { return }
       while menu.numberOfItems > 1 { menu.removeItem(at: 1) }
       for item in items.items {
         items.removeItem(item)

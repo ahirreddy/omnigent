@@ -3,7 +3,6 @@
   import Foundation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentAuthUI
@@ -15,7 +14,7 @@
     private func hosted(
       server: ServerIdentity = AuthSamples.accountsServer, banner: AuthBanner? = nil,
       isSubmitting: Bool = false, spy: AuthSpy
-    ) -> OffscreenWindow<PasswordSignInView> {
+    ) -> OffscreenWindow<NSView> {
       OffscreenWindow(
         PasswordSignInView(
           server: server, banner: banner, isSubmitting: isSubmitting, actions: spy.actions()),
@@ -176,7 +175,7 @@
     private func hosted(
       form: AccountForm, banner: AuthBanner? = nil, isSubmitting: Bool = false,
       inviteLink: String? = nil, spy: AuthSpy
-    ) -> OffscreenWindow<CreateAccountView> {
+    ) -> OffscreenWindow<NSView> {
       OffscreenWindow(
         CreateAccountView(
           server: AuthSamples.accountsServer, form: form, banner: banner,

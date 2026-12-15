@@ -1,20 +1,22 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
-  extension InboxFeed: NSViewRepresentable {
+  extension InboxFeed: NativeControlConfiguration {
+    typealias Coordinator = MacInboxTable
     func makeCoordinator() -> MacInboxTable { MacInboxTable() }
-    func makeNSView(context: Context) -> NSScrollView { context.coordinator.scroll }
-    func updateNSView(_ view: NSScrollView, context: Context) {
+    typealias Control = NSScrollView
+    func makeControl(context: Context) -> NSScrollView { context.coordinator.scroll }
+    func refresh(_ view: NSScrollView, context: Context) {
       context.coordinator.show(self, environment: context.environment)
     }
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context)
+    func measure(_ proposal: ControlSizeLimit, control nsView: NSScrollView, context: Context)
       -> CGSize?
     {
-      let size = proposal.replacingUnspecifiedDimensions()
+      let size = CGSize(width: proposal.width ?? 10, height: proposal.height ?? 10)
       return size.width.isFinite && size.height.isFinite ? size : nil
     }
-    static func dismantleNSView(_ view: NSScrollView, coordinator: MacInboxTable) {
+    static func releaseControl(_ view: NSScrollView, coordinator: MacInboxTable) {
       coordinator.stopClock()
     }
   }
@@ -66,6 +68,9 @@
     private enum Row: Hashable {
       case header(String)
       case summary(String)
+      case reply(String)
+      case approval(String)
+      case text(String)
       case detail(String)
       case paging
     }
@@ -73,8 +78,10 @@
     private let table = InboxTableView()
     private var rows: [Row] = []
     private var items: [String: InboxItem] = [:]
+    private var approvals: [String: DecisionSummary] = [:]
+    private var reviewed: [String: String] = [:]
     private var feed: InboxFeed?
-    private var environment = EnvironmentValues()
+    private var environment = NativeViewContext()
     private var style: InboxSummaryStyle?
     private var colors: [NSColor] = []
     private var clock: Timer?
@@ -102,14 +109,14 @@
       scroll.documentView = table
     }
 
-    func show(_ next: InboxFeed, environment: EnvironmentValues) {
+    func show(_ next: InboxFeed, environment: NativeViewContext) {
       let prior = feed
       let priorItems = items
       feed = next
       self.environment = environment
       let nextStyle = InboxSummaryStyle(environment)
       let nextColors = [Theme.selection, Theme.warning, Theme.failure, Theme.secondary].map {
-        NSColor($0.resolve(in: environment))
+        $0.resolve(in: environment)
       }
       let redraw = nextStyle != style || nextColors != colors || prior?.now != next.now
       style = nextStyle
@@ -131,15 +138,21 @@
       let oldRows = rows
       rows = []
       items = [:]
+      approvals = [:]
       for group in next.groups {
         rows.append(.header(group.title))
         for item in group.items {
           rows.append(.summary(item.id))
           items[item.id] = item
-          if next.expanded.contains(item.id) { rows.append(.detail(item.id)) }
+          if next.expanded.contains(item.id) {
+            rows.append(detail(for: item))
+          }
         }
       }
-      if next.offersPaging { rows.append(.paging) }
+      reviewed = reviewed.filter {
+        next.expanded.contains($0.key) && items[$0.key]?.decision?.id == $0.value
+      }
+      if !next.paging.isEmpty { rows.append(.paging) }
       if rows != oldRows {
         let previousAnchor = preservePosition ? anchor(in: oldRows) : nil
         if oldRows.isEmpty {
@@ -209,11 +222,21 @@
       case .summary:
         id = .init("inbox-summary")
         view = table.makeView(withIdentifier: id, owner: nil) ?? MacInboxSummaryButton()
-      case .detail, .paging:
+      case .paging:
+        id = .init("inbox-paging")
+        view = table.makeView(withIdentifier: id, owner: nil) ?? InboxPagingCell()
+      case .reply:
+        id = .init("inbox-reply")
+        view = table.makeView(withIdentifier: id, owner: nil) ?? MacInboxReplyCell()
+      case .approval:
+        id = .init("inbox-approval")
+        view = table.makeView(withIdentifier: id, owner: nil) ?? MacInboxApprovalCell()
+      case .text:
+        id = .init("inbox-text")
+        view = table.makeView(withIdentifier: id, owner: nil) ?? MacInboxTextCell()
+      case .detail:
         id = .init("inbox-content")
-        view =
-          table.makeView(withIdentifier: id, owner: nil)
-          ?? NSHostingView(rootView: AnyView(EmptyView()))
+        view = table.makeView(withIdentifier: id, owner: nil) ?? MacInboxExpandedCell()
       }
       view.identifier = id
       configure(view, for: entry)
@@ -229,43 +252,81 @@
         label.textColor = .secondaryLabelColor
         label.stringValue = title
       case .summary(let id):
-        guard let item = items[id], let button = view as? MacInboxSummaryButton else { return }
-        button.show(item, feed: feed, environment: environment, width: table.tableColumns[0].width)
-        button.toggle = { [weak self] id in
-          guard let self, let item = self.items[id] else { return }
-          self.feed?.row(item).toggle()
-        }
-        button.perform = { [weak self] id, action in
-          guard let self, let item = self.items[id], let actions = self.feed?.actions,
-            InboxItemAction.options(for: item, actions: actions).contains(action),
-            action != .open || item.reply != .sending
-          else { return false }
-          action.perform(on: item, actions: actions)
-          return true
-        }
-      case .detail(let id):
-        guard let item = items[id] else { return }
-        var row = feed.row(item)
-        row.detailOnly = true
-        host(row.id(id), in: view)
+        configureSummary(view, id: id, feed: feed)
+      case .reply(let id), .approval(let id), .text(let id), .detail(let id):
+        configureDetail(view, id: id, feed: feed)
       case .paging:
-        host(VStack(alignment: .leading, spacing: Theme.Spacing.small) { feed.paging }, in: view)
+        (view as? InboxPagingCell)?.show(feed.paging, environment: environment)
+      }
+    }
+  }
+
+  extension MacInboxTable {
+    private func detail(for item: InboxItem) -> Row {
+      if let decision = item.decision, reviewed[item.id] != decision.id,
+        let summary = MacInboxApprovalCell.inlineSummary(for: item, environment: environment)
+      {
+        approvals[item.id] = summary
+        return .approval(item.id)
+      }
+      if item.decision == nil, item.suggestion == nil, item.automationFailure == nil,
+        item.isUnresolved || item.comment != nil
+      {
+        return .text(item.id)
+      }
+      return item.hasReplyDetail && !item.isUnresolved ? .reply(item.id) : .detail(item.id)
+    }
+
+    private func configureDetail(_ view: NSView, id: String, feed: InboxFeed) {
+      guard let item = items[id] else { return }
+      var row = feed.row(item)
+      let width = table.tableColumns[0].width
+      switch view {
+      case let cell as MacInboxReplyCell:
+        cell.show(row, environment: environment, commandReturnSends: feed.commandReturnSends)
+      case let cell as MacInboxApprovalCell:
+        guard let content = approvals[id] else { return }
+        cell.show(row, content: content, environment: environment, width: width) { [weak self] in
+          guard let self, let current = self.feed, let card = self.items[id]?.decision else {
+            return
+          }
+          self.reviewed[id] = card.id
+          self.show(current, environment: self.environment)
+        }
+      case let cell as MacInboxTextCell:
+        cell.show(row, environment: environment, width: width)
+      case let cell as MacInboxExpandedCell:
+        row.reviewingDecision = reviewed[id] != nil
+        cell.show(row, environment: environment, width: width)
+      default: break
       }
     }
 
-    private func host(_ content: some View, in view: NSView) {
-      guard let host = view as? NSHostingView<AnyView> else { return }
-      host.rootView = AnyView(
-        content.padding(.horizontal, Theme.Spacing.medium)
-          .padding(.bottom, Theme.Spacing.small)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .environment(\.self, environment))
+    private func configureSummary(_ view: NSView, id: String, feed: InboxFeed) {
+      guard let item = items[id], let button = view as? MacInboxSummaryButton else { return }
+      button.show(item, feed: feed, environment: environment, width: table.tableColumns[0].width)
+      button.toggle = { [weak self] id in
+        guard let self, let item = self.items[id] else { return }
+        self.feed?.row(item).toggle()
+      }
+      button.perform = { [weak self] id, action in
+        guard let self, let item = self.items[id], let actions = self.feed?.actions,
+          InboxItemAction.options(for: item, actions: actions).contains(action),
+          action != .open || item.reply != .sending
+        else { return false }
+        action.perform(on: item, actions: actions)
+        return true
+      }
     }
 
     func tableViewColumnDidResize(_ notification: Notification) {
       let width = table.tableColumns[0].width
       table.enumerateAvailableRowViews { row, _ in
-        (row.view(atColumn: 0) as? MacInboxSummaryButton)?.measure(width)
+        let view = row.view(atColumn: 0)
+        (view as? MacInboxSummaryButton)?.measure(width)
+        (view as? MacInboxApprovalCell)?.measure(width)
+        (view as? MacInboxTextCell)?.measure(width)
+        (view as? MacInboxExpandedCell)?.measure(width)
       }
     }
 

@@ -1,8 +1,8 @@
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
 
 /// The Agents tab's spawn tree from the core's read of it.
 enum AgentTreeAdapter {
@@ -69,10 +69,11 @@ enum AgentTreeAdapter {
   }
 
   /// The Agents tab over the conversation's spawn tree.
-  static func panel(_ conversation: ConversationStore, open: @escaping @MainActor (String) -> Void)
-    -> AnyView
-  {
-    AnyView(AgentTreePanelHost(conversation: conversation, open: open))
+  static func panel(
+    _ conversation: ConversationStore, open: @escaping @MainActor (String) -> Void,
+    in context: NativeViewContext = .init()
+  ) -> NativeView {
+    AgentTreePanelHost(conversation: conversation, open: open).makeView(in: context)
   }
 
   /// What changes when this chat's own sub-agents start or change state, so the tree is read
@@ -88,37 +89,34 @@ enum AgentTreeAdapter {
 /// The Agents tab: reads the tree when shown, when this chat's sub-agents change and every
 /// ``AgentTreeAdapter/refreshInterval`` while shown. With `session_overview` each agent shows
 /// its cost, read with the tree (`agent_costs`).
-struct AgentTreePanelHost: View {
+struct AgentTreePanelHost: PageAdapter {
   let conversation: ConversationStore
   let open: @MainActor (String) -> Void
   var refreshInterval = AgentTreeAdapter.refreshInterval
-  @Environment(\.offersSessionOverview) private var showsCosts
-  @State private var costs = AgentCostReading()
+  var local = NativeValue.local(AgentCostReading())
+  var identity: AnyHashable { ObjectIdentifier(conversation) }
 
-  var body: some View {
-    let tools = conversation.tools
-    AgentTreePanel(
-      state: AgentTreeAdapter.state(tools, costs: costs.tags),
-      actions: AgentTreeActions(
-        open: open, refresh: { Task { await load() } })
-    )
-    .task(id: AgentTreeAdapter.childSignature(conversation)) { await load() }
-    .task {
+  func render(in page: PageAdapterContent<Self>) {
+    let costs = page.context.offersSessionOverview
+    page.show(
+      AgentTreePanel(
+        state: AgentTreeAdapter.state(conversation.tools, costs: costs ? local.value.tags : [:]),
+        actions: AgentTreeActions(open: open, refresh: { Task { await load(costs: costs) } })))
+    let signature = AgentTreeAdapter.childSignature(conversation) + [String(costs)]
+    page.load("tree", key: signature) { await load(costs: costs) }
+    page.load("poll", key: costs) {
       while !Task.isCancelled {
-        do {
-          try await Task.sleep(for: refreshInterval)
-        } catch {
-          return  // Cancelled: the tab is no longer shown.
-        }
-        await load()
+        do { try await Task.sleep(for: refreshInterval) } catch { return }
+        await load(costs: costs)
       }
     }
   }
 
-  private func load() async {
+  private func load(costs: Bool) async {
     await conversation.tools.loadAgentTree()
-    guard showsCosts, costs.isSupported else { return }
-    costs = await costs.read(conversation)
+    guard costs, local.value.isSupported, !Task.isCancelled else { return }
+    let next = await local.value.read(conversation)
+    if !Task.isCancelled { local.value = next }
   }
 }
 

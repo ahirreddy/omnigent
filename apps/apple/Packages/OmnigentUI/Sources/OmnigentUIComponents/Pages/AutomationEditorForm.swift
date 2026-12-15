@@ -1,160 +1,252 @@
-import SwiftUI
+import OmnigentPlatform
 
-/// The editor as a native form, in the web dialog's order: the name; for a new automation its
-/// trigger type with the schedule's frequency and time; the instructions or a trigger's form;
-/// where it runs with its agent and permissions; then Advanced settings (optional), folded. A Mac
-/// shows it in a sheet with Cancel and Create at the bottom right; iOS puts them in the bar.
-struct AutomationEditorForm: View {
-  let editor: AutomationEditorSheet
-  @Binding var showsAdvanced: Bool
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
-  private var context: AutomationEditorContext { editor.context }
+/// A draft can publish on each keystroke. Keep text fields, steppers and the active trigger
+/// panel mounted while the available controls and validation notes change around them.
+final class AutomationEditorForm: NativeSlot {
+  private let source: NativeValue<AutomationEditorSheet>
+  private let form: PageSheet
+  private let draft: NativeValue<AutomationDraftState>
+  private let advanced: NativeValue<Bool>
+  private let attention = NativeObservation()
+  private let structure = NativeObservation()
+  private let name: NativeView
+  private let schedule: NativeStack
+  private let options: NativeStack
+  private let optionsHeading: NativeView
+  private var prepared: [String: Prepared] = [:]
 
-  var body: some View {
-    #if os(macOS)
-      VStack(spacing: 0) {
-        form
-        Divider()
-        HStack(spacing: Theme.Spacing.small) {
-          Spacer()
-          Button("Cancel", role: .cancel, action: editor.cancel)
-            .keyboardShortcut(.cancelAction)
-          Button(editor.saveTitle, action: editor.save)
-            .keyboardShortcut(.defaultAction)
-            .buttonStyle(.borderedProminent)
-            .disabled(!editor.canSave)
-            // What still needs doing, as the web's tooltip on its disabled Create.
-            .help(editor.saveBlockedReason ?? "")
-            .accessibilityIdentifier("automation-save")
-        }
-        .controlSize(.large)
-        .padding(Theme.Spacing.large)
-      }
-      .frame(minWidth: 520, idealWidth: 600, minHeight: 560, idealHeight: 720)
-      .navigationTitle(editor.title)
-    #else
-      NavigationStack {
-        form
-          .navigationTitle(editor.title)
-          .navigationBarTitleDisplayMode(.inline)
-          .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-              Button("Cancel", role: .cancel, action: editor.cancel)
-            }
-            ToolbarItem(placement: .confirmationAction) {
-              Button(editor.saveTitle, action: editor.save)
-                .disabled(!editor.canSave)
-                .help(editor.saveBlockedReason ?? "")
-                .accessibilityIdentifier("automation-save")
-            }
-          }
-      }
-    #endif
+  init(_ input: AutomationEditorSheet, showsAdvanced: Bool = false, in context: NativeViewContext) {
+    advanced = .local(showsAdvanced)
+    let source = NativeValue.local(input)
+    let draft = NativeValue(get: { source.value.draft }, set: { source.value.draft = $0 })
+    self.source = source
+    self.draft = draft
+    form = PageSheet(
+      input.title, action: input.saveTitle, identifier: "automation-save", in: context,
+      cancel: { source.value.cancel() },
+      submit: {
+        if source.value.canSave { source.value.save() }
+      })
+    let field = ContentField("Name your automation", text: draft.name, in: context)
+    field.identifyEditor("automation-name")
+    field.field.describeContent("Name")
+    name = context.formSection(views: [field])
+    schedule = context.formSection()
+    options = context.formSection()
+    optionsHeading = Self.disclosure(advanced, in: context)
+    super.init(frame: .zero)
+    content = form
+    form.validate {
+      let model = source.value
+      return .init(
+        enabled: model.canSave, busy: model.context.isSaving, reason: model.saveBlockedReason)
+    }
+    attention.bind {
+      source.value.advancedNeedsAttention
+    } update: { [advanced] needsAttention in
+      if needsAttention { advanced.value = true }
+    }
+    observe(in: context)
   }
 
-  private var form: some View {
-    Form {
-      Section { editor.nameField }
-      if editor.draft.sourceSessionID != nil { Section { editor.startsFrom } }
-      if editor.showsTypeRow { typeAndSchedule }
-      if editor.isTrigger, context.triggerScheduleUnsupported {
-        Section { editor.triggerScheduleReplacement }
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  func show(_ next: AutomationEditorSheet, in context: NativeViewContext) {
+    source.value = next
+    observe(in: context)
+  }
+
+  private func observe(in context: NativeViewContext) {
+    structure.bind { [draft, advanced] in
+      Structure(draft: draft.value, advanced: advanced.value)
+    } update: { [weak self] _ in
+      self?.render(in: context)
+    }
+  }
+
+  /// Edits to free text only affect validation. Their own controls observe them directly.
+  private struct Structure: Equatable {
+    var draft: AutomationDraftState
+    let advanced: Bool
+    let hasWorkspace: Bool
+    let hasSchedule: Bool
+
+    init(draft: AutomationDraftState, advanced: Bool) {
+      self.draft = draft
+      self.advanced = advanced
+      self.hasWorkspace = !draft.workspace.isEmpty
+      self.hasSchedule = draft.schedule != nil
+      self.draft.name = ""
+      self.draft.prompt = ""
+      self.draft.maxCost = ""
+      self.draft.workspace = ""
+      self.draft.schedule = nil
+      self.draft.trigger?.scope = ""
+      self.draft.trigger?.instructions = ""
+      self.draft.trigger?.conditions = []
+      self.draft.trigger?.target = nil
+    }
+  }
+
+  private func render(in context: NativeViewContext) {
+    let value = source.value
+    let model = AutomationEditorSheet(
+      draft: draft, context: value.context, save: value.save, cancel: value.cancel)
+    var sections: [NativeView] = [name]
+    if let from = model.startsFrom(in: context) { sections.append(from) }
+    if model.showsTypeRow { sections.append(typeAndSchedule(model, in: context)) }
+    if model.isTrigger, model.context.triggerScheduleUnsupported {
+      sections.append(context.formSection(views: [model.triggerScheduleReplacement(in: context)]))
+    }
+    if let template = model.context.trigger, model.draft.trigger != nil {
+      let trigger = control("trigger", key: .trigger(template)) {
+        AutomationTriggerFields(editor: source, trigger: model.triggerBinding, template: template)
+          .makeView(in: context)
       }
-      if editor.showsTriggerForm {
-        editor.triggerOrPrompt
+      sections.append(trigger)
+    } else {
+      prepared["trigger"] = nil
+      if model.showsWorkflowField { sections.append(model.workflowField.makeView(in: context)) }
+      if model.draft.showsInstructions {
+        let prompt = control("prompt", key: .prompt(model.promptLabel)) {
+          let field = ContentField(
+            model.promptPlaceholder, text: draft.prompt, lines: 6...12, in: context)
+          field.identifyEditor("automation-prompt")
+          return context.formSection(model.promptLabel, views: [field])
+        }
+        sections.append(prompt)
+      }
+    }
+    sections.append(model.runSettings(in: context))
+    sections.append(advancedSection(model, in: context))
+    if let message = model.context.error {
+      let error = AutomationErrorBanner(message: message).makeView(in: context)
+      sections.append(error.named("automation-error"))
+    }
+    form.fields.setViews(sections)
+  }
+
+  private func typeAndSchedule(_ model: AutomationEditorSheet, in context: NativeViewContext)
+    -> NativeView
+  {
+    var rows: [NativeView] = [model.triggerTypePicker(in: context)]
+    if !model.isTrigger {
+      rows.append(
+        control("schedule", key: .schedule(ScheduleOptions(model))) {
+          AutomationScheduleRows(draft: draft, context: model.context).makeView(in: context)
+        })
+    }
+    if model.triggersUnavailable {
+      rows.append(context.formDetail("Integration triggers aren’t available on this server."))
+    }
+    if !model.isTrigger {
+      if let problem = model.context.scheduleProblem {
+        rows.append(
+          context.formDetail(problem, color: .systemRed).named("automation-schedule-problem"))
       } else {
-        if editor.showsWorkflowField { editor.workflowField }
-        if editor.draft.showsInstructions {
-          Section(editor.promptLabel) {
-            TextField(
-              editor.promptLabel, text: editor.$draft.prompt,
-              prompt: Text(editor.promptPlaceholder), axis: .vertical
-            )
-            .lineLimit(6...12)
-            .labelsHidden()
-            .accessibilityIdentifier("automation-prompt")
-          }
-        }
-      }
-      Section {
-        editor.hostPicker
-        editor.agentPicker
-        if editor.offersPermissions { editor.permissionPicker }
-      } footer: {
-        VStack(alignment: .leading, spacing: Theme.Spacing.extraSmall) { editor.runNotes }
-      }
-      advanced
-      if let error = context.error {
-        Section {
-          Label(error, systemImage: "exclamationmark.triangle.fill")
-            .foregroundStyle(.red)
-            .accessibilityIdentifier("automation-error")
-        }
+        rows.append(
+          ObservedContent(
+            reading: { model.scheduleSummary },
+            render: { summary in
+              context.formDetail(summary).named("automation-schedule-summary")
+            }))
       }
     }
-    .formStyle(.grouped)
+    schedule.setViews(rows)
+    return schedule
   }
 
-  /// Schedule or an integration, and for a schedule its frequency and time, with what it reads
-  /// as below.
-  private var typeAndSchedule: some View {
-    Section {
-      editor.triggerTypePicker
-      if !editor.isTrigger { editor.scheduleRows }
-    } footer: {
-      VStack(alignment: .leading, spacing: Theme.Spacing.extraSmall) {
-        if editor.triggersUnavailable {
-          Text("Integration triggers aren\u{2019}t available on this server.")
+  private static func disclosure(_ expanded: NativeValue<Bool>, in context: NativeViewContext)
+    -> NativeView
+  {
+    ObservedContent(
+      reading: { expanded.value },
+      render: { shown in
+        let button = ContentAction(
+          "Advanced settings (optional)", symbol: shown ? "chevron.down" : "chevron.forward",
+          in: context
+        ) { expanded.value.toggle() }
+        #if os(macOS)
+          button.alignment = .natural
+          button.setAccessibilityValue(shown ? "Expanded" : "Collapsed")
+        #else
+          button.contentHorizontalAlignment = .leading
+          button.accessibilityValue = shown ? "Expanded" : "Collapsed"
+        #endif
+        return button.named("automation-advanced")
+      })
+  }
+
+  private func advancedSection(_ model: AutomationEditorSheet, in context: NativeViewContext)
+    -> NativeView
+  {
+    var views: [NativeView] = [optionsHeading]
+    if advanced.value {
+      for row in model.advancedRows() {
+        let view = control(row.id, key: retentionKey(row.id, model: model)) {
+          let body = row.build(context)
+          guard row.label != nil else { return body }
+          return NativeSlot(content: body).named("automation-advanced-\(row.id)")
         }
-        if !editor.isTrigger {
-          if context.scheduleProblem == nil {
-            Text(editor.scheduleSummary)
-              .accessibilityIdentifier("automation-schedule-summary")
-          }
-          editor.scheduleProblem
-        }
+        views.append(view)
       }
+      views += model.advancedNotes(in: context)
     }
+    options.setViews(views)
+    return options
   }
 
-  /// "Advanced settings (optional)", folded until opened or until one needs attention.
-  private var advanced: some View {
-    Section {
-      #if os(macOS)
-        Button {
-          withAnimation(Theme.Motion.disclosure) { showsAdvanced.toggle() }
-        } label: {
-          HStack(spacing: Theme.Spacing.small) {
-            Text("Advanced settings")
-            Text("(optional)").foregroundStyle(.secondary)
-            Spacer(minLength: 0)
-            Image(systemName: "chevron.right")
-              .font(.caption.weight(.semibold))
-              .foregroundStyle(.secondary)
-              .rotationEffect(.degrees(showsAdvanced ? 90 : 0))
-          }
-          .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityValue(showsAdvanced ? "Expanded" : "Collapsed")
-        .accessibilityIdentifier("automation-advanced")
-        if showsAdvanced { advancedContent }
-      #else
-        DisclosureGroup(isExpanded: $showsAdvanced) {
-          advancedContent
-        } label: {
-          HStack(spacing: Theme.Spacing.extraSmall) {
-            Text("Advanced settings")
-            Text("(optional)").foregroundStyle(.secondary)
-          }
-        }
-        .accessibilityIdentifier("automation-advanced")
-      #endif
+  private struct ScheduleOptions: Equatable {
+    let kept: String?
+    let anchored: Bool
+    let minutes: ClosedRange<Int>
+    let offersMinutes: Bool
+    let rules: Bool
+    init(_ model: AutomationEditorSheet) {
+      kept = model.draft.schedule == nil ? model.draft.keptRule : nil
+      anchored = model.context.anchoredScheduling
+      minutes = model.context.minuteRange
+      offersMinutes = model.context.offersMinutes
+      rules = model.context.ruleConversion != nil
     }
   }
 
-  @ViewBuilder private var advancedContent: some View {
-    ForEach(editor.advancedRows()) { row in row.formRow }
-    editor.advancedNotes
+  private enum Key: Equatable {
+    case trigger(AutomationTriggerTemplate)
+    case prompt(String)
+    case schedule(ScheduleOptions)
+    case ending(Bool)
+    case workspace(String, Bool)
+    case cost
+  }
+
+  private struct Prepared {
+    let key: Key
+    let view: NativeView
+  }
+
+  private func retentionKey(_ id: String, model: AutomationEditorSheet) -> Key? {
+    switch id {
+    case "workspace": .workspace(model.draft.hostID, model.context.browseWorkspace != nil)
+    case "schedule": .schedule(ScheduleOptions(model))
+    case "ends": .ending(model.context.anchoredScheduling)
+    case "cost": .cost
+    default: nil
+    }
+  }
+
+  private func control(_ id: String, key: Key?, build: () -> NativeView) -> NativeView {
+    guard let key else { return build() }
+    if let old = prepared[id], old.key == key { return old.view }
+    let view = build()
+    prepared[id] = Prepared(key: key, view: view)
+    return view
   }
 }

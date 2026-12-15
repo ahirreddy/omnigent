@@ -1,7 +1,17 @@
+import Observation
 import OmnigentCoreFFI
+public import OmnigentPlatform
 public import OmnigentStores
 import OmnigentUIComponents
-public import SwiftUI
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
+
+extension HarnessSetupSheet: PageContent {}
+extension HarnessesSettingsSection: PageContent {}
 
 /// What the setup sheet is for: one harness on one host.
 struct HarnessSetupTarget: Identifiable, Hashable {
@@ -12,26 +22,29 @@ struct HarnessSetupTarget: Identifiable, Hashable {
 
 /// The harness setup sheet over a ``HarnessSetupStore``: reads the catalog, then installs or
 /// writes a credential and shows the refreshed readiness in place.
-struct HarnessSetupContainer: View {
+struct HarnessSetupContainer: PageAdapter {
   let store: HarnessSetupStore
   let target: HarnessSetupTarget
   let close: @MainActor () -> Void
-  @State private var signIn: HarnessFixStore?
+  var local = NativeValue<HarnessFixStore?>.local(nil)
+  var identity: AnyHashable { target }
 
-  var body: some View {
-    Group {
-      if let signIn,
-        let detail = store.detail(harness: target.harness, name: state.name, hostID: target.hostID)
-      {
-        HarnessAuthenticationFlow(
-          setup: store, fix: signIn, detail: detail, hostID: target.hostID, close: close)
-      } else {
-        HarnessSetupSheet(state: state, actions: actions)
-      }
+  func render(in page: PageAdapterContent<Self>) {
+    page.load("catalog", key: identity) {
+      if store.catalog.value == nil { await store.load() }
     }
-    .task { if store.catalog.value == nil { await store.load() } }
-    .onDisappear { store.dismissMessages() }
+    if let signIn = local.value,
+      let detail = store.detail(harness: target.harness, name: state.name, hostID: target.hostID)
+    {
+      page.show(
+        HarnessAuthenticationFlow(
+          setup: store, fix: signIn, detail: detail, hostID: target.hostID, close: close))
+    } else {
+      page.show(HarnessSetupSheet(state: state, actions: actions))
+    }
   }
+
+  func stop() { store.dismissMessages() }
 
   private var plan: HarnessSetupPlan? {
     store.plan(harness: target.harness, hostID: target.hostID)
@@ -66,7 +79,7 @@ struct HarnessSetupContainer: View {
       credentialFormOpened: { Task { await store.loadDetected(hostID: target.hostID) } },
       close: close)
     if store.authenticationChoices(harness: target.harness, hostID: target.hostID) != nil {
-      actions.authenticate = { signIn = store.authenticationFlow() }
+      actions.authenticate = { local.value = store.authenticationFlow() }
     }
     return actions
   }
@@ -74,7 +87,7 @@ struct HarnessSetupContainer: View {
 
 /// Settings > Harnesses for one server: the host picker, each harness's readiness and Set Up.
 /// Self-contained: give it the server's connection.
-public struct HarnessesSettingsView: View {
+public struct HarnessesSettingsView: PageAdapter {
   private let connection: ConnectionStore
   private let navigator: SettingsNavigator?
   /// Creates the section.
@@ -86,107 +99,120 @@ public struct HarnessesSettingsView: View {
     self.navigator = navigator
   }
 
-  /// The section, as a grouped form.
-  public var body: some View {
+  /// Mounts the selected account’s harness inventory.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    PageAdapterContent(self, in: context)
+  }
+
+  /// Refreshes the mounted harness inventory for the selected account.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? PageAdapterContent<Self>)?.apply(self, in: context)
+  }
+
+  var local: Void = ()
+  var identity: AnyHashable { ObjectIdentifier(connection) }
+
+  func render(in page: PageAdapterContent<Self>) {
     if let account = SettingsSearchAccount(connection) {
-      ConnectedHarnessesSettings(connection: connection, navigator: navigator).id(account)
+      page.show(
+        ConnectedHarnessesSettings(
+          connection: connection, navigator: navigator, account: account), id: account)
     } else {
-      Text("Connect to this server to manage its harnesses.").foregroundStyle(.secondary)
+      page.unavailable("Connect to this server to manage its harnesses.", symbol: "network")
     }
   }
 }
 
-private struct ConnectedHarnessesSettings: View {
+private struct ConnectedHarnessesSettings: PageAdapter {
   let connection: ConnectionStore
   let navigator: SettingsNavigator?
-  @State private var store: HarnessSetupStore?
-  @State private var fix: HarnessFixStore?
-  @State private var hostID: String?
-  @State private var target: HarnessSetupTarget?
-  @State private var detail: HarnessesSettingsRow?
-  /// A harness a link asked for, opened once the catalog has it.
-  @State private var requestedHarness: String?
-  @State private var accountRefresh = 0
+  let account: SettingsSearchAccount
+  @Observable final class Fields {
+    var store: HarnessSetupStore?
+    var fix: HarnessFixStore?
+    var hostID: String?
+    var target: HarnessSetupTarget?
+    var detail: HarnessesSettingsRow?
+    var requestedHarness: String?
+    var accountRefresh = 0
+  }
 
-  private struct AccountProbe: Equatable {
+  var local = Fields()
+  var identity: AnyHashable { account }
+
+  private struct AccountProbe: Hashable {
     var host: String
     var refresh: Int
   }
 
-  private var accountProbe: AccountProbe? {
-    guard let store, let host = store.accountProbeHost(selectedHost(store)) else { return nil }
-    return AccountProbe(host: host, refresh: accountRefresh)
-  }
-
-  var body: some View {
-    Form {
-      if let store, let host = selectedHost(store), let error = store.accountErrors[host] {
-        Section {
-          Label(
-            "Couldn’t refresh harness accounts. \(error.message)",
-            systemImage: "exclamationmark.triangle"
-          )
-          .accessibilityIdentifier("harness-account-refresh-error")
-          Button("Retry") { accountRefresh += 1 }
-        }
-      }
-
-      if let store, let fix, let detail, let host = selectedHost(store) {
-        HarnessDetailContainer(
-          setup: store, fix: fix, harness: detail.id, name: detail.name, hostID: host,
-          back: { self.detail = nil }, setupTarget: $target)
-      } else if let store {
-        HarnessesSettingsSection(state: state(store), actions: actions(store))
-      } else {
-        Text("Connect to this server to manage its harnesses.").foregroundStyle(.secondary)
-      }
-    }
-    .formStyle(.grouped)
-    .task {
+  func render(in page: PageAdapterContent<Self>) {
+    page.load("harnesses", key: account) {
       guard let store = connection.harnessSetup() else { return }
-      self.store = store
-      fix = connection.harnessFix(setup: store)
+      local.store = store
+      local.fix = connection.harnessFix(setup: store)
       await store.load()
+      guard !Task.isCancelled else { return }
       openRequestedHarness()
     }
-    .onChange(of: navigator?.harnessFocus, initial: true) { takeFocus() }
-    // The shown host probes its accounts once each time Settings shows it, never polled.
-    .task(id: accountProbe) {
-      guard let store, let probe = accountProbe else { return }
-      // Moving through the host picker shouldn't start probes for intermediate selections.
-      do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
-      // The account read can serve another selection of the same host while it is in flight.
-      await Task { await store.refreshAccounts(hostID: probe.host) }.value
+    if navigator?.harnessFocus != nil { takeFocus() }
+    guard let store = local.store else {
+      page.unavailable("Connect to this server to manage its harnesses.", symbol: "network")
+      return
     }
-    .sheet(item: $target) { target in
-      if let store {
-        HarnessSetupContainer(store: store, target: target) { self.target = nil }
+    let host = selectedHost(store)
+    if let host = store.accountProbeHost(host) {
+      let probe = AccountProbe(host: host, refresh: local.accountRefresh)
+      page.load("accounts", key: probe) {
+        // Host selection can pass through other hosts before settling on one.
+        do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+        await Task { await store.refreshAccounts(hostID: probe.host) }.value
       }
     }
+    let error = host.flatMap { store.accountErrors[$0]?.message }
+    let retry: @MainActor () -> Void = { local.accountRefresh += 1 }
+    if let fix = local.fix, let detail = local.detail, let host {
+      let content = HarnessDetailContainer(
+        setup: store, fix: fix, harness: detail.id, name: detail.name, hostID: host,
+        back: { local.detail = nil }, setupTarget: NativeValue.constant(local).target)
+      page.show(AccountNotice(content: content, error: error, retry: retry))
+    } else {
+      let content = HarnessesSettingsSection(state: state(store), actions: actions(store))
+      page.show(AccountNotice(content: content, error: error, retry: retry))
+    }
+    guard let target = local.target else {
+      page.dismissSheet()
+      return
+    }
+    page.present(
+      HarnessSetupContainer(store: store, target: target, close: { local.target = nil }),
+      id: target.id, title: "Set Up Harness", size: CGSize(width: 520, height: 510),
+      onDismiss: { local.target = nil })
   }
 
   /// Shows the host and harness a link asked for, as the web's `?host=` and harness path.
   private func takeFocus() {
     guard let focus = navigator?.takeHarnessFocus() else { return }
-    if let host = focus.hostID { hostID = host }
-    detail = nil
-    requestedHarness = focus.harness
+    if let host = focus.hostID { local.hostID = host }
+    local.detail = nil
+    local.requestedHarness = focus.harness
     openRequestedHarness()
   }
 
   /// Opens the requested harness's details once the catalog lists it on the shown host; an
   /// unknown harness leaves the list, as the web's unknown slug does.
   private func openRequestedHarness() {
-    guard let harness = requestedHarness, let store, store.catalog.value != nil,
+    guard let harness = local.requestedHarness, let store = local.store, store.catalog.value != nil,
       let host = selectedHost(store)
     else { return }
-    requestedHarness = nil
-    detail = HarnessSetupAdapter.rows(store.inventory(hostID: host)).first { $0.id == harness }
+    local.requestedHarness = nil
+    local.detail = HarnessSetupAdapter.rows(store.inventory(hostID: host)).first {
+      $0.id == harness
+    }
   }
 
   private func selectedHost(_ store: HarnessSetupStore) -> String? {
     let hosts = store.catalog.value?.hosts ?? []
-    if let hostID, hosts.contains(where: { $0.hostId == hostID }) { return hostID }
+    if let hostID = local.hostID, hosts.contains(where: { $0.hostId == hostID }) { return hostID }
     return hosts.first?.hostId
   }
 
@@ -207,17 +233,60 @@ private struct ConnectedHarnessesSettings: View {
 
   private func actions(_ store: HarnessSetupStore) -> HarnessesSettingsActions {
     HarnessesSettingsActions(
-      selectHost: { hostID = $0 },
+      selectHost: { local.hostID = $0 },
       setUp: { row in
         guard let host = selectedHost(store) else { return }
-        target = HarnessSetupTarget(harness: row.id, hostID: host)
+        local.target = HarnessSetupTarget(harness: row.id, hostID: host)
       },
       refresh: {
         Task {
           await store.load()
-          accountRefresh += 1
+          local.accountRefresh += 1
         }
       },
-      open: { detail = $0 })
+      open: { local.detail = $0 })
+  }
+}
+
+/// Account refreshes leave the detail or inventory mounted, including its search and selection.
+private struct AccountNotice<Content: PageContent>: PageContent {
+  let content: Content
+  let error: String?
+  let retry: @MainActor () -> Void
+
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let panel = Panel(frame: .zero)
+    let stack = NativeStack()
+    stack.append(panel.notice)
+    stack.append(panel.detail, share: 1)
+    panel.content = stack
+    update(panel, in: context)
+    return panel
+  }
+
+  func update(_ view: NativeView, in context: NativeViewContext) {
+    guard let panel = view as? Panel else { return }
+    if let error {
+      let row = NativeStack(.horizontal, spacing: 10, insets: .init(12))
+      row.append(
+        contentCaption(
+          "Couldn’t refresh harness accounts. \(error)", symbol: "exclamationmark.triangle",
+          in: context
+        ).named("harness-account-refresh-error"), share: 1)
+      row.append(ContentAction("Retry", in: context, action: retry))
+      panel.notice.content = row
+    } else {
+      panel.notice.content = nil
+    }
+    if let detail = panel.detail.content {
+      content.update(detail, in: context)
+    } else {
+      panel.detail.content = content.makeView(in: context)
+    }
+  }
+
+  private final class Panel: NativeSlot {
+    let detail = NativeSlot(frame: .zero)
+    let notice = NativeSlot(frame: .zero)
   }
 }

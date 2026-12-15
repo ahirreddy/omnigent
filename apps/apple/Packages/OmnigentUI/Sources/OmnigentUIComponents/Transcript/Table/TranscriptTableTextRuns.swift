@@ -41,9 +41,7 @@
       return .live(view)
     }
 
-    // A hosted piece reports a change before SwiftUI has its new size: the cell lays out
-    // again on the next pass, as for a live text view (``invalidateIntrinsicContentSize()``).
-
+    // Reuse a matching block view and report later size changes to the cell.
     func blockView(
       showing block: MarkdownBlock, piece: Int, width: CGFloat,
       reusing kept: (any TranscriptTableBlockSurface)?

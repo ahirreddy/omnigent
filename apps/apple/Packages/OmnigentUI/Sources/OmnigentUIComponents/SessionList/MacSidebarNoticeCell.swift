@@ -1,21 +1,25 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
-  /// A passive line between project and session rows.
+  /// Project list notices and the selected draft within a folder.
   final class MacSidebarNoticeCell: NSTableCellView {
     enum Notice: Equatable {
       case noProjects, noSessions, loadingSessions
+      case composing(String, SidebarBoxPart)
     }
 
     private struct Appearance: Equatable {
       let notice: Notice
       let fontSize: CGFloat
       let bold: Bool
-      let direction: LayoutDirection
+      let direction: InterfaceDirection
     }
 
     private let label = NSTextField(labelWithString: "")
+    private var draft: NSImageView?
+    private var highlight: MacSidebarRowHighlight?
+    override var isFlipped: Bool { true }
     private var rendered: Appearance?
     private var progress: NSProgressIndicator?
 
@@ -40,12 +44,25 @@
       fatalError("init(coder:) is not supported")
     }
 
-    func show(_ notice: Notice, environment: EnvironmentValues, fontSize: CGFloat) {
+    func show(_ notice: Notice, environment: NativeViewContext, fontSize: CGFloat) {
       let next = Appearance(
         notice: notice, fontSize: fontSize, bold: environment.legibilityWeight == .bold,
         direction: environment.layoutDirection)
+      if case .composing = notice {
+        let paint = MacSidebarRowHighlight(selected: true, hovered: false, in: environment)
+        if highlight != paint {
+          highlight = paint
+          needsDisplay = true
+        }
+      } else {
+        highlight = nil
+      }
       guard rendered != next else { return }
       rendered = next
+      draft?.isHidden = true
+      label.setAccessibilityIdentifier(nil)
+      label.setAccessibilitySelected(false)
+      label.textColor = .secondaryLabelColor
       if notice == .loadingSessions {
         if progress == nil {
           let indicator = NSProgressIndicator()
@@ -62,10 +79,15 @@
       } else {
         progress?.isHidden = true
         label.isHidden = false
-        label.stringValue =
-          notice == .noProjects
-          ? String(localized: "No projects") : String(localized: "No sessions")
-        label.font = .systemFont(ofSize: fontSize, weight: next.bold ? .semibold : .regular)
+        let font = NSFont.systemFont(ofSize: fontSize, weight: next.bold ? .semibold : .regular)
+        if case .composing(let project, _) = notice {
+          showDraft(project, font: font)
+        } else {
+          label.stringValue =
+            notice == .noProjects
+            ? String(localized: "No projects") : String(localized: "No sessions")
+          label.font = font
+        }
         label.alignment = next.direction == .rightToLeft ? .right : .left
         setAccessibilityChildren([label])
       }
@@ -73,6 +95,23 @@
       invalidateIntrinsicContentSize()
       needsLayout = true
       needsDisplay = true
+    }
+
+    private func showDraft(_ project: String, font: NSFont) {
+      if draft == nil {
+        let icon = NSImageView()
+        icon.setAccessibilityElement(false)
+        icon.image = NSImage(systemSymbolName: "plus.bubble", accessibilityDescription: nil)
+        icon.contentTintColor = .labelColor
+        addSubview(icon)
+        draft = icon
+      }
+      draft?.isHidden = false
+      label.font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
+      label.textColor = .labelColor
+      label.stringValue = String(localized: "New session")
+      label.setAccessibilityIdentifier("sidebar-project-new-session-\(project)")
+      label.setAccessibilitySelected(true)
     }
 
     override var intrinsicContentSize: NSSize {
@@ -89,8 +128,15 @@
       let rtl = rendered.direction == .rightToLeft
       let trailing =
         rendered.notice == .noProjects ? Theme.Spacing.medium : SidebarBoxMetrics.contentInset
-      let leading =
+      var leading =
         rendered.notice == .noProjects ? trailing : trailing + SessionFamilyMetrics.folderNoteIndent
+      if let draft, !draft.isHidden {
+        let size = SessionFamilyMetrics.markWidth
+        draft.frame = CGRect(
+          x: rtl ? bounds.width - leading - size : leading, y: bounds.midY - size / 2,
+          width: size, height: size)
+        leading += size + Theme.Spacing.small
+      }
       if rendered.notice == .loadingSessions, let progress {
         progress.setFrameOrigin(
           NSPoint(
@@ -109,7 +155,12 @@
       if let rendered, rendered.notice != .noProjects,
         let context = NSGraphicsContext.current?.cgContext
       {
-        SidebarBoxPart.bottom.draw(in: bounds, context: context)
+        if case .composing(_, let box) = rendered.notice {
+          box.draw(in: bounds, context: context)
+          highlight?.draw(in: bounds, box: box, indent: 0)
+        } else {
+          SidebarBoxPart.bottom.draw(in: bounds, context: context)
+        }
       }
     }
 

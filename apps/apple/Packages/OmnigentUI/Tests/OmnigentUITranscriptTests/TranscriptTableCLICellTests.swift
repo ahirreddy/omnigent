@@ -1,14 +1,14 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
   /// CLI-style rows in the table transcript drawn as TextKit text in AppKit cells: which rows
-  /// they take, their heights beside the SwiftUI rows they replace, and their drawings.
+  /// they take, their heights beside the reference rows they replace, and their drawings.
   @Suite("Transcript table CLI text cells", .serialized)
   @MainActor
   struct TranscriptTableCLICellTests {
@@ -18,25 +18,10 @@
       SystemSideEffects.reset()
     }
 
-    struct Host: View {
-      let conversation: LiveConversation
-      var rendering: OutputRendering = .styled
-
-      var body: some View {
-        TableTranscriptView(
-          state: conversation.state, liveRows: nil, actions: ConversationActions(),
-          scrollToLatestRequest: conversation.scrollRequest
-        )
-        .environment(\.messageTextRenderer, .textKit)
-        .transcriptAppearance(TranscriptAppearance(style: .cli, outputRendering: rendering))
-      }
-    }
-
     /// The table's environment in CLI style with TextKit chosen.
     func environment(rendering: OutputRendering = .styled) -> TranscriptTableEnvironment {
       let environment = TranscriptTableEnvironment()
-      var values = EnvironmentValues()
-      values.messageTextRenderer = .textKit
+      var values = NativeViewContext()
       values.transcriptAppearance = TranscriptAppearance(style: .cli, outputRendering: rendering)
       values.cliPalette = .fallback
       values.layoutWidth = .regular
@@ -46,8 +31,7 @@
 
     func style(_ environment: TranscriptTableEnvironment) -> TranscriptTableCLIStyle {
       let style = TranscriptTableCLIStyle(
-        environment: environment, textStyle: TranscriptTableTextStyle(environment: environment),
-        setting: .text)
+        environment: environment, textStyle: TranscriptTableTextStyle(environment: environment))
       style.refresh()
       return style
     }
@@ -91,9 +75,12 @@
       > Note: this is seeded profiling data, not a real answer.
       """
 
-    @Test("A CLI row's height is the SwiftUI row's", arguments: [OutputRendering.styled, .plain])
-    func heights(rendering: OutputRendering) throws {
+    @Test(
+      "A CLI cell matches the separate native controls at fractional line spacings",
+      arguments: [OutputRendering.styled, .plain], [TranscriptAppearance.defaultFontSize, 14.0])
+    func heights(rendering: OutputRendering, points: Double) throws {
       let environment = environment(rendering: rendering)
+      environment.values?.transcriptAppearance.fontSize = points
       let style = style(environment)
       #expect(style.isEnabled)
       let rows =
@@ -109,11 +96,10 @@
         let cell = TranscriptTableCLICell(style: style)
         cell.show(row, version: 0, width: Self.width)
         #expect(cell.kind == .cliText(row.kind), "\(row.id)")
-        let hosted = TranscriptTableHostingCell.make(environment: environment)
-        hosted.show(row, version: 0, width: Self.width)
+        let hosted = hostedRowHeight(row, environment, width: Self.width)
         #expect(
-          abs(cell.idealHeight - hosted.idealHeight) < 0.5,
-          "\(row.id): text \(cell.idealHeight), SwiftUI \(hosted.idealHeight)")
+          abs(cell.idealHeight - hosted) < 0.5,
+          "\(row.id): text \(cell.idealHeight), controls \(hosted)")
       }
     }
 
@@ -175,7 +161,8 @@
       return "| \(header) |\n|\(rule)\n| \(cells) |\n| \(cells) |\n\nAfter the table."
     }
 
-    @Test("A table wider than the column scrolls sideways over its unseen rows, as SwiftUI's does")
+    @Test(
+      "A table wider than the column scrolls sideways over its unseen rows, as the reference does")
     func wideTable() throws {
       let environment = environment()
       let style = style(environment)
@@ -193,7 +180,7 @@
       #expect(rules.first?.shown.isEmpty == false)
       overflow.contentView.scroll(to: NSPoint(x: 120, y: 0))
       #expect(overflow.contentView.bounds.minX == 120)
-      // The text keeps the rows' lines unseen, so the row is as tall as SwiftUI's; what follows
+      // The text keeps the rows' lines unseen, so the row is as tall as the reference; what follows
       // the table shows.
       let text = try #require(cell.document).text.text
       func alpha(of words: String) -> CGFloat? {
@@ -205,9 +192,8 @@
       }
       #expect(alpha(of: "value 8 of a row") == 0)
       #expect((alpha(of: "After the table.") ?? 0) > 0)
-      let hosted = TranscriptTableHostingCell.make(environment: environment)
-      hosted.show(row, version: 0, width: Self.width)
-      #expect(abs(cell.idealHeight - hosted.idealHeight) < 0.5)
+      let hosted = hostedRowHeight(row, environment, width: Self.width)
+      #expect(abs(cell.idealHeight - hosted) < 0.5)
 
       // A table that fits needs no copy.
       cell.show(
@@ -235,7 +221,12 @@
       state.turnDurations = ["resp-1": 12]
       let conversation = LiveConversation(state)
       let window = transcriptScreen(
-        Host(conversation: conversation), width: Self.width, height: 900)
+        { context in
+          var values = context
+          values.applyReadingStyle(TranscriptAppearance(style: .cli), hasHinge: false)
+          return TableTranscriptHost(conversation: conversation, actions: ConversationActions())
+            .makeView(in: values)
+        }, width: Self.width, height: 900)
       defer { window.close() }
       try await letTasksRun(window, milliseconds: 200)
       let driver = TranscriptScrollDriver(screen: window)
@@ -262,17 +253,10 @@
       }
     }
 
-    @Test("Rich rendering and the hosted setting keep CLI rows SwiftUI's")
-    func disabled() throws {
+    @Test("CLI text cells handle the standard output style and defer rich content")
+    func renderingStyle() {
+      #expect(style(environment()).isEnabled)
       #expect(!style(environment(rendering: .rich)).isEnabled)
-      let environment = environment()
-      let hosted = TranscriptTableCLIStyle(
-        environment: environment, textStyle: TranscriptTableTextStyle(environment: environment),
-        setting: .hosted)
-      hosted.refresh()
-      #expect(!hosted.isEnabled)
-      let defaults = try #require(UserDefaults(suiteName: "cli-text-unset"))
-      #expect(TranscriptTableCLITextSetting(defaults: defaults) == .text)
     }
 
     @Test("A prewarmed CLI text is built off the main actor and found by the cell")

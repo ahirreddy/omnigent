@@ -1,17 +1,19 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
-  struct MacServerSettingsNavigation: NSViewRepresentable {
+  struct MacServerSettingsNavigation: NativeControlConfiguration {
     let panes: [ServerSettingsPane]
     let selectedPane: ServerSettingsPane?
     let selectPane: (ServerSettingsPane) -> Void
     let servers: [ServerChoice]
-    @Binding var selectedServer: String?
+    @NativeValue var selectedServer: String?
 
-    func makeNSView(context: Context) -> ServerNavigationColumn { ServerNavigationColumn() }
+    typealias Coordinator = Void
+    typealias Control = ServerNavigationColumn
+    func makeControl(context: Context) -> ServerNavigationColumn { ServerNavigationColumn() }
 
-    func updateNSView(_ view: ServerNavigationColumn, context: Context) {
+    func refresh(_ view: ServerNavigationColumn, context: Context) {
       view.apply(self, environment: context.environment)
     }
   }
@@ -65,7 +67,7 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-    func apply(_ next: MacServerSettingsNavigation, environment: EnvironmentValues) {
+    func apply(_ next: MacServerSettingsNavigation, environment: NativeViewContext) {
       let previous = navigation
       navigation = next
       applying = true

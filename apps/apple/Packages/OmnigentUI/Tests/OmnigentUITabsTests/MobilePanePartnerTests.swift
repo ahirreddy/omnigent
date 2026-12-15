@@ -1,6 +1,6 @@
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   import UIKit
 
@@ -22,10 +22,10 @@
       var placed: [String] = []
     }
 
-    private struct Harness: View {
-      let state: Workspace
-
-      var body: some View {
+    private func controls(state: Workspace, rtl: Bool) -> UIView {
+      var context = NativeViewContext()
+      context.layoutDirection = rtl ? .rightToLeft : .leftToRight
+      return ObservedTabControl(in: context) {
         let layout = state.layout
         let tabs =
           layout.keys.map { TabItemState(id: $0, kind: .browser, title: $0.capitalized) }
@@ -50,7 +50,7 @@
       -> InProcessWindow
     {
       let window = try InProcessWindow(
-        Harness(state: state).environment(\.layoutDirection, rtl ? .rightToLeft : .leftToRight),
+        view: controls(state: state, rtl: rtl),
         width: width, height: 900,
         horizontalSizeClass: width < 500 ? .compact : .regular)
       window.window.traitOverrides.layoutDirection = rtl ? .rightToLeft : .leftToRight
@@ -206,22 +206,15 @@
       #expect(window.controller.presentedViewController == nil)
     }
 
-    @Test("Grid close titles, SwiftUI-localized keys and keyboard dismissal remain available")
+    @Test(
+      "Grid close titles, interpolated localized titles and keyboard dismissal remain available")
     func localizedTitleAndKeyboard() async throws {
-      let key: LocalizedStringKey = "Close \("Example")"
-      let labels = [
-        AnyView(
-          PaneArrangerButton(
-            layout: .pane("only"), focused: "only", title: { $0 },
-            select: { _ in }, apply: { _, _ in }, closeTitle: "Remove from Grid", closeTab: { _ in }
-          )),
-        AnyView(
-          PaneArrangerButton(
-            layout: .pane("only"), focused: "only", title: { $0 },
-            select: { _ in }, apply: { _, _ in }, closeLabel: key, closeTab: { _ in })),
-      ]
+      let labels: [LocalizedStringResource] = ["Remove from Grid", "Close \("Example")"]
       for (index, label) in labels.enumerated() {
-        let window = try InProcessWindow(label)
+        let button = PaneArrangerButton(
+          layout: .pane("only"), focused: "only", title: { $0 },
+          select: { _ in }, apply: { _, _ in }, closeTitle: label, closeTab: { _ in })
+        let window = try InProcessWindow(view: button.makeView())
         defer { window.close() }
         await window.settle()
         try await window.activate("arrange-panes")

@@ -1,9 +1,9 @@
 import AppKit
 import OmnigentAppUI
 import OmnigentDesktop
+import OmnigentPlatform
 import OmnigentUIComponents
 import OmnigentViewTesting
-import SwiftUI
 import Testing
 
 #if OMNIGENT_CHROMIUM
@@ -17,7 +17,6 @@ import Testing
   @MainActor
   @Suite(.enabled(if: HostedOffscreen.isAllowed), .serialized)
   struct ServerWindowSettingsTests {
-    private typealias Host = ServerWindowRootTests.Host
     private typealias WindowBinding = ServerWindowRootTests.WindowBinding
 
     private let demoURL = URL(string: ServerSession.demoServerURL)
@@ -25,17 +24,17 @@ import Testing
 
     /// A window on the demo server, signed in, with its sessions listed.
     private func openWindow(_ scratch: TestScratch) async throws -> (
-      OffscreenWindow<Host>, UUID
+      OffscreenWindow<NSView>, UUID
     ) {
       ChaosTargets.buildAccessibilityTree()
       let binding = WindowBinding(ServerWindowID(serverURL: demoURL))
       let screen = OffscreenWindow(
-        Host(binding: binding, services: scratch.services), width: 1200, height: 800)
+        binding.view(services: scratch.services), width: 1200, height: 800)
       let registry = scratch.desktop.registry
       let instance = binding.id.instance
       #expect(try await screen.waitFor { registry.entry(instance)?.isReady == true })
       #expect(try await screen.waitFor { screen.hasControl(notesRow) }, "\(screen.controlNames)")
-      // The window attached SwiftUI's own opener when it appeared; a test brings none forward.
+      // The window attached its own opener when it appeared.
       scratch.desktop.router.attachWindowOpener { _ in }
       return (screen, instance)
     }
@@ -156,7 +155,7 @@ import Testing
       ChaosTargets.buildAccessibilityTree()
       let binding = WindowBinding(ServerWindowID(serverURL: demoURL))
       let screen = OffscreenWindow(
-        Host(binding: binding, services: scratch.services), width: 1200, height: 800)
+        binding.view(services: scratch.services), width: 1200, height: 800)
       defer { screen.close() }
       #expect(try await screen.waitFor { screen.hasControl("#settings-back") })
     }
@@ -168,7 +167,7 @@ import Testing
       ChaosTargets.buildAccessibilityTree()
       let binding = WindowBinding(ServerWindowID(serverURL: nil))
       let screen = OffscreenWindow(
-        Host(binding: binding, services: scratch.services), width: 1200, height: 800)
+        binding.view(services: scratch.services), width: 1200, height: 800)
       defer { screen.close() }
       let registry = scratch.desktop.registry
       #expect(try await screen.waitFor { registry.entry(binding.id.instance) != nil })
@@ -225,7 +224,7 @@ struct SettingsPageWiringTests {
     let delegate = OmnigentMacAppDelegate()
     let binding = ServerWindowRootTests.WindowBinding(ServerWindowID(serverURL: nil))
     let root = OmnigentMacApp.windowRoot(
-      Binding(get: { binding.id }, set: { binding.id = $0 }), delegate: delegate)
+      NativeValue(get: { binding.id }, set: { binding.id = $0 }), delegate: delegate)
     #expect(root.services === delegate.services)
     #if OMNIGENT_CHROMIUM
       #expect(root.updater === delegate.updater)
@@ -235,9 +234,9 @@ struct SettingsPageWiringTests {
   /// A tab becomes a category with the same title, icon, width and pane.
   @Test func aTabIsACategory() {
     var builds = 0
-    let tab = SettingsTabItem("Servers", systemImage: "network", isWide: true) {
+    let tab = SettingsTabItem("Servers", systemImage: "network", isWide: true) { _ in
       builds += 1
-      return Text(verbatim: "pane")
+      return NSTextField(labelWithString: "pane")
     }
     let category = AppSettingsView.category(tab)
     #expect(category.id == "Servers" && category.title == "Servers")

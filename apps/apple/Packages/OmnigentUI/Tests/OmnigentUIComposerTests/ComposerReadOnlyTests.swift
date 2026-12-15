@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -38,15 +38,16 @@
       var actions = log.actions
       var forkCount = 0
       actions.extras.forkToContinue = { forkCount += 1 }
-      let draft = Binding.constant("Draft on the original")
-      let view = Group {
+      let draft = NativeValue.constant("Draft on the original")
+      var context = NativeViewContext()
+      context.composerLayoutStyle = layout
+      let view =
         if cli {
-          CLIComposer(draft: draft, state: state, actions: actions)
+          CLIComposer(draft: draft, state: state, actions: actions).makeView(in: context)
         } else {
-          ComposerView(draft: draft, state: state, actions: actions)
+          ComposerView(draft: draft, state: state, actions: actions).makeView(in: context)
         }
-      }
-      let screen = OffscreenWindow(view.environment(\.composerLayoutStyle, layout))
+      let screen = OffscreenWindow(view)
       defer { screen.close() }
       try screen.clickElement("composer-fork-to-continue")
       #expect(forkCount == 1)
@@ -54,7 +55,7 @@
     }
 
     @Test("a composer that turns read-only while it has the keyboard stops taking typing")
-    func turnsReadOnly() throws {
+    func turnsReadOnly() async throws {
       let model = ComposerScreenModel(state: ComposerSamples.idle)
       let screen = openComposer(model, log.actions)
       defer { screen.close() }
@@ -62,7 +63,7 @@
       #expect(model.draft == "a")
 
       model.state = readOnly
-      screen.settle()
+      await screen.settleTasks()
       try screen.type("b")
       #expect(model.draft == "a")
       // A click on the editor does not give it the keyboard back.
@@ -100,12 +101,12 @@
     }
 
     @Test("a composer that becomes available again takes typing")
-    func turnsEditable() throws {
+    func turnsEditable() async throws {
       let model = ComposerScreenModel(state: readOnly)
       let screen = openComposer(model, log.actions)
       defer { screen.close() }
       model.state = ComposerSamples.idle
-      screen.settle()
+      await screen.settleTasks()
       screen.focusEditor()
       try screen.type("a")
       #expect(model.draft == "a")

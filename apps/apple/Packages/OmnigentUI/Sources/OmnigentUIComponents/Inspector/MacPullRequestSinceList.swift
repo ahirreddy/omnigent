@@ -1,18 +1,19 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
-  struct MacPullRequestSinceList: NSViewRepresentable {
+  struct MacPullRequestSinceList: NativeControlConfiguration {
     let state: PullRequestChangesSinceState
     let select: (String?) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
-    func makeNSView(context: Context) -> NSScrollView { context.coordinator.scroll }
-    func updateNSView(_ view: NSScrollView, context: Context) {
+    typealias Control = NSScrollView
+    func makeControl(context: Context) -> NSScrollView { context.coordinator.scroll }
+    func refresh(_ view: NSScrollView, context: Context) {
       context.coordinator.update(state, style: .init(context.environment), select: select)
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context)
+    func measure(_ proposal: ControlSizeLimit, control nsView: NSScrollView, context: Context)
       -> CGSize?
     {
       PullRequestSinceOptions(state).size(for: proposal, style: .init(context.environment))

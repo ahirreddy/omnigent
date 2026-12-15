@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -220,7 +220,7 @@
     }
 
     @Test(
-      "A copy gives the SwiftUI renderer's plain text: no markers, task boxes or placeholder lines",
+      "A copy gives plain text without markers, task boxes or placeholder lines",
       arguments: [
         ("- one\n- two\n  - nested\n\n3. three", "one\ntwo\nnested\nthree"),
         ("- [x] done\n- [ ] open", "done\nopen"),
@@ -267,9 +267,24 @@
   }
 
   extension MessageTextDocumentTests {
+    @Test("The same source can render code in a text run or in a separate control")
+    func splitCache() throws {
+      let source = "Before\n\n```swift\nlet value = 1\n```\n\nAfter"
+      let ramp = MessageTextFixture.ramp
+      let cache = MessageTextSplits(limit: 2)
+      #expect(cache.split(source, ramp: ramp).pieces.count == 1)
+      let pieces = cache.split(source, ramp: ramp, separatesControls: true).pieces
+      try #require(pieces.count == 3)
+      guard case .block(.code) = pieces[1].content else {
+        Issue.record("Missing standalone code block")
+        return
+      }
+      #expect(cache.split(source, ramp: ramp).pieces.count == 1)
+    }
+
     @Test("Bold Text rebuilds cached prose and code while keeping emphasis and font sizes")
     func boldText() throws {
-      var environment = EnvironmentValues()
+      var environment = NativeViewContext()
       environment.legibilityWeight = .regular
       let code = MessageCodeFont()
       let regular = MessageTextStyle(environment: environment, code: code)

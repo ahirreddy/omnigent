@@ -1,191 +1,230 @@
-import SwiftUI
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
+#else
+  import UIKit
 #endif
 
-/// The board's header: the project's icon and name with its settings and menu, then the filter
-/// and New session.
-struct ProjectBoardHeader: View {
-  let state: ProjectBoardViewState
-  let actions: ProjectBoardActions
-  let projectActions: SidebarActions
-  let rename: () -> Void
-  let confirmDelete: () -> Void
+/// The search field remains mounted as filtering replaces the board's columns.
+final class ProjectBoardHeader: NativeLayoutView {
+  private let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+  private let icon = NativeSlot(frame: .zero)
+  private let title = contentLabel("", font: NativeViewContext().font(.headline), lines: 1)
+  private let settings = ContentAction(
+    "Project settings", symbol: "slider.horizontal.3",
+    iconOnly: true, in: .init()
+  ) {}
+  private let actionsButton = ContentAction(
+    "Project actions", symbol: "ellipsis.circle",
+    iconOnly: true, in: .init()
+  ) {}
+  private let search = BoardSearch(frame: .zero)
+  private let create = ContentAction("New Session", symbol: "plus.bubble", in: .init()) {}
+  private weak var board: ProjectBoardPane?
 
-  var body: some View {
-    HStack(spacing: Theme.Spacing.medium) {
-      HStack(spacing: Theme.Spacing.small) {
-        icon
-        Text(state.project.name)
-          .font(Theme.Typography.title)
-          .lineLimit(1)
-          .accessibilityAddTraits(.isHeader)
-        if let settings = projectActions.openProjectSettings {
-          Button("Project settings", systemImage: "slider.horizontal.3") {
-            settings(state.project)
-          }
-          .labelStyle(.iconOnly)
-          .buttonStyle(.borderless)
-          .foregroundStyle(.secondary)
-          .help("Project settings")
-          .accessibilityIdentifier("project-board-settings")
-        }
-        ProjectBoardProjectMenu(
-          project: state.project, projectActions: projectActions, rename: rename,
-          confirmDelete: confirmDelete, includesSettings: false)
-      }
-      .layoutPriority(1)
-      Spacer(minLength: Theme.Spacing.medium)
-      if let setFilter = actions.setFilter {
-        SearchField(
-          "Filter sessions", text: Binding(get: { state.filter }, set: setFilter),
-          identifier: "project-board-filter"
-        )
-        .frame(maxWidth: 240)
-      }
-      if let toggle = actions.toggleComposer {
-        Button(action: toggle) {
-          Label("New Session", systemImage: "plus.bubble")
-        }
-        .buttonStyle(.borderedProminent)
-        .help(state.isComposerShown ? "Hide the composer" : "Start a session in this project")
-        .accessibilityValue(state.isComposerShown ? "Shown" : "Hidden")
-        .accessibilityIdentifier("project-board-new-session")
-      }
-    }
-    .padding(.horizontal, Theme.Spacing.large)
-    .padding(.top, Theme.Spacing.medium)
-    .padding(.bottom, Theme.Spacing.medium)
+  override init(frame frameRect: CGRect) {
+    super.init(frame: frameRect)
+    addSubview(row)
+    row.append(icon)
+    row.append(title, share: 1)
+    row.append(settings)
+    row.append(actionsButton)
+    row.append(search, share: 1)
+    row.append(create)
+    settings.identify("project-board-settings")
+    actionsButton.identify("project-board-actions")
+    create.identify("project-board-new-session")
+    #if os(macOS)
+      create.isBordered = true
+      create.bezelStyle = .push
+      title.setAccessibilityRole(.init(rawValue: "AXHeading"))
+      actionsButton.invoke = { [weak self] in self?.showMenu() }
+    #else
+      title.accessibilityTraits.insert(.header)
+      actionsButton.showsMenuAsPrimaryAction = true
+    #endif
   }
 
-  /// The project's emoji, else a folder in the window's accent.
-  @ViewBuilder private var icon: some View {
-    if let emoji = state.project.icon {
-      Text(emoji).font(.title2).accessibilityHidden(true)
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  func show(_ board: ProjectBoardPane) {
+    self.board = board
+    let context = board.context
+    let project = board.state.project
+    let actions = board.model.projectActions
+    title.font = context.font(.headline)
+    title.setContent(project.name)
+    if let emoji = project.icon {
+      icon.content = contentLabel(emoji, font: context.font(.title2))
     } else {
-      Image(systemName: "folder.fill")
-        .font(.title2)
-        .foregroundStyle(ThemeColor.controlTint)
-        .accessibilityHidden(true)
+      icon.content = contentIcon("folder.fill", size: 20, color: context.controlAccent)
     }
+    settings.isHidden = board.isPaged || actions.openProjectSettings == nil
+    settings.invoke = { actions.openProjectSettings?(project) }
+    create.isHidden = board.actions.toggleComposer == nil
+    create.invoke = board.actions.toggleComposer ?? {}
+    create.explain(
+      board.state.isComposerShown ? "Hide the composer" : "Start a session in this project")
+    let label = "Project actions for \(project.name)"
+    let value = board.state.isComposerShown ? "Shown" : "Hidden"
+    for button in [settings, create, actionsButton] { button.isEnabled = context.isEnabled }
+    #if os(macOS)
+      actionsButton.setAccessibilityLabel(label)
+      create.setAccessibilityValue(value)
+      create.bezelColor = context.controlAccent
+    #else
+      actionsButton.accessibilityLabel = label
+      create.accessibilityValue = value
+      var config = UIButton.Configuration.filled()
+      config.image = UIImage(systemName: "plus.bubble")
+      config.imagePadding = 6
+      config.title = board.isPaged ? nil : "New Session"
+      create.configuration = config
+      create.tintColor = context.controlAccent
+      showMenu()
+    #endif
+    if !board.isPaged, let filter = board.actions.setFilter {
+      let text = NativeValue(get: { [value = board.state.filter] in value }, set: filter)
+      let field = SearchField("Filter sessions", text: text, identifier: "project-board-filter")
+      search.mount(field, in: context)
+    } else {
+      search.content = nil
+    }
+    search.isHidden = search.content == nil
+    row.invalidateMeasurement()
+  }
+
+  private func showMenu() {
+    guard let board else { return }
+    var actions = board.model.projectActions
+    actions.newSessionInProject = nil
+    actions.setGroupSort = nil
+    actions.reorderProjects = nil
+    if !board.isPaged { actions.openProjectSettings = nil }
+    let project = board.state.project
+    let model = ProjectMenu(
+      project: project, projects: [], sort: .recent, actions: actions,
+      rename: { [weak board] in board?.rename() },
+      confirmDelete: { [weak board] in board?.delete() })
+    #if os(macOS)
+      model.nativeMenu(in: board.context).popUp(
+        positioning: nil,
+        at: CGPoint(x: 0, y: actionsButton.bounds.maxY), in: actionsButton)
+    #else
+      actionsButton.menu = model.nativeMenu(in: board.context) { [weak board] in
+        board?.state.project.id == project.id
+      }
+    #endif
+  }
+
+  private var insets: ContentInsets {
+    .init(horizontal: Theme.Spacing.large, vertical: Theme.Spacing.medium)
+  }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    let width = limit.width ?? 720
+    let height = max(30, row.contentSizeThatFits(width: width - insets.horizontal).height)
+    return CGSize(width: width, height: height + insets.vertical)
+  }
+
+  override func arrange(in rect: CGRect) {
+    let area = insets.inset(rect, rtl: isLayoutRightToLeft)
+    row.place(in: area)
   }
 }
 
-/// The project's "…" menu: Rename and Delete, with Project settings where no button shows it.
-struct ProjectBoardProjectMenu: View {
-  let project: SessionProject
-  let projectActions: SidebarActions
-  let rename: () -> Void
-  let confirmDelete: () -> Void
-  let includesSettings: Bool
-
-  var body: some View {
-    Menu {
-      if includesSettings, let settings = projectActions.openProjectSettings {
-        Button("Project Settings\u{2026}", systemImage: "slider.horizontal.3") {
-          settings(project)
-        }
-      }
-      ProjectMuteButton(project: project, actions: projectActions)
-      if projectActions.renameProject != nil {
-        Button("Rename Project\u{2026}", systemImage: "pencil", action: rename)
-      }
-      if projectActions.deleteProject != nil {
-        Divider()
-        Button(
-          "Delete Project\u{2026}", systemImage: "trash", role: .destructive, action: confirmDelete)
-      }
-    } label: {
-      Label("Project actions for \(project.name)", systemImage: "ellipsis.circle")
-    }
-    .menuIndicator(.hidden)
-    .labelStyle(.iconOnly)
-    #if os(macOS)
-      .buttonStyle(.borderless)
-      .foregroundStyle(.secondary)
-      .fixedSize()
-    #endif
-    .help("Project actions")
-    .accessibilityIdentifier("project-board-actions")
+private final class BoardSearch: NativeSlot {
+  override func arrange(in rect: CGRect) {
+    let edge: CGRectEdge = isLayoutRightToLeft ? .minXEdge : .maxXEdge
+    content?.place(in: rect.divided(atDistance: min(240, rect.width), from: edge).slice)
   }
 }
 
-/// A session open beside the lanes: its title with Open full session and Close over its chat.
-/// Its leading edge drags to resize it; Escape closes it.
-struct ProjectBoardQuickView<Content: View>: View {
-  let title: String
-  let open: () -> Void
-  let close: () -> Void
-  @ViewBuilder let content: () -> Content
+final class ProjectBoardQuickView: NativeLayoutView {
+  static let widthKey = "omnigent:project-session-panel-width"
+  static let minimum: CGFloat = 360
+  var resize: (CGFloat) -> Void = { _ in }
+  let content = NativeSlot(frame: .zero)
+  private let title = contentLabel("", font: NativeViewContext().font(.headline), lines: 1)
+  private let open = ContentAction(
+    "Open full session", symbol: "arrow.up.left.and.arrow.down.right",
+    iconOnly: true, in: .init()
+  ) {}
+  private let close = ContentAction("Close", symbol: "xmark", iconOnly: true, in: .init()) {}
+  private let main = NativeStack()
+  private let grip = NativeLayoutView(frame: .zero)
+  private let divider = contentDivider(vertical: true)
+  #if os(macOS)
+    private typealias Pan = NSPanGestureRecognizer
+  #else
+    private typealias Pan = UIPanGestureRecognizer
+  #endif
 
-  /// The web's key, for the width a resize leaves.
-  @AppStorage("omnigent:project-session-panel-width") private var width = 460.0
-  @State private var dragStart: Double?
-
-  static var minWidth: Double { 360 }
-
-  var body: some View {
-    HStack(spacing: 0) {
-      handle
-      VStack(spacing: 0) {
-        header
-        Divider()
-        content()
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
-      }
-      .frame(width: width)
-      .background(.background)
-    }
+  override init(frame frameRect: CGRect) {
+    super.init(frame: frameRect)
+    let header = NativeStack(
+      .horizontal, spacing: Theme.Spacing.small,
+      insets: .init(horizontal: Theme.Spacing.medium, vertical: 0))
+    header.append(title, share: 1)
+    header.append(open)
+    header.append(close)
+    main.append(header, fixed: 40)
+    main.append(contentDivider())
+    main.append(content, share: 1)
+    addSubview(main)
+    addSubview(divider)
+    addSubview(grip)
+    grip.addGestureRecognizer(Pan(target: self, action: #selector(panned(_:))))
+    identify("project-board-quick-view")
+    open.identify("project-board-quick-view-open")
+    close.identify("project-board-quick-view-close")
     #if os(macOS)
-      .onExitCommand(perform: close)
+      setAccessibilityRole(.group)
+      setAccessibilityLabel("Session quick view")
+    #else
+      accessibilityLabel = "Session quick view"
     #endif
-    .accessibilityElement(children: .contain)
-    .accessibilityLabel("Session quick view")
-    .accessibilityIdentifier("project-board-quick-view")
   }
 
-  private var header: some View {
-    HStack(spacing: Theme.Spacing.small) {
-      Text(title)
-        .font(.headline)
-        .lineLimit(1)
-        .frame(maxWidth: .infinity, alignment: .leading)
-      Button("Open full session", systemImage: "arrow.up.left.and.arrow.down.right", action: open)
-        .help("Open full session")
-        .accessibilityIdentifier("project-board-quick-view-open")
-      Button("Close", systemImage: "xmark", action: close)
-        .help("Close")
-        .accessibilityIdentifier("project-board-quick-view-close")
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  func show(_ id: String, board: ProjectBoardPane) {
+    show(
+      title: board.state.card(id)?.session.title ?? "Session", in: board.context,
+      open: { [weak board] in board?.actions.open(id) },
+      close: { [weak board] in board?.actions.quickView?(nil) })
+  }
+
+  func show(
+    title: String, in context: NativeViewContext, open: @escaping @MainActor () -> Void,
+    close: @escaping @MainActor () -> Void
+  ) {
+    self.title.setContent(title)
+    self.title.font = context.font(.headline)
+    self.open.invoke = open
+    self.close.invoke = close
+    main.backdrop = ThemeBackdrop(.canvas, in: context)
+  }
+
+  override func arrange(in rect: CGRect) {
+    main.place(in: rect)
+    let start: CGRectEdge = isLayoutRightToLeft ? .maxXEdge : .minXEdge
+    divider.place(in: rect.divided(atDistance: 1, from: start).slice)
+    grip.place(in: rect.divided(atDistance: 8, from: start).slice)
+  }
+
+  #if os(macOS)
+    override func resetCursorRects() {
+      addCursorRect(grip.frame, cursor: .resizeLeftRight)
     }
-    .labelStyle(.iconOnly)
-    .buttonStyle(.borderless)
-    .padding(.horizontal, Theme.Spacing.medium)
-    .frame(height: 40)
-  }
+  #endif
 
-  /// The divider between the lanes and the panel; dragging it resizes the panel.
-  private var handle: some View {
-    Divider()
-      .overlay {
-        Color.clear
-          .frame(width: 8)
-          .contentShape(Rectangle())
-          #if os(macOS)
-            .onHover { inside in
-              if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
-            }
-          #endif
-          .gesture(
-            DragGesture(minimumDistance: 1)
-              .onChanged { value in
-                let start = dragStart ?? width
-                dragStart = start
-                width = max(Self.minWidth, start - value.translation.width)
-              }
-              .onEnded { _ in dragStart = nil }
-          )
-          .accessibilityHidden(true)
-      }
+  @objc private func panned(_ pan: Pan) {
+    guard let parent = contentParent else { return }
+    resize(pan.translation(in: parent).x)
+    pan.setTranslation(.zero, in: parent)
   }
 }

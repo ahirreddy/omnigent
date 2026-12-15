@@ -1,4 +1,5 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
 
 extension PlaygroundModel {
   var paletteState: PaletteViewState {
@@ -38,6 +39,28 @@ extension PlaygroundModel {
         .toggleSidebar, .toggleInspector, .automations, .workflows, .usage:
         break
       }
+    }
+  }
+}
+
+extension PlaygroundModel {
+  func palette(in context: NativeViewContext) -> CommandPalette {
+    let commands = SessionCommandActions(
+      focusComposer: {},
+      toggleViewMode: { [weak self] in
+        guard let self else { return }
+        self.mode = self.mode == .chat ? .terminal : .chat
+      },
+      openChanges: { [weak self] in
+        self?.inspectorTab = .changes
+        self?.showsInspector = true
+      })
+    let entries = PaletteCatalog.entries(state: paletteState, commands: commands)
+    return CommandPalette(
+      state: paletteState, commands: entries, context: context
+    ) { [weak self] target in
+      context.dismiss()
+      self?.paletteActions.perform(target)
     }
   }
 }

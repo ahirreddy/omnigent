@@ -1,16 +1,15 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import Synchronization
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
   /// Counts frame changes posted by a set of views, from any thread.
-  private final class FrameChanges: @unchecked Sendable {
-    private let lock = NSLock()
-    private var count = 0
+  private final class FrameChanges {
+    private let count = Mutex(0)
     private var tokens: [any NSObjectProtocol] = []
 
     init(_ views: [NSView]) {
@@ -23,10 +22,10 @@
       }
     }
 
-    var total: Int { lock.withLock { count } }
+    var total: Int { count.withLock { $0 } }
 
-    private func add() {
-      lock.withLock { count += 1 }
+    private nonisolated func add() {
+      count.withLock { $0 += 1 }
     }
 
     func stop() {
@@ -81,8 +80,11 @@
         ConversationViewState(
           header: TranscriptFixture.header, rows: TranscriptFixture.turns(turns)))
       let window = transcriptScreen(
-        DockedTranscriptHost(
-          conversation: conversation, pane: TranscriptPane(width: 900, dock: 68)),
+        { context in
+          DockedTranscriptHost(
+            conversation: conversation, pane: TranscriptPane(width: 900, dock: 68)
+          ).makeView(in: context)
+        },
         width: 900, height: 600)
       defer { window.close() }
       try await letOpeningEnd(window)

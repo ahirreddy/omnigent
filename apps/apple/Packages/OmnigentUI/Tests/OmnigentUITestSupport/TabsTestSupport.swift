@@ -1,26 +1,27 @@
 #if os(macOS)
   import AppKit
+  import OmnigentPlatform
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
 
   @testable import OmnigentUIComponents
 
   extension RenderSupport {
     /// The view's pixels, for telling two states apart.
-    static func picture(_ view: some View, width: CGFloat, height: CGFloat) throws -> Data {
+    static func picture(_ view: NSView, width: CGFloat, height: CGFloat) throws -> Data {
       let rendered = try render(
         view, width: width, height: height, scheme: .light, layout: .regular)
       return try #require(rendered.image.tiffRepresentation)
     }
   }
 
-  extension MacTabStripButton {
-    func hoveredByPointer(_ inside: Bool) throws {
+  extension NSView {
+    func hoveredByPointer(_ inside: Bool, at point: CGPoint? = nil) throws {
       let area = try #require(trackingAreas.first { $0.options.contains(.mouseEnteredAndExited) })
       #expect(area.owner === self)
       let window = try #require(unsafe self.window)
-      let center = CGPoint(x: bounds.midX, y: bounds.midY)
+      let center = point ?? CGPoint(x: bounds.midX, y: bounds.midY)
+      if point != nil { #expect(area.rect.contains(center)) }
       let event = try #require(
         unsafe NSEvent.enterExitEvent(
           with: inside ? .mouseEntered : .mouseExited, location: convert(center, to: nil),
@@ -46,17 +47,15 @@
         })
     }
 
-    /// Visible controls in strip order, including clipped tab close buttons.
+    /// Visible portions of strip controls in screen order.
     var tabControlFrames: [CGRect] {
-      let hosted = controlFrames
       let native = drawnViews.compactMap { view -> CGRect? in
         guard let button = view as? NSButton, !button.isHiddenOrHasHiddenAncestor else {
           return nil
         }
         let id = button.accessibilityIdentifier()
         let isStripAction =
-          !(button is NSPopUpButton)
-          && ["tab-new", "tab-toggle-split", "arrange-panes"].contains(id)
+          ["tab-new", "tab-overview", "tab-toggle-split", "arrange-panes"].contains(id)
         guard isStripAction || id.hasPrefix("tab-close-") || id.hasPrefix("tab-view-mode-") else {
           return nil
         }
@@ -64,7 +63,7 @@
         guard !visible.isEmpty else { return nil }
         return button.convert(visible, to: host)
       }
-      return (hosted + native).sorted { $0.midX < $1.midX }
+      return native.sorted { $0.midX < $1.midX }
     }
 
     func clickTabControl(at index: Int) throws {

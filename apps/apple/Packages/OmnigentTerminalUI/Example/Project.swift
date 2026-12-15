@@ -22,6 +22,10 @@ let app = Target.target(
   deploymentTargets: .multiplatform(iOS: "26.0", macOS: "26.0"),
   infoPlist: .extendingDefault(with: [
     "UILaunchScreen": .dictionary([:]),
+    "UIApplicationSceneManifest": .dictionary([
+      "UIApplicationSupportsMultipleScenes": .boolean(true),
+      "UISceneConfigurations": .dictionary([:]),
+    ]),
     "NSAppTransportSecurity": .dictionary(["NSAllowsLocalNetworking": .boolean(true)]),
     "UISupportedInterfaceOrientations": .array([
       .string("UIInterfaceOrientationPortrait"),

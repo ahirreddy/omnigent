@@ -1,7 +1,6 @@
 #if os(macOS)
   import AppKit
   import QuartzCore
-  import SwiftUI
 
   /// The rail document keeps the visible turns in real buttons at their fixed positions.
   enum TurnRailMacTicks {
@@ -175,18 +174,30 @@
         return children
       }
 
-      private func focus(_ id: String) {
+      fileprivate func moveFocus(from turn: TranscriptTurn, backwards: Bool) -> Bool {
+        guard let index = indices[turn.id] else { return false }
+        let next = backwards ? index - 1 : index + 1
+        guard turns.indices.contains(next) else { return false }
+        return focus(turns[next].id)
+      }
+
+      @discardableResult
+      private func focus(_ id: String) -> Bool {
         guard buttonsEnabled, let index = indices[id],
           let window = unsafe window
-        else { return }
+        else { return false }
         scrollToVisible(frame(at: index))
         tile()
-        if let button = buttons[id] { window.makeFirstResponder(button) }
+        guard let button = buttons[id] else { return false }
+        return window.makeFirstResponder(button)
       }
 
     }
 
-    private final class Tick: NSButton {
+  }
+
+  extension TurnRailMacTicks {
+    fileprivate final class Tick: NSButton {
       private(set) var turn: TranscriptTurn?
       private var active = false
       private var hovered = false
@@ -236,6 +247,18 @@
           self.hovered = hovered
           needsDisplay = true
         }
+      }
+
+      // Recycled buttons have no stable AppKit key-view order as the visible range shifts.
+      override func keyDown(with event: NSEvent) {
+        if event.keyCode == 48,
+          event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
+          let turn, let owner = unsafe superview as? Document,
+          owner.moveFocus(from: turn, backwards: event.modifierFlags.contains(.shift))
+        {
+          return
+        }
+        super.keyDown(with: event)
       }
 
       override func becomeFirstResponder() -> Bool {
@@ -305,7 +328,7 @@
         }
       }
       override func setAccessibilityFocused(_ focused: Bool) {
-        if focused { MainActor.assumeIsolated { [owner, id] in owner?.focus(id) } }
+        if focused { MainActor.assumeIsolated { [owner, id] in _ = owner?.focus(id) } }
       }
       override func accessibilityPerformPress() -> Bool {
         MainActor.assumeIsolated { [owner, id] in

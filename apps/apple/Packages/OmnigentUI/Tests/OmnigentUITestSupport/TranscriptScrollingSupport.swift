@@ -1,6 +1,6 @@
 #if os(macOS) || os(iOS)
   import Observation
-  import SwiftUI
+  import OmnigentPlatform
 
   @testable import OmnigentUIComponents
 
@@ -85,7 +85,7 @@
     /// read ends, before the list shows it.
     func readPage(
       _ page: [Row], of conversation: LiveConversation, hasMore: Bool,
-      on window: OffscreenWindow<AnyView>
+      on window: OffscreenWindow<NSView>
     ) async throws {
       conversation.state.isLoadingHistory = true
       try await letTasksRun(window)
@@ -105,25 +105,59 @@
     }
   }
 
-  /// The stack transcript over a ``LiveConversation``, with the SwiftUI text the stack falls back
-  /// with (`omnigent:transcript-list stack`), or inside ``overTranscriptList(_:_:)`` the list it
-  /// picks. With `rows`, the list reads its rows from them and not from the conversation's state.
-  struct LiveTranscriptHost: View {
+  /// Compares the native list with a fixed reference stack in scrolling tests.
+  nonisolated enum TranscriptListKind: String, Sendable, CaseIterable {
+    case stack
+    case table
+  }
+
+  @MainActor
+  struct LiveTranscriptHost {
     let conversation: LiveConversation
     let actions: ConversationActions
     var rows: LiveTranscriptRows?
 
-    var body: some View {
-      if HostedTranscriptList.list == .table {
-        LiveTranscript(
-          state: conversation.state, liveRows: rows, actions: actions,
-          scrollToLatestRequest: conversation.scrollRequest)
-      } else {
-        TranscriptView(
-          state: conversation.state, liveRows: rows, actions: actions,
-          scrollToLatestRequest: conversation.scrollRequest
-        )
-        .environment(\.messageTextRenderer, .swiftUI)
+    func makeView(in context: NativeViewContext = .init()) -> NSView {
+      let view = ConversationList(frame: .zero)
+      update(view, in: context)
+      return view
+    }
+
+    func update(_ view: NSView, in context: NativeViewContext) {
+      (view as? ConversationList)?.show(self, list: HostedTranscriptList.list, context: context)
+    }
+  }
+
+  private final class ConversationList: NativeSlot {
+    private let watch = NativeObservation()
+
+    private struct Snapshot: Equatable {
+      let state: ConversationViewState
+      let request: Int
+    }
+
+    func show(_ host: LiveTranscriptHost, list: TranscriptListKind, context: NativeViewContext) {
+      watch.bind {
+        Snapshot(state: host.conversation.state, request: host.conversation.scrollRequest)
+      } update: { [weak self] snapshot in
+        guard let self else { return }
+        switch list {
+        case .table:
+          let transcript = TranscriptView(
+            state: snapshot.state, liveRows: host.rows, actions: host.actions,
+            scrollToLatestRequest: snapshot.request)
+          if let existing = self.content as? TableTranscriptView {
+            transcript.update(existing, in: context)
+          } else {
+            self.content = transcript.makeView(in: context)
+          }
+        case .stack:
+          let stack = self.content as? ReferenceTranscript ?? ReferenceTranscript(frame: .zero)
+          self.content = stack
+          stack.show(
+            snapshot.state, rows: host.rows, actions: host.actions,
+            request: snapshot.request, in: context)
+        }
       }
     }
   }
@@ -140,35 +174,28 @@
   func overTranscriptList<Result>(
     _ list: TranscriptListKind, _ body: () async throws -> Result
   ) async rethrows -> Result {
-    let launched = TranscriptListKind.current
     let hosted = HostedTranscriptList.list
-    TranscriptListKind.current = list
     HostedTranscriptList.list = list
-    defer {
-      TranscriptListKind.current = launched
-      HostedTranscriptList.list = hosted
-    }
+    defer { HostedTranscriptList.list = hosted }
     return try await body()
   }
 
-  extension View {
-    /// The renderer `list` draws settled messages with: TextKit for the table, whose text cells
-    /// take it, SwiftUI for the stack.
-    func messageRenderer(for list: TranscriptListKind) -> some View {
-      environment(\.messageTextRenderer, list == .table ? .textKit : .swiftUI)
-    }
-  }
-
-  /// The table transcript over a ``LiveConversation``, whatever list the app picks.
-  struct TableTranscriptHost: View {
+  /// The table transcript over a live conversation, independent of the selected list.
+  @MainActor
+  struct TableTranscriptHost {
     let conversation: LiveConversation
     let actions: ConversationActions
     var rows: LiveTranscriptRows?
 
-    var body: some View {
-      TableTranscriptView(
-        state: conversation.state, liveRows: rows, actions: actions,
-        scrollToLatestRequest: conversation.scrollRequest)
+    func makeView(in context: NativeViewContext = .init()) -> NSView {
+      let view = ConversationList(frame: .zero)
+      update(view, in: context)
+      return view
+    }
+
+    func update(_ view: NSView, in context: NativeViewContext) {
+      let host = LiveTranscriptHost(conversation: conversation, actions: actions, rows: rows)
+      (view as? ConversationList)?.show(host, list: .table, context: context)
     }
   }
 
@@ -187,21 +214,48 @@
   }
 
   /// The transcript over a dock that insets it, as the conversation screen lays it out.
-  struct DockedTranscriptHost: View {
+  @MainActor
+  struct DockedTranscriptHost {
     let conversation: LiveConversation
     let pane: TranscriptPane
+    var list = HostedTranscriptList.list
 
-    var body: some View {
-      LiveTranscriptHost(conversation: conversation, actions: ConversationActions())
-        .safeAreaBar(edge: .bottom, spacing: 0) { Color.clear.frame(height: pane.dock) }
-        .frame(width: pane.width)
+    func makeView(in context: NativeViewContext = .init()) -> NSView {
+      let view = Dock(frame: .zero)
+      update(view, in: context)
+      return view
+    }
+
+    func update(_ view: NSView, in context: NativeViewContext) {
+      guard let view = view as? Dock else { return }
+      let host = LiveTranscriptHost(conversation: conversation, actions: ConversationActions())
+      let child = view.content as? ConversationList ?? ConversationList(frame: .zero)
+      child.show(host, list: list, context: context)
+      view.content = child
+      view.watch.bind {
+        CGSize(width: pane.width, height: pane.dock)
+      } update: { [weak view] size in
+        view?.size = size
+        view?.requestLayout()
+      }
+    }
+
+    private final class Dock: NativeSlot {
+      let watch = NativeObservation()
+      var size = CGSize.zero
+      override func arrange(in rect: CGRect) {
+        content?.place(
+          in: CGRect(
+            x: rect.midX - size.width / 2, y: rect.minY,
+            width: size.width, height: max(0, rect.height - size.height)))
+      }
     }
   }
 
   /// Reads and moves a hosted transcript's scroll position.
   @MainActor
   struct TranscriptScrollDriver {
-    let screen: OffscreenWindow<AnyView>
+    let screen: OffscreenWindow<NSView>
 
     /// The transcript's scroll view: the tallest one, as the turn rail has its own.
     var scrollView: NSScrollView? {
@@ -231,8 +285,7 @@
       return (offset + viewport / 2) / (maximumOffset + viewport)
     }
 
-    /// How far the reader is from the real end. Lazy rows above the viewport only estimate the
-    /// content's height, so this goes to the end, where the estimate settles, and comes back.
+    /// Visits the end to settle estimated heights before measuring.
     func distanceToEnd() -> CGFloat {
       let reading = offset
       for _ in 0..<3 { move(to: maximumOffset) }
@@ -246,9 +299,7 @@
       (scrollView?.documentView as? NSTableView)?.delegate as? TranscriptTableController
     }
 
-    /// Where the reader is: in the table, the row under the viewport's top and how far into it,
-    /// as rows measured above it while the reader is still move the offset and not what they
-    /// see; in the stack, the offset.
+    /// The table anchors to a row. The reference stack uses the offset.
     struct ReaderPlace {
       var row: String?
       var offset: CGFloat
@@ -281,8 +332,6 @@
   }
 
   /// Keeps a run loop source firing on the main thread, as a stream of events or callbacks does.
-  /// A loop that handled a source skips its before-waiting observers, so SwiftUI's next update
-  /// waits while the main queue keeps draining.
   @MainActor
   final class BusyMainRunLoop: NSObject {
     private var isRunning = false
@@ -308,7 +357,7 @@
   /// Presses the Mac's key for the previous or next user message: Option-Command-Up or -Down.
   @MainActor
   func pressMessageKey(
-    _ direction: TranscriptNavigation.Direction, on window: OffscreenWindow<AnyView>
+    _ direction: TranscriptNavigation.Direction, on window: OffscreenWindow<NSView>
   ) throws {
     let (keyCode, arrow): (UInt16, String) =
       direction == .previous ? (126, "\u{F700}") : (125, "\u{F701}")

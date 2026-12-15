@@ -82,6 +82,30 @@ struct SessionListPagingTests {
     #expect(paging.openFolderIDs.isEmpty)
   }
 
+  @Test("Going offline keeps the cached viewer and open folders until that list leaves")
+  func cachedListBecomesOffline() throws {
+    let store = try disconnectedStore(RouteServer())
+    let url = "https://example.test"
+    let account = "\(url)\nviewer"
+    let paging = store.sessionList.paging
+    paging.savedOpenFolders = { $0 == account ? ["work"] : [] }
+    store.apply(.savedListShown(serverUrl: url, viewerId: "viewer"))
+    #expect(paging.openFolderIDs == ["work"])
+    paging.setOpenFolders(["recent"])
+
+    store.apply(.offlineChanged(serverUrl: url))
+    store.apply(.savedListShown(serverUrl: nil, viewerId: nil))
+    #expect(!store.isShowingSavedList && store.isOffline)
+    #expect(store.sessionListAccountID == account)
+    #expect(paging.openFolderIDs == ["recent"])
+
+    store.apply(.offlineChanged(serverUrl: nil))
+    #expect(store.sessionListAccountID == nil)
+    #expect(paging.openFolderIDs.isEmpty)
+    store.apply(.offlineChanged(serverUrl: url))
+    #expect(store.sessionListAccountID == nil, "An unverified list must not inherit a viewer")
+  }
+
   @Test("without a core, Load more and a folder read do nothing")
   func noCoreLoadsNothing() {
     let paging = SessionListPaging()

@@ -1,5 +1,5 @@
+import OmnigentPlatform
 import OmnigentViewTesting
-import SwiftUI
 import Testing
 
 @testable import OmnigentUIComponents
@@ -57,17 +57,21 @@ extension ComposerCompletionsTests {
       let commands = (0..<1_000).map { SlashCommand(name: "action-\($0)") }
       let items = ComposerCompletions(draft: "/", commands: commands, mentions: []).items
       var events: [String] = []
-      func picker(_ rows: [ComposerCompletions.Item], _ highlight: Int, prefix: String) -> some View
+      func picker(_ rows: [ComposerCompletions.Item], _ highlight: Int, prefix: String)
+        -> CompletionList
       {
-        VStack {
-          CompletionList(
-            items: rows, highlighted: highlight,
-            attachFolder: { events.append("attach \($0.title)") },
-            pick: { events.append("\(prefix) \($0.title)") })
-          TextEditor(text: .constant("/")).frame(height: 50)
-        }.environment(\.usesAppKitComposer, true)
+        CompletionList(
+          items: rows, highlighted: highlight,
+          attachFolder: { events.append("attach \($0.title)") },
+          pick: { events.append("\(prefix) \($0.title)") })
       }
-      let screen = OffscreenWindow(picker(items, 0, prefix: "initial"), width: 500, height: 450)
+      let list = picker(items, 0, prefix: "initial").makeView(in: .init())
+      let input = NSTextView(frame: .zero)
+      input.string = "/"
+      let column = NativeStack()
+      column.append(list, share: 1)
+      column.append(input, fixed: 50)
+      let screen = OffscreenWindow(column, width: 500, height: 450)
       defer { screen.close() }
       let table = try #require(screen.allViews.compactMap { $0 as? NSTableView }.first)
       let editor = try #require(screen.allViews.compactMap { $0 as? NSTextView }.first)
@@ -76,10 +80,10 @@ extension ComposerCompletionsTests {
       #expect(table.numberOfRows == 1_000)
       let mounted = screen.allViews.filter { $0 is MacCompletionCell }.count
       #expect(mounted > 0 && mounted < 32)
-      screen.host.rootView = picker(items, 1, prefix: "next")
+      picker(items, 1, prefix: "next").update(list, in: .init())
       await screen.settleTasks()
       #expect(table.view(atColumn: 0, row: 0, makeIfNecessary: false) === first)
-      screen.host.rootView = picker(items, 999, prefix: "latest")
+      picker(items, 999, prefix: "latest").update(list, in: .init())
       await screen.settleTasks()
       #expect(table.rows(in: table.visibleRect).contains(999))
       #expect(screen.window.firstResponder === editor)
@@ -90,7 +94,7 @@ extension ComposerCompletionsTests {
       }
       try button("composer-completion-\(items[999].id)").performClick(nil)
       let folders = ComposerCompletions(draft: "@", commands: [], mentions: ["folder/"]).items
-      screen.host.rootView = picker(folders, 0, prefix: "open")
+      picker(folders, 0, prefix: "open").update(list, in: .init())
       await screen.settleTasks()
       try button("composer-completion-attach-\(folders[0].id)").performClick(nil)
       try button("composer-completion-\(folders[0].id)").performClick(nil)

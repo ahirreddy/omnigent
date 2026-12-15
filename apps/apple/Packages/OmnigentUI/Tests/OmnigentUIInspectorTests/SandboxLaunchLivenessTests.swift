@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -77,7 +77,8 @@
     @Test("While it launches the row names the stage with a spinner and offers no reconnect")
     func launchingRow() throws {
       let screen = OffscreenWindow(
-        SessionLivenessRow(notice: notice(.launching(cloning)), actions: SessionLivenessActions()))
+        SessionLivenessRow(notice: notice(.launching(cloning)), actions: SessionLivenessActions())
+          .makeView(in: .init()))
       defer { screen.close() }
       #expect(try screen.shows("Cloning repository\u{2026}"))
       #expect(screen.allViews.contains { $0 is NSProgressIndicator })
@@ -88,7 +89,8 @@
     @Test("A launch that waits on the user says what to do, without a spinner")
     func waitingRow() throws {
       let screen = OffscreenWindow(
-        SessionLivenessRow(notice: notice(.launching(waiting)), actions: SessionLivenessActions()))
+        SessionLivenessRow(notice: notice(.launching(waiting)), actions: SessionLivenessActions())
+          .makeView(in: .init()))
       defer { screen.close() }
       #expect(try screen.shows("Provisioning sandbox: Sign in on your laptop."))
       #expect(!screen.allViews.contains { $0 is NSProgressIndicator })
@@ -101,7 +103,8 @@
       var actions = SessionLivenessActions()
       actions.sheets = sheets
       let unreachable = OffscreenWindow(
-        SessionLivenessRow(notice: notice(.stranded, failedLaunch: failed), actions: actions))
+        SessionLivenessRow(notice: notice(.stranded, failedLaunch: failed), actions: actions)
+          .makeView(in: .init()))
       defer { unreachable.close() }
       #expect(
         try unreachable.shows("Sandbox launch failed: No capacity \u{2014} reconnect\u{2026}"))
@@ -112,7 +115,8 @@
 
       let wakes = OffscreenWindow(
         SessionLivenessRow(
-          notice: notice(.asleep, failedLaunch: failed), actions: SessionLivenessActions()))
+          notice: notice(.asleep, failedLaunch: failed), actions: SessionLivenessActions()
+        ).makeView(in: .init()))
       defer { wakes.close() }
       #expect(try wakes.shows("Sandbox launch failed: No capacity"))
       #expect(try !wakes.shows("Agent is asleep"))

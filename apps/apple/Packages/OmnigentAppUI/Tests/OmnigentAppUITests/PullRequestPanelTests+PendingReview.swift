@@ -1,5 +1,6 @@
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
@@ -16,7 +17,7 @@ extension PullRequestPanelTests {
       title: "Can’t reach this session’s machine", message: nil, retry: true)
     extras.actions.refresh = {}
     let view = PullRequestsPanel(state: .loading, extras: extras, open: nil, refresh: nil)
-    let shown = OffscreenWindow(view, width: 600, height: 400)
+    let shown = OffscreenWindow(view.makeView(in: .init()), width: 600, height: 400)
     defer { shown.close() }
     #expect(try shown.shows("Check again"))
   }
@@ -79,7 +80,7 @@ extension PullRequestPanelTests {
     #expect(!panel.hasUnconfirmedPullRequestWrite && panel.canLeaveMergeQueue)
     #expect(server.requests("POST", prefix + "EnqueuePullRequest").count == 1)
     let readOnly = PullRequestMergeQueueControl(panel: panel, canEdit: false)
-    let shown = OffscreenWindow(readOnly, width: 500, height: 150)
+    let shown = OffscreenWindow(readOnly.makeView(in: .init()), width: 500, height: 150)
     defer { shown.close() }
     #expect(try shown.shows("In the merge queue · Position 2 · Awaiting Checks"))
     #expect(try !shown.shows("Remove from Queue"))

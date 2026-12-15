@@ -2,7 +2,7 @@
   import AppKit
   import Foundation
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -22,9 +22,7 @@
     }
   }
 
-  /// Renders SwiftUI views offscreen through a real `NSHostingView` in a borderless window, so
-  /// AppKit-backed controls (lists, text fields, menus) draw as they do in the app, which
-  /// `ImageRenderer` does not do.
+  /// Renders the component in a borderless window so native controls draw with the supplied appearance.
   enum RenderSupport {
     struct Rendered {
       let image: NSBitmapImageRep
@@ -37,7 +35,7 @@
 
       var description: String {
         switch self {
-        case .bitmapUnavailable: "The hosting view could not provide a bitmap."
+        case .bitmapUnavailable: "The content view could not provide a bitmap."
         case .encodingFailed: "The bitmap could not be encoded as PNG."
         }
       }
@@ -51,43 +49,58 @@
     }
 
     static func render(
-      _ view: some View, width: CGFloat, height: CGFloat? = nil, scheme: ColorScheme,
+      _ view: NSView, width: CGFloat, height: CGFloat? = nil, scheme: InterfaceScheme,
       layout: LayoutWidth, increasedContrast: Bool = false
     ) throws -> Rendered {
+      try render(
+        width: width, height: height, scheme: scheme, layout: layout,
+        increasedContrast: increasedContrast
+      ) { _ in view }
+    }
+
+    static func render(
+      width: CGFloat, height: CGFloat? = nil, scheme: InterfaceScheme,
+      layout: LayoutWidth, increasedContrast: Bool = false,
+      content: @MainActor (NativeViewContext) -> NSView
+    ) throws -> Rendered {
       _ = NSApplication.shared
-      let content =
-        view
-        .environment(\.layoutWidth, layout)
-        .environment(\.horizontalSizeClass, layout == .compact ? .compact : .regular)
-        .environment(\.colorScheme, scheme)
-        .environment(\.controlActiveState, .key)
-        .environment(\.flattensGlass, true)
-        .frame(width: width)
-        .fixedSize(horizontal: false, vertical: height == nil)
-        .frame(height: height)
-        .background(scheme == .dark ? Color(white: 0.12) : Color(white: 0.985))
-      let host = NSHostingView(rootView: content)
+      let host = NativeSlot(frame: CGRect(x: 0, y: 0, width: width, height: height ?? 40))
       let appearance: NSAppearance.Name =
         increasedContrast
         ? (scheme == .dark ? .accessibilityHighContrastDarkAqua : .accessibilityHighContrastAqua)
         : (scheme == .dark ? .darkAqua : .aqua)
       host.appearance = NSAppearance(named: appearance)
-      let fitting = host.fittingSize
-      let size = CGSize(width: width, height: height ?? max(fitting.height, 40))
+      host.wantsLayer = true
+      host.layer?.backgroundColor = NSColor(white: scheme == .dark ? 0.12 : 0.985, alpha: 1).cgColor
+      var context = NativeViewContext(view: host)
+      context.layoutWidth = layout
+      context.isDark = scheme == .dark
+      context.colorSchemeContrast = increasedContrast ? .increased : .standard
+      context.appearsActive = true
+      context.flattensGlass = true
+      host.content = content(context)
+      let size = CGSize(
+        width: width, height: height ?? max(host.contentSizeThatFits(width: width).height, 40))
       let window = NSWindow(
         contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless],
         backing: .buffered, defer: false)
+      defer { window.orderOut(nil) }
       window.appearance = host.appearance
       window.contentView = host
       host.frame = CGRect(origin: .zero, size: size)
       host.layoutSubtreeIfNeeded()
       MainLoop.settle(limit: 0.15, windows: [window])
+      if height == nil {
+        let finalHeight = max(host.contentSizeThatFits(width: width).height, 40)
+        if finalHeight != size.height {
+          window.setContentSize(CGSize(width: width, height: finalHeight))
+        }
+      }
       host.layoutSubtreeIfNeeded()
       guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
         throw RenderError.bitmapUnavailable
       }
       host.cacheDisplay(in: host.bounds, to: bitmap)
-      window.orderOut(nil)
       return Rendered(image: bitmap)
     }
 
@@ -120,7 +133,7 @@
     /// matching, which shifts exact values.
     static func shows(_ hex: UInt32, in rendered: Rendered) -> Bool {
       guard let pixels = Pixels(rendered.image) else { return false }
-      let wanted = NSColor(Color(hex: hex)).usingColorSpace(.deviceRGB)?.hueComponent ?? 0
+      let wanted = NSColor(hex: hex).usingColorSpace(.deviceRGB)?.hueComponent ?? 0
       for row in 0..<pixels.height {
         for column in 0..<pixels.width {
           let color = Pixels.hsb(pixels.color(column, row))

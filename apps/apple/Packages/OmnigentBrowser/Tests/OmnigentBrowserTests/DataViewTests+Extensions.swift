@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
+  import OmnigentPlatform
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
 
   @testable import OmnigentBrowser
@@ -17,9 +17,11 @@
         items: [item], showDetails: { _ in Issue.record("Unavailable details opened") },
         remove: { removed = $0.id },
         setEnabled: { _, _ in Issue.record("Unavailable state changed") })
-      let screen = OffscreenWindow(
-        Form { preferences }.formStyle(.grouped).environment(\.layoutDirection, .rightToLeft),
-        width: 320, height: 500)
+      var context = NativeViewContext()
+      context.isRightToLeft = true
+      let controls = MacInstalledExtensions.Controls()
+      controls.apply(preferences, in: context)
+      let screen = OffscreenWindow(controls, width: 320, height: 500)
       defer { screen.close() }
       let group = try #require(
         screen.allViews.first { $0.accessibilityIdentifier() == "settings.extensions.example" })
@@ -43,7 +45,7 @@
     }
 
     @Test("Extension commands keep the installed row and its settings when the store changes")
-    func extensionCommands() throws {
+    func extensionCommands() async throws {
       let directory = try temporaryDirectory()
       defer { try? FileManager.default.removeItem(at: directory) }
       let store = BrowserExtensionStore(directory: directory)
@@ -52,12 +54,12 @@
         source: .unpacked)
       let (environment, provider) = try makeEnvironment(directory: directory, extensions: store)
       let screen = OffscreenWindow(
-        Form { BrowserExtensionsSettingsView(environment: environment) }.formStyle(.grouped),
+        BrowserSettingsHost(BrowserSettingsSections.extensions(environment: environment)),
         width: 540, height: 520)
       defer { screen.close() }
       #expect(!screen.allViews.contains { $0 is MacInstalledExtensions.Controls })
       try store.install(first)
-      screen.settle()
+      await screen.catchUp()
       let prefix = "settings.extensions." + first.id
       let row = try #require(screen.allViews.first { $0.accessibilityIdentifier() == prefix })
       #expect(row.accessibilityChildren()?.count == 3)
@@ -68,7 +70,7 @@
       let enabled = try control(prefix + ".enabled", NSSwitch.self)
       #expect(enabled.state == .on)
       enabled.performClick(nil)
-      screen.settle()
+      await screen.catchUp()
       #expect(store.extension(id: first.id)?.record.enabled == false)
       let more = try control(prefix + ".more", NSPopUpButton.self)
       #expect(screen.window.makeFirstResponder(more))
@@ -77,7 +79,7 @@
           genericManifest(name: "Second", key: nil), in: directory.appending(path: "second")),
         source: .unpacked)
       try store.install(second)
-      screen.settle()
+      await screen.catchUp()
       #expect(try control(prefix + ".more", NSPopUpButton.self) === more)
       #expect(screen.window.firstResponder === more)
       let bounds = more.convert(more.bounds, to: screen.host)
@@ -86,7 +88,7 @@
       #expect(menu.items.map(\.title).contains("Details…"))
       #expect(menu.items.map(\.title).contains("Remove…"))
       try screen.choose("Details…", in: menu)
-      screen.settle()
+      await screen.catchUp()
       #expect(screen.window.attachedSheet != nil)
       #expect(store.extensions.count == 2 && provider.requests.isEmpty)
     }

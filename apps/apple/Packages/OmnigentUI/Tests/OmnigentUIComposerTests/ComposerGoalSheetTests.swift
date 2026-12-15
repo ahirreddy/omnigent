@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -18,7 +18,7 @@
     }
     private let log = Log()
 
-    private func open(_ state: GoalSheetState) -> OffscreenWindow<GoalSheet> {
+    private func open(_ state: GoalSheetState) -> OffscreenWindow<NSView> {
       let log = log
       return OffscreenWindow(
         GoalSheet(
@@ -27,43 +27,61 @@
             submit: { log.events.append("submit:\($0):\($1.map(String.init) ?? "none")") },
             setActive: { log.events.append("active:\($0)") },
             clear: { log.events.append("clear") },
-            dismiss: { log.events.append("dismiss") })))
+            dismiss: { log.events.append("dismiss") })
+        ).makeView(in: .init()))
+    }
+
+    private func objective(_ screen: OffscreenWindow<NSView>) throws -> NSTextView {
+      try #require(
+        screen.drawnViews.compactMap { $0 as? NSTextView }.first {
+          $0.accessibilityIdentifier() == "goal-objective"
+        })
+    }
+
+    private func enter(_ text: String, in screen: OffscreenWindow<NSView>) async throws {
+      let editor = try objective(screen)
+      try #require(screen.activeWindow.makeFirstResponder(editor))
+      try screen.type(text)
+      await screen.settleTasks()
+      #expect(editor.string == text)
     }
 
     @Test("a new goal needs an objective, then saves it with its budget")
-    func setGoal() throws {
+    func setGoal() async throws {
       let screen = open(GoalSheetState(mode: .managed(goal: nil)))
       defer { screen.close() }
       #expect(try screen.shows("Set a goal"))
       #expect(try screen.shows("Set Goal"))
       let withoutSave = screen.buttons.count
-      try screen.type("Ship it", intoField: 0)
-      try screen.type("1,000", intoField: 1)
+      try await enter("Ship it", in: screen)
+      try screen.type("1,000", intoField: 0)
+      await screen.settleTasks()
       #expect(screen.buttons.count == withoutSave + 1)
       try screen.tapButton(fromEnd: 0)
       #expect(log.events == ["submit:Ship it:1000"])
     }
 
     @Test("a budget that isn't a number blocks the save; none means no limit")
-    func budget() throws {
+    func budget() async throws {
       let screen = open(GoalSheetState(mode: .managed(goal: nil)))
       defer { screen.close() }
       let withoutSave = screen.buttons.count
-      try screen.type("Ship it", intoField: 0)
-      try screen.type("lots", intoField: 1)
+      try await enter("Ship it", in: screen)
+      try screen.type("lots", intoField: 0)
+      await screen.settleTasks()
       #expect(screen.buttons.count == withoutSave, "still no Save")
       let plain = open(GoalSheetState(mode: .managed(goal: nil)))
       defer { plain.close() }
-      try plain.type("Ship it", intoField: 0)
+      try await enter("Ship it", in: plain)
       try plain.tapButton(fromEnd: 0)
       #expect(log.events == ["submit:Ship it:none"])
     }
 
     @Test("Return saves and Esc cancels")
-    func keyboard() throws {
+    func keyboard() async throws {
       let screen = open(GoalSheetState(mode: .managed(goal: nil)))
       defer { screen.close() }
-      try screen.type("Ship it", intoField: 0)
+      try await enter("Ship it", in: screen)
       #expect(try screen.pressShortcut(keyCode: 36, characters: "\r", modifiers: []))
       #expect(log.events == ["submit:Ship it:none"])
       #expect(try screen.pressShortcut(keyCode: 53, characters: "\u{1B}", modifiers: []))
@@ -89,17 +107,19 @@
     }
 
     @Test("A goal arriving after the sheet opens updates untouched fields and preserves an edit")
-    func lateGoalWhileEditing() throws {
+    func lateGoalWhileEditing() async throws {
       let screen = open(GoalSheetState(mode: .managed(goal: nil)))
       defer { screen.close() }
-      try screen.type("My new objective", intoField: 0)
+      try await enter("My new objective", in: screen)
       let goal = ComposerGoal(objective: "Remote objective", status: "paused", tokenBudget: 500)
-      screen.host.rootView = GoalSheet(
+      GoalSheet(
         state: GoalSheetState(mode: .managed(goal: goal)),
-        actions: GoalSheetActions(submit: { _, _ in }, dismiss: {}))
-      screen.settle()
+        actions: GoalSheetActions(submit: { _, _ in }, dismiss: {})
+      ).update(try #require(screen.host.subviews.first), in: .init())
+      await screen.settleTasks()
       #expect(try screen.shows("Paused"))
-      #expect(screen.fields.map(\.stringValue) == ["My new objective", "500"])
+      #expect(try objective(screen).string == "My new objective")
+      #expect(screen.fields.map(\.stringValue) == ["500"])
     }
 
     @Test("a paused goal offers Resume; one that can do neither offers only Clear")
@@ -123,13 +143,13 @@
     }
 
     @Test("a /goal harness starts one by command, without a budget")
-    func commandGoal() throws {
+    func commandGoal() async throws {
       let screen = open(GoalSheetState(mode: .command(backend: "Claude")))
       defer { screen.close() }
       #expect(try screen.shows("Start a Claude goal"))
       #expect(try screen.shows("Start Goal"))
-      #expect(screen.fields.count == 1)
-      try screen.type("Done", intoField: 0)
+      #expect(!screen.drawnViews.contains { $0.accessibilityIdentifier() == "goal-token-budget" })
+      try await enter("Done", in: screen)
       try screen.tapButton(fromEnd: 0)
       #expect(log.events == ["submit:Done:none"])
     }
@@ -144,7 +164,7 @@
       #expect(try screen.shows("Active"))
       #expect(try !screen.shows("Pause"))
       #expect(try !screen.shows("Token budget"))
-      #expect(screen.fields.first?.stringValue == goal.objective)
+      #expect(try objective(screen).string == goal.objective)
       try screen.tapButton(fromEnd: 2)
       #expect(log.events == ["clear"])
 

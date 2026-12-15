@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -20,12 +20,12 @@
       state.savedListNotice = .offline("Offline \u{2014} showing saved sessions")
       let spy = SidebarSpy(state)
       let screen = OffscreenWindow(
-        AnyView(SidebarHarness(spy: spy)), width: 340, height: 800)
+        SidebarHarness(spy: spy), width: 340, height: 800)
       defer { screen.close() }
       #expect(try screen.shows("Offline \u{2014} showing saved sessions"))
       #expect(try screen.shows("Beta"))
       #expect(try !screen.shows("Couldn't refresh"))
-      try screen.clickControl(at: screen.controlFrames.count - 1)
+      try screen.clickSidebarBarButton("sidebar-offline-retry")
       #expect(spy.calls == ["retry"])
     }
 
@@ -34,7 +34,7 @@
       var state = SidebarViewState(list: SessionListViewState(sessions: [SidebarFixture.beta]))
       state.savedListNotice = .refreshing("Updating saved sessions\u{2026}")
       let screen = OffscreenWindow(
-        AnyView(SidebarHarness(spy: SidebarSpy(state))), width: 340, height: 800)
+        SidebarHarness(spy: SidebarSpy(state)), width: 340, height: 800)
       defer { screen.close() }
       #expect(try screen.shows("Updating saved sessions\u{2026}"))
       #expect(try screen.shows("Beta"))

@@ -2,14 +2,13 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
-  /// A selectable text draws through the window's field editor once clicked; its lines must sit
-  /// where SwiftUI drew them, through a selection, its popup and after focus moves on.
+  /// Selection and the reply popup must not shift lines in a TextKit message.
   @Suite("Selectable text keeps its lines when focused", .serialized)
   @MainActor
   struct SelectableTextLeadingTests {
@@ -25,7 +24,7 @@
       """
 
     /// The rows of device pixels each text inks, line by line; a selection's highlight is darker.
-    private func lines(_ screen: OffscreenWindow<AnyView>, in frames: [CGRect]) throws
+    private func lines(_ screen: OffscreenWindow<NSView>, in frames: [CGRect]) throws
       -> [[ClosedRange<Int>]]
     {
       let image = try RenderSupport.capture(screen.host).image
@@ -51,6 +50,31 @@
       }
     }
 
+    private func textFrames(in screen: OffscreenWindow<NSView>) throws -> [CGRect] {
+      let text = try #require(MessageTextFixture.contentViews(in: screen).first?.textView)
+      let manager = try #require(text.textLayoutManager)
+      var prose = CGRect.null
+      var code = CGRect.null
+      _ = manager.enumerateTextLayoutFragments(
+        from: manager.documentRange.location, options: [.ensuresLayout]
+      ) { fragment in
+        guard let paragraph = fragment.textElement as? NSTextParagraph else { return true }
+        let mark = MessageTextFixture.value(
+          .messageBlock, at: 0, in: paragraph.attributedString, as: MessageBlockMark.self)
+        let bounds = fragment.layoutFragmentFrame
+        for line in fragment.textLineFragments {
+          let frame = line.typographicBounds.offsetBy(dx: bounds.minX, dy: bounds.minY)
+          if case .codeLine = mark?.role {
+            code = code.union(frame)
+          } else if mark == nil {
+            prose = prose.union(frame)
+          }
+        }
+        return true
+      }
+      return [prose, code].filter { !$0.isEmpty }.map { text.convert($0, to: screen.host) }
+    }
+
     /// Whether each text's lines are where they were, to `slack` device pixels.
     private func same(
       _ lines: [[ClosedRange<Int>]], _ resting: [[ClosedRange<Int>]], slack: Int = 0
@@ -68,18 +92,16 @@
     @Test("Prose and code keep their line positions through a selection and after focus moves")
     func linesStayPut() async throws {
       let screen = transcriptScreen(
-        MarkdownView(Self.source)
-          .foregroundStyle(.white)
-          .padding(.horizontal, 20)
-          .padding(.top, 60)
-          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-          .background(Color.black)
-          .transcriptSelectionPopup(reply: { _ in }, ask: nil),
-        width: 420, height: 480)
+        { context in
+          let root = selectableMessage(Self.source, in: context.setting(\.colorScheme, .dark))
+          root.appearance = NSAppearance(named: .darkAqua)
+          root.wantsLayer = true
+          root.layer?.backgroundColor = NSColor.black.cgColor
+          return root
+        }, width: 420, height: 480)
       defer { screen.close() }
       restKeyboard(screen)
-      let texts = screen.allViews.compactMap { $0 as? NSTextField }.filter(\.isSelectable)
-        .map { $0.convert($0.bounds, to: screen.host) }.sorted { $0.minY < $1.minY }
+      let texts = try textFrames(in: screen)
       try #require(texts.count == 2, "the paragraph and the code")
       let (paragraph, code) = (texts[0], texts[1])
       let resting = try lines(screen, in: texts)
@@ -90,7 +112,7 @@
       try await announceSelection(screen)
       #expect(try screen.shows("Reply"))
       let editor = try #require(screen.window.firstResponder as? NSTextView)
-      #expect(editor.textLayoutManager != nil, "the field editor stays on TextKit 2")
+      #expect(editor.textLayoutManager != nil, "selection stays on TextKit 2")
       let selected = try lines(screen, in: texts)
       #expect(same(selected, resting, slack: 1), "selected \(selected), resting \(resting)")
 

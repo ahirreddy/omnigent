@@ -1,7 +1,9 @@
+import Foundation
+
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
@@ -62,7 +64,7 @@
 
     @MainActor
     private func openBuildLink(
-      in grid: TranscriptTableGridView, on screen: OffscreenWindow<AnyView>
+      in grid: TranscriptTableGridView, on screen: OffscreenWindow<NSView>
     ) throws {
       let linkedField = try #require(
         grid.grid.cells.subviews.compactMap { $0 as? NSTextField }.first {
@@ -108,8 +110,7 @@
       ] {
         #expect(MacSentMessageBody.split(for: source, style: style) == nil)
       }
-      let classic = textCellStyle(textCellEnvironment { $0.messageTextRenderer = .swiftUI })
-      #expect(MacSentMessageBody.split(for: "Normal text", style: classic) == nil)
+      #expect(MacSentMessageBody.split(for: "Normal text", style: style) != nil)
     }
 
   }

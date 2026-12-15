@@ -46,8 +46,7 @@ final class MacLinkPointerFlowUITests: XCTestCase {
     XCTAssertTrue(working.appears(within: 15), "no reply started")
     XCTAssertTrue(working.disappears(within: 30), "the reply never ended")
 
-    // The message's text holds its link as an element of its own, the size of the link: titled
-    // by SwiftUI's text, labeled by the transcript's text cells.
+    // The link's accessibility frame ends where the adjacent plain text begins.
     let linked = app.links.matching(
       NSPredicate(format: "title == %@ OR label == %@", Self.address, Self.address)
     ).firstMatch

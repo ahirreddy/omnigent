@@ -1,4 +1,5 @@
-public import SwiftUI
+import Foundation
+public import OmnigentPlatform
 
 /// One session the recent-sessions switcher offers.
 nonisolated public struct RecentSessionRow: Hashable, Sendable, Identifiable {
@@ -104,19 +105,33 @@ public struct RecentSessionsAction {
   }
 }
 
-extension EnvironmentValues {
+extension NativeViewContext {
   /// Switches from the current window’s palette to its recent sessions.
-  @Entry public var paletteRecentSessions: RecentSessionsAction?
+  public var paletteRecentSessions: RecentSessionsAction? {
+    get { self[PaletteRecentSessionsOption.self] }
+    set { self[PaletteRecentSessionsOption.self] = newValue }
+  }
+
+  private enum PaletteRecentSessionsOption: NativeContextKey {
+    static let defaultValue: RecentSessionsAction? = nil
+  }
 }
 
-extension FocusedValues {
+extension NativeViewContext {
   /// The key window's recent-sessions switcher (the Mac's Control-Tab).
-  @Entry public var recentSessions: RecentSessionsAction?
+  public var recentSessions: RecentSessionsAction? {
+    get { self[RecentSessionsOption.self] }
+    set { self[RecentSessionsOption.self] = newValue }
+  }
+
+  private enum RecentSessionsOption: NativeContextKey {
+    static let defaultValue: RecentSessionsAction? = nil
+  }
 }
 
 /// The recent-sessions switcher's panel: a heading, the sessions with their agents, and how to
 /// use it, drawn as a floating Mac panel near the top of the window.
-public struct RecentSessionsSwitcherView: View {
+public struct RecentSessionsSwitcherView {
   let state: RecentSessionsSwitcherState
   let select: @MainActor (Int) -> Void
   let commit: @MainActor () -> Void
@@ -139,78 +154,24 @@ public struct RecentSessionsSwitcherView: View {
   static let help: LocalizedStringResource =
     "Press Tab to cycle · Release Control to switch · Esc to cancel"
 
-  /// The panel.
-  public var body: some View {
+  /// Builds the native switcher for a window.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
     #if os(macOS)
-      MacRecentSessionsPanel(source: self)
+      return MacRecentSessionsPanel(source: self).makeView(in: context)
     #else
-      mobilePanel
+      return MobileRecentSessionsPanel(self)
+    #endif
+  }
+
+  /// Updates selection without losing list position or keyboard focus.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    #if os(macOS)
+      (view as? BoundControl<MacRecentSessionsPanel>)?.apply(
+        MacRecentSessionsPanel(source: self), in: context)
+    #else
+      (view as? MobileRecentSessionsPanel)?.display(self)
     #endif
   }
 
   var listHeight: CGFloat { min(CGFloat(state.rows.count) * 34, 250) }
-
-  #if !os(macOS)
-    private var mobilePanel: some View {
-      VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-        Text(Self.heading)
-          .font(.headline)
-          .accessibilityAddTraits(.isHeader)
-        ScrollViewReader { scroll in
-          ScrollView {
-            LazyVStack(spacing: Theme.Spacing.tiny) {
-              ForEach(Array(state.rows.enumerated()), id: \.element.id) { index, row in
-                Button {
-                  select(index)
-                  commit()
-                } label: {
-                  rowView(row, selected: index == state.selected)
-                }
-                .buttonStyle(.plain).id(row.id)
-                .onHover { if $0 { select(index) } }
-              }
-            }
-          }
-          .frame(height: listHeight)
-          .onChange(of: state.selectedID, initial: true) { _, id in
-            if let id { scroll.scrollTo(id) }
-          }
-        }
-        Text(Self.help)
-          .font(.caption)
-          .foregroundStyle(.secondary)
-      }
-      .padding(Theme.Spacing.medium)
-      .frame(maxWidth: 480)
-      .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-      .overlay(
-        RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.separator)
-      )
-      .shadow(color: .black.opacity(0.2), radius: 20, y: 8)
-      .accessibilityElement(children: .contain)
-      .accessibilityIdentifier("recent-sessions-switcher")
-    }
-
-    private func rowView(_ row: RecentSessionRow, selected: Bool) -> some View {
-      HStack(spacing: Theme.Spacing.medium) {
-        Text(row.title).lineLimit(1)
-        Spacer(minLength: Theme.Spacing.medium)
-        Text(row.agent)
-          .foregroundStyle(
-            selected ? AnyShapeStyle(.white.opacity(0.85)) : AnyShapeStyle(.secondary)
-          )
-          .lineLimit(1)
-      }
-      .foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
-      .padding(.horizontal, Theme.Spacing.small).padding(.vertical, Theme.Spacing.extraSmall)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .background(
-        RoundedRectangle(cornerRadius: 6, style: .continuous)
-          .fill(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.clear))
-      )
-      .contentShape(Rectangle())
-      .accessibilityAddTraits(selected ? .isSelected : [])
-      .accessibilityIdentifier("recent-session-\(row.id)")
-    }
-  #endif
 }

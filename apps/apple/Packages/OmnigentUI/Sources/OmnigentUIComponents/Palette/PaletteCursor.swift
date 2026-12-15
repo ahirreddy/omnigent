@@ -1,9 +1,6 @@
-import SwiftUI
-
-@Observable
 final class PaletteCursor {
   var id: String?
-  @ObservationIgnored var editedQuery: String?
+  var editedQuery: String?
 
   /// Both the next draw and a key delivered before it can resolve the new selection.
   func selectAfterEditing(_ query: String, in results: [PaletteEntry]) {
@@ -25,12 +22,4 @@ final class PaletteCursor {
     }
     id = next?.id ?? current.map { results[$0].id }
   }
-}
-
-/// Observe the highlight after ranking so key repeats reuse the displayed rows.
-struct PaletteHighlight<Content: View>: View {
-  let cursor: PaletteCursor
-  @ViewBuilder let content: (String?) -> Content
-
-  var body: some View { content(cursor.id) }
 }

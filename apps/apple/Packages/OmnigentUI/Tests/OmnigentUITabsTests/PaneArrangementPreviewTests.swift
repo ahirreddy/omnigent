@@ -1,5 +1,5 @@
 import CoreGraphics
-import SwiftUI
+import OmnigentPlatform
 import Testing
 
 @testable import OmnigentUIComponents
@@ -25,7 +25,7 @@ struct PaneArrangementPreviewTests {
           layout: layout, focused: focus, title: { "\($0) \(revision)" },
           select: { selected.append("\($0) \(revision)") },
           move: { moves.append(Move(source: $0, target: $1, edge: $2)) }),
-        in: EnvironmentValues())
+        in: NativeViewContext())
     }
     show(tree, focus: "a", revision: "old")
     let original = try #require(view.buttons["b"])

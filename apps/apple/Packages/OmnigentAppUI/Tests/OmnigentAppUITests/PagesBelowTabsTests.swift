@@ -2,7 +2,6 @@ import AppKit
 import Foundation
 import OmnigentUIComponents
 import OmnigentViewTesting
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -12,7 +11,7 @@ import Testing
 @MainActor
 @Suite("Pages below the window's tabs", .serialized, .timeLimit(.minutes(1)))
 struct PagesBelowTabsTests {
-  private typealias Screen = OffscreenWindow<AppWindowRoot>
+  private typealias Screen = OffscreenWindow<NSView>
 
   /// Narrower than any sidebar: what is further right is in the detail.
   private let sidebarEdge: CGFloat = 200

@@ -1,6 +1,10 @@
 import Foundation
 import Observation
-import SwiftUI
+import OmnigentPlatform
+
+#if os(iOS)
+  import UIKit
+#endif
 
 /// Which appearances the canvas shows.
 enum CatalogAppearance: String, CaseIterable, Identifiable, Sendable {
@@ -18,7 +22,7 @@ enum CatalogAppearance: String, CaseIterable, Identifiable, Sendable {
     }
   }
 
-  var schemes: [ColorScheme] {
+  var schemes: [InterfaceScheme] {
     switch self {
     case .light: [.light]
     case .dark: [.dark]
@@ -31,9 +35,9 @@ enum CatalogAppearance: String, CaseIterable, Identifiable, Sendable {
 /// apply the same traits.
 struct CatalogTraits: Hashable {
   var theme: OmnigentTheme
-  var scheme: ColorScheme
+  var scheme: InterfaceScheme
   var screen: CatalogScreen
-  var dynamicType: DynamicTypeSize = .large
+  var dynamicType: CatalogTextSize = .large
   var increaseContrast = false
   var reduceTransparency = false
   var reduceMotion = false
@@ -50,11 +54,11 @@ struct CatalogTraits: Hashable {
     return parts.joined(separator: "-")
   }
 
-  static func name(_ size: DynamicTypeSize) -> String {
+  static func name(_ size: CatalogTextSize) -> String {
     names[size] ?? "unknown"
   }
 
-  private static let names: [DynamicTypeSize: String] = [
+  private static let names: [CatalogTextSize: String] = [
     .xSmall: "xs", .small: "s", .medium: "m", .large: "l", .xLarge: "xl", .xxLarge: "xxl",
     .xxxLarge: "xxxl", .accessibility1: "ax1", .accessibility2: "ax2", .accessibility3: "ax3",
     .accessibility4: "ax4", .accessibility5: "ax5",
@@ -62,25 +66,46 @@ struct CatalogTraits: Hashable {
 
 }
 
-extension View {
-  /// Applies `traits` to a catalog canvas: theme, color scheme, Dynamic Type, contrast, motion,
-  /// layout direction, and the screen's size classes, display scale, layout width, composer
-  /// style and hinge posture.
-  func catalogTraits(_ traits: CatalogTraits) -> some View {
-    environment(\.omnigentTheme, traits.theme)
-      .environment(\.colorScheme, traits.scheme)
-      .environment(\.dynamicTypeSize, traits.dynamicType)
-      // The public keys are read-only; these are the settable ones previews use.
-      .environment(\._colorSchemeContrast, traits.increaseContrast ? .increased : .standard)
-      .environment(\._accessibilityReduceTransparency, traits.reduceTransparency)
-      .environment(\._accessibilityReduceMotion, traits.reduceMotion)
-      .environment(\.layoutDirection, traits.rightToLeft ? .rightToLeft : .leftToRight)
-      .environment(\.layoutWidth, traits.screen.layoutWidth)
-      .environment(\.horizontalSizeClass, traits.screen.horizontalSizeClass)
-      .environment(\.verticalSizeClass, traits.screen.verticalSizeClass)
-      .environment(\.displayScale, traits.screen.displayScale)
-      .environment(\.composerLayoutStyle, traits.screen.composerStyle)
-      .environment(\.hingePosture, traits.screen.hingePosture)
+enum CatalogTextSize: Int, CaseIterable, Sendable {
+  case xSmall, small, medium, large, xLarge, xxLarge, xxxLarge
+  case accessibility1, accessibility2, accessibility3, accessibility4, accessibility5
+
+  var native: InterfaceTextSize {
+    #if os(macOS)
+      let points: [CGFloat] = [14, 15, 16, 17, 19, 21, 23, 28, 33, 40, 47, 53]
+      return InterfaceTextSize(scale: points[rawValue] / 17)
+    #else
+      return InterfaceTextSize(category)
+    #endif
+  }
+
+  #if os(iOS)
+    var category: UIContentSizeCategory {
+      let sizes: [UIContentSizeCategory] = [
+        .extraSmall, .small, .medium, .large, .extraLarge, .extraExtraLarge, .extraExtraExtraLarge,
+        .accessibilityMedium, .accessibilityLarge, .accessibilityExtraLarge,
+        .accessibilityExtraExtraLarge, .accessibilityExtraExtraExtraLarge,
+      ]
+      return sizes[rawValue]
+    }
+  #endif
+}
+
+extension CatalogTraits {
+  func applying(to context: NativeViewContext) -> NativeViewContext {
+    var result = context
+    result.omnigentTheme = theme
+    result.colorScheme = scheme
+    result.dynamicTypeSize = dynamicType.native
+    result.colorSchemeContrast = increaseContrast ? .increased : .standard
+    result.accessibilityReduceTransparency = reduceTransparency
+    result.accessibilityReduceMotion = reduceMotion
+    result.isRightToLeft = rightToLeft
+    result.layoutWidth = screen.layoutWidth
+    result.displayScale = screen.displayScale
+    result.composerLayoutStyle = screen.composerStyle
+    result.hingePosture = screen.hingePosture
+    return result
   }
 }
 
@@ -93,7 +118,7 @@ final class CatalogSettings {
   var isUnfolded = false
   /// Draw iPhone, iPad and fold pages in their device frame, with the hardware's safe areas.
   var showsFrame = true
-  var dynamicType: DynamicTypeSize = .large
+  var dynamicType: CatalogTextSize = .large
   var increaseContrast = false
   var reduceTransparency = false
   var reduceMotion = false
@@ -123,11 +148,13 @@ final class CatalogSettings {
     CatalogScreen(device, landscape: isLandscape, unfolded: isUnfolded)
   }
 
-  func context(_ screen: CatalogScreen) -> CatalogContext {
-    CatalogContext(screen: screen, preferences: preferences)
+  func context(_ screen: CatalogScreen, in environment: NativeViewContext = .init())
+    -> CatalogContext
+  {
+    CatalogContext(screen: screen, preferences: preferences, environment: environment)
   }
 
-  func traits(_ scheme: ColorScheme, screen: CatalogScreen) -> CatalogTraits {
+  func traits(_ scheme: InterfaceScheme, screen: CatalogScreen) -> CatalogTraits {
     CatalogTraits(
       theme: preferences.theme, scheme: scheme, screen: screen, dynamicType: dynamicType,
       increaseContrast: increaseContrast, reduceTransparency: reduceTransparency,

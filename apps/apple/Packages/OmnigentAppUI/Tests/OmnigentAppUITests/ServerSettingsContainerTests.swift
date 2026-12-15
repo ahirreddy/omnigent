@@ -6,7 +6,6 @@ import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
 import OmnigentViewTextReading
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -22,7 +21,7 @@ struct ServerSettingsContainerTests {
   }
 
   private struct Page {
-    let screen: OffscreenWindow<ServerSettingsContainer>
+    let screen: OffscreenWindow<NSView>
     let navigator: SettingsNavigator
     let opened: Opened
     let connection: ConnectionStore
@@ -46,7 +45,7 @@ struct ServerSettingsContainerTests {
       },
       navigator: navigator,
       openSession: { _, id in opened.sessions.append(id) })
-    let screen = OffscreenWindow(container, width: 1000, height: 800)
+    let screen = OffscreenWindow(container.makeView(), width: 1000, height: 800)
     try await pause(screen, .milliseconds(100))
     return Page(screen: screen, navigator: navigator, opened: opened, connection: connection)
   }
@@ -54,12 +53,6 @@ struct ServerSettingsContainerTests {
   private func show(_ pane: ServerSettingsPane, url: String? = nil, on page: Page) async throws {
     page.navigator.show(.server(url: url, pane: pane))
     try await pause(page.screen, .milliseconds(150))
-  }
-
-  /// Clicks a control of the window: the server picker is the first, then the pane's.
-  private func clickInPane(_ index: Int, on page: Page) throws {
-    let frame = page.screen.controlFrames[index]
-    try page.screen.click(CGPoint(x: frame.midX, y: frame.midY))
   }
 
   @Test("It opens on the first signed-in server, and a request moves it to a pane")
@@ -146,7 +139,7 @@ struct ServerSettingsContainerTests {
     try await show(.mcp, on: page)
     try await settle(page.screen, untilShowing: "Web")
     page.opened.succeeds = false
-    try clickInPane(2, on: page)
+    try page.screen.clickSetting("Connect in Browser")
     try await settle(page.screen, untilShowing: "Could not open", contains: true)
     #expect(page.opened.urls.map(\.absoluteString) == ["http://127.0.0.1:6767/settings/mcp"])
   }
@@ -160,7 +153,7 @@ struct ServerSettingsContainerTests {
     defer { page.screen.close() }
     try await show(.integrations, on: page)
     try await settle(page.screen, untilShowing: "Not connected")
-    try clickInPane(1, on: page)
+    try page.screen.clickSetting("Connect in Browser")
     try await settle(page.screen, until: "the link") { !page.opened.urls.isEmpty }
     #expect(page.opened.urls.first?.path() == "/settings/integrations")
   }
@@ -171,10 +164,8 @@ struct ServerSettingsContainerTests {
     defer { page.screen.close() }
     // The pane reads the server as it opens; Sign Out is clicked where it rests.
     try await settle(page.screen, untilShowing: "Signed in as", contains: true)
-    _ = try await settledControlFrames(page.screen)
-    // Sign Out is the confirmation's first button.
-    SystemSideEffects.answer(alert: .alertFirstButtonReturn, for: page.screen.window)
-    try clickInPane(1, on: page)
+    SystemSideEffects.answer(alert: .alertSecondButtonReturn, for: page.screen.window)
+    try page.screen.clickSetting("Sign Out…")
     // The confirmation and the sign-out request can take seconds on a busy machine.
     try await settle(page.screen, until: "the sign out", timeout: .seconds(15)) {
       !page.connection.isSignedIn

@@ -1,5 +1,4 @@
 #if os(iOS)
-  import SwiftUI
   import UIKit
 
   extension TouchComposerTextEditor {
@@ -89,7 +88,7 @@
 
       func handle(_ code: UIKeyboardHIDUsage, flags: UIKeyModifierFlags) -> Bool {
         guard isEditable, !composing, let owner, let key = Self.keys[code] else { return false }
-        var modifiers: EventModifiers = []
+        var modifiers: ShortcutModifiers = []
         if flags.contains(.shift) { modifiers.insert(.shift) }
         if flags.contains(.alternate) { modifiers.insert(.option) }
         if flags.contains(.command) { modifiers.insert(.command) }
@@ -99,7 +98,7 @@
         return owner.parent.shortcut(key, modifiers, atBoundary, undoManager) == .handled
       }
 
-      private static let keys: [UIKeyboardHIDUsage: KeyEquivalent] = [
+      private static let keys: [UIKeyboardHIDUsage: ShortcutKey] = [
         .keyboardReturnOrEnter: .return, .keypadEnter: .return, .keyboardTab: .tab,
         .keyboardUpArrow: .upArrow, .keyboardDownArrow: .downArrow,
         .keyboardDeleteOrBackspace: .delete, .keyboardEscape: .escape,

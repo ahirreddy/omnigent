@@ -1,6 +1,7 @@
+import OmnigentPlatform
+
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
   /// The label and value share one accessibility element. The copy button and selectable failure retain native focus.
   final class MacSessionFactRow: NSView {
@@ -47,16 +48,16 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-    func show(_ next: SessionInspectorFact, font: NSFont, environment: EnvironmentValues) -> Bool {
+    func show(_ next: SessionInspectorFact, font: NSFont, environment: NativeViewContext) -> Bool {
       let direction = environment.layoutDirection == .rightToLeft
       let valueFont =
         next.face == .sessionID
-        ? Theme.codeFont.resolve(in: environment.fontResolutionContext).ctFont as NSFont : font
+        ? Theme.codeFont : font
       let tint: NSColor?
       switch next.face {
-      case .dot(let color): tint = NSColor(color.resolve(in: environment))
-      case .status(let status): tint = NSColor(status.tint.resolve(in: environment))
-      case .failure: tint = NSColor(Theme.failure.resolve(in: environment))
+      case .dot(let color): tint = color.resolve(in: environment)
+      case .status(let status): tint = status.tint.resolve(in: environment)
+      case .failure: tint = Theme.failure.resolve(in: environment)
       default: tint = nil
       }
       guard
@@ -140,10 +141,10 @@
           roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 4.5, yRadius: 4.5)
         var ink = NSColor.white
         if appearance.usesCodexGradient {
-          NSGradient(colors: HarnessAppearance.codexGradient.map { NSColor($0) })?.draw(
+          NSGradient(colors: HarnessAppearance.codexGradient)?.draw(
             in: shape, angle: -90)
         } else if let tint = appearance.tint {
-          NSColor(tint).setFill()
+          tint.setFill()
           shape.fill()
         } else {
           ink = .labelColor

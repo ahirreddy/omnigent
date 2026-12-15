@@ -1,28 +1,17 @@
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentServices
 import OmnigentStores
-import SwiftUI
 
 /// Tries the server again without the user asking: at once when the network or VPN comes back,
 /// and on a widening schedule while nothing else will (offline with the saved copy, a connect
 /// that could not reach the server, or a live link that gave up). The core retries a dropped
 /// link itself; this covers what it leaves to the app.
-struct AutomaticReconnect: ViewModifier {
+struct AutomaticReconnect {
   let session: ServerSession
   /// The network's readings; a test passes its own.
   var paths: @MainActor () -> AsyncStream<NetworkPath> = { NetworkPathMonitor.paths() }
 
-  func body(content: Content) -> some View {
-    content
-      .task { await reconnectWhenTheNetworkReturns() }
-      .task(id: Self.waitsForTheApp(session.connection)) {
-        guard Self.waitsForTheApp(session.connection) else { return }
-        await retryWhileUnreachable()
-      }
-  }
-
-  /// Whether the connection stays down until the app tries again: the core retries only a link
-  /// that is reconnecting.
   static func waitsForTheApp(_ connection: ConnectionStore) -> Bool {
     switch connection.health.reachability {
     case .offline, .unreachable: true
@@ -43,7 +32,7 @@ struct AutomaticReconnect: ViewModifier {
     }
   }
 
-  private func retryWhileUnreachable() async {
+  fileprivate func retryWhileUnreachable() async {
     var attempt = 0
     while !Task.isCancelled {
       attempt += 1
@@ -57,7 +46,7 @@ struct AutomaticReconnect: ViewModifier {
     }
   }
 
-  private func reconnectWhenTheNetworkReturns() async {
+  fileprivate func reconnectWhenTheNetworkReturns() async {
     var previous: NetworkPath?
     for await path in paths() {
       defer { previous = path }
@@ -69,9 +58,30 @@ struct AutomaticReconnect: ViewModifier {
   }
 }
 
-extension View {
-  /// Tries `session`'s server again when the network returns and while it cannot be reached.
-  func reconnectsAutomatically(_ session: ServerSession) -> some View {
-    modifier(AutomaticReconnect(session: session))
+/// Path observation stays alive across sign-in and page switches. Only an outage starts a retry timer.
+final class ServerReconnectWatch {
+  private let reachability = NativeObservation()
+  private var paths: Task<Void, Never>?
+  private var retry: Task<Void, Never>?
+
+  func start(_ reconnect: AutomaticReconnect) {
+    guard paths == nil else { return }
+    paths = Task { await reconnect.reconnectWhenTheNetworkReturns() }
+    reachability.bind {
+      AutomaticReconnect.waitsForTheApp(reconnect.session.connection)
+    } update: { [weak self] needed in
+      self?.retry?.cancel()
+      self?.retry = needed ? Task { await reconnect.retryWhileUnreachable() } : nil
+    }
   }
+
+  func stop() {
+    reachability.cancel()
+    paths?.cancel()
+    retry?.cancel()
+    paths = nil
+    retry = nil
+  }
+
+  isolated deinit { stop() }
 }

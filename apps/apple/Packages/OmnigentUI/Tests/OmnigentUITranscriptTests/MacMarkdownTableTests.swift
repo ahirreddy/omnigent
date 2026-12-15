@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -16,7 +16,7 @@
       let table = MarkdownTable(
         header: ["Source"], rows: [["Docs"], ["Notes"]], alignments: [.leading])
       for bodySize: CGFloat in [14, 20] {
-        var values = EnvironmentValues()
+        var values = NativeViewContext()
         values.typeRamp = TypeRamp(body: bodySize)
         cells.show(table, style: MessageTextStyle(environment: values, code: MessageCodeFont()))
         let height = ceil(values.typeRamp.bodyLineHeight) + 2 * MarkdownTableView.rowPadding
@@ -36,10 +36,11 @@
         alignments: [.trailing])
       sizing.cells.show(table, style: MessageTextFixture.style)
       let field = try #require(sizing.cells.subviews.compactMap { $0 as? NSTextField }.last)
-      MacMarkdownTable.dismantleNSView(sizing, coordinator: ())
+      MacMarkdownTable.releaseControl(sizing, coordinator: ())
 
       let screen = OffscreenWindow(
-        MarkdownTableBlock(table: table, measurement: measurement), width: 310, height: 190)
+        MarkdownTableBlock(table: table, measurement: measurement).makeView(
+          in: NativeViewContext()), width: 310, height: 190)
       defer { screen.close() }
       let mounted = try #require(
         screen.allViews.compactMap { $0 as? MacMarkdownTable.Scroll }.first)
@@ -49,7 +50,7 @@
       #expect(field.currentEditor() != nil)
 
       mounted.removeFromSuperview()
-      MacMarkdownTable.dismantleNSView(mounted, coordinator: ())
+      MacMarkdownTable.releaseControl(mounted, coordinator: ())
       let next = MacMarkdownTable.Scroll(measurement: measurement)
       #expect(next.cells !== mounted.cells)
     }
@@ -66,7 +67,8 @@
         },
         rows: [[AttributedString(""), code, AttributedString("東京 👩🏽‍💻\nsecond line")]],
         alignments: [.leading, .center, .trailing])
-      let window = OffscreenWindow(MacMarkdownTable(table: table), width: 760, height: 160)
+      let window = OffscreenWindow(
+        MacMarkdownTable(table: table).makeView(in: NativeViewContext()), width: 760, height: 160)
       defer { window.close() }
       let scroll = try #require(window.allViews.compactMap { $0 as? MacMarkdownTable.Scroll }.first)
       let fields = scroll.cells.subviews.compactMap { $0 as? NSTextField }
@@ -94,7 +96,8 @@
         header: ["Route", "Departure", "Arrival", "Changes"].map { AttributedString($0) },
         rows: [["Coastal", "08:15", "10:40", "One"].map { AttributedString($0) }],
         alignments: [.leading, .leading, .leading, .leading])
-      let window = OffscreenWindow(MacMarkdownTable(table: table), width: 296, height: 120)
+      let window = OffscreenWindow(
+        MacMarkdownTable(table: table).makeView(in: NativeViewContext()), width: 296, height: 120)
       defer { window.close() }
       let scroll = try #require(window.allViews.compactMap { $0 as? MacMarkdownTable.Scroll }.first)
       let last = try #require(
@@ -126,7 +129,8 @@
         rows: [[AttributedString(long), AttributedString("10"), value]],
         alignments: [.leading, .trailing, .center])
       let window = OffscreenWindow(
-        MarkdownTableBlock(table: table, measurement: MacMarkdownTable.Measurement()), width: 270,
+        MarkdownTableBlock(table: table, measurement: MacMarkdownTable.Measurement()).makeView(
+          in: NativeViewContext()), width: 270,
         height: 530)
       defer { window.close() }
       let scroll = try #require(window.allViews.compactMap { $0 as? MacMarkdownTable.Scroll }.first)
@@ -193,7 +197,8 @@
         rows: [[AttributedString("144")]],
         alignments: [.trailing])
       let window = OffscreenWindow(
-        MacMarkdownTable(table: table), width: 320, height: 200, appearance: .aqua)
+        MacMarkdownTable(table: table).makeView(in: NativeViewContext()), width: 320, height: 200,
+        appearance: .aqua)
       defer { window.close() }
       let field = try #require(
         window.allViews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "144" })
@@ -255,7 +260,7 @@
       #expect(style.refresh())
       #expect(cell.blockView(showing: plain, piece: 0, width: 20, reusing: hosted) === hosted)
       environment.values?.layoutDirection = .leftToRight
-      environment.values?.dynamicTypeSize = .accessibility2
+      environment.values?.dynamicTypeSize = .init(scale: 28.0 / 17)
       style.refresh()
       #expect(cell.blockView(showing: plain, piece: 0, width: 20, reusing: hosted) === hosted)
     }
@@ -290,7 +295,7 @@
       let text = "| Name | Value |\n| --- | --- |\n| [Cold grid](https://example.com/guide) | 120 |"
       conversation.state.rows.insert(
         TranscriptFixture.answer("grid", text, responseID: "grid-turn"), at: 20)
-      let (driver, controller) = try await screen(conversation, renderer: .textKit)
+      let (driver, controller) = try await screen(conversation)
       defer { driver.screen.close() }
       let index = try #require(controller.model.index(of: "grid"))
       #expect(controller.realizedCell(at: index) == nil)
@@ -328,7 +333,7 @@
     }
 
     private func exerciseControls(
-      in block: TranscriptTableGridView, on screen: OffscreenWindow<AnyView>
+      in block: TranscriptTableGridView, on screen: OffscreenWindow<NSView>
     ) async throws {
       SystemSideEffects.reset()
       let root = try #require(screen.window.contentView)

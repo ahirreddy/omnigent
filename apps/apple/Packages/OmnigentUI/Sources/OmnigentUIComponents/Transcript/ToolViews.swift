@@ -1,21 +1,30 @@
+import Foundation
 import OmnigentPlatform
-import SwiftUI
 
-/// Added and removed counts, green and red.
-struct DiffCountsView: View {
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+struct DiffCountsView {
   let added: Int
   let removed: Int
-
-  var body: some View {
-    HStack(spacing: Theme.Spacing.extraSmall) {
-      if added > 0 { Text(verbatim: "+\(added)").foregroundStyle(ThemeColor.diffAdded) }
-      if removed > 0 {
-        Text(verbatim: "\u{2212}\(removed)").foregroundStyle(ThemeColor.diffRemoved)
-      }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let line = NativeStack(.horizontal, spacing: Theme.Spacing.extraSmall, alignment: .center)
+    let font = context.font(.caption1, weight: .medium)
+    if added > 0 {
+      line.append(
+        contentLabel(
+          "+\(added)", font: font, color: ThemeColor.diffAdded.resolve(in: context), lines: 1))
     }
-    .font(.caption.monospacedDigit().weight(.medium))
-    .accessibilityElement()
-    .accessibilityLabel("\(added) lines added, \(removed) removed")
+    if removed > 0 {
+      line.append(
+        contentLabel(
+          "−\(removed)", font: font, color: ThemeColor.diffRemoved.resolve(in: context), lines: 1))
+    }
+    line.describeContent("\(added) lines added, \(removed) removed")
+    return line
   }
 }
 
@@ -38,14 +47,16 @@ struct DiffView {
 }
 
 #if os(macOS)
-  extension DiffView: NSViewRepresentable {
-    func makeNSView(context: Context) -> MacToolDiffPanel { MacToolDiffPanel() }
+  extension DiffView: NativeControlConfiguration {
+    typealias Control = MacToolDiffPanel
+    typealias Coordinator = Void
+    func makeControl(context: Context) -> MacToolDiffPanel { MacToolDiffPanel() }
 
-    func updateNSView(_ panel: MacToolDiffPanel, context: Context) {
+    func refresh(_ panel: MacToolDiffPanel, context: Context) {
       panel.show(self, environment: context.environment)
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: MacToolDiffPanel, context: Context)
+    func measure(_ proposal: ControlSizeLimit, control nsView: MacToolDiffPanel, context: Context)
       -> CGSize?
     {
       let width = proposal.width.flatMap { $0.isFinite ? max(0, $0) : nil } ?? nsView.naturalWidth
@@ -53,15 +64,17 @@ struct DiffView {
     }
   }
 #else
-  extension DiffView: UIViewRepresentable {
-    func makeUIView(context: Context) -> MobileToolDiffPanel { MobileToolDiffPanel() }
+  extension DiffView: NativeControlConfiguration {
+    typealias Control = MobileToolDiffPanel
+    typealias Coordinator = Void
+    func makeControl(context: Context) -> MobileToolDiffPanel { MobileToolDiffPanel() }
 
-    func updateUIView(_ panel: MobileToolDiffPanel, context: Context) {
+    func refresh(_ panel: MobileToolDiffPanel, context: Context) {
       panel.show(self, in: context.environment)
     }
 
-    func sizeThatFits(
-      _ proposal: ProposedViewSize, uiView panel: MobileToolDiffPanel, context: Context
+    func measure(
+      _ proposal: ControlSizeLimit, control panel: MobileToolDiffPanel, context: Context
     ) -> CGSize? {
       panel.size(fitting: proposal.width.flatMap { $0.isFinite ? max(0, $0) : nil })
     }
@@ -69,56 +82,21 @@ struct DiffView {
 
 #endif
 
-/// A run of tool calls. One call renders alone; several share a container whose header names
-/// them and folds them once the run settles.
-struct ToolGroupView: View, Equatable {
+struct ToolGroupView: Equatable {
   let entries: [ToolEntry]
   var summarizesSingleCall = false
-  // No choice follows the run: expanded while a tool runs, folded once the run settles.
-  @RowDisclosure private var disclosure
-
-  static func == (lhs: Self, rhs: Self) -> Bool {
-    lhs.entries == rhs.entries && lhs.summarizesSingleCall == rhs.summarizesSingleCall
-  }
-
-  private var isRunning: Bool { entries.contains(where: \.isRunning) }
-  private var failures: Int { entries.count { $0.isFailure } }
-
-  var body: some View {
-    if !summarizesSingleCall, entries.count == 1, let entry = entries.first {
-      ToolRowView(entry: entry)
-    } else {
-      let key = Self.disclosureKey(entries)
-      let expanded = Binding(
-        get: { disclosure.choice(key) ?? isRunning },
-        set: { disclosure.choose($0, for: key) })
-      VStack(alignment: .leading, spacing: 0) {
-        ExpandableHeader(
-          isExpanded: expanded, systemImage: "wrench.and.screwdriver",
-          title: Self.title(entries, isRunning: isRunning),
-          identifier: entries.first.map { "tool-group-toggle-\($0.id)" }
-        ) {
-          if summarizesSingleCall, let timing = ToolGroupTiming(entries) {
-            ElapsedTimeline(start: timing.runs ? timing.start : nil) { now in
-              if let label = timing.label(at: now) {
-                Text(verbatim: label).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-              }
-            }
-          }
-          // One status per row: running, else the failures, else done.
-          if !isRunning, failures > 0 {
-            Pill(text: "\(failures) failed", tint: Theme.failure)
-          } else {
-            ActivityStatusView(isRunning: isRunning, isFailure: false)
-          }
-        }
-        if expanded.wrappedValue {
-          ToolGroupDetails(entries: entries)
-        }
-      }
-      .accessibilityElement(children: .contain)
-      .accessibilityIdentifier(entries.first.map { "tool-group-\($0.id)" } ?? "tool-group")
+  func makeView(in context: NativeViewContext) -> NativeView {
+    guard let first = entries.first else { return NativeSlot(frame: .zero) }
+    if entries.count == 1 && !summarizesSingleCall {
+      return ToolRowView(entry: first).makeView(in: context)
     }
+    let item: TranscriptItem =
+      summarizesSingleCall
+      ? .toolFragment(.summary(entries))
+      : .tools(id: Self.disclosureKey(entries), entries: entries)
+    let row = TranscriptTableRow(
+      .segment(.init(segment: .item(item), decorations: [:], duration: nil)))
+    return TranscriptInlineStep(.summary(row), in: context)
   }
 
   static func disclosureKey(_ entries: [ToolEntry]) -> String {
@@ -130,90 +108,12 @@ struct ToolGroupView: View, Equatable {
   }
 }
 
-struct ToolGroupDetails: View {
-  let entries: [ToolEntry]
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      Divider().padding(.leading, Theme.Spacing.section)
-      VStack(alignment: .leading, spacing: 0) {
-        ForEach(entries) { entry in ToolRowView(entry: entry) }
-      }
-      .padding(.leading, Theme.Spacing.large)
-    }
-  }
-}
-
-/// One tool call with its result.
-struct ToolRowView: View {
+struct ToolRowView {
   let entry: ToolEntry
-  @Environment(\.workspaceFileLinks) private var fileLinks
-  @RowDisclosure private var disclosure
-  private var disclosureKey: String { entry.disclosureKey }
-  private var isExpanded: Bool {
-    get { disclosure.choice(disclosureKey) ?? false }
-    nonmutating set { disclosure.choose(newValue, for: disclosureKey) }
+
+  func makeView(in context: NativeViewContext) -> NativeView {
+    TranscriptInlineStep(.tool(TranscriptToolMember(entry)), in: context)
   }
-
-  private var activity: Activity? { entry.primary?.activity }
-
-  var body: some View {
-    switch entry.specializedCard {
-    case .outbound(let message):
-      OutboundSessionMessageRow(entry: entry, message: message)
-    case .routing(let call):
-      let output = entry.outputToCopy
-      SmartRoutingCardView(
-        plan: .read(arguments: call.detail("arguments"), output: output),
-        isJudging: entry.isRunning, output: output)
-    case nil: toolCard
-    }
-  }
-
-  @ViewBuilder private var toolCard: some View {
-    let title = activity?.formattedTitle ?? ToolTitle(body: "Tool")
-    let found = entry.cardDiff
-    let diff = found?.summary
-    VStack(alignment: .leading, spacing: 0) {
-      ExpandableHeader(
-        isExpanded: disclosure.binding(disclosureKey),
-        systemImage: activity?.kind.systemImage ?? "wrench.and.screwdriver",
-        tint: entry.isFailure ? Theme.failure : .secondary,
-        title: title.body, fileAction: title.fileAction(using: fileLinks),
-        titleSuffix: title.lineCountLabel,
-        titleLineLimit: 1,
-        monospacedTitle: title.body.hasPrefix("$ "),
-        subtitle: entry.cardSubtitle,
-        monospacedSubtitle: true, identifier: "tool-toggle-\(entry.id)"
-      ) {
-        HStack(spacing: Theme.Spacing.small) {
-          ToolExecutionTime(entry: entry)
-          if let diff { DiffCountsView(added: diff.added, removed: diff.removed) }
-          ActivityStatusView(
-            isRunning: entry.isRunning, isFailure: entry.isFailure,
-            status: (entry.result ?? entry.call)?.activity?.status)
-        }
-      }
-      if isExpanded {
-        ToolRowDetails(
-          entry: entry, found: found, showsRaw: disclosure.binding("tool-raw-\(entry.id)"))
-      }
-    }
-    .help(activity?.title ?? "")
-    .contextMenu {
-      Button("Copy Input", systemImage: "doc.on.doc") {
-        Pasteboard.copy(entry.call?.activity?.summary ?? "")
-      }
-      .disabled(entry.call == nil)
-      Button("Copy Output", systemImage: "doc.on.doc") {
-        Pasteboard.copy(entry.result?.activity?.detail("output") ?? entry.result?.text ?? "")
-      }
-      .disabled(entry.result == nil)
-    }
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("tool-\(entry.id)")
-  }
-
 }
 
 extension ToolTitle {
@@ -279,63 +179,46 @@ extension ToolEntry {
 }
 
 /// The expanded body is shared by tool cards in both transcript renderers.
-struct ToolRowDetails: View {
+struct ToolRowDetails {
   let entry: ToolEntry
   let found: (summary: DiffSummary, isInput: Bool)?
-  @Binding var showsRaw: Bool
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
-      if let diff = found?.summary { DiffView(diff: diff) }
-      // An edit's diff stands in for its raw arguments.
-      let fields = found?.isInput == true ? [] : entry.inputFields
-      if !fields.isEmpty { bodyViewPicker }
-      if !fields.isEmpty, !showsRaw {
-        ToolFieldsBody(
-          input: fields,
-          output: entry.result?.activity?.detail("output") ?? entry.result?.text)
-      } else {
-        ToolRawSections(entry: entry, showsInput: found?.isInput != true)
-      }
-      AttachmentStrip(attachments: entry.attachments)
-    }
-    .padding(.horizontal, Theme.Spacing.medium)
-    .padding(.bottom, Theme.Spacing.medium)
-    .padding(.top, Theme.Spacing.tiny)
+  func makeView(in context: NativeViewContext) -> NativeView {
+    NativeToolBody(self, context: context)
   }
-
-  /// Fields or the exact payloads, as the web's tool card switches them.
-  private var bodyViewPicker: some View {
-    Picker(
-      "Tool call view",
-      selection: $showsRaw
-    ) {
-      Text("Fields").tag(false)
-      Text("Raw").tag(true)
-    }
-    .pickerStyle(.segmented)
-    .labelsHidden()
-    .controlSize(.small)
-    .fixedSize()
-    .frame(maxWidth: .infinity, alignment: .trailing)
-  }
-
 }
 
-/// Input and result sections with their original copy and diff controls.
-struct ToolRawSections: View {
-  let entry: ToolEntry
-  let showsInput: Bool
+/// Uses the same live segmented control, patch, fields and attachment views as the list cells.
+private final class NativeToolBody: NativeLayoutView {
+  #if os(macOS)
+    private typealias Panel = MacToolDetails
+  #else
+    private typealias Panel = MobileToolDetails
+  #endif
+  private let model: ToolRowDetails
+  private let panel: Panel
+  private let style: TranscriptNativeTextStyle
 
-  var body: some View {
-    if showsInput, let call = entry.call, call.activity != nil {
-      DetailSectionsView(sections: entry.rawInputSections, rowID: call.id)
-    }
-    if let result = entry.result, result.activity != nil {
-      DetailSectionsView(sections: entry.rawResultSections, rowID: result.id)
-    } else if entry.call != nil, !entry.isRunning {
-      Text("No output recorded.").font(.caption).foregroundStyle(.secondary)
-    }
+  init(_ model: ToolRowDetails, context: NativeViewContext) {
+    self.model = model
+    let disclosures = context.transcriptDisclosures ?? TranscriptDisclosures()
+    style = TranscriptTableEnvironment.styled(context, disclosures: disclosures)
+    panel = Panel(style: style, disclosures: disclosures)
+    super.init(frame: .zero)
+    addSubview(panel)
+    panel.sizeChanged = { [weak self] in self?.invalidateMeasurement() }
   }
 
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    let width = limit.width ?? Theme.transcriptWidth
+    #if os(macOS)
+      panel.show(model.entry, diff: model.found, width: width, styleSerial: style.serial)
+    #else
+      panel.show(model.entry, diff: model.found, width: width)
+    #endif
+    return CGSize(width: width, height: panel.idealHeight)
+  }
 }

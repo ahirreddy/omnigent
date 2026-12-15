@@ -1,7 +1,6 @@
 #if os(iOS)
   import Observation
   import OmnigentPlatform
-  import SwiftUI
   import UIKit
 
   /// Selectable chat text on touch. Live prose keeps its TextKit editor; settled runs use cached drawings.
@@ -14,16 +13,20 @@
     private(set) var runView: MessageTextRunView?
     private(set) var prose: TranscriptCollectionLiveProse?
     private(set) var figures: TranscriptCollectionFigures?
+    var messageStatus: TranscriptCollectionMessageStatus?
+    var actionFooter: TranscriptCollectionAnswerFooter?
     var fileCards: TranscriptCollectionFileCards?
+    var promptButton: UIButton?
     var mentionChips: TranscriptCollectionMentionChips?
+    var avatarView: TranscriptCollectionAvatar?
     let bubbleView = UIView()
-    private(set) var workedLabel: UILabel?
+    var workedLabel: UILabel?
     private(set) var frames: TranscriptCollectionTextFrames?
     /// Told when the row's height changed by itself: its math typeset, a cited path found.
     var sizeChanged: ((TranscriptCollectionTextView) -> Void)?
     /// Told when the drawing at a new width took the place of the old one, at another height.
     var drawingLanded: ((TranscriptCollectionTextView) -> Void)?
-    /// Told, with the row's id, when the row can't be drawn as text and is SwiftUI's from now on.
+    /// Report the row ID when a drawing needs to be replaced with a native block.
     var cannotDraw: ((String) -> Void)?
     /// Where row `id` is in the transcript, for drawing its run at a new width: the rows
     /// nearest the reader are drawn first.
@@ -66,7 +69,7 @@
     func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
       figures?.prepareForMeasurement()
       let next = TranscriptTableShown(id: row.id, version: version, width: width)
-      let isRestyle = next == shown && styleSerial != style.serial
+      let isRestyle = next == shown && (styleSerial != style.serial || style.promptChanged(message))
       guard next != shown || isRestyle || runView?.isReleased == true else { return }
       // Shown again as it was: its drawing comes back from the cache, if it is there.
       if next == shown, !isRestyle, takeBitmapBack() { return }
@@ -76,7 +79,8 @@
       }
       let isNewRow = next.id != shown?.id || next.version != shown?.version
       let sameAnswer = shownRow?.id == row.id
-      if isNewRow { runView?.endSelecting() }
+      // When a new turn hides the action row the same document keeps its selection.
+      if !sameAnswer { runView?.endSelecting() }
       shownRow = row
       let keepEditor =
         sameAnswer && prose != nil && message.supportsProseEditor
@@ -148,7 +152,6 @@
       figures?.frame = CGRect(
         x: frames.run.minX, y: frames.run.maxY, width: style.metrics(width: width).columnWidth,
         height: figuresHeight)
-      self.frames = frames
       if let runView {
         // The run view is as wide as its drawing, so a selection lays the text out as drawn;
         // touches past a prompt's text pass to the bubble.
@@ -163,35 +166,11 @@
         }
         runView.touchWidth = message.role == .user ? drawn.width : nil
       }
-      if let bubble = frames.bubble {
-        bubbleView.frame = bubble
-        bubbleView.backgroundColor = style.bubble
-        bubbleView.isHidden = false
-      } else {
-        bubbleView.isHidden = true
-      }
-      if let workedFor = message.decoration.workedFor, let frame = frames.worked {
-        let label = workedLabel ?? makeWorkedLabel()
-        label.font = style.captionFont
-        label.text = TurnElapsed.worked(workedFor)
-        label.frame = frame
-        label.accessibilityCustomActions = messageAccessibilityActions()
-        label.isHidden = false
-      } else {
-        workedLabel?.isHidden = true
-      }
-      placePromptStrip(message, frames: frames)
+      placeBubble(message, frames: frames)
+      placeMessageFooter(message, frames: &frames)
+      self.frames = frames
       updateAccessibilityOrder()
       if flashingRowID != nil { flashView?.frame = flashFrame }
-    }
-
-    private func makeWorkedLabel() -> UILabel {
-      let label = UILabel()
-      label.textColor = .secondaryLabel
-      label.accessibilityIdentifier = "worked-for"
-      addSubview(label)
-      workedLabel = label
-      return label
     }
 
     func idealHeight(at width: CGFloat) -> CGFloat { frames?.height ?? 0 }
@@ -217,7 +196,11 @@
       prose?.removeFromSuperview()
       prose = nil
       clearFigures()
-      clearPromptStrip()
+      clearAvatar()
+      clearMessageStrip()
+      clearPromptButton()
+      clearActionFooter()
+      clearStatus()
       document = nil
       awaitedWidth = nil
       message = nil
@@ -248,7 +231,7 @@
     }
 
     /// Typesets `math` the shown message doesn't have yet, then shows it again with it; math
-    /// KaTeX rejects keeps its Unicode form, as in the SwiftUI markdown.
+    /// KaTeX rejects keeps its Unicode form, as in the rich Markdown view.
     private func typeset(_ math: [String], ramp: TypeRamp, for shown: TranscriptTableShown) {
       typesetting?.cancel()
       typesetting = nil
@@ -288,6 +271,7 @@
       let textWidth = style.textWidth(of: message, width: width)
       prose?.removeFromSuperview()
       prose = nil
+      clearPromptButton()
       guard let document = style.document(for: message, linked: linkedPaths(of: message)),
         style.canDraw(document, width: textWidth),
         let raster = drawing(
@@ -355,7 +339,8 @@
       _ message: TranscriptTableTextMessage, next: TranscriptTableShown,
       sameAnswer: Bool, isRestyle: Bool
     ) {
-      guard let document = style.document(for: message) else { return }
+      let document = style.document(for: message)
+      guard document != nil || message.isPreparing else { return }
       let appends =
         sameAnswer && styleSerial == style.serial && message.row.isStreaming
         && self.message.map { $0.row.isStreaming && message.markdown.hasPrefix($0.markdown) }
@@ -364,30 +349,40 @@
       let previous = frames?.height
       shown = next
       styleSerial = style.serial
-      kind = .text(.answer)
+      kind = .text(message.role == .user ? .userMessage : .answer)
       stopLinkCheck()
+      runView?.endSelecting()
       runView?.removeFromSuperview()
       runView = nil
       awaitedWidth = nil
       bubbleView.isHidden = true
       workedLabel?.isHidden = true
       clearFigures()
-      clearPromptStrip()
+      if message.role == .answer {
+        clearAvatar()
+        clearMentions()
+        clearPromptButton()
+        clearActionFooter()
+      }
       let editor = prose ?? TranscriptCollectionLiveProse(owner: self)
       if prose == nil {
         addSubview(editor)
         prose = editor
       }
       self.document = document
-      let metrics = style.metrics(width: next.width)
       editor.show(
-        message, document: document, width: metrics.columnWidth, sameAnswer: sameAnswer,
-        appends: appends)
-      editor.frame.origin = CGPoint(x: metrics.columnX, y: 0)
-      frames = TranscriptCollectionTextFrames(
-        role: .answer, runSize: editor.bounds.size, metrics: metrics, workedHeight: nil)
+        message, document: document, width: style.textWidth(of: message, width: next.width),
+        sameAnswer: sameAnswer, appends: appends)
+      if message.role == .user {
+        frames = placeLongPrompt(message, editor: editor, width: next.width)
+      } else {
+        let metrics = style.metrics(width: next.width)
+        editor.frame.origin = CGPoint(x: metrics.columnX, y: 0)
+        frames = TranscriptCollectionTextFrames(
+          role: .answer, runSize: editor.bounds.size, metrics: metrics, workedHeight: nil)
+      }
       accessibilityIdentifier = "message-\(message.row.id)"
-      accessibilityLabel = nil
+      accessibilityLabel = message.speaker
       if flashingRowID != nil { flashView?.frame = flashFrame }
       showFlash(style.environment.values?.transcriptFocus?.flashedRowID)
       if isRestyle, let previous, abs(previous - (frames?.height ?? 0)) >= 0.5 {

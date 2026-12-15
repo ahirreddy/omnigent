@@ -57,12 +57,13 @@ struct TabUnreadTests {
     let routes = WindowTabs(
       session: session, context: TabWindowContext(browser: browser), showAll: {}, fail: { _ in })
     store.show(tab.id, in: .trailing)
-    #expect(routes.busyIDs == [tab.id])
-    #expect(routes.busyIDs == routes.state(store).busyIDs)
-    let read = { _ = routes.busyIDs }
+    func busyIDs() -> Set<String> { store.busyIDs(session: session, browser: browser) }
+    #expect(busyIDs() == [tab.id])
+    #expect(busyIDs() == routes.state(store).busyIDs)
+    let read = { _ = busyIDs() }
     #expect(!observationNotifies(read) { store.select(primary) })
     browser.statuses[page]?.isLoading = false
-    #expect(routes.busyIDs.isEmpty)
+    #expect(busyIDs().isEmpty)
   }
 
   @Test("A background tab whose work settles is unread until it is shown")

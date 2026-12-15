@@ -1,14 +1,16 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
   /// A tab switch updates the menu's source. UIKit requests its choices when the menu opens.
-  struct MobileTabOverviewMenu: UIViewRepresentable {
+  struct MobileTabOverviewMenu: NativeControlConfiguration {
     let state: TabsState
     let actions: TabActions
     let showAll: () -> Void
 
-    func makeUIView(context: Context) -> Button {
+    typealias Coordinator = Void
+    typealias Control = Button
+    func makeControl(context: Context) -> Button {
       let button = Button(type: .system)
       button.setImage(UIImage(systemName: "chevron.down"), for: .normal)
       button.setPreferredSymbolConfiguration(
@@ -25,7 +27,7 @@
       return button
     }
 
-    func updateUIView(_ button: Button, context: Context) {
+    func refresh(_ button: Button, context: Context) {
       button.show(self, locale: context.environment.locale)
     }
 

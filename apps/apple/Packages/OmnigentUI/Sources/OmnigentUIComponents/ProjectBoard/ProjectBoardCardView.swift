@@ -1,293 +1,252 @@
-import Foundation
-import SwiftUI
-import UniformTypeIdentifiers
+import OmnigentPlatform
 
-/// One card on a project's board, as the web's: the harness mark, the title and the session's
-/// state, two lines of its last reply (or the working indicator), and a line of details. On a Mac
-/// hovering shows its actions menu and the quick view button; the same actions are in its
-/// context menu and are VoiceOver actions.
-struct ProjectBoardCardView: View {
-  let card: ProjectBoardCard
-  let menu: SessionRowMenu
-  let details: Set<SessionRowDetail>
-  let harnessIcon: HarnessIconStyle
-  /// Open in quick view beside the lanes.
-  let isSelected: Bool
-  /// Just joined the board.
-  let isArrival: Bool
-  /// The lane's title says it already, so the Needs you capsule stays off.
-  let hidesNeedsYou: Bool
-  /// The time ages count from; `nil` follows the clock.
-  let now: Date?
-  /// Opens the session in quick view; `nil` offers no quick view.
-  let quickView: (@MainActor () -> Void)?
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
-  @State private var isHovered = false
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+/// Rebinds a visible card without restarting the preview until its head or activity changes.
+final class ProjectBoardCardView: NativeLayoutView {
+  private(set) var revision = -1
+  private(set) weak var board: ProjectBoardPane?
+  private(set) var card: ProjectBoardCard?
+  private var metrics = BoardCardMetrics(.init(), details: true)
+  private let title = contentLabel("", font: NativeViewContext().font(.body), lines: 1)
+  private let summary = contentLabel(
+    "", font: NativeViewContext().font(.callout),
+    color: .secondaryText, lines: 2)
+  private let detail = contentLabel(
+    "", font: NativeViewContext().font(.caption1),
+    color: .secondaryText, lines: 2)
+  private let harness = NativeSlot(frame: .zero)
+  private let badge = NativeSlot(frame: .zero)
+  let more = ContentAction("Session actions", symbol: "ellipsis", iconOnly: true, in: .init()) {}
+  let peek = ContentAction("Quick view", symbol: "sidebar.right", iconOnly: true, in: .init()) {}
+  private var hovered = false
+  private var previewKey: ProjectBoardCardMeta.PreviewKey?
+  private var preview: Task<Void, Never>?
+  var isCardFocused = false { didSet { if oldValue != isCardFocused { refreshHighlights() } } }
+  #if os(macOS)
+    var start: CGPoint?
+    private let spinner = NSProgressIndicator()
+  #else
+    let surface = TouchPrimaryActionButton(type: .custom)
+    private let spinner = UIActivityIndicatorView(style: .medium)
+  #endif
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      titleLine
-      replyLine
-      if !metaParts.isEmpty {
-        ProjectBoardCardMeta(parts: metaParts)
-          .padding(.trailing, quickView == nil ? 0 : Theme.Control.icon + Theme.Spacing.small)
-      }
-    }
-    .padding(Theme.Spacing.medium)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .background { ProjectBoardSurface.card(cornerRadius: Theme.Radius.medium) }
-    .cardSurface(cornerRadius: Theme.Radius.medium, stroke: stroke)
-    .overlay {
-      if isArrival || isSelected {
-        RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous)
-          .strokeBorder(.tint, lineWidth: isArrival ? 2 : 1.5)
-          .allowsHitTesting(false)
-      }
-    }
-    .overlay(alignment: .bottomTrailing) { quickViewButton }
-    .shadow(color: .black.opacity(isHovered ? 0.12 : 0.06), radius: isHovered ? 6 : 2, y: 1)
-    .animation(reduceMotion ? nil : Theme.Motion.feedback, value: isHovered)
-    .animation(reduceMotion ? nil : .easeOut(duration: 0.7), value: isArrival)
-    .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous))
-    .onHover { isHovered = $0 }
-    .contextMenu { menu.items }
-    .help(card.session.title)
+  var rowMenu: SessionRowMenu? {
+    guard let board, let card else { return nil }
+    return board.model.menu(for: card, prompts: board.prompts)
   }
 
-  /// The border: the theme's, darker while hovered.
-  private var stroke: ThemeColor? {
-    isHovered ? ThemeColor.secondary.opacity(0.35) : nil
+  override init(frame frameRect: CGRect) {
+    super.init(frame: frameRect)
+    for child in [harness, title, summary, detail, badge, spinner] as [NativeView] {
+      addSubview(child)
+    }
+    #if os(macOS)
+      wantsLayer = true
+      spinner.style = .spinning
+      spinner.controlSize = .small
+      spinner.isDisplayedWhenStopped = false
+      setAccessibilityElement(true)
+      setAccessibilityRole(.button)
+      addTrackingArea(
+        NSTrackingArea(
+          rect: .zero,
+          options: [.activeInKeyWindow, .inVisibleRect, .mouseEnteredAndExited],
+          owner: self, userInfo: nil))
+    #else
+      addSubview(surface)
+      installInteractions()
+    #endif
+    addSubview(more)
+    addSubview(peek)
+    peek.invoke = { [weak self] in self?.openQuickView() }
+    more.invoke = { [weak self] in self?.showActions() }
   }
 
-  private var titleLine: some View {
-    HStack(alignment: .center, spacing: Theme.Spacing.small) {
-      if harnessIcon != .hidden {
-        HarnessIcon(
-          harness: card.info.harness,
-          style: harnessIcon.resolved(isActive: SessionRow.isActive(card.session, info: card.info)))
-      }
-      Text(card.session.title)
-        .fontWeight(card.isUnread ? .semibold : .medium)
-        .lineLimit(1)
-      Spacer(minLength: Theme.Spacing.extraSmall)
-      if isHovered, !menu.actions.isEmpty {
-        menuButton
-      } else {
-        badge
-      }
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  isolated deinit { preview?.cancel() }
+
+  func recycle() {
+    revision = -1
+    #if os(macOS)
+      start = nil
+    #endif
+    board = nil
+    card = nil
+    hovered = false
+    isCardFocused = false
+    preview?.cancel()
+    previewKey = nil
+    setWorking(false)
+  }
+
+  func show(
+    _ card: ProjectBoardCard, board: ProjectBoardPane,
+    metrics: BoardCardMetrics, revision: Int
+  ) {
+    self.card = card
+    self.board = board
+    self.revision = revision
+    self.metrics = metrics
+    let context = board.context
+    let session = card.session
+    title.font = context.font(.body, weight: card.isUnread ? .semibold : .medium)
+    title.setContent(session.title)
+    summary.font = context.font(.callout)
+    let working = session.attention == .working
+    summary.setContent(working ? "" : card.preview ?? "")
+    setWorking(working)
+    spinner.identify("project-board-working-\(card.id)")
+    let meta = ProjectBoardCardMeta.line(card, board: board)
+    #if os(macOS)
+      detail.attributedStringValue = meta
+      toolTip = session.title
+      spinner.setAccessibilityLabel("Working")
+    #else
+      detail.attributedText = meta
+      spinner.accessibilityLabel = "Working"
+    #endif
+    let style = board.state.harnessIcon.resolved(
+      isActive: SessionRow.isActive(session, info: card.info))
+    harness.content =
+      style == .hidden
+      ? nil : HarnessIcon(harness: card.info.harness, style: style).makeView(in: context)
+    badge.content = marker(card).map { SidebarMarkerView(marker: $0).makeView(in: context) }
+    if session.attention == .failed, let reason = session.failureMessage {
+      badge.explain("Failed: \(reason)")
+    } else {
+      badge.explain(nil)
+    }
+    more.identify("project-board-menu-\(card.id)")
+    peek.identify("project-board-peek-\(card.id)")
+    more.isEnabled = context.isEnabled
+    peek.isEnabled = context.isEnabled
+    updateAccessibility(card)
+    refreshHighlights()
+    loadPreview(card, actions: board.actions)
+    requestLayout()
+  }
+
+  private func loadPreview(_ card: ProjectBoardCard, actions: ProjectBoardActions) {
+    let key = ProjectBoardCardMeta.PreviewKey(card)
+    guard key != previewKey else { return }
+    preview?.cancel()
+    guard let load = actions.loadPreview else { return }
+    previewKey = key
+    preview = Task {
+      if !Task.isCancelled { await load(card) }
     }
   }
 
-  /// The card's actions, revealed by hover where the badge sits.
-  private var menuButton: some View {
-    Menu {
-      menu.items
-    } label: {
-      Label("Actions for \(card.session.title)", systemImage: "ellipsis")
-    }
-    .menuIndicator(.hidden)
-    .labelStyle(.iconOnly)
-    .buttonStyle(.borderless)
-    .foregroundStyle(.secondary)
-    .fixedSize()
-    .help("Session actions")
-    .accessibilityIdentifier("project-board-menu-\(card.id)")
+  private func setWorking(_ active: Bool) {
+    spinner.isHidden = !active
+    #if os(macOS)
+      if active { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
+    #else
+      if active { spinner.startAnimating() } else { spinner.stopAnimating() }
+    #endif
   }
 
-  /// What needs the user, as the sidebar row's marks: Needs you, a failure, unread.
-  @ViewBuilder private var badge: some View {
+  private func marker(_ card: ProjectBoardCard) -> SidebarMarker? {
     switch card.session.attention {
-    case .needsYou:
-      if !hidesNeedsYou { NeedsYouCapsule(requests: card.requests) }
-    case .failed:
-      Image(systemName: "exclamationmark.circle")
-        .foregroundStyle(Theme.failure)
-        .help(card.session.failureMessage.map { "Failed: \($0)" } ?? "Failed")
-        .accessibilityLabel("Failed")
-    case .working:
-      EmptyView()
-    case .unread, .idle:
-      if card.isUnread {
-        Circle().fill(Theme.unread).frame(width: 7, height: 7)
-          .help("Unread")
-          .accessibilityLabel("Unread")
-      }
+    case .needsYou: card.lane == .needsAttention ? nil : .needsYou(requests: card.requests)
+    case .failed: .failed
+    case .working: nil
+    case .unread, .idle: card.isUnread ? .unread : nil
     }
   }
 
-  /// Always two lines tall, so every card keeps one shape.
-  private var replyLine: some View {
-    Text(card.session.attention == .working ? " " : (card.preview ?? " "))
-      .font(.callout)
-      .foregroundStyle(.secondary)
-      .lineLimit(2, reservesSpace: true)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .overlay(alignment: .leading) {
-        if card.session.attention == .working {
-          ProgressView()
-            .controlSize(.small)
-            .accessibilityLabel("Working")
-            .accessibilityIdentifier("project-board-working-\(card.id)")
-        }
-      }
+  func refreshHighlights() {
+    guard let card, let board else { return }
+    let context = board.context
+    let selected = board.state.quickViewID == card.id && !board.isPaged
+    let arriving = board.state.arrivals.contains(card.id)
+    let border =
+      hovered
+      ? NativeColor.secondaryText.applyingOpacity(0.35) : ThemeColor.border.resolve(in: context)
+    let color =
+      isCardFocused
+      ? Theme.focus.resolve(in: context) : selected || arriving ? context.controlAccent : border
+    let opacity: CGFloat = board.dragging.value == card.id ? 0.4 : 1
+    #if os(macOS)
+      guard let decoration = layer else { return }
+      alphaValue = opacity
+      peek.contentTintColor = selected ? context.controlAccent : .secondaryLabelColor
+    #else
+      let decoration = layer
+      alpha = opacity
+      peek.tintColor = selected ? context.controlAccent : .secondaryLabel
+    #endif
+    decoration.backgroundColor = ThemeColor.surface.resolve(in: context).cgColor
+    decoration.cornerRadius = Theme.Radius.medium
+    decoration.cornerCurve = .continuous
+    decoration.borderColor = color.cgColor
+    decoration.borderWidth = isCardFocused || arriving ? 2 : selected ? 1.5 : 1
+    decoration.shadowColor = NativeColor.black.cgColor
+    decoration.shadowOpacity = hovered ? 0.12 : 0.06
+    decoration.shadowRadius = hovered ? 6 : 2
+    decoration.shadowOffset = CGSize(width: 0, height: 1)
+    peek.isHidden = board.isPaged || board.actions.quickView == nil || (!hovered && !selected)
+    more.isHidden = !hovered || board.actions.sessions.isEmpty
+    badge.isHidden = !more.isHidden
+    requestLayout()
   }
 
-  /// Updated, nested agents, environment, repository and branch, as the sidebar's Show choice
-  /// asks.
-  private var metaParts: [ProjectBoardCardMeta.Part] {
-    var parts: [ProjectBoardCardMeta.Part] = []
-    if details.contains(.updated) {
-      let age = RelativeTime.short(card.session.updatedDate, now: now ?? Date())
-      parts.append(.init(id: "updated", systemImage: nil, text: age))
-    }
-    if card.nestedCount > 0 {
-      parts.append(
-        .init(id: "nested", systemImage: "square.stack", text: "\(card.nestedCount) nested"))
-    }
-    if details.contains(.environment), let environment = card.info.environment {
-      parts.append(.init(id: "environment", systemImage: "laptopcomputer", text: environment))
-    }
-    if details.contains(.repo), let repo = card.info.repo {
-      parts.append(.init(id: "repo", systemImage: "folder", text: repo))
-    }
-    if details.contains(.branch), let branch = card.info.branch {
-      parts.append(.init(id: "branch", systemImage: "arrow.triangle.branch", text: branch))
-    }
-    return parts
+  override func arrange(in rect: CGRect) {
+    let rtl = board?.context.isRightToLeft == true
+    let content = ContentInsets(metrics.padding).inset(rect, rtl: rtl)
+    let (top, rest) = content.divided(atDistance: metrics.title, from: .minYEdge)
+    let size = badge.contentSizeThatFits()
+    let endWidth = more.isHidden ? min(top.width * 0.6, size.width) : Theme.Control.icon
+    let mark = harness.content == nil ? 0 : 16 + metrics.gap
+    let start: CGRectEdge = rtl ? .maxXEdge : .minXEdge
+    let end: CGRectEdge = rtl ? .minXEdge : .maxXEdge
+    let endBox = top.divided(atDistance: endWidth, from: end).slice
+    let icon = top.divided(atDistance: 16, from: start).slice
+    harness.place(in: CGRect(x: icon.minX, y: icon.midY - 8, width: 16, height: 16))
+    title.place(
+      in: ContentInsets(leading: mark, trailing: endWidth + metrics.gap).inset(top, rtl: rtl))
+    more.place(in: endBox)
+    badge.place(
+      in: CGRect(
+        x: endBox.minX, y: endBox.midY - size.height / 2,
+        width: endBox.width, height: size.height))
+    let reply = CGRect(
+      x: rest.minX, y: rest.minY + metrics.gap, width: rest.width, height: metrics.reply)
+    summary.place(in: reply)
+    spinner.place(
+      in: CGRect(x: rtl ? reply.maxX - 16 : reply.minX, y: reply.midY - 8, width: 16, height: 16))
+    let details = rest.divided(atDistance: metrics.details, from: .maxYEdge).slice
+    let trailing = board?.actions.quickView == nil ? 0 : Theme.Control.icon + metrics.gap
+    detail.place(in: ContentInsets(trailing: trailing).inset(details, rtl: rtl))
+    #if os(iOS)
+      surface.place(in: rect)
+    #endif
+    let square = rect.divided(atDistance: Theme.Control.icon + 2 * metrics.gap, from: end).slice
+    peek.place(in: square.divided(atDistance: square.width, from: .maxYEdge).slice)
   }
 
-  @ViewBuilder private var quickViewButton: some View {
-    if let quickView, isHovered || isSelected {
-      Button("Quick view \(card.session.title)", systemImage: "sidebar.right", action: quickView)
-        .labelStyle(.iconOnly)
-        .buttonStyle(.borderless)
-        .foregroundStyle(isSelected ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-        .padding(Theme.Spacing.small)
-        .help("Quick view")
-        .accessibilityIdentifier("project-board-peek-\(card.id)")
-    }
-  }
-}
-
-/// A card on a lane: focusable for the arrow keys, a click opens its session, a drag carries it
-/// to another lane, and its reply preview is read as its turns end.
-struct ProjectBoardCardCell: View {
-  let card: ProjectBoardCard
-  let state: ProjectBoardViewState
-  let actions: ProjectBoardActions
-  let menu: SessionRowMenu
-  let quickView: (@MainActor () -> Void)?
-  let isFocusable: Bool
-  @Binding var dragging: String?
-  var focusedCard: FocusState<String?>.Binding
-
-  var body: some View {
-    cardBody(quickView: quickView)
-      .focusable(isFocusable)
-      .focused(focusedCard, equals: card.id)
-      .focusEffectDisabled()
-      .overlay {
-        if focusedCard.wrappedValue == card.id {
-          RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous)
-            .strokeBorder(Theme.focus, lineWidth: 2)
-            .padding(-2)
-            .allowsHitTesting(false)
-        }
-      }
-      .onTapGesture { actions.open(card.id) }
-      .onDrag {
-        dragging = card.id
-        return Self.provider(ProjectBoardDrag.payload(card.id))
-      } preview: {
-        cardBody(quickView: nil).frame(width: 260)
-      }
-      .opacity(dragging == card.id ? 0.4 : 1)
-      .task(id: PreviewKey(card)) { await actions.loadPreview?(card) }
-      .accessibilityElement(children: .contain)
-      .accessibilityLabel(accessibilityLabel)
-      .accessibilityAddTraits(.isButton)
-      .accessibilityAction { actions.open(card.id) }
-      .accessibilityActions { menu.accessibilityItems }
-      .accessibilityIdentifier("project-board-card-\(card.id)")
+  func setHover(_ inside: Bool) {
+    guard hovered != inside else { return }
+    hovered = inside
+    refreshHighlights()
   }
 
-  private func cardBody(quickView: (@MainActor () -> Void)?) -> ProjectBoardCardView {
-    ProjectBoardCardView(
-      card: card, menu: menu, details: state.details, harnessIcon: state.harnessIcon,
-      isSelected: state.quickViewID == card.id && quickView != nil,
-      isArrival: state.arrivals.contains(card.id), hidesNeedsYou: card.lane == .needsAttention,
-      now: state.now, quickView: quickView)
+  @discardableResult
+  func open() -> Bool {
+    guard let board, board.context.isEnabled, let card else { return false }
+    board.actions.open(card.id)
+    return true
   }
 
-  /// A drag's item: the payload as plain text.
-  static func provider(_ payload: String) -> NSItemProvider {
-    let provider = NSItemProvider()
-    provider.registerDataRepresentation(
-      forTypeIdentifier: UTType.utf8PlainText.identifier, visibility: .ownProcess
-    ) { load in
-      load(Data(payload.utf8), nil)
-      return nil
-    }
-    return provider
-  }
-
-  private var accessibilityLabel: String {
-    var parts = [card.session.title, card.lane.title]
-    if card.nestedCount > 0 { parts.append("\(card.nestedCount) nested") }
-    if let preview = card.preview, card.session.attention != .working { parts.append(preview) }
-    return parts.joined(separator: ", ")
-  }
-
-  /// What a card's reply preview is read for: its head as it is now, once a turn ends.
-  private struct PreviewKey: Hashable {
-    let id: String
-    let updatedAt: Int64
-    let isWorking: Bool
-
-    init(_ card: ProjectBoardCard) {
-      id = card.id
-      updatedAt = card.session.updatedAt
-      isWorking = card.session.attention == .working
-    }
-  }
-}
-
-/// A card's details line: each part with its symbol, a dot between them.
-struct ProjectBoardCardMeta: View {
-  struct Part: Identifiable {
-    let id: String
-    let systemImage: String?
-    let text: String
-  }
-
-  let parts: [Part]
-
-  /// One run of text that wraps between parts, as the web's row does, and keeps each part
-  /// whole instead of shrinking every part to its ends.
-  var body: some View {
-    parts.enumerated().reduce(Text(verbatim: "")) { line, entry in
-      let (index, part) = entry
-      let separator = index > 0 ? " \u{00B7} " : ""
-      // No-break spaces inside a part, so a line breaks only between parts.
-      let text = part.text.replacingOccurrences(of: " ", with: "\u{00A0}")
-      guard let systemImage = part.systemImage else {
-        return Text("\(line)\(separator)\(text)")
-      }
-      return Text("\(line)\(separator)\(Image(systemName: systemImage))\u{00A0}\(text)")
-    }
-    .font(.caption)
-    .foregroundStyle(.secondary)
-    .monospacedDigit()
-    .lineLimit(2)
-    .frame(maxWidth: .infinity, alignment: .leading)
-  }
-}
-
-extension SessionListActions {
-  /// Whether any of a row menu's actions is offered.
-  var isEmpty: Bool {
-    fork == nil && rename == nil && setUnread == nil && moveToProject == nil && stop == nil
-      && setArchived == nil && delete == nil && leave == nil
+  func openQuickView() {
+    guard let board, let card, !board.isPaged else { return }
+    board.actions.quickView?(card.id)
   }
 }

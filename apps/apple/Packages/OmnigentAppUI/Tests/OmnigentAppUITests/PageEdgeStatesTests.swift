@@ -1,10 +1,10 @@
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
 import OmnigentViewTextReading
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -24,7 +24,8 @@ struct PageEdgeStatesTests {
     creation.pendingProject = ProjectSummary(id: "p1", name: "Alpha", icon: nil)
     let form = try isolatedForm()
     let screen = OffscreenWindow(
-      NewSessionContainer(connection: connection, form: form) { _ in }, width: 900, height: 700)
+      NewSessionContainer(connection: connection, form: form) { _ in }.makeView(in: .init()),
+      width: 900, height: 700)
     defer { screen.close() }
     try await settle(screen, until: "the project") { form.project?.name == "Alpha" }
     #expect(creation.pendingProject == nil, "applied only once")
@@ -44,7 +45,8 @@ struct PageEdgeStatesTests {
     let creation = try #require(connection.creation())
     let form = try isolatedForm()
     let screen = OffscreenWindow(
-      NewSessionContainer(connection: connection, form: form) { _ in }, width: 900, height: 700)
+      NewSessionContainer(connection: connection, form: form) { _ in }.makeView(in: .init()),
+      width: 900, height: 700)
     defer { screen.close() }
     try await settle(screen, until: "the catalog") {
       form.sandboxes != nil && creation.catalog.value != nil

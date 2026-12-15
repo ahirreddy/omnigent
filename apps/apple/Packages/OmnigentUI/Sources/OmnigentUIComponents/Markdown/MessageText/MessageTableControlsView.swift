@@ -1,12 +1,15 @@
+import OmnigentPlatform
+
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
   /// The same native action row for selectable transcript grids and drawn TextKit tables.
   final class MessageTableControlsView: NSView {
     var table: MarkdownTable?
     var onExpand: (() -> Void)?
-    var direction: LayoutDirection? { didSet { if oldValue != direction { needsLayout = true } } }
+    var direction: InterfaceDirection? {
+      didSet { if oldValue != direction { needsLayout = true } }
+    }
     var showsExpand = true {
       didSet { if showsExpand != oldValue { subviews.last?.isHidden = !showsExpand } }
     }
@@ -31,7 +34,7 @@
 
     convenience init(table: MarkdownTable, palette: MessageTextPalette) {
       let style = palette.style
-      var values = EnvironmentValues()
+      var values = NativeViewContext()
       values.typeRamp = style.ramp
       values.colorScheme = style.isDark ? .dark : .light
       let environment = TranscriptTableEnvironment()
@@ -95,31 +98,15 @@
       }
     }
 
-    func presentNativeTable(in values: EnvironmentValues?) -> Bool {
-      guard let parent = unsafe window, let table, let values,
-        values.layoutDirection == .leftToRight, values.dynamicTypeSize == .large,
-        MacMarkdownTable.supports(table)
-      else { return false }
-      parent.beginSheet(MacExpandedMarkdownTable(table: table, values: values, owner: parent))
+    func presentNativeTable(in values: NativeViewContext?) -> Bool {
+      guard let parent = unsafe window, let table else { return false }
+      let context = values ?? NativeViewContext(view: self)
+      parent.beginSheet(MacExpandedMarkdownTable(table: table, values: context, owner: parent))
       return true
     }
 
     @objc private func openTable() {
-      if let onExpand {
-        onExpand()
-        return
-      }
-      if presentNativeTable(in: environment?.values) { return }
-      guard let table, let parent = unsafe window else { return }
-      let sheet = NSWindow()
-      let content = ExpandedTable(table: table) { [weak parent, weak sheet] in
-        if let sheet { parent?.endSheet(sheet) }
-      }
-      .transformEnvironment(\.self) { [values = environment?.values] own in
-        if let values { own = values }
-      }
-      sheet.contentViewController = NSHostingController(rootView: content)
-      parent.beginSheet(sheet)
+      if let onExpand { onExpand() } else { _ = presentNativeTable(in: environment?.values) }
     }
   }
 #endif

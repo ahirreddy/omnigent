@@ -1,20 +1,18 @@
 import Foundation
-public import SwiftUI
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// Connects a host to this server and manages locally provisioned machines.
-public struct ConnectHostSheet: View {
-  private let serverURL: String
-  private let useThisMachine: (@MainActor () async -> String?)?
-  private let sshConnected: ((String) -> Void)?
-  @Environment(\.sshHostConnector) private var ssh
-  private let close: @MainActor () -> Void
-  @Environment(\.remoteHostProviderSource) private var source
-  @State private var provider: RemoteHostProvider?
-  @State private var providerError: String?
-  @State private var isConnecting = false
-  @State private var status: String?
-  @State private var selected: RemoteHostTerminal?
-  @State private var sheetID = UUID()
+public struct ConnectHostSheet {
+  fileprivate let serverURL: String
+  fileprivate let useThisMachine: (@MainActor () async -> String?)?
+  fileprivate let sshConnected: ((String) -> Void)?
+  fileprivate let close: @MainActor () -> Void
 
   /// Creates a sheet for this server. Supplying a local action enables “Use This Mac”.
   public init(
@@ -27,124 +25,159 @@ public struct ConnectHostSheet: View {
     self.close = close
   }
 
-  /// The host manager and its inline terminal.
-  public var body: some View {
-    NavigationStack {
-      Group {
-        if let selected, selected.presentedBy == sheetID,
-          let record = records.first(where: { $0.id == selected.id })
-        {
-          VStack(alignment: .leading, spacing: 8) {
-            HStack {
-              Text(record.displayName).font(.headline)
-              Spacer()
-              Text(record.status(active: source?.history.terminals[record.id] != nil))
-                .foregroundStyle(.secondary)
-            }
-            selected.content.id(record.id)
-          }
-          .padding()
-          .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-              Button("Back", systemImage: "chevron.backward") { leaveTerminal() }
-            }
-            if source?.history.terminals[record.id] != nil {
-              ToolbarItem {
-                Button("End Terminal") {
-                  source?.history.end(record.id)
-                  leaveTerminal()
-                }
-              }
-            }
-          }
-        } else {
-          Form {
-            if let provider {
-              RemoteHostSection(provider: provider, records: records, run: run)
-            }
-            if let ssh, let server = URL(string: serverURL) {
-              SSHHostSection(server: server, connector: ssh, connected: sshConnected)
-              ssh.management(server)
-            }
-            if let providerError { Text(providerError).foregroundStyle(.secondary) }
-            if let error = source?.history.storageError { Text(error) }
-            if !records.isEmpty { historySection }
-            Section {
-              Text("Run this on the machine the agents should work on:")
-              CopyCommandButton(command: "omni host --server \(Self.shellQuoted(serverURL))")
-            } footer: {
-              Text("The host appears in the Host menu once it connects.")
-            }
-            if let useThisMachine {
-              Section {
-                HStack {
-                  Button("Use This Mac") {
-                    isConnecting = true
-                    Task {
-                      status = await useThisMachine()
-                      isConnecting = false
-                    }
-                  }
-                  .disabled(isConnecting)
-                  .accessibilityIdentifier("connect-host-this-machine")
-                  if isConnecting { ProgressView().controlSize(.small) }
-                }
-              } footer: {
-                Text("Runs the Omnigent host on this Mac for this server.")
-              }
-            }
-            if let status { Text(status).font(.callout) }
-          }
-          .formStyle(.grouped)
+  /// Builds the connection form and its host management controls.
+  public func makeView(in context: NativeViewContext) -> NativeView {
+    HostManager(self, in: context)
+  }
+
+  static func shellQuoted(_ value: String) -> String {
+    let safe = value.allSatisfy { $0.isLetter || $0.isNumber || "-_./:@%+=,".contains($0) }
+    return safe ? value : "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+  }
+}
+
+private final class HostManager: NativeSlot {
+  private let model: ConnectHostSheet
+  private let context: NativeViewContext
+  private let sheetID = UUID()
+  private let ownership = NativeObservation()
+  private let status = NativeSlot(frame: .zero)
+  private let connecting = NativeValue.local(false)
+  private var selected: RemoteHostTerminal?
+  private var provider: RemoteHostProvider?
+  private var source: RemoteHostProviderSource? { context.remoteHostProviderSource }
+
+  init(_ model: ConnectHostSheet, in context: NativeViewContext) {
+    self.model = model
+    self.context = context
+    super.init(frame: .zero)
+    identify("connect-host-sheet")
+    presentForm()
+    attachmentDidChange = { [weak self] attached in
+      guard let self else { return }
+      if !attached { releaseTerminal() }
+    }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  private func appendLocalConnection(to stack: NativeStack) {
+    if let useThisMachine = model.useThisMachine {
+      let connect = ContentAction("Use This Mac", in: context) { [weak self] in
+        guard let self, !connecting.value else { return }
+        connecting.value = true
+        Task { [weak self] in
+          let result = await useThisMachine()
+          guard let self else { return }
+          connecting.value = false
+          status.content = result.map { context.formDetail($0) }
         }
+      }.named("connect-host-this-machine")
+      let row = ObservedContent(
+        reading: { [connecting] in connecting.value },
+        render: { working in
+          connect.isEnabled = !working
+          if working {
+            return NativeStack(
+              .horizontal, views: [connect, LoadingCaptionView(title: "Connecting…")])
+          }
+          return connect
+        })
+      stack.append(
+        context.formSection(views: [
+          row, context.formDetail("Runs the Omnigent host on this Mac for this server."),
+        ]))
+    }
+  }
+
+  private func presentForm() {
+    let stack = NativeStack(
+      .vertical, spacing: Theme.Spacing.large, insets: .init(Theme.Spacing.large))
+    do {
+      provider = try source?.load()
+      if let provider {
+        let section = RemoteHostSection(
+          provider: provider, records: records,
+          run: { [weak self] operation, name in
+            self?.run(operation, name: name)
+          })
+        stack.append(section.makeView(in: context))
       }
-      .navigationTitle(source == nil ? "Connect a Host" : "Host Manager")
-      .toolbar {
-        ToolbarItem(placement: .confirmationAction) { Button("Done", action: close) }
-      }
+    } catch {
+      provider = nil
+      stack.append(
+        context.formDetail("Couldn’t load your host launcher. \(error.localizedDescription)"))
     }
-    #if os(macOS)
-      .frame(width: source == nil ? 480 : 640)
-      .frame(minHeight: source == nil ? nil : 460)
-    #endif
-    .task { reloadProvider() }
-    .onChange(of: selected?.presentedBy) { _, owner in
-      if owner != sheetID { selected = nil }
+    if let ssh = context.sshHostConnector, let server = URL(string: model.serverURL) {
+      stack.append(
+        SSHHostSection(server: server, connector: ssh, connected: model.sshConnected).makeView(
+          in: context))
+      stack.append(ssh.management(server))
     }
-    .onDisappear {
-      if selected?.presentedBy == sheetID { selected?.presentedBy = nil }
-      selected = nil
+    if let history = source?.history {
+      stack.append(
+        ObservedContent { [weak self, context] in
+          let list = NativeStack(.vertical, spacing: Theme.Spacing.small)
+          if let error = history.storageError { list.append(context.formDetail(error)) }
+          if let self, !records.isEmpty { list.append(historySection()) }
+          return list
+        })
     }
-    .accessibilityIdentifier("connect-host-sheet")
+    let command = "omni host --server \(ConnectHostSheet.shellQuoted(model.serverURL))"
+    let manual = context.formSection(views: [
+      contentLabel("Run this on the machine the agents should work on:", font: context.font(.body)),
+      CopyCommandButton(command: command).makeView(in: context),
+      context.formDetail("The host appears in the Host menu once it connects."),
+    ])
+    stack.append(manual)
+    appendLocalConnection(to: stack)
+    stack.append(status)
+    let title = source == nil ? "Connect a Host" : "Host Manager"
+    content = page(title, body: NativeScrollPane(content: stack))
+  }
+
+  private func page(_ title: String, body: NativeView, terminal: Bool = false) -> NativeView {
+    let stack = NativeStack(.vertical)
+    let header = NativeStack(
+      .horizontal, spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.medium),
+      alignment: .center)
+    if terminal {
+      header.append(
+        ContentAction("Back", symbol: "chevron.backward", in: context) { [weak self] in
+          self?.leaveTerminal()
+        })
+    }
+    header.append(context.formHeading(title), share: 1)
+    header.append(ContentAction("Done", in: context, action: model.close))
+    stack.append(header)
+    stack.append(contentDivider())
+    stack.append(body, share: 1)
+    return stack
   }
 
   private var records: [RemoteHostRecord] {
-    guard let server = URL(string: serverURL) else { return [] }
+    guard let server = URL(string: model.serverURL) else { return [] }
     return source?.history.records(for: server) ?? []
   }
 
-  private var historySection: some View {
-    Section("Activity on this server") {
-      let items = records
-      #if os(macOS)
-        LazyVStack(alignment: .leading, spacing: 0) {
-          ForEach(items) { record in
-            activityRow(record)
-              .padding(.vertical, 10)
-              .overlay(alignment: .bottom) {
-                if record.id != items.last?.id { Divider() }
-              }
-          }
-        }
-        // Match the grouped form's row insets while keeping each estimated row the same height.
-        .padding(.vertical, -10)
-      #else
-        ForEach(items) { record in activityRow(record) }
-      #endif
-    }
+  private func historySection() -> NativeView {
+    let section = context.formSection("Activity on this server")
+    let items = records
+    #if os(macOS)
+      if items.count > 8 {
+        section.append(
+          MacInventoryColumn(count: items.count, estimatedHeight: 84) { [weak self] index in
+            self?.activityRow(items[index]) ?? NativeSlot(frame: .zero)
+          })
+        return section
+      }
+    #endif
+    for item in items { section.append(activityRow(item)) }
+    return section
   }
 
-  private func activityRow(_ record: RemoteHostRecord) -> some View {
+  private func activityRow(_ record: RemoteHostRecord) -> NativeView {
     let terminal = source?.history.terminals[record.id]
     let summary = [
       record.operation.label, record.operation.detail, record.status(active: terminal != nil),
@@ -154,51 +187,75 @@ public struct ConnectHostSheet: View {
     #if os(macOS)
       return MacHostActivityRow(
         name: record.displayName, summary: summary, date: date,
-        open: terminal.map { live in { show(live) } })
+        open: terminal.map { live in { [weak self] in self?.show(live) } }
+      ).makeView(in: context)
     #else
-      return HStack {
-        VStack(alignment: .leading) {
-          Text(record.displayName).fontWeight(.medium)
-          Text(summary).font(.callout).foregroundStyle(.secondary)
-          Text(date).font(.caption).foregroundStyle(.secondary)
-        }
-        Spacer()
-        if let terminal { Button("Open Terminal") { show(terminal) } }
-      }
+      let row = NativeStack(
+        .vertical, spacing: Theme.Spacing.extraSmall,
+        views: [
+          context.formHeading(record.displayName), context.formDetail(summary),
+          context.formDetail(date),
+        ])
+      guard let terminal else { return row }
+      return ContentPair(
+        row, ContentAction("Open Terminal", in: context) { [weak self] in self?.show(terminal) })
     #endif
   }
 
-  private func reloadProvider() {
-    do {
-      provider = try source?.load()
-      providerError = nil
-    } catch { providerError = "Couldn’t load your host launcher. \(error.localizedDescription)" }
-  }
-
   private func run(_ operation: RemoteHostOperation, name: String) {
-    guard let source, let provider, let server = URL(string: serverURL) else { return }
+    guard let source, let provider, let server = URL(string: model.serverURL) else { return }
     do {
       let terminal = try source.history.start(
         operation, name: name, server: server, provider: provider)
-      status = nil
+      status.content = nil
       show(terminal)
-    } catch { status = error.localizedDescription }
+    } catch { status.content = context.formDetail(error.localizedDescription) }
   }
 
   private func show(_ terminal: RemoteHostTerminal) {
+    guard let record = records.first(where: { $0.id == terminal.id }) else { return }
+    releaseTerminal()
     terminal.presentedBy = sheetID
+    terminal.content.removeFromSuperview()
     selected = terminal
+    let stack = NativeStack(
+      .vertical, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium))
+    stack.append(
+      ObservedContent { [weak self, context] in
+        guard let self, let current = records.first(where: { $0.id == record.id }) else {
+          return nil
+        }
+        let active = source?.history.terminals[current.id] != nil
+        let state = context.formDetail(current.status(active: active))
+        guard active else { return state }
+        return ContentPair(
+          state,
+          ContentAction("End Terminal", in: context) { [weak self] in
+            self?.source?.history.end(current.id)
+            self?.leaveTerminal()
+          })
+      })
+    stack.append(terminal.content, share: 1)
+    content = page(record.displayName, body: stack, terminal: true)
+    ownership.bind {
+      terminal.presentedBy
+    } update: { [weak self] owner in
+      guard let self, owner != sheetID else { return }
+      leaveTerminal()
+    }
+  }
+
+  private func releaseTerminal() {
+    ownership.cancel()
+    if selected?.presentedBy == sheetID {
+      selected?.presentedBy = nil
+      selected?.content.removeFromSuperview()
+    }
+    selected = nil
   }
 
   private func leaveTerminal() {
-    if selected?.presentedBy == sheetID { selected?.presentedBy = nil }
-    selected = nil
-    reloadProvider()
-  }
-
-  /// Single-quotes a shell argument when it needs it.
-  static func shellQuoted(_ value: String) -> String {
-    let safe = value.allSatisfy { $0.isLetter || $0.isNumber || "-_./:@%+=,".contains($0) }
-    return safe ? value : "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    releaseTerminal()
+    presentForm()
   }
 }

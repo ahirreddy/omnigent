@@ -1,5 +1,3 @@
-import SwiftUI
-
 #if canImport(AppKit)
   import AppKit
 #else
@@ -87,8 +85,7 @@ nonisolated extension MessageTextBuilder {
     let label = NSAttributedString(
       string: CodeLanguageName.label(for: language),
       attributes: [.font: palette.sectionFont, .foregroundColor: palette.secondary])
-    // The label's line is one of the prose's exact lines centered in the band, as SwiftUI sets
-    // it there; the band's rest, and the rule under it, follow as spacing.
+    // Center a line of prose in the header band and account for the rule beneath it.
     let glyphs = palette.codeHeaderBaseline + (-palette.sectionFont.descender).rounded()
     emit(
       Paragraph(

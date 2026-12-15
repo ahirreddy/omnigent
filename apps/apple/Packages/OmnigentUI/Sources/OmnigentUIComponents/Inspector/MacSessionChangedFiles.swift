@@ -1,19 +1,22 @@
 #if os(macOS)
   import AppKit
   import OmnigentPlatform
-  import SwiftUI
 
   /// One table inside the grouped form. Its outer document owns scrolling.
-  struct MacSessionChangedFiles: NSViewRepresentable {
+  struct MacSessionChangedFiles: NativeControlConfiguration {
     let files: [SectionReading.ChangedFile]
 
-    func makeNSView(context: Context) -> MacSessionFileTable { MacSessionFileTable() }
+    typealias Coordinator = Void
+    typealias Control = MacSessionFileTable
+    func makeControl(context: Context) -> MacSessionFileTable { MacSessionFileTable() }
 
-    func updateNSView(_ view: MacSessionFileTable, context: Context) {
+    func refresh(_ view: MacSessionFileTable, context: Context) {
       view.show(files)
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: MacSessionFileTable, context: Context)
+    func measure(
+      _ proposal: ControlSizeLimit, control nsView: MacSessionFileTable, context: Context
+    )
       -> CGSize?
     {
       CGSize(width: proposal.width ?? 0, height: nsView.rowHeight * CGFloat(files.count))

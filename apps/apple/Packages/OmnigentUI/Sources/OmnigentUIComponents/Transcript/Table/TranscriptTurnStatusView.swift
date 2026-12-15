@@ -1,5 +1,5 @@
 import Observation
-import SwiftUI
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
@@ -12,6 +12,7 @@ import SwiftUI
 #if os(macOS) || os(iOS)
   /// The glyph leads a fixed column while the caption takes the remaining proposed width.
   struct TranscriptTurnStatusColumn {
+    static let columnWidth: CGFloat = 26
     let glyphX: CGFloat
     let glyphWidth: CGFloat
     let captionX: CGFloat
@@ -19,7 +20,7 @@ import SwiftUI
 
     init(originX: CGFloat, width: CGFloat, glyphWidth: CGFloat, rightToLeft: Bool) {
       let width = max(0, width)
-      let column = min(width, TurnStatusRow<EmptyView, EmptyView>.glyphWidth)
+      let column = min(width, Self.columnWidth)
       let gap = min(Theme.Spacing.small, width - column)
       self.glyphWidth = min(glyphWidth, column)
       glyphX = originX + (rightToLeft ? width - self.glyphWidth : 0)
@@ -32,7 +33,13 @@ import SwiftUI
   class TranscriptTurnStatusView: LoopingPlatformView {
     enum Content: Equatable {
       case working(String)
+      case preparing
       case responding
+
+      var showsElapsedTime: Bool {
+        if case .working = self { return true }
+        return false
+      }
     }
 
     let style: TranscriptNativeTextStyle
@@ -98,7 +105,7 @@ import SwiftUI
 
     private func refreshAppearance() {
       guard let content else { return }
-      let values: EnvironmentValues?
+      let values: NativeViewContext?
       if isAttached && !observing {
         observing = true
         values = withObservationTracking {
@@ -117,7 +124,7 @@ import SwiftUI
       configure(content, in: values)
     }
 
-    private func configure(_ content: Content, in values: EnvironmentValues) {
+    private func configure(_ content: Content, in values: NativeViewContext) {
       let title: String
       let glyph: CGSize
       let shape: LoopingShape
@@ -134,14 +141,15 @@ import SwiftUI
         color = .secondary
         minimumHeight = Theme.Control.target
         identifier = WorkingIndicator.identifier
-      case .responding:
-        var resource = RespondingLabel.title
+      case .preparing, .responding:
+        let preparing = content == .preparing
+        var resource = preparing ? RespondingLabel.preparingTitle : RespondingLabel.title
         resource.locale = values.locale
         title = String(localized: resource)
-        glyph = LiveIndicator.size
-        shape = LiveIndicator.shape
-        motion = LiveIndicator.motion
-        color = Theme.running
+        glyph = preparing ? TypingIndicator.size : LiveIndicator.size
+        shape = preparing ? TypingIndicator.shape : LiveIndicator.shape
+        motion = preparing ? TypingIndicator.motion : LiveIndicator.motion
+        color = preparing ? .secondary : Theme.running
         minimumHeight = glyph.height
         identifier = nil
       }
@@ -157,7 +165,7 @@ import SwiftUI
 
     private func layoutLine(
       title: String, glyph: CGSize, minimumHeight: CGFloat, content: Content,
-      in values: EnvironmentValues
+      in values: NativeViewContext
     ) {
       let rtl = values.layoutDirection == .rightToLeft
       let column = TranscriptTurnStatusColumn(
@@ -165,8 +173,14 @@ import SwiftUI
       let available = column.captionWidth
       let proposal = CGSize(width: max(1, available), height: .greatestFiniteMagnitude)
       #if os(macOS)
-        let font: Font = content == .responding ? .callout : .callout.monospacedDigit()
-        caption.font = font.resolve(in: values.fontResolutionContext).ctFont as NSFont
+        let callout = values.font(.callout)
+        let font =
+          content.showsElapsedTime
+          ? NSFont.monospacedDigitSystemFont(
+            ofSize: callout.pointSize,
+            weight: values.legibilityWeight == .bold ? .semibold : .regular)
+          : callout
+        caption.font = font
         if caption.stringValue != title { caption.stringValue = title }
         caption.alignment = rtl ? .right : .left
         let inset = TranscriptTableFoldButton.labelInset
@@ -177,13 +191,13 @@ import SwiftUI
           : caption.intrinsicContentSize.height
       #else
         let traits = UITraitCollection(
-          preferredContentSizeCategory: UIContentSizeCategory(values.dynamicTypeSize))
+          preferredContentSizeCategory: values.dynamicTypeSize.category)
         let size = UIFont.preferredFont(forTextStyle: .callout, compatibleWith: traits).pointSize
         let weight: UIFont.Weight = values.legibilityWeight == .bold ? .semibold : .regular
         caption.font =
-          content == .responding
-          ? .systemFont(ofSize: size, weight: weight)
-          : .monospacedDigitSystemFont(ofSize: size, weight: weight)
+          content.showsElapsedTime
+          ? .monospacedDigitSystemFont(ofSize: size, weight: weight)
+          : .systemFont(ofSize: size, weight: weight)
         if caption.text != title { caption.text = title }
         caption.textAlignment = rtl ? .right : .left
         let inset: CGFloat = 0
@@ -250,10 +264,12 @@ import SwiftUI
   final class TranscriptRespondingView: TranscriptTurnStatusView {
     var sizeChanged: (() -> Void)?
     private(set) var offeredWidth: CGFloat = 0
+    private(set) var accessory: TranscriptTableAccessory?
 
-    func show(width: CGFloat) {
+    func show(width: CGFloat, preparing: Bool) {
       offeredWidth = width
-      showLine(.responding, originX: 0, width: width)
+      accessory = preparing ? .preparing : .responding
+      showLine(preparing ? .preparing : .responding, originX: 0, width: width)
     }
 
     override func lineHeightChanged() { sizeChanged?() }
@@ -266,11 +282,10 @@ import SwiftUI
 
 #if os(macOS)
   extension TranscriptRespondingView: TranscriptTableAccessorySurface {
-    var accessory: TranscriptTableAccessory? { .responding }
     var idealSize: CGSize { CGSize(width: offeredWidth, height: lineHeight) }
 
     func show(_ accessory: TranscriptTableAccessory, rowID: String, width: CGFloat) {
-      show(width: width)
+      show(width: width, preparing: accessory == .preparing)
     }
   }
 #endif

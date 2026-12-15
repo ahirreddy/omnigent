@@ -1,17 +1,21 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
-  struct MobileComposerSubagentList: UIViewControllerRepresentable {
+  struct MobileComposerSubagentList: NativeControlConfiguration {
     let children: [SubagentChild]
     let label: String
     let open: (@MainActor (String) -> Void)?
 
-    func makeUIViewController(context: Context) -> Controller { Controller(style: .plain) }
-    func updateUIViewController(_ controller: Controller, context: Context) {
+    typealias Coordinator = Void
+    typealias Control = Controller
+    func makeControl(context: Context) -> Controller { Controller(style: .plain) }
+    func refresh(_ controller: Controller, context: Context) {
       controller.show(self, environment: context.environment)
     }
-    func sizeThatFits(_ proposal: ProposedViewSize, uiViewController: Controller, context: Context)
+    func measure(
+      _ proposal: ControlSizeLimit, control uiViewController: Controller, context: Context
+    )
       -> CGSize?
     {
       let available = min(proposal.height ?? 380, 380)
@@ -73,7 +77,7 @@
         tableView.selectionFollowsFocus = false
       }
 
-      func show(_ next: MobileComposerSubagentList, environment: EnvironmentValues) {
+      func show(_ next: MobileComposerSubagentList, environment: NativeViewContext) {
         loadViewIfNeeded()
         (tableView as? SubagentTable)?.usesAssistiveNavigation =
           environment.accessibilityVoiceOverEnabled || environment.accessibilitySwitchControlEnabled
@@ -81,11 +85,11 @@
         current = next
         tableView.accessibilityLabel = next.label
         let traits = UITraitCollection(
-          preferredContentSizeCategory: UIContentSizeCategory(environment.dynamicTypeSize))
+          preferredContentSizeCategory: environment.dynamicTypeSize.category)
         let style = MobileComposerSubagentCell.Metrics(traits: traits)
         let palette = Dictionary(
           uniqueKeysWithValues: [ThemeColor.attention, .failure, .secondary].map {
-            ($0, UIColor($0.resolve(in: environment)))
+            ($0, $0.resolve(in: environment))
           })
         let newHeights = metrics != style
         let restyle = newHeights || colors != palette

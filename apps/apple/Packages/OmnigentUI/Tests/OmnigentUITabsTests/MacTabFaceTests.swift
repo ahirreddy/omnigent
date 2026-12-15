@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -15,7 +15,8 @@
       let pinned = TabItemState(id: "page", kind: .browser, title: "Docs", isPinned: true)
       let state = TabsState(tabs: [pinned, ordinary], selectedID: "session")
       let screen = OffscreenWindow(
-        TabStrip(state: state, actions: TabActions()), width: 600, height: TabMetrics.stripHeight)
+        TabStrip(state: state, actions: TabActions()).makeView(), width: 600,
+        height: TabMetrics.stripHeight)
       defer { screen.close() }
       #expect(screen.allViews.compactMap { $0 as? MacTabFaceView }.count == 2)
     }
@@ -28,7 +29,7 @@
         let face = MacTabFace(
           tab: tab, selected: true, shown: false, showsIcon: true,
           marks: TabFaceMarks(tab: tab, selected: true, hovered: false))
-        view.show(face, environment: EnvironmentValues())
+        view.show(face, environment: NativeViewContext())
         view.layoutSubtreeIfNeeded()
       }
       update()

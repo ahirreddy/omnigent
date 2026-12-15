@@ -1,42 +1,42 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
 
-/// The reconnect sheet's one-click way back when the offline host is this Mac (the web's
-/// "Reconnecting this machine…"): it starts this Mac's host again, then checks the session.
-struct ReconnectThisMachineSection: View {
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+struct ReconnectThisMachineSection {
   let reconnect: @MainActor () async -> String?
   let checkAgain: (@MainActor () -> Void)?
-  @State private var isReconnecting = false
-  @State private var status: String?
 
-  var body: some View {
-    Section {
-      Button {
-        Task {
-          isReconnecting = true
-          status = await reconnect()
-          isReconnecting = false
-          checkAgain?()
-        }
-      } label: {
-        if isReconnecting {
-          Label {
-            Text("Reconnecting this Mac\u{2026}")
-          } icon: {
-            ProgressView().controlSize(.small)
-          }
-        } else {
-          Label("Reconnect This Mac", systemImage: "bolt.horizontal.circle")
-        }
-      }
-      .disabled(isReconnecting)
-      .accessibilityIdentifier("reconnect-session-this-machine")
-      if let status {
-        Text(status).font(.callout).foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
-          .accessibilityIdentifier("reconnect-session-this-machine-status")
-      }
-    } footer: {
-      Text("This session\u{2019}s host is this Mac. Reconnect it here, or run the command below.")
-    }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let busy = NativeValue.local(false)
+    let status = NativeValue<String?>.local(nil)
+    return context.formSection(views: [
+      ObservedContent(
+        reading: { busy.value },
+        render: { working in
+          if working { return LoadingCaptionView(title: "Reconnecting this Mac…") }
+          return ContentAction("Reconnect This Mac", symbol: "bolt.horizontal.circle", in: context)
+          {
+            guard !busy.value else { return }
+            busy.value = true
+            Task {
+              status.value = await reconnect()
+              busy.value = false
+              checkAgain?()
+            }
+          }.named("reconnect-session-this-machine")
+        }),
+      ObservedContent(
+        reading: { status.value },
+        render: { value in
+          value.map { context.formDetail($0).named("reconnect-session-this-machine-status") }
+        }),
+      context.formDetail(
+        "This session’s host is this Mac. Reconnect it here, or run the command below."),
+    ])
   }
 }

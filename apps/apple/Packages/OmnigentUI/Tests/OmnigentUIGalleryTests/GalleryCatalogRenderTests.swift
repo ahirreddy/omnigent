@@ -3,7 +3,7 @@
   import Foundation
   import ImageIO
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -130,8 +130,8 @@
       let entry = try #require(GalleryCatalog.entry("components.composer.composer"))
       let state = try #require(entry.states.first)
       let preferences = ThemePreferences(defaults: CatalogSettings.scratchDefaults)
-      var luminance: [ColorScheme: Double] = [:]
-      for scheme in [ColorScheme.light, .dark] {
+      var luminance: [InterfaceScheme: Double] = [:]
+      for scheme in [InterfaceScheme.light, .dark] {
         let mac = CatalogScreen(.mac)
         let traits = CatalogTraits(theme: .omni, scheme: scheme, screen: mac)
         let data = try await CatalogExporter.render(

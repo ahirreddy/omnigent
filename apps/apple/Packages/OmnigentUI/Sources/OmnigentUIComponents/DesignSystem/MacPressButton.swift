@@ -1,8 +1,8 @@
 #if os(macOS)
-  import AppKit
+  public import AppKit
 
   /// Keeps the responder in place while tracking a press in a hosted view.
-  class MacPressButton: NSButton {
+  public class MacPressButton: NSButton {
     /// Some AppKit containers expose the cell itself to assistive clients.
     final class AccessibleCell: NSButtonCell {
       override func accessibilityPerformPress() -> Bool {
@@ -12,7 +12,7 @@
 
     private var trackingPress = false
 
-    override var isEnabled: Bool {
+    public override var isEnabled: Bool {
       didSet { if !isEnabled { cancelPress() } }
     }
 
@@ -22,18 +22,18 @@
       highlight(false)
     }
 
-    override func mouseDown(with event: NSEvent) {
+    public override func mouseDown(with event: NSEvent) {
       guard isEnabled else { return }
       trackingPress = true
       highlight(true)
     }
 
-    override func mouseDragged(with event: NSEvent) {
+    public override func mouseDragged(with event: NSEvent) {
       guard trackingPress else { return }
       highlight(bounds.contains(convert(event.locationInWindow, from: nil)))
     }
 
-    override func mouseUp(with event: NSEvent) {
+    public override func mouseUp(with event: NSEvent) {
       guard trackingPress else { return }
       cancelPress()
       if bounds.contains(convert(event.locationInWindow, from: nil)) {
@@ -41,12 +41,12 @@
       }
     }
 
-    override func viewDidMoveToWindow() {
+    public override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
       cancelPress()
     }
 
-    override func accessibilityPerformPress() -> Bool {
+    public override func accessibilityPerformPress() -> Bool {
       isEnabled && sendAction(action, to: target)
     }
   }

@@ -1,15 +1,32 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// Where a text cell puts what it shows, as ``TranscriptTableTextFrames`` says.
   extension TranscriptTableTextCell {
+    func configureActions(for row: Row) {
+      refreshActions()
+      guard row.awaitingAgentSince != nil else {
+        submissionChanges = nil
+        return
+      }
+      let changes = submissionChanges ?? NativeObservation()
+      submissionChanges = changes
+      changes.bind { [environment = style.environment, id = row.id] in
+        TranscriptAwaitingPrompt.Submission(rowID: id, values: environment.values)
+      } update: { [weak self] action in
+        guard let self, action != awaitingPrompt?.submission else { return }
+        blockSizeChanged()
+      }
+    }
+
     /// Places the text, the parts beside it, the bubble and the footer; returns the row's
     /// height.
     func layOutContent(
       metrics: TranscriptTableTextMetrics, textWidth: CGFloat, message: TranscriptTableTextMessage
     ) -> CGFloat {
-      switch message.role {
+      awaitingPrompt = TranscriptAwaitingPrompt(message, style: style, width: metrics.columnWidth)
+      return switch message.role {
       case .answer: layOutAnswer(metrics: metrics, textWidth: textWidth, message: message)
       case .user: layOutPrompt(metrics: metrics, textWidth: textWidth, message: message)
       }
@@ -64,13 +81,13 @@
           palette: palette, width: textWidth, scale: style.drawsAhead ? style.scale : 0,
           raster: style.drawsAhead ? style.rasterStyle : nil)
       }
-      // What shows under the bubble is the last part hosted.
+      // The accessory below the prompt bubble comes last in display order.
       let below = message.belowBubble == nil ? nil : accessoryViews.last
       let frames = TranscriptTableTextFrames(
         role: .user, gaps: message.gaps,
         sizes: entrySizes(of: message, textWidth: textWidth, fillsWidth: false),
         metrics: metrics, workedHeight: nil, belowBubbleSize: below?.idealSize,
-        hasAvatar: message.avatar != nil)
+        hasAvatar: message.avatar != nil, awaitingHeight: awaitingPrompt?.height ?? 0)
       place(frames, message: message)
       if let below, let frame = frames.belowBubble { below.frame = frame }
       placeAvatar(message.avatar, at: frames.avatar)
@@ -123,12 +140,16 @@
     private func place(_ frames: TranscriptTableTextFrames, message: TranscriptTableTextMessage) {
       var runs = runs.makeIterator()
       var accessories = accessoryViews.makeIterator()
+      if message.role == .user { bubbleView.alphaValue = awaitingPrompt == nil ? 1 : 0.7 }
       for (entry, frame) in zip(message.entries, frames.entries) {
+        let view: NSView?
         switch entry {
-        case .piece: runs.next()?.view.frame = frame
-        case .accessory: accessories.next()?.frame = frame
-        case .empty: break
+        case .piece: view = runs.next()?.view
+        case .accessory: view = accessories.next()
+        case .empty: continue
         }
+        view?.frame = frame
+        if message.role == .user { view?.alphaValue = bubbleView.alphaValue }
       }
       actionsTop = frames.actionsTop
       actionsLineHeight = frames.actionsLineHeight

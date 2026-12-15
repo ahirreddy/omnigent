@@ -1,6 +1,8 @@
-import SwiftUI
+import Foundation
 
-#if os(iOS)
+#if os(macOS)
+  import AppKit
+#else
   import UIKit
 #endif
 
@@ -57,7 +59,7 @@ nonisolated enum StackedDiffAnnotation: Sendable {
   case line(DiffLineAnchor)
   case footer
 
-  @MainActor func view(in content: StackedDiffContent) -> AnyView? {
+  @MainActor func view(in content: StackedDiffContent) -> WorkspaceReviewSlot? {
     switch self {
     case .file(let path): content.annotations.files[path]
     case .line(let anchor): content.annotations.lines[anchor]

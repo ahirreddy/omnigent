@@ -1,4 +1,11 @@
-public import SwiftUI
+import Foundation
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// A choice from the pull request host's Markdown completion search.
 public struct PullRequestMarkdownChoice: Hashable, Sendable {
@@ -31,16 +38,15 @@ public struct PullRequestMarkdownSearch: Sendable {
   }
 }
 
-extension EnvironmentValues {
-  @Entry var pullRequestMarkdownSearch: PullRequestMarkdownSearch?
-}
+extension NativeViewContext {
+  /// Provides mention and reference suggestions for the current pull request.
+  public var pullRequestMarkdownSearch: PullRequestMarkdownSearch? {
+    get { self[PullRequestMarkdownSearchOption.self] }
+    set { self[PullRequestMarkdownSearchOption.self] = newValue }
+  }
 
-extension View {
-  /// Shows source-backed suggestions for the token at the insertion point.
-  public func pullRequestCompletions(text: Binding<String>, selection: Binding<TextSelection?>)
-    -> some View
-  {
-    modifier(PullRequestMarkdownCompletions(text: text, selection: selection))
+  private enum PullRequestMarkdownSearchOption: NativeContextKey {
+    static let defaultValue: PullRequestMarkdownSearch? = nil
   }
 }
 
@@ -99,49 +105,113 @@ struct PullRequestCompletionToken: Hashable {
   }
 }
 
-private struct PullRequestMarkdownCompletions: ViewModifier {
-  @Binding var text: String
-  @Binding var selection: TextSelection?
-  @Environment(\.pullRequestMarkdownSearch) private var source
-  @State private var results: [PullRequestMarkdownChoice] = []
-  @State private var finished: Request?
+/// Retains the text view and selection while remote Markdown completion choices change.
+public final class PullRequestMarkdownField: NativeLayoutView {
+  /// The text field that owns the selection while suggestions change.
+  public let editor: ContentField
+  private var text: NativeValue<String>
+  private var context: NativeViewContext
+  private let column = NativeStack(spacing: 3)
+  private let suggestions = NativeStack(spacing: 3)
+  private var selection: NSRange?
+  private(set) var lastSelection: NSRange?
+  private var pending: Task<Void, Never>?
+  private var request: Request?
 
-  private struct Request: Hashable {
+  private struct Request: Equatable {
     let scope: String
     let token: PullRequestCompletionToken
-  }
-  private var request: Request? {
-    guard let source, case .selection(let range) = selection?.indices, range.isEmpty,
-      let token = PullRequestCompletionToken.read(text, caret: range.lowerBound)
-    else { return nil }
-    return Request(scope: source.scope, token: token)
+    let original: String
   }
 
-  func body(content: Content) -> some View {
-    VStack(alignment: .leading, spacing: 3) {
-      content
-      if let request, finished == request {
-        ForEach(results.prefix(8), id: \.insert) { row in
-          Button("\(row.insert)  \(row.title)") { insert(row, for: request) }
-            .buttonStyle(.borderless).controlSize(.small)
-        }
-      }
-    }.task(id: request) {
-      guard let request, let source else { return }
-      try? await Task.sleep(for: .milliseconds(180))
-      guard !Task.isCancelled else { return }
-      let rows = await source.search(request.token.references, request.token.query)
-      guard !Task.isCancelled else { return }
-      finished = request
-      results = rows
+  /// Creates a Markdown editor bound to the draft with a range of visible line counts.
+  public init(
+    _ prompt: String, text: NativeValue<String>, lines: ClosedRange<Int> = 3...8,
+    in context: NativeViewContext
+  ) {
+    self.text = text
+    self.context = context
+    editor = ContentField(prompt, text: text, lines: lines, in: context)
+    super.init(frame: .zero)
+    addSubview(column)
+    column.append(editor)
+    column.append(suggestions)
+    suggestions.isHidden = true
+    editor.onSelection = { [weak self] range in
+      self?.selection = range
+      if let range { self?.lastSelection = range }
+      self?.search()
+    }
+    attachmentDidChange = { [weak self] attached in
+      if !attached { self?.selection = nil }
+      self?.search()
     }
   }
 
-  private func insert(_ row: PullRequestMarkdownChoice, for requested: Request) {
-    guard request == requested else { return }
-    let edit = requested.token.inserting(row.insert, in: text)
-    text = edit.text
-    selection = TextSelection(insertionPoint: edit.caret)
-    finished = nil
+  /// The field requires a draft binding and cannot be loaded from an archive.
+  @available(*, unavailable)
+  public required init?(coder: NSCoder) { nil }
+
+  isolated deinit { pending?.cancel() }
+
+  /// Rebinds the draft and refreshes completions for the current pull request.
+  public func update(text: NativeValue<String>, in context: NativeViewContext) {
+    self.text = text
+    self.context = context
+    editor.bind(text)
+    search()
+  }
+
+  public override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    column.preferredSize(in: limit)
+  }
+
+  private func current() -> Request? {
+    let value = text.value
+    guard let source = context.pullRequestMarkdownSearch,
+      let selection, selection.length == 0, let range = Range(selection, in: value),
+      let token = PullRequestCompletionToken.read(value, caret: range.lowerBound)
+    else { return nil }
+    return Request(scope: source.scope, token: token, original: value)
+  }
+
+  private func search() {
+    let next = current()
+    guard request != next else { return }
+    request = next
+    pending?.cancel()
+    suggestions.reset()
+    suggestions.isHidden = true
+    invalidateMeasurement()
+    guard let next, let source = context.pullRequestMarkdownSearch else { return }
+    pending = Task { [weak self] in
+      do { try await Task.sleep(for: Theme.Timing.pause(.milliseconds(180))) } catch { return }
+      let rows = await source.search(next.token.references, next.token.query)
+      guard !Task.isCancelled, let self, self.current() == next else { return }
+      self.show(rows, for: next)
+    }
+  }
+
+  private func show(_ rows: [PullRequestMarkdownChoice], for request: Request) {
+    for choice in rows.prefix(8) {
+      let label = "\(choice.insert)  \(choice.title)"
+      let button = ContentAction(label, in: context) { [weak self] in
+        guard let self, self.current() == request else { return }
+        let edit = request.token.inserting(choice.insert, in: request.original)
+        self.text.value = edit.text
+        self.selection = NSRange(edit.caret..<edit.caret, in: edit.text)
+        self.search()
+        self.editor.focus(selection: self.selection)
+      }
+      #if os(macOS)
+        button.alignment = context.isRightToLeft ? .right : .left
+        button.controlSize = .small
+      #else
+        button.contentHorizontalAlignment = .leading
+      #endif
+      suggestions.append(button)
+    }
+    suggestions.isHidden = rows.isEmpty
+    invalidateMeasurement()
   }
 }

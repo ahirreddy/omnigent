@@ -54,17 +54,29 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(stats["renders.row"], 12)
         self.assertNotIn("renders.scr", stats)
 
-    def test_list_launch_arguments(self):
-        self.assertEqual(ios_perf.list_args("stack"), ["-omnigent:transcript-list", "stack"])
-        # The table pins SwiftUI rows, which the text rows replaced as its default.
+    def test_text_selects_the_native_default_for_each_style(self):
+        self.assertEqual(ios_perf.list_args("text"), ["-omnigent:chat-output-rendering", "rich"])
         self.assertEqual(
-            ios_perf.list_args("table"),
-            ["-omnigent:transcript-list", "table", "-omnigent:message-text", "swiftui"],
+            ios_perf.list_args("text", "cli"), ["-omnigent:cli-output-rendering", "styled"]
         )
-        self.assertEqual(
-            ios_perf.list_args("text"),
-            ["-omnigent:transcript-list", "table", "-omnigent:message-text", "textkit"],
-        )
+        self.assertEqual(ios_perf.rendering_variants(None, "chat"), [("", [])])
+
+    def test_native_renderings_use_the_active_styles_key(self):
+        for style in ("chat", "cli"):
+            self.assertEqual(
+                ios_perf.rendering_variants("rich,styled,plain", style),
+                [
+                    (name, [f"-omnigent:{style}-output-rendering", name])
+                    for name in ("rich", "styled", "plain")
+                ],
+            )
+
+    def test_rejects_removed_or_duplicate_renderers(self):
+        for choices in ("stack", "table,text", "text,unknown"):
+            with self.subTest(choices=choices), self.assertRaisesRegex(ValueError, "removed"):
+                ios_perf.rendering_variants(choices, "chat")
+        with self.assertRaisesRegex(ValueError, "distinct"):
+            ios_perf.rendering_variants("text,rich", "chat")
 
     def test_ignores_lines_without_stats(self):
         self.assertIsNone(ios_perf.parse_stats("begin marked"))

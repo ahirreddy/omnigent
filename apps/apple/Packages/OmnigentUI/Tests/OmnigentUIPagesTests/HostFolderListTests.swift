@@ -1,5 +1,5 @@
+import OmnigentPlatform
 import OmnigentViewTesting
-import SwiftUI
 import Testing
 
 @testable import OmnigentUIComponents
@@ -31,14 +31,15 @@ struct HostFolderListTests {
         HostFolderList(
           page: contents, select: { selected = $0 }, open: { opened.append(prefix + $0) })
       }
-      let screen = OffscreenWindow(list(contents, prefix: "first"), width: 400, height: 300)
+      let root = list(contents, prefix: "first").makeView()
+      let screen = OffscreenWindow(root, width: 400, height: 300)
       defer { screen.close() }
       let table = try #require(screen.allViews.compactMap { $0 as? NSTableView }.first)
       let first = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: false))
       #expect(table.numberOfRows == 1_000)
       let mounted = screen.allViews.filter { $0 is NSTableCellView }.count
       #expect(mounted > 0 && mounted < 40)
-      screen.host.rootView = list(contents, prefix: "latest")
+      root.apply(list(contents, prefix: "latest"), in: .init())
       await screen.settleTasks()
       #expect(table.view(atColumn: 0, row: 0, makeIfNecessary: false) === first)
       func point(_ row: Int) -> CGPoint {
@@ -53,7 +54,7 @@ struct HostFolderListTests {
       screen.settle()
       try screen.click(point(999), clickCount: 2)
       #expect(selected == "/folder-999" && opened == ["latest/folder-999"])
-      screen.host.rootView = list(page(2), prefix: "")
+      root.apply(list(page(2), prefix: ""), in: .init())
       await screen.settleTasks()
       #expect(table.numberOfRows == 2 && table.selectedRow == -1)
     }

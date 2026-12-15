@@ -3,7 +3,6 @@
   import Foundation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentDesktop
@@ -16,13 +15,13 @@
 
     private func hosted(
       _ fixture: DesktopFixture, sessions: (any MenuBarSessionSource)? = nil
-    ) -> OffscreenWindow<OmnigentMenuBarContent> {
+    ) -> OffscreenWindow<NSView> {
       OffscreenWindow(
         OmnigentMenuBarContent(desktop: fixture.desktop, sessions: sessions),
         width: 340, height: 720)
     }
 
-    private func button(_ title: String, in screen: OffscreenWindow<OmnigentMenuBarContent>) throws
+    private func button(_ title: String, in screen: OffscreenWindow<NSView>) throws
       -> NSButton
     {
       try #require(
@@ -31,7 +30,7 @@
         }, "Missing panel button \(title)")
     }
 
-    private func click(_ title: String, in screen: OffscreenWindow<OmnigentMenuBarContent>) throws {
+    private func click(_ title: String, in screen: OffscreenWindow<NSView>) throws {
       let button = try button(title, in: screen)
       try screen.click(button.convert(button.bounds, to: screen.host))
     }
@@ -225,16 +224,13 @@
       let running = OmnigentMenuBarLabel.icon(isServerRunning: true)
       #expect(running !== OmnigentMenuBarLabel.icon(isServerRunning: false))
       #expect(running === OmnigentMenuBarLabel.icon(isServerRunning: true), "one image per state")
-      let counted = OffscreenWindow(
-        OmnigentMenuBarLabel(state: MenuBarLabelState(isServerRunning: true, unreadCount: 2)),
-        width: 240, height: 40)
-      defer { counted.close() }
-      #expect(try counted.allText().contains("Omnigent, 2 need you"))
-      let quiet = OffscreenWindow(
-        OmnigentMenuBarLabel(state: MenuBarLabelState(isServerRunning: false, unreadCount: 0)),
-        width: 240, height: 40)
-      defer { quiet.close() }
-      #expect(try !quiet.allText().contains("need you"))
+      let label = NSButton()
+      OmnigentMenuBarLabel.update(label, state: .init(isServerRunning: true, unreadCount: 2))
+      #expect(label.title == "2")
+      #expect(label.accessibilityLabel() == "Omnigent, 2 need you")
+      OmnigentMenuBarLabel.update(label, state: .init(isServerRunning: false, unreadCount: 0))
+      #expect(label.title.isEmpty)
+      #expect(label.accessibilityLabel() == "Omnigent")
     }
 
     @Test("Live attention updates preserve the panel actions and show up to six conversations")
@@ -277,7 +273,7 @@
       let sessions = FakeMenuBarSessionSource(unreadCount: 1)
       let preferences = fixture.desktop.localServerPreferences
       preferences.showsMenuBarExtra = false
-      let screen = OffscreenWindow(EmptyView(), width: 100, height: 100)
+      let screen = OffscreenWindow(NSView(), width: 100, height: 100)
       defer { screen.close() }
       let owner = OmnigentStatusItem(
         desktop: fixture.desktop, sessions: sessions, openWorkspace: { _ in }, showSettings: {})

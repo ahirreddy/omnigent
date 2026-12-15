@@ -2,7 +2,6 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentUIComponents
@@ -18,13 +17,12 @@
   func inspectorPanel(
     _ sections: [EventSection] = [], settings: SessionSettings? = nil, failure: String? = nil,
     rows: [Row] = [], actions: ConversationActions = ConversationActions()
-  ) -> OffscreenWindow<AnyView> {
+  ) -> OffscreenWindow<NSView> {
     SystemSideEffects.reset()
     let state = ConversationViewState(
       header: sessionHeader(settings, failure: failure), rows: rows, sections: sections)
-    let view = SessionInspectorView(state: state, actions: actions).frame(
-      width: 500, height: 1_100)
-    return OffscreenWindow(AnyView(view), width: 500, height: 1_100)
+    let view = SessionInspectorView(state: state, actions: actions).makeView()
+    return OffscreenWindow(view, width: 500, height: 1_100)
   }
 
   @Suite("Inspector: the session panel", .serialized)
@@ -147,6 +145,12 @@
       #expect(try screen.shows("$1.50"))
       #expect(try screen.shows("opus: 1"))
       #expect(try screen.shows("sonnet: 2"))
+      let document = try #require(screen.allViews.compactMap { $0 as? MacSessionDocument }.first)
+      let progress = try #require(document.subviews.compactMap { $0 as? NSLevelIndicator }.first)
+      #expect(progress.doubleValue == 0.5)
+      let model = try #require(
+        document.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "opus: 1" })
+      #expect(model.isSelectable)
     }
 
     @Test("Without a window usage shows the tokens alone; near full it warns")

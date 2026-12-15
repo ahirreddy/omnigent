@@ -2,8 +2,7 @@
   import AppKit
   import OmnigentViewTesting
 
-  /// What AppKit tells a drop target about a drag. No system drag exists: a test hands this to the
-  /// hosting view's `NSDraggingDestination` methods, with its own named pasteboard.
+  /// Passes a drag location and a private pasteboard directly to the AppKit drop target.
   @MainActor
   final class ScriptedDraggingInfo: NSObject, NSDraggingInfo {
     let draggingPasteboard: NSPasteboard
@@ -36,10 +35,6 @@
 
     func resetSpringLoading() {}
 
-    // AppKit's own dragging info answers this; SwiftUI's drop target asks it.
-    // swiftlint:disable:next identifier_name
-    @objc func _lastDragDestinationOperation() -> UInt { lastOperation }
-    var lastOperation: UInt = 0
   }
 
   extension OffscreenWindow {
@@ -82,9 +77,8 @@
       let info = ScriptedDraggingInfo(
         window: window, location: host.convert(point, to: nil), pasteboard: pasteboard)
       let operation = target.draggingEntered(info)
-      info.lastOperation = operation.rawValue
       settle(0.05)
-      info.lastOperation = target.draggingUpdated(info).rawValue
+      _ = target.draggingUpdated(info)
       settle(0.05)
       return ScriptedDrop(target: target, info: info, operation: operation)
     }

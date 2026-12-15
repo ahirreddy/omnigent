@@ -1,7 +1,7 @@
 #if DEBUG
   import Foundation
   import OmnigentUIComponents
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentAppUI
@@ -69,8 +69,8 @@
       var ownShown = false
       var ownTab = InspectorTab.allCases[0]
       let own = (
-        panel: Binding(get: { ownShown }, set: { ownShown = $0 }),
-        tab: Binding(get: { ownTab }, set: { ownTab = $0 })
+        panel: NativeValue(get: { ownShown }, set: { ownShown = $0 }),
+        tab: NativeValue(get: { ownTab }, set: { ownTab = $0 })
       )
       let showWindows = PerfConversationHooks.showingPanel(
         window: window, ownPanel: own.panel, ownTab: own.tab)

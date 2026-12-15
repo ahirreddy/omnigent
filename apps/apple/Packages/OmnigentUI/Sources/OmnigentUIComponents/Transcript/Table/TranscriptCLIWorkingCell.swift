@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import Observation
-  import SwiftUI
+  import OmnigentPlatform
 
   /// The selectable elapsed line below the current CLI turn.
   final class TranscriptCLIWorkingCell: NSView, TranscriptTableCell {
@@ -74,7 +74,7 @@
 
     private func refresh() {
       guard let working, let shown, let text = style.text else { return }
-      let values: EnvironmentValues?
+      let values: NativeViewContext?
       if unsafe window != nil, !observing {
         observing = true
         values = withObservationTracking {

@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// A thought in a Worked fold keeps its button while its selectable Markdown opens and resizes.
   final class MacWorkedReasoning: NSView {
@@ -11,8 +11,9 @@
     private let title = NSTextField(wrappingLabelWithString: "")
     private let chevron = NSImageView()
     private var live: LoopingLayerHost?
+    private let liveProse: TranscriptSecondaryProse
     private var prose: MacWorkedProse?
-    private var detail: TranscriptTablePieceView<Detail>?
+    private var detail: TranscriptTablePieceView<TranscriptReasoningDetail>?
     private(set) var height: CGFloat = 0
     private var width: CGFloat = 0
     var changed: (() -> Void)?
@@ -20,6 +21,7 @@
 
     init(style: TranscriptTableTextStyle, disclosures: TranscriptDisclosures) {
       self.style = style
+      liveProse = TranscriptSecondaryProse(style: style)
       state = TranscriptReasoningState(disclosures: disclosures)
       super.init(frame: .zero)
       setAccessibilityRole(.group)
@@ -77,12 +79,12 @@
     }
 
     private func configureHeader(
-      _ row: Row, activity: Activity, values: EnvironmentValues, enabled: Bool, open: Bool
+      _ row: Row, activity: Activity, values: NativeViewContext, enabled: Bool, open: Bool
     ) {
       let preview = ReasoningText.preview(activity, isStreaming: row.isStreaming)
       let heading =
         preview ?? ReasoningRowView.title(isStreaming: row.isStreaming, duration: state.duration)
-      let font = Theme.Typography.label.resolve(in: values.fontResolutionContext).ctFont as NSFont
+      let font = Theme.Typography.label
       let label = NSMutableAttributedString()
       if preview != nil {
         label.append(
@@ -133,7 +135,7 @@
       return header
     }
 
-    private func configureLive(_ streaming: Bool, values: EnvironmentValues) {
+    private func configureLive(_ streaming: Bool, values: NativeViewContext) {
       guard streaming else {
         live?.removeFromSuperview()
         live = nil
@@ -155,12 +157,24 @@
     private func detailHeight(open: Bool, source: String?, streaming: Bool, top: CGFloat) -> CGFloat
     {
       guard open else {
+        liveProse.close()
         removeHostedDetail()
         prose?.removeFromSuperview()
         prose = nil
         return 0
       }
       let detailWidth = max(0, width - Theme.Spacing.section - Theme.Spacing.small)
+      let live = streaming && detailWidth >= MessageTextContentView.minimumWidth
+      if let height = liveProse.show(
+        live ? source : nil, streaming: true, in: self,
+        at: CGPoint(x: Theme.Spacing.section, y: top),
+        width: detailWidth)
+      {
+        removeHostedDetail()
+        prose?.removeFromSuperview()
+        prose = nil
+        return height + Theme.Spacing.small
+      }
       if !streaming, let source, let palette = style.palette, style.isEnabled,
         style.environment.values?.markdownOutputRendering == .rich,
         detailWidth >= MessageTextContentView.minimumWidth
@@ -189,20 +203,16 @@
     private func hostedHeight(source: String, streaming: Bool, width: CGFloat, top: CGFloat)
       -> CGFloat
     {
-      let content = Detail(
-        markdown: TranscriptReasoningDetail(
-          source: source, streaming: streaming, environment: style.environment),
-        width: width)
+      let content = TranscriptReasoningDetail(
+        source: source, streaming: streaming, environment: style.environment, width: width)
       let host = detail ?? TranscriptTablePieceView(rootView: content)
       if detail == nil {
         detail = host
-        host.configure()
         host.sizeChanged = { [weak self] in self?.resized() }
         addSubview(host)
-        host.present(content)
       } else if host.rootView.width != content.width
-        || host.rootView.markdown.source != source
-        || host.rootView.markdown.streaming != streaming
+        || host.rootView.source != source
+        || host.rootView.streaming != streaming
       {
         host.present(content)
       }
@@ -211,13 +221,5 @@
       return height + Theme.Spacing.small
     }
 
-    private struct Detail: View {
-      let markdown: TranscriptReasoningDetail
-      let width: CGFloat
-      var body: some View {
-        markdown.frame(width: width, alignment: .leading).fixedSize(
-          horizontal: false, vertical: true)
-      }
-    }
   }
 #endif

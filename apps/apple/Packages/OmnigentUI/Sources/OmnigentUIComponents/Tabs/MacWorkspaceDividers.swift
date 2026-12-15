@@ -1,18 +1,19 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
-  struct MacWorkspaceDividers: NSViewRepresentable {
+  struct MacWorkspaceDividers: NativeControlConfiguration {
     let layout: WorkspaceDividerLayout
     let source: WorkspaceDividerLayout
     let drag: ([Int], Double) -> Void
     let commit: ([Int], Double) -> Void
 
-    func makeNSView(context: Context) -> WorkspaceDividerOverlay { WorkspaceDividerOverlay() }
+    typealias Coordinator = Void
+    typealias Control = WorkspaceDividerOverlay
+    func makeControl(context: Context) -> WorkspaceDividerOverlay { WorkspaceDividerOverlay() }
 
-    func updateNSView(_ view: WorkspaceDividerOverlay, context: Context) {
-      let color = ThemeColor.border.resolve(in: context.environment).resolve(
-        in: context.environment)
+    func refresh(_ view: WorkspaceDividerOverlay, context: Context) {
+      let color = ThemeColor.border.resolve(in: context.environment)
       view.update(
         layout, source: source, color: NSColor(cgColor: color.cgColor) ?? .separatorColor,
         drag: drag,
@@ -99,8 +100,19 @@
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
-    override var focusRingMaskBounds: NSRect { bounds }
-    override func drawFocusRingMask() { bounds.fill() }
+    // Keep the whole divider draggable, but draw keyboard focus at its midpoint.
+    override var focusRingMaskBounds: NSRect {
+      let vertical = divider?.axis == .columns
+      let width = min(bounds.width, vertical ? 3 : 36)
+      let height = min(bounds.height, vertical ? 36 : 3)
+      return NSRect(
+        x: bounds.midX - width / 2, y: bounds.midY - height / 2,
+        width: width, height: height)
+    }
+
+    override func drawFocusRingMask() {
+      NSBezierPath(roundedRect: focusRingMaskBounds, xRadius: 1.5, yRadius: 1.5).fill()
+    }
 
     func show(_ next: WorkspaceDividerGeometry, color: NSColor) {
       guard placement != next || self.color != color else { return }
@@ -108,6 +120,9 @@
       placement = next
       self.color = color
       frame = next.frame
+      if previous?.frame.size != next.frame.size || previous?.divider.axis != next.divider.axis {
+        noteFocusRingMaskChanged()
+      }
       if previous == nil {
         setAccessibilityElement(true)
         setAccessibilityRole(.splitter)
@@ -199,7 +214,7 @@
     override func accessibilityPerformIncrement() -> Bool { adjust(.increment) }
     override func accessibilityPerformDecrement() -> Bool { adjust(.decrement) }
 
-    private func adjust(_ direction: AccessibilityAdjustmentDirection) -> Bool {
+    private func adjust(_ direction: AdjustmentStep) -> Bool {
       guard let placement, let commit = owner?.commit else { return false }
       commit(placement.divider.path, placement.adjusted(direction))
       return true

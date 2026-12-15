@@ -1,4 +1,7 @@
-public import SwiftUI
+public import OmnigentPlatform
+
+/// An inline review control. The previous control is supplied only for the same row.
+public typealias WorkspaceReviewSlot = @MainActor (_ reusable: NativeView?) -> NativeView
 
 /// A numbered line of one side of a file's diff, as review threads anchor to it.
 nonisolated public struct DiffLineAnchor: Hashable, Sendable {
@@ -98,11 +101,11 @@ nonisolated public struct DiffLineSelection: Hashable, Sendable {
 /// views under a file's header (ones no line holds), and choosing lines by their numbers.
 public struct StackedDiffAnnotations {
   /// A view under a line.
-  public var lines: [DiffLineAnchor: AnyView] = [:]
+  public var lines: [DiffLineAnchor: WorkspaceReviewSlot] = [:]
   /// A view under a file's header, by path.
-  public var files: [String: AnyView] = [:]
+  public var files: [String: WorkspaceReviewSlot] = [:]
   /// Controls beside a file's header (file actions, the Viewed mark), by path.
-  public var headers: [String: AnyView] = [:]
+  public var headers: [String: WorkspaceReviewSlot] = [:]
   /// The lines chosen, highlighted.
   public var selection: DiffLineSelection?
   /// Choosing lines by their numbers; `nil` leaves the numbers plain.

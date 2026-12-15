@@ -1,9 +1,11 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
-  extension NativeApprovalMenu: UIViewRepresentable {
-    func makeUIView(context: Context) -> MobileApprovalMenuButton {
+  extension NativeApprovalMenu: NativeControlConfiguration {
+    typealias Coordinator = Void
+    typealias Control = MobileApprovalMenuButton
+    func makeControl(context: Context) -> MobileApprovalMenuButton {
       let button = MobileApprovalMenuButton(type: .system)
       button.showsMenuAsPrimaryAction = true
       button.isPointerInteractionEnabled = true
@@ -15,7 +17,7 @@
       return button
     }
 
-    func updateUIView(_ button: MobileApprovalMenuButton, context: Context) {
+    func refresh(_ button: MobileApprovalMenuButton, context: Context) {
       button.source = self
       button.locale = context.environment.locale
       let enabled = context.environment.isEnabled && select != nil
@@ -23,13 +25,13 @@
       button.show(Face(self, environment: context.environment))
     }
 
-    func sizeThatFits(
-      _ proposal: ProposedViewSize, uiView: MobileApprovalMenuButton, context: Context
+    func measure(
+      _ proposal: ControlSizeLimit, control uiView: MobileApprovalMenuButton, context: Context
     ) -> CGSize? {
       uiView.face?.size(uiView.intrinsicContentSize, proposal: proposal)
     }
 
-    static func dismantleUIView(_ uiView: MobileApprovalMenuButton, coordinator: ()) {
+    static func releaseControl(_ uiView: MobileApprovalMenuButton, coordinator: ()) {
       uiView.source = nil
     }
   }

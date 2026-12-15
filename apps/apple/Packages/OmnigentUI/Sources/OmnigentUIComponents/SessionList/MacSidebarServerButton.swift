@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// The pull-down's first item supplies its closed face. The other items are built on opening.
   final class MacSidebarServerButton: NSPopUpButton {
@@ -56,7 +56,7 @@
           locale: locale))
     }
 
-    func updateMenu(_ header: MacSidebarHeader, environment: EnvironmentValues) {
+    func updateMenu(_ header: MacSidebarHeader, environment: NativeViewContext) {
       source = SidebarServerMenu(
         state: header.state, actions: header.actions, locale: environment.locale,
         openSettingsScreen: environment.openSettingsScreen,

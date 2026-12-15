@@ -1,7 +1,6 @@
 import AppKit
 import Foundation
 import OmnigentViewTesting
-import SwiftUI
 
 @testable import OmnigentWebLayer
 

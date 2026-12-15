@@ -1,13 +1,15 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
-  struct MacGridPaneBar: NSViewRepresentable {
+  struct MacGridPaneBar: NativeControlConfiguration {
     let source: SessionGridPaneBar
 
-    func makeNSView(context: Context) -> Bar { Bar() }
-    func updateNSView(_ view: Bar, context: Context) { view.show(source, in: context.environment) }
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Bar, context: Context) -> CGSize? {
+    typealias Coordinator = Void
+    typealias Control = Bar
+    func makeControl(context: Context) -> Bar { Bar() }
+    func refresh(_ view: Bar, context: Context) { view.show(source, in: context.environment) }
+    func measure(_ proposal: ControlSizeLimit, control nsView: Bar, context: Context) -> CGSize? {
       let width = proposal.width.flatMap { $0.isFinite ? $0 : nil }
       return CGSize(width: width ?? nsView.intrinsicContentSize.width, height: 24)
     }
@@ -37,12 +39,12 @@
       @available(*, unavailable)
       required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-      func show(_ source: SessionGridPaneBar, in environment: EnvironmentValues) {
+      func show(_ source: SessionGridPaneBar, in environment: NativeViewContext) {
         self.source = source
         let oldWidth = intrinsicContentSize.width
         let locale = environment.locale
         let title = source.cell.title
-        let accent = NSColor(Color(Color.accentColor.resolve(in: environment)))
+        let accent = NativeColor.systemAccent.resolved(in: environment)
         self.title.show(source, in: environment)
         let newFill = source.focused ? accent.withAlphaComponent(0.16) : .clear
         if newFill != fill {

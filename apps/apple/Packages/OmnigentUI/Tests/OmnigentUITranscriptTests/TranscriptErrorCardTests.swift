@@ -1,7 +1,8 @@
 #if os(macOS)
+  import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -33,9 +34,11 @@
     }
 
     private func card(_ pair: (Row, Activity), actions: ConversationActions = ConversationActions())
-      -> OffscreenWindow<AnyView>
+      -> OffscreenWindow<NSView>
     {
-      transcriptScreen(ErrorRowView(row: pair.0, activity: pair.1), actions: actions)
+      transcriptScreen(
+        { context in ErrorRowView(row: pair.0, activity: pair.1).makeView(in: context) },
+        actions: actions)
     }
 
     @Test("The card says what failed, why and what to do")
@@ -51,7 +54,10 @@
     func repeatedHeadline() throws {
       let activity = Activity(kind: .error, title: "Same", summary: "Same", isFailure: true)
       let screen = transcriptScreen(
-        ErrorRowView(row: Row(id: "row", role: .tool, activity: activity), activity: activity))
+        { context in
+          ErrorRowView(row: Row(id: "row", role: .tool, activity: activity), activity: activity)
+            .makeView(in: context)
+        })
       defer { screen.close() }
       #expect(try screen.shownText().count { $0.contains("Same") } == 1)
     }
@@ -186,7 +192,8 @@
       actions.openSignIn = { .notPending }
       let pair = errorRow(code: "session_agent_missing")
       let screen = transcriptScreen(
-        ErrorRecoveryLinks(row: pair.0, activity: pair.1), actions: actions)
+        { context in ErrorRecoveryLinks(row: pair.0, activity: pair.1).makeView(in: context) },
+        actions: actions)
       defer { screen.close() }
       #expect(try screen.shows("Fork Session\u{2026}"))
       #expect(try !screen.shows("Open Sign-In Link"))
@@ -195,7 +202,8 @@
 
       let pending = errorRow(code: "databricks_sign_in_pending")
       let signIn = transcriptScreen(
-        ErrorRecoveryLinks(row: pending.0, activity: pending.1), actions: actions)
+        { context in ErrorRecoveryLinks(row: pending.0, activity: pending.1).makeView(in: context)
+        }, actions: actions)
       defer { signIn.close() }
       #expect(try signIn.shows("Open Sign-In Link"))
     }
@@ -234,19 +242,143 @@
     }
 
     @Test("View Diagnostics opens to the details the card keeps folded, and closes again")
-    func diagnosticsOpen() throws {
+    func diagnosticsOpen() async throws {
       let extra = [DetailSection(id: "trace", title: "Trace", text: "Frame one")]
       let screen = card(errorRow(extra: extra))
       defer { screen.close() }
       #expect(try !screen.shows("Frame one"))
+      func disclosureValue() -> String? {
+        screen.allViews.compactMap { $0 as? NSButton }
+          .first { $0.title == "View Diagnostics" }?.accessibilityValue() as? String
+      }
       let disclosure = screen.controlFrames.count - 1
+      #expect(disclosureValue() == "Collapsed")
       try screen.clickControl(at: disclosure)
-      screen.settle(0.1)
+      await screen.settleTasks()
+      #expect(disclosureValue() == "Expanded")
       #expect(try screen.shows("Frame one"))
       #expect(try screen.shownText().count { $0.contains("The cause") } == 1, "not repeated")
       try screen.clickControl(at: disclosure)
-      screen.settle(0.1)
+      await screen.settleTasks()
+      #expect(disclosureValue() == "Collapsed")
       #expect(try !screen.shows("Frame one"))
+    }
+  }
+
+  extension TranscriptErrorCardTests {
+    private func button(_ id: String, in card: MacErrorActivity) throws -> NSButton {
+      try #require(
+        card.subviews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "error-\(id)-row"
+        })
+    }
+
+    @Test("Native error cards keep recovery actions, selectable commands and folded diagnostics")
+    func nativeRecovery() async throws {
+      SystemSideEffects.reset()
+      var retried: [Row] = []
+      var forks: [Bool] = []
+      var actions = ConversationActions()
+      actions.retryFailedTurn = { retried.append($0) }
+      actions.forkToRecover = { forks.append($0) }
+      var row = errorRow(
+        code: "workspace_missing", remediation: "recover",
+        extra: [.init(id: "trace", title: "Trace", text: "Frame one")], recovery: .resume
+      ).0
+      row.text = "Raw failure"
+      let screen = try await textTableScreen([row], actions: actions)
+      defer { screen.close() }
+      let controller = try tableController(of: screen)
+      let index = try #require(controller.model.index(of: row.id))
+      let cell = try #require(controller.realizedCell(at: index) as? MacActivityDisclosureCell)
+      let card = try #require(cell.content as? MacErrorActivity)
+      #expect(card.accessibilityLabel() == "Error: Turn failed")
+      let selectable = card.subviews.compactMap { $0 as? NSTextField }.filter(\.isSelectable)
+      #expect(selectable.map(\.stringValue) == ["The message", "recover"])
+      let copy = try #require(card.subviews.compactMap { $0 as? MacToolCopyButton }.first)
+      try screen.click(copy)
+      #expect(copiedText() == "Raw failure")
+      let retry = try button("retry", in: card)
+      #expect(retry.title == "Resume" && retry.toolTip == FailureRecovery.resume.help)
+      try screen.click(retry)
+      try screen.click(button("fork", in: card))
+      #expect(retried == [row] && forks == [true])
+      try screen.click(button("copy-recovery", in: card))
+      #expect(copiedText() == "recover")
+      let diagnostics = try button("diagnostics", in: card)
+      let closed = cell.idealHeight
+      #expect(try !screen.shows("Frame one"))
+      try screen.click(diagnostics)
+      #expect(await screen.waitUntil { controller.model.height(at: index) > closed })
+      #expect(try screen.shows("Frame one"))
+      #expect(try screen.shownText().count { $0.contains("The cause") } == 1)
+      #expect(controller.disclosures.madeChoice("error-row") == true)
+      #expect(diagnostics.accessibilityPerformPress())
+      #expect(await screen.waitUntil { controller.model.height(at: index) == closed })
+    }
+
+    @Test("The native sign-in action fetches on demand and discards an expired code")
+    func nativeSignIn() async throws {
+      SystemSideEffects.reset()
+      var outcomes: [SignInOutcome] = [.opened(code: "ABCD"), .failed("offline"), .notPending]
+      var actions = ConversationActions()
+      actions.openSignIn = { outcomes.removeFirst() }
+      let row = errorRow(code: "databricks_sign_in_pending").0
+      let screen = try await textTableScreen([row], actions: actions)
+      defer { screen.close() }
+      let controller = try tableController(of: screen)
+      let index = try #require(controller.model.index(of: row.id))
+      let card = try #require(screen.allViews.compactMap { $0 as? MacErrorActivity }.first)
+      let link = try button("sign-in", in: card)
+      let copy = try button("sign-in-code", in: card)
+      #expect(outcomes.count == 3 && copy.isHidden)
+      let initial = card.height
+      try screen.click(link)
+      #expect(await screen.waitUntil { !copy.isHidden && link.isEnabled })
+      try screen.click(copy)
+      #expect(copiedText() == "ABCD")
+      try screen.click(link)
+      #expect(
+        await screen.waitUntil { controller.model.height(at: index) > initial + Theme.Spacing.row })
+      #expect(!copy.isHidden)
+      #expect(try screen.shows("Could not reach the host for a fresh link: offline"))
+      try screen.click(link)
+      #expect(await screen.waitUntil { copy.isHidden && link.isEnabled })
+      #expect(try screen.shows("No sign-in is pending in the terminal any more."))
+      #expect(outcomes.isEmpty)
+    }
+
+    @Test("An in-flight sign-in response cannot change a reused error card")
+    func nativeReuse() async throws {
+      var pending: CheckedContinuation<SignInOutcome, Never>?
+      defer { pending?.resume(returning: .notPending) }
+      var finished = false
+      var actions = ConversationActions()
+      actions.openSignIn = {
+        defer { finished = true }
+        return await withCheckedContinuation { pending = $0 }
+      }
+      let row = errorRow(code: "databricks_sign_in_pending", recovery: .continue).0
+      let screen = try await textTableScreen([row], actions: actions)
+      defer { screen.close() }
+      let card = try #require(screen.allViews.compactMap { $0 as? MacErrorActivity }.first)
+      let link = try button("sign-in", in: card)
+      let copy = try button("sign-in-code", in: card)
+      #expect(try button("retry", in: card).isHidden)
+      #expect(link.accessibilityPerformPress())
+      #expect(!link.accessibilityPerformPress())
+      try #require(await screen.waitUntil { pending != nil })
+      let continuation = try #require(pending)
+      pending = nil
+      let next = Row(
+        id: "other", role: .tool,
+        activity: errorRow(code: "databricks_sign_in_pending", status: "info").1)
+      card.show(next, width: 380)
+      continuation.resume(returning: .opened(code: "OLD"))
+      #expect(await screen.waitUntil { finished })
+      #expect(link.isEnabled && copy.isHidden)
+      #expect(card.accessibilityLabel() == "Notice: Turn failed")
+      #expect(!card.subviews.contains { $0 is MacToolRawSections })
     }
   }
 #endif

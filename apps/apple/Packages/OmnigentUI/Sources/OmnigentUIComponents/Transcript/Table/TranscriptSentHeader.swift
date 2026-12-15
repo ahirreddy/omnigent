@@ -5,7 +5,7 @@
 #endif
 
 #if os(macOS) || os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
 
   /// A delivery's destination link and independent message disclosure.
   final class TranscriptSentHeader: LoopingPlatformView {
@@ -89,9 +89,9 @@
       status = message.status
       let detail = message.detail(expanded: expanded) ?? ""
       let action = expanded ? String(localized: "Hide message") : String(localized: "Show message")
-      let values = style.environment.values ?? EnvironmentValues()
+      let values = style.environment.values ?? NativeViewContext()
       rtl = values.layoutDirection == .rightToLeft
-      let link = Color(Theme.link.resolve(in: values).resolve(in: values))
+      let link = Theme.link.resolve(in: values)
       let arrow = expanded ? "chevron.up" : (rtl ? "chevron.left" : "chevron.right")
       let font = configureCaptions(style: style)
       let recipientID = canOpen ? "message-destination-open-\(message.recipient)" : nil
@@ -101,7 +101,7 @@
         recipient.attributedTitle = NSAttributedString(
           string: title,
           attributes: [
-            .font: font, .foregroundColor: canOpen ? NSColor(link) : NSColor.secondaryLabelColor,
+            .font: font, .foregroundColor: canOpen ? link : NSColor.secondaryLabelColor,
           ])
         recipient.isEnabled = canOpen
         recipient.setAccessibilityRole(canOpen ? .button : .staticText)
@@ -117,7 +117,7 @@
         preview.text = detail
         recipient.titleLabel?.font = font
         recipient.setTitle(title, for: .normal)
-        recipient.setTitleColor(canOpen ? UIColor(link) : .secondaryLabel, for: .normal)
+        recipient.setTitleColor(canOpen ? link : .secondaryLabel, for: .normal)
         recipient.isUserInteractionEnabled = canOpen
         recipient.accessibilityTraits = canOpen ? .button : .staticText
         recipient.accessibilityLabel = "\(message.status.verb) \(title)"

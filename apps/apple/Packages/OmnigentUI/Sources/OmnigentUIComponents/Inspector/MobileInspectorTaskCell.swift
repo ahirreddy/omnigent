@@ -1,5 +1,5 @@
 #if canImport(UIKit)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
   final class MobileInspectorTaskCell: UITableViewCell {
@@ -117,17 +117,17 @@
       }
     }
 
-    func show(_ row: TaskRowState, expanded: Bool, flashed: Bool, in environment: EnvironmentValues)
+    func show(_ row: TaskRowState, expanded: Bool, flashed: Bool, in environment: NativeViewContext)
     {
       let nextAppearance = InspectorTaskAppearance(
         environment, expanded: expanded, flashed: flashed)
       guard self.row != row || rowAppearance != nextAppearance else { return }
       rowAppearance = nextAppearance
       self.row = row
-      card.backgroundColor = UIColor(row.tint(flashed: flashed).resolve(in: environment))
+      card.backgroundColor = row.tint(flashed: flashed).resolve(in: environment)
       let symbol = row.glyph
       glyph.image = symbol.symbol.flatMap { UIImage(systemName: $0) }
-      let ink = UIColor(symbol.tint.resolve(in: environment))
+      let ink = symbol.tint.resolve(in: environment)
       glyph.tintColor = ink
       number.isHidden = symbol.symbol != nil || row.state == .running
       if !number.isHidden {
@@ -139,14 +139,14 @@
       let size = UIFont.preferredFont(forTextStyle: .callout).pointSize
       name.font = .systemFont(ofSize: size, weight: row.emphasized ? .medium : .regular)
       name.text = row.name
-      name.textColor = UIColor(
-        (row.state == .waiting ? Theme.secondary : ThemeColor.primary).resolve(in: environment))
-      detail.textColor = UIColor(Theme.secondary.resolve(in: environment))
+      name.textColor = (row.state == .waiting ? Theme.secondary : ThemeColor.primary).resolve(
+        in: environment)
+      detail.textColor = Theme.secondary.resolve(in: environment)
       let caption = UIFont.preferredFont(forTextStyle: .caption1)
       detail.font = caption
       time.font = .monospacedDigitSystemFont(ofSize: caption.pointSize, weight: .regular)
-      time.textColor = UIColor(
-        (row.state == .running ? ThemeColor.controlTint : Theme.secondary).resolve(in: environment))
+      time.textColor = (row.state == .running ? ThemeColor.controlTint : Theme.secondary).resolve(
+        in: environment)
       detail.isHidden = row.detail == nil
       let now = Date.now
       showDetail(row.detail, at: now, font: caption, environment: environment)
@@ -183,7 +183,7 @@
     }
 
     private func showDetail(
-      _ detailLine: TaskDetailLine?, at now: Date, font: UIFont, environment: EnvironmentValues
+      _ detailLine: TaskDetailLine?, at now: Date, font: UIFont, environment: NativeViewContext
     ) {
       guard let words = detailLine?.words(at: now) else {
         detail.text = nil
@@ -196,7 +196,7 @@
             string: lead,
             attributes: [
               .font: UIFont.systemFont(ofSize: font.pointSize, weight: .medium),
-              .foregroundColor: words.tint.map { UIColor($0.resolve(in: environment)) } ?? detail
+              .foregroundColor: words.tint.map { $0.resolve(in: environment) } ?? detail
                 .textColor ?? .secondaryLabel,
             ]))
       }

@@ -1,4 +1,4 @@
-public import SwiftUI
+public import OmnigentPlatform
 
 /// A project delete waiting on a confirmation: some of its sessions' agents are working, and
 /// archiving them stops them.
@@ -27,32 +27,20 @@ nonisolated public struct ProjectDeleteRunningRequest: Hashable, Sendable, Ident
   }
 }
 
-extension View {
-  /// Asks again before deleting a project whose agents are working; dismissing cancels.
-  /// - Parameters:
-  ///   - request: The pending delete; `nil` hides the dialog.
-  ///   - delete: Called when the user deletes anyway.
-  /// - Returns: The view with the dialog.
+extension NativeViewContext {
+  /// Asks again before deleting a project whose agents are working.
+  @discardableResult
   public func projectDeleteRunningPrompt(
-    _ request: Binding<ProjectDeleteRunningRequest?>,
+    _ request: NativeValue<ProjectDeleteRunningRequest?>,
     delete: @escaping @MainActor (SessionProject) -> Void
-  ) -> some View {
-    background {
-      Color.clear.confirmationDialog(
-        "Delete project?",
-        isPresented: Binding(
-          get: { request.wrappedValue != nil }, set: { if !$0 { request.wrappedValue = nil } }),
-        titleVisibility: .visible, presenting: request.wrappedValue
-      ) { pending in
-        Button("Delete Anyway", role: .destructive) {
-          request.wrappedValue = nil
-          delete(pending.project)
-        }
-        .accessibilityIdentifier("project-delete-anyway")
-        Button("Cancel", role: .cancel) {}
-      } message: { pending in
-        Text(pending.message)
-      }
-    }
+  ) -> Bool {
+    guard let pending = request.value else { return false }
+    return confirm(
+      "Delete project?", message: pending.message, accept: "Delete Anyway",
+      identifier: "project-delete-anyway", destructive: true, onCancel: { request.value = nil },
+      action: {
+        request.value = nil
+        delete(pending.project)
+      })
   }
 }

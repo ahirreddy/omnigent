@@ -45,6 +45,7 @@ let package = Package(
     .testTarget(
       name: "OmnigentBrowserTests",
       dependencies: [
+        .product(name: "OmnigentPlatform", package: "OmnigentPlatform"),
         .product(name: "OmnigentViewTesting", package: "OmnigentViewTesting"),
         .product(name: "OmnigentViewTextReading", package: "OmnigentViewTesting"),
         "OmnigentBrowser",

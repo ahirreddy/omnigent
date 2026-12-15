@@ -1,44 +1,40 @@
-import SwiftUI
+import OmnigentPlatform
 
-/// Shows content by its height: from none of it to all of it, clipped at the moving edge, so
-/// what is below travels the whole way with it instead of jumping.
-struct RevealLayout: Layout {
-  /// How much of the content's height shows, from 0 to 1.
-  var progress: CGFloat
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
-  var animatableData: CGFloat {
-    get { progress }
-    set { progress = newValue }
+/// The child's layout stays at full height as the visible area expands from its upper edge.
+final class RevealLayout: NativeSlot {
+  var progress: CGFloat {
+    didSet {
+      fade(progress)
+      invalidateMeasurement()
+    }
   }
 
-  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    guard let content = subviews.first else { return .zero }
-    let size = content.sizeThatFits(proposal)
+  init(progress: CGFloat) {
+    self.progress = progress
+    super.init(frame: .zero)
+    clipsToBounds = true
+    fade(progress)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    guard let content else { return .zero }
+    let size = content.contentSizeThatFits(width: limit.width)
     return CGSize(width: size.width, height: size.height * progress)
   }
 
-  func placeSubviews(
-    in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
-  ) {
-    subviews.first?.place(
-      at: bounds.origin, anchor: .topLeading,
-      proposal: ProposedViewSize(width: bounds.width, height: nil))
-  }
-}
-
-private struct Reveal: ViewModifier {
-  let progress: CGFloat
-
-  func body(content: Content) -> some View {
-    RevealLayout(progress: progress) { content }
-      .clipped()
-      .opacity(progress)
-  }
-}
-
-extension AnyTransition {
-  /// Opens downward from the top edge and closes back up to it, a little at a time.
-  static var reveal: AnyTransition {
-    .modifier(active: Reveal(progress: 0), identity: Reveal(progress: 1))
+  override func arrange(in rect: CGRect) {
+    guard let content else { return }
+    let size = content.contentSizeThatFits(width: rect.width)
+    content.place(
+      in: CGRect(origin: rect.origin, size: CGSize(width: rect.width, height: size.height)))
   }
 }

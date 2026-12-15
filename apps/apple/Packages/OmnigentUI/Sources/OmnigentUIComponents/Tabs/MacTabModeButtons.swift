@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import QuartzCore
-  import SwiftUI
+  import OmnigentPlatform
 
   final class MacTabModeButtons: NSView {
     private let chat = NSButton()
@@ -48,8 +48,8 @@
       addSubview(button)
     }
 
-    func show(_ mode: SessionViewMode, environment: EnvironmentValues, hoverColor: NSColor) {
-      let tint = NSColor(Theme.accent.resolve(in: environment))
+    func show(_ mode: SessionViewMode, environment: NativeViewContext, hoverColor: NSColor) {
+      let tint = environment.controlAccent
       let selectionChanged = selected != mode
       let tintChanged = tint != accent
       if hoverColor != background {
@@ -66,15 +66,15 @@
         let chosen = mode == side
         if selectionChanged {
           button.image = MacTabFaceView.symbol(
-            side.systemImage, size: 11, weight: chosen ? .semibold : .regular)
+            side.systemImage, size: 12, weight: chosen ? .semibold : .regular)
           button.setAccessibilitySelected(chosen)
           button.setAccessibilityValue(chosen ? TabViewModeSwitch.shown : "")
         }
-        button.contentTintColor = chosen ? tint : .tertiaryLabelColor
+        button.contentTintColor = chosen ? .labelColor : .secondaryLabelColor
       }
       if tintChanged {
-        pill.backgroundColor = tint.withAlphaComponent(0.18).cgColor
-        pill.borderColor = tint.withAlphaComponent(0.45).cgColor
+        pill.backgroundColor = tint.withAlphaComponent(0.24).cgColor
+        pill.borderColor = tint.withAlphaComponent(0.40).cgColor
       }
       if selectionChanged { positionPill(animated: animated) }
     }

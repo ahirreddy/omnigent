@@ -2,7 +2,6 @@
   import Foundation
   import OmnigentCoreFFI
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
   import UIKit
 
@@ -27,13 +26,12 @@
       _ snapshot: RemoteBrowserSnapshot = Self.page(), tablet: Bool = false
     ) async throws {
       let presses = presses
-      let tab = RemoteBrowserTabView(
-        store: hosted.store, showSessions: { presses.sessions += 1 },
-        tabsButton: {
-          Button("Tabs") { presses.tabs += 1 }.accessibilityIdentifier("test.tabs")
-        })
+      let overview = UIButton(primaryAction: UIAction(title: "Tabs") { _ in presses.tabs += 1 })
+      overview.accessibilityIdentifier = "test.tabs"
+      let tab = RemoteBrowserTabController(
+        store: hosted.store, showSessions: { presses.sessions += 1 }, tabsButton: overview)
       screen = try InProcessWindow(
-        tab, width: tablet ? 1024 : 393, height: tablet ? 768 : 852,
+        controller: tab, width: tablet ? 1024 : 393, height: tablet ? 768 : 852,
         horizontalSizeClass: tablet ? .regular : .compact)
       // The tab draws once as it is before the host says anything, as in the app.
       await screen.settle()
@@ -183,6 +181,23 @@
       #expect(chrome.screen.shows("remote-browser.menu"))
     }
 
+    @Test("a redirect preserves the edit in progress and Go loads the typed address")
+    func submitAddress() async throws {
+      let chrome = try await TouchChrome()
+      defer { chrome.finish() }
+      try await chrome.screen.activate("remote-browser.address")
+      let field = try #require(chrome.screen.element("remote-browser.address") as? UITextField)
+      #expect(field.selectedTextRange.map { field.text(in: $0) } == field.text)
+      field.text = "other.example/page"
+      field.sendActions(for: .editingChanged)
+      await chrome.hostSends(TouchChrome.page(url: "https://example.com/elsewhere"))
+      #expect(field.text == "other.example/page")
+      _ = field.delegate?.textFieldShouldReturn?(field)
+      await chrome.screen.settle(.milliseconds(450))
+      #expect(chrome.hosted.driverCalls.contains("nav navigate https://other.example/page"))
+      #expect(chrome.screen.shows("remote-browser.toolbar"))
+    }
+
     @Test("the field giving up the keyboard ends editing, as tapping the page does")
     func addressLosesFocus() async throws {
       let chrome = try await TouchChrome()
@@ -282,7 +297,8 @@
       let chrome = try await TouchChrome()
       defer { chrome.finish() }
       func menuStyle() throws -> UIUserInterfaceStyle {
-        try #require(chrome.screen.views(UIButton.self).first).traitCollection.userInterfaceStyle
+        try #require(chrome.screen.element("remote-browser.menu") as? UIButton).traitCollection
+          .userInterfaceStyle
       }
       #expect(try menuStyle() == .dark)
       chrome.hosted.store.edgeColor = RemoteEdgeColor(red: 1, green: 1, blue: 1)

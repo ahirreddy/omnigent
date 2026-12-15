@@ -1,42 +1,43 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
 import UniformTypeIdentifiers
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// The delivery state above the composer: an uncertain send (blocking until acknowledged) or a
 /// failed one. A failed message that could not return to the field, as the user had typed since,
 /// is offered here: Restore puts it back and Discard drops it.
-struct DeliveryBanner: View {
+struct DeliveryBanner {
   let delivery: DeliveryState
   let acknowledge: (@MainActor () -> Void)?
   let dismiss: (@MainActor () -> Void)?
   /// Puts the offered message back in the field; `nil` when none is offered.
   var restore: (@MainActor () -> Void)?
 
-  var body: some View {
+  func makeView(in context: NativeViewContext) -> NativeView? {
     switch delivery {
     case .idle, .sending:
-      EmptyView()
+      return nil
     case .uncertain(let message):
-      // The banner grammar of ``StatusBanner``; sending stays blocked until acknowledged.
+      var banner = StatusBanner(
+        kind: .uncertain, title: "Delivery uncertain", detail: message,
+        identifier: "composer-uncertain")
       if let acknowledge {
-        StatusBanner(
-          kind: .uncertain, title: "Delivery uncertain", detail: message,
-          identifier: "composer-uncertain"
-        ) {
-          Button("Allow another send", action: acknowledge)
-            .buttonStyle(.bordered)
-            .help("You checked the conversation; the composer can send again.")
-            .accessibilityIdentifier("composer-acknowledge-uncertain")
-        }
-      } else {
-        StatusBanner(
-          kind: .uncertain, title: "Delivery uncertain", detail: message,
-          identifier: "composer-uncertain")
+        let button = ContentAction("Allow another send", in: context, action: acknowledge)
+        button.explain("You checked the conversation and the composer can send again.")
+        banner.actions.append(button.named("composer-acknowledge-uncertain"))
       }
+      return banner.makeView(in: context)
     case .failed(let message):
-      ErrorBanner(
+      return ErrorBanner(
         message: message, title: "Message not sent", dismiss: dismiss, retry: restore,
         dismissTitle: restore == nil ? "Dismiss" : "Discard message",
-        retryTitle: "Restore message", identifier: "composer-delivery-error")
+        retryTitle: "Restore message", identifier: "composer-delivery-error"
+      ).makeView(in: context)
     }
   }
 }
@@ -48,21 +49,20 @@ protocol PickedPhoto {
 }
 
 /// The composer's file importer and photo picker. What they return, read or not, goes to `loaded`.
-struct ComposerAttachmentPickers: ViewModifier {
-  @Binding var isImporting: Bool
-  @Binding var isPickingPhotos: Bool
+struct ComposerAttachmentPickers {
+  @NativeValue var isImporting: Bool
+  @NativeValue var isPickingPhotos: Bool
   let loaded: @MainActor (AttachmentLoading.Result) -> Void
-  func body(content: Content) -> some View {
-    content.background {
-      if isImporting {
-        ComposerAttachmentPickerPresenter(kind: .files, files: filesPicked, photos: photosPicked) {
-          isImporting = false
-        }
-      } else if isPickingPhotos {
-        ComposerAttachmentPickerPresenter(kind: .photos, files: filesPicked, photos: photosPicked) {
-          isPickingPhotos = false
-        }
-      }
+
+  func makeView(in context: NativeViewContext) -> NativeView {
+    ObservedContent {
+      guard isImporting || isPickingPhotos else { return nil }
+      let files = isImporting
+      return ComposerAttachmentPickerPresenter(
+        kind: files ? .files : .photos, files: filesPicked, photos: photosPicked
+      ) {
+        if files { isImporting = false } else { isPickingPhotos = false }
+      }.makeView(in: context)
     }
   }
 
@@ -123,142 +123,5 @@ enum AttachmentLoading {
       }
     }
     return result
-  }
-}
-
-/// A `TextEditor` that grows with its text between `minLines` and `maxLines`, then scrolls, with
-/// the draft's command, shell `!` and mentions tinted.
-struct GrowingTextEditor<Editor: View>: View {
-  let text: String
-  let style: ComposerDraftStyle
-  let placeholder: String
-  let minLines: Int
-  let maxLines: Int
-  @ViewBuilder let editor: () -> Editor
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-  private var inset: EdgeInsets {
-    #if os(macOS)
-      EdgeInsets(top: 0, leading: 5, bottom: 0, trailing: 5)
-    #else
-      EdgeInsets(top: 8, leading: 5, bottom: 8, trailing: 5)
-    #endif
-  }
-
-  private var verticalInsets: CGFloat { inset.top + inset.bottom }
-
-  private var measuredText: some View {
-    Text(verbatim: EditorHeightLayout.measurementText(for: text))
-      .font(style.font).lineSpacing(style.leading)
-      .lineLimit(maxLines + 1)
-      .padding(inset)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .hidden()
-  }
-
-  var body: some View {
-    EditorHeightLayout(
-      minHeight: style.lineHeight * CGFloat(minLines) + verticalInsets,
-      maxHeight: style.lineHeight * CGFloat(maxLines) + verticalInsets
-    ) {
-      measuredText
-      editor()
-    }
-    .animation(
-      reduceMotion ? nil : Theme.Motion.feedback,
-      value: reduceMotion || style.cli != nil ? 0 : Theme.lineCount(text, upTo: maxLines)
-    )
-    .overlay(alignment: .topLeading) {
-      if text.isEmpty {
-        Text(placeholder)
-          .font(style.font).lineSpacing(style.leading)
-          .foregroundStyle(style.cli?.placeholder.color ?? .secondary)
-          .padding(inset)
-          .allowsHitTesting(false)
-          .accessibilityHidden(true)
-      }
-    }
-  }
-}
-
-/// The composer card: Liquid Glass over the transcript (``GlassSurface`` makes it solid under
-/// Reduce Transparency and bordered under Increase Contrast), with a focus and drop ring.
-private struct ComposerSurface: ViewModifier {
-  let isTargeted: Bool
-  let isFocused: Bool
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @State private var isHovered = false
-
-  func body(content: Content) -> some View {
-    let shape = RoundedRectangle(cornerRadius: Theme.Radius.composer, style: .continuous)
-    content
-      .glassSurface(in: shape)
-      .overlay {
-        if isTargeted || isFocused { shape.strokeBorder(Theme.focus, lineWidth: 1.5) }
-      }
-      .onHover { isHovered = $0 }
-      .overlay {
-        shape.strokeBorder(ThemeColor.border.opacity(isHovered && !isFocused ? 1 : 0), lineWidth: 1)
-          .allowsHitTesting(false)
-      }
-      .animation(reduceMotion ? nil : Theme.Motion.feedback, value: isFocused)
-  }
-}
-
-extension View {
-  func composerSurface(isTargeted: Bool, isFocused: Bool) -> some View {
-    modifier(ComposerSurface(isTargeted: isTargeted, isFocused: isFocused))
-  }
-}
-
-/// Tracks whether a drop is hovering, for the composer's highlight. Drop sessions arrived in
-/// iOS 27; earlier iOS accepts drops without the highlight.
-struct DropTargetTracking: ViewModifier {
-  @Binding var isTargeted: Bool
-
-  func body(content: Content) -> some View {
-    #if os(macOS)
-      tracking(content)
-    #else
-      if #available(iOS 27.0, *) { tracking(content) } else { content }
-    #endif
-  }
-
-  @available(iOS 27.0, *)
-  private func tracking(_ content: Content) -> some View {
-    content.onDropSessionUpdated { session in
-      switch session.phase {
-      case .entering, .active: isTargeted = true
-      default: isTargeted = false
-      }
-    }
-  }
-}
-
-/// Sizes to its first subview's ideal height for the proposed width, clamped, and gives every
-/// subview that frame.
-struct EditorHeightLayout: Layout {
-  let minHeight: CGFloat
-  let maxHeight: CGFloat
-
-  /// A trailing empty line needs a glyph in the measuring copy to reserve room for the caret.
-  nonisolated static func measurementText(for draft: String) -> String {
-    guard let last = draft.last else { return " " }
-    return last.isNewline ? draft + " " : draft
-  }
-
-  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    let width = proposal.width ?? 320
-    let measured =
-      subviews.first?.sizeThatFits(ProposedViewSize(width: width, height: nil)).height ?? minHeight
-    return CGSize(width: width, height: min(max(measured, minHeight), maxHeight))
-  }
-
-  func placeSubviews(
-    in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
-  ) {
-    for subview in subviews {
-      subview.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
-    }
   }
 }

@@ -1,5 +1,5 @@
+import OmnigentPlatform
 import OmnigentViewTesting
-import SwiftUI
 import Testing
 
 @testable import OmnigentUIComponents
@@ -22,6 +22,29 @@ struct NativeInboxSummaryTests {
       date: now.addingTimeInterval(-Double(index)), isUnread: true)
   }
 
+  @Test("Inbox paging follows the selected filter, available actions and loaded items")
+  func paging() {
+    var state = InboxViewState(items: [])
+    state.hasMoreSuggestions = true
+    state.hasMoreAutomations = true
+    state.hasMoreSessions = true
+    state.isAssembling = true
+    var actions = InboxActions()
+    func footer(_ filter: InboxFilter) -> InboxFeedPaging {
+      InboxFeedPaging(
+        state: state, actions: actions, filter: filter, hasItems: !state.items.isEmpty)
+    }
+    #expect(footer(.all).isEmpty)
+    actions.loadMoreSuggestions = {}
+    actions.loadMoreAutomations = {}
+    #expect(footer(.awaiting).isEmpty)
+    #expect(Set(footer(.all).commands.keys) == [.suggestions, .automations])
+    actions.loadMoreSessions = {}
+    state.items.append(item(0))
+    let awaiting = footer(.awaiting)
+    #expect(awaiting.checking && Set(awaiting.commands.keys) == [.sessions])
+  }
+
   @Test("Retained text wraps at compact widths and refreshes the current markers, context and age")
   func metricsAndUpdates() {
     var notification = item(0)
@@ -29,7 +52,7 @@ struct NativeInboxSummaryTests {
     notification.agentName = "Agent"
     notification.executionContext = "Local"
     notification.isPinned = true
-    let env = EnvironmentValues()
+    let env = NativeViewContext()
     let face = InboxSummaryFace(frame: .zero)
     let summary = InboxSummary(notification, now: now)
     #expect(summary.lines.contains("Pinned") && summary.lines.contains("Unread"))
@@ -40,7 +63,7 @@ struct NativeInboxSummaryTests {
     #expect(face.size(for: 160).height > wide.height)
     #if os(iOS)
       var large = env
-      large.dynamicTypeSize = .accessibility3
+      large.dynamicTypeSize = .init(.accessibilityExtraLarge)
       face.update(summary, environment: large)
       #expect(face.size(for: 520).height > wide.height)
     #endif
@@ -59,18 +82,18 @@ struct NativeInboxSummaryTests {
     var state = InboxViewState(items: (0..<250).map(item))
     state.now = now
     let store = try #require(UserDefaults(suiteName: "inbox-native-\(UUID())"))
-    func list() -> some View {
-      InboxView(state: state, actions: InboxActions()).defaultAppStorage(store)
+    func list() -> InboxView {
+      InboxView(state: state, actions: InboxActions(), store: store)
     }
+    let host = list().makeView()
     #if os(macOS)
-      let screen = OffscreenWindow(list(), width: 900, height: 640)
+      let screen = OffscreenWindow(host, width: 900, height: 640)
       defer { screen.close() }
       await screen.settleTasks()
       func faces() -> [InboxSummaryFace] { screen.allViews.compactMap { $0 as? InboxSummaryFace } }
     #else
-      let host = UIHostingController(rootView: list())
       let screen = try InProcessWindow(
-        controller: host, width: 375, height: 640, horizontalSizeClass: .compact)
+        view: host, width: 375, height: 640, horizontalSizeClass: .compact)
       defer { screen.close() }
       await screen.settle()
       func faces() -> [InboxSummaryFace] { screen.views(InboxSummaryFace.self) }
@@ -79,11 +102,10 @@ struct NativeInboxSummaryTests {
     #expect(faces().count < 50)
     state.items[0].preview = "A new headline"
     state.items[0].isUnread = false
+    list().update(host, in: .init())
     #if os(macOS)
-      screen.host.rootView = list()
       await screen.settleTasks()
     #else
-      host.rootView = list()
       await screen.settle()
     #endif
     let updated = try #require(faces().first { $0.summary?.headline == "A new headline" })
@@ -116,12 +138,12 @@ struct NativeInboxSummaryTests {
         open: { opened.append($0.id) }, markRead: { marked.append($0.id) },
         reply: { _, _ in }, respond: { card, _ in approved.append(card.id) })
       actions.loadMoreSessions = { loaded += 1 }
-      func inbox() -> some View {
-        InboxView(state: state, actions: actions).defaultAppStorage(store)
+      func inbox() -> InboxView {
+        InboxView(state: state, actions: actions, store: store)
       }
-      let host = UIHostingController(rootView: inbox())
+      let host = inbox().makeView()
       let screen = try InProcessWindow(
-        controller: host, width: CGFloat(width), height: 852,
+        view: host, width: CGFloat(width), height: 852,
         horizontalSizeClass: width == 393 ? .compact : .regular)
       defer { screen.close() }
       await draw(screen)
@@ -131,7 +153,7 @@ struct NativeInboxSummaryTests {
       #expect(marked == ["item-100"] && opened == ["item-100"])
       let offset = table.contentOffset.y
       state.items[1].preview = "Unrelated update"
-      host.rootView = inbox()
+      inbox().update(host, in: .init())
       await draw(screen)
       #expect(table.contentOffset.y == offset)
       #expect(button.accessibilityIdentifier == "inbox-toggle-item-100")
@@ -141,14 +163,14 @@ struct NativeInboxSummaryTests {
         id: "request", carryingSessionId: "session-100", title: "Run?", detail: "Details",
         kind: .approval)
       state.hasMoreSessions = true
-      host.rootView = inbox()
+      inbox().update(host, in: .init())
       await draw(screen)
       let approve = try #require(button.accessibilityCustomActions?.first { $0.name == "Approve" })
       let approveItem = try #require(approve.actionHandler)
       #expect(approveItem(approve))
       #expect(approved == ["request"])
       state.items[100].isReadOnly = true
-      host.rootView = inbox()
+      inbox().update(host, in: .init())
       await draw(screen)
       #expect(!approveItem(approve))
       #expect(!(button.accessibilityCustomActions ?? []).contains { $0.name == "Approve" })
@@ -169,12 +191,12 @@ struct NativeInboxSummaryTests {
       actions.editReply = { edited.append($0.id) }
       let store = try #require(UserDefaults(suiteName: UUID().uuidString))
       store.set(true, forKey: ComposerPreferences.submitWithCommandReturnKey)
-      func inbox() -> some View {
-        InboxView(state: state, actions: actions).defaultAppStorage(store)
+      func inbox() -> InboxView {
+        InboxView(state: state, actions: actions, store: store)
       }
-      let host = UIHostingController(rootView: inbox())
+      let host = inbox().makeView()
       let screen = try InProcessWindow(
-        controller: host, width: CGFloat(width), height: 852,
+        view: host, width: CGFloat(width), height: 852,
         horizontalSizeClass: width == 393 ? .compact : .regular)
       defer { screen.close() }
       await draw(screen)
@@ -190,7 +212,7 @@ struct NativeInboxSummaryTests {
       var newest = item(181)
       newest.date = now.addingTimeInterval(10)
       state.items.insert(newest, at: 0)
-      host.rootView = inbox()
+      inbox().update(host, in: .init())
       await draw(screen)
       #expect(editor.isFirstResponder)
       #expect(editor.selectedRange == NSRange(location: 2, length: 1))
@@ -198,7 +220,7 @@ struct NativeInboxSummaryTests {
       #expect(replies == ["A draft"])
       try await checkReplyPhases(in: screen, editor: editor) { phase in
         state.items[1].reply = phase
-        host.rootView = inbox()
+        inbox().update(host, in: .init())
         await draw(screen)
       }
       #expect(edited.contains("item-0"))
@@ -207,7 +229,7 @@ struct NativeInboxSummaryTests {
         var arrival = item(180)
         arrival.date = now.addingTimeInterval(20)
         state.items.insert(arrival, at: 0)
-        host.rootView = inbox()
+        inbox().update(host, in: .init())
       }
     }
 
@@ -268,9 +290,10 @@ struct NativeInboxSummaryTests {
     }
 
     private func loadMore(in table: UITableView, screen: InProcessWindow) async throws {
-      table.scrollToRow(
-        at: IndexPath(row: 0, section: table.numberOfSections - 1), at: .bottom, animated: false)
+      let path = IndexPath(row: 0, section: table.numberOfSections - 1)
+      table.scrollToRow(at: path, at: .bottom, animated: false)
       await draw(screen)
+      #expect(table.cellForRow(at: path) is InboxPagingCell)
       try await screen.activate("inbox-load-more")
     }
 

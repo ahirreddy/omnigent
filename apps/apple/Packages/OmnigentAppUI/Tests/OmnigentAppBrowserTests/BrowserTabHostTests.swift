@@ -1,14 +1,20 @@
 import Foundation
 import OSLog
 import OmnigentAppUI
+import OmnigentPlatform
 import OmnigentUIComponents
 import OmnigentViewTesting
 import OmnigentViewTextReading
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppBrowser
 @testable import OmnigentBrowser
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// The browser host both apps share: pages keyed by tab, the window's ``TabStore`` as the only
 /// closed-tabs stack, and pages a page opens landing in the opener's window.
@@ -308,7 +314,7 @@ extension BrowserTabHostTests {
 
     /// Runs the window and the page's tasks, which need the main actor free, until `condition`
     /// holds or `seconds` pass.
-    private func settle<Content: View>(
+    private func settle<Content>(
       _ screen: OffscreenWindow<Content>, for seconds: Double = 3, until condition: () -> Bool
     ) async throws -> Bool {
       let deadline = ContinuousClock.now + .seconds(seconds)
@@ -360,8 +366,10 @@ extension BrowserTabHostTests {
       let page = fixture.host.makePage(url: Self.localPage)
       let model = try #require(fixture.host.page(page.id))
       let screen = OffscreenWindow(
-        fixture.host.content(for: page.id, restoring: page.state, navigation: nil) {}
-          .environment(\.isActiveTabPane, false),
+        fixture.host.content(
+          for: page.id, restoring: page.state, navigation: nil,
+          in: NativeViewContext().setting(\.isActiveTabPane, false)
+        ) {},
         width: 700, height: 500)
       defer { screen.close() }
       #expect(try await settle(screen) { model.tab != nil })

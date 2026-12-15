@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import OmnigentDesktop
@@ -79,23 +80,23 @@ struct LocalServerPreferencesTests {
   func writesOnlyChanges() throws {
     let defaults = try freshDefaults()
     let preferences = LocalServerPreferences(defaults: defaults)
-    var notifications = 0
+    let notifications = Mutex(0)
     let observer = NotificationCenter.default.addObserver(
       forName: UserDefaults.didChangeNotification, object: defaults, queue: nil
-    ) { _ in notifications += 1 }
+    ) { _ in notifications.withLock { $0 += 1 } }
     defer { NotificationCenter.default.removeObserver(observer) }
 
-    // SwiftUI writes the menu bar extra's visibility back on every scene update.
+    // AppKit may write back the same status item visibility more than once.
     preferences.showsMenuBarExtra = true
     preferences.restartOnCrash = true
     preferences.port = nil
-    #expect(notifications == 0)
+    #expect(notifications.withLock { $0 } == 0)
     #expect(defaults.object(forKey: LocalServerPreferences.Key.showsMenuBarExtra) == nil)
 
     preferences.showsMenuBarExtra = false
     preferences.port = 7000
     preferences.cliPath = "/usr/local/bin/omnigent"
-    #expect(notifications == 3)
+    #expect(notifications.withLock { $0 } == 3)
     let reloaded = LocalServerPreferences(defaults: defaults)
     #expect(!reloaded.showsMenuBarExtra)
     #expect(reloaded.port == 7000)

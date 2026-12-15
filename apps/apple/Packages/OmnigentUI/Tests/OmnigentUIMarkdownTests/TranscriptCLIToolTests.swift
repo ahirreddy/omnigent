@@ -1,7 +1,8 @@
 #if os(macOS)
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import AppKit
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -22,11 +23,15 @@
     }
 
     static func screen(_ entries: [ToolEntry], rendering: OutputRendering = .styled)
-      -> OffscreenWindow<AnyView>
+      -> OffscreenWindow<NSView>
     {
       transcriptScreen(
-        CLIToolLines(entries: entries)
-          .transcriptAppearance(TranscriptAppearance(style: .cli, outputRendering: rendering)))
+        { context in
+          CLIToolLines(entries: entries).makeView(
+            in: context.setting(
+              \.transcriptAppearance, TranscriptAppearance(style: .cli, outputRendering: rendering))
+          )
+        })
     }
   }
 
@@ -61,7 +66,7 @@
     }
 
     @Test("A command shows without its login shell, its later lines behind a bar")
-    func commandLines() throws {
+    func commandLines() async throws {
       let script = "python3 - <<'PY'\nprint(1)\nprint(2)\nprint(3)\nprint(4)\nPY"
       let screen = CLIToolFixture.screen([
         CLIToolFixture.entry(summary: "command: /usr/bin/zsh -lc \"\(script)\"\nworkdir: /repo")
@@ -78,6 +83,7 @@
       #expect(copiedText() == script)
       // The count of hidden lines is the button that shows them.
       try screen.clickControl(at: screen.controlFrames.count - 1)
+      await screen.settleTasks()
       #expect(try screen.shows("print(4)"))
     }
 
@@ -101,7 +107,7 @@
     }
 
     @Test("Output shows its first lines; Show output opens the rest, and both copies work")
-    func output() throws {
+    func output() async throws {
       let lines = (1...5).map { "line\($0)" }.joined(separator: "\n")
       let screen = CLIToolFixture.screen([CLIToolFixture.entry(output: lines + "\n")])
       defer { screen.close() }
@@ -115,11 +121,14 @@
       try screen.choose("Copy output", in: menu)
       #expect(copiedText() == lines)
       try screen.choose("Show output", in: menu)
+      await screen.settleTasks()
       #expect(try screen.shows("line5"))
       let open = try #require(try screen.firstContextMenu())
       try screen.choose("Hide output", in: open)
+      await screen.settleTasks()
       #expect(try !screen.shows("line5"))
       try screen.clickControl(at: screen.controlFrames.count - 1)
+      await screen.settleTasks()
       #expect(try screen.shows("line5"))
     }
 
@@ -142,7 +151,7 @@
     }
 
     @Test("Rich rendering opens the call's and the result's sections, with attachments")
-    func richOutput() throws {
+    func richOutput() async throws {
       let attachment = Attachment(id: "f", kind: .file, title: "report.pdf")
       let call = Fixture.toolCall(
         "c", details: [DetailSection(id: "arguments", title: "Arguments", text: "the args")],
@@ -153,6 +162,7 @@
       #expect(try !screen.shows("report.pdf"))
       let menu = try #require(try screen.firstContextMenu())
       try screen.choose("Show output", in: menu)
+      await screen.settleTasks()
       #expect(try screen.shows("report.pdf"))
     }
 
@@ -184,13 +194,14 @@
     }
 
     @Test("Long detail text stops at its limit until asked for the rest")
-    func detailLimit() throws {
+    func detailLimit() async throws {
       let text = (0..<8).map { "line\($0)" }.joined(separator: "\n")
-      let screen = transcriptScreen(CLIDetailText(text: text, maxLines: 3))
+      let screen = transcriptScreen(CLIDetailText(text: text, maxLines: 3).makeView(in:))
       defer { screen.close() }
       #expect(try screen.shows("\u{2026} +5 lines"))
       #expect(try !screen.shows("line7"))
       try screen.clickControl(at: 0)
+      await screen.settleTasks()
       #expect(try screen.shows("line7"))
       #expect(try !screen.shows("+5 lines"))
       #expect(CLIOutputTree.more(1) == "\u{2026} +1 line")
@@ -216,12 +227,12 @@
       let log = HostLog()
       let first = CLIAction(title: "One", systemImage: "a", identifier: "one") { log.add("one") }
       let second = CLIAction(title: "Two", systemImage: "b", identifier: "two") { log.add("two") }
-      let single = transcriptScreen(CLITouchActionsButton(actions: [first]))
+      let single = transcriptScreen(CLITouchActionsButton(actions: [first]).makeView(in:))
       defer { single.close() }
       try single.clickControl(at: 0)
       #expect(log.entries == ["one"])
 
-      let several = transcriptScreen(CLITouchActionsButton(actions: [first, second]))
+      let several = transcriptScreen(CLITouchActionsButton(actions: [first, second]).makeView(in:))
       defer { several.close() }
       let menu = try several.openMenu(CGPoint(x: 14, y: 8))
       #expect(titles(of: menu) == ["One", "Two"])

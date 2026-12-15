@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -66,9 +66,10 @@
   @MainActor
   struct SessionListEdgeTests {
     private func sidebar(_ spy: SidebarSpy, actions: SidebarActions? = nil) -> OffscreenWindow<
-      AnyView
+      NSView
     > {
-      OffscreenWindow(AnyView(SidebarHarness(spy: spy, actions: actions)), width: 340, height: 800)
+      return OffscreenWindow(
+        SidebarHarness(spy: spy, actions: actions), width: 340, height: 800)
     }
 
     @Test("A menu Archive archives, and Unarchive puts it back")
@@ -103,7 +104,7 @@
       defer { screen.close() }
       #expect(try screen.shows("Couldn't refresh"))
       #expect(try screen.shows("Beta"))
-      try screen.clickControl(at: screen.controlFrames.count - 1)
+      try screen.clickSidebarBarButton("session-list-retry")
       #expect(spy.calls == ["retry"])
     }
 
@@ -115,14 +116,22 @@
         SidebarViewState(list: SessionListViewState(sessions: [working, SidebarFixture.gamma])))
       let screen = sidebar(spy)
       defer { screen.close() }
-      let spinners = { screen.allViews.filter { $0 is NSProgressIndicator }.count }
-      let expanded = spinners()
-      #expect(expanded >= 1)
-      // Pinned isn't here, so Projects comes first and Sessions second.
-      screen.sectionToggles[1].performClick(nil)
+      let cell = try #require(
+        screen.allViews.compactMap { $0 as? MacSidebarSessionCell }.first {
+          $0.face.accessibilityIdentifier() == "session-row-beta"
+        })
+      #expect(cell.face.activity?.marker == .working)
+      let button = try #require(
+        screen.sectionToggles.first {
+          $0.accessibilityIdentifier() == "sidebar-disclosure-Sessions"
+        })
+      button.performClick(nil)
       #expect(try MainLoop.settle(until: { try !screen.shows("Beta") }))
-      // The row's spinner went with it; the section header now has the marker's.
-      #expect(spinners() >= 1)
+      let heading = try #require(
+        screen.allViews.compactMap { $0 as? MacSidebarHeadingCell }.first {
+          $0.accessibilityValue() as? String == SidebarMarker.working.accessibilityText
+        })
+      #expect(heading.subviews.contains { ($0 as? MacSidebarSessionActivity)?.marker == .working })
     }
 
     @Test("A shown server menu has Appearance and Notifications, or one Settings screen")
@@ -136,32 +145,29 @@
       appearance.open = { opened.append("appearance") }
       let notifications = NotificationSettingsPresenter()
       notifications.open = { opened.append("notifications") }
+      var separateContext = NativeViewContext()
+      separateContext.openAppearanceSettings = OpenAppearanceSettingsAction(presenter: appearance)
+      separateContext.openNotificationSettings = OpenNotificationSettingsAction(
+        presenter: notifications)
       let separate = OffscreenWindow(
-        AnyView(
-          SidebarHeader(state: spy.state, actions: spy.actions)
-            .environment(
-              \.openAppearanceSettings, OpenAppearanceSettingsAction(presenter: appearance)
-            )
-            .environment(
-              \.openNotificationSettings, OpenNotificationSettingsAction(presenter: notifications))),
+        SidebarHeader(state: spy.state, actions: spy.actions).makeView(in: separateContext),
         width: 340, height: 60)
       defer { separate.close() }
-      var menu = try separate.openMenu(#require(separate.popUps.first))
+      var menu = try separate.openMenu(try separate.headerAction("server-switcher"))
       try separate.choose("Appearance\u{2026}", in: menu)
-      menu = try separate.openMenu(#require(separate.popUps.first))
+      menu = try separate.openMenu(try separate.headerAction("server-switcher"))
       try separate.choose("Notifications\u{2026}", in: menu)
       #expect(opened == ["appearance", "notifications"])
 
       let screenPresenter = SettingsScreenPresenter()
       screenPresenter.open = { opened.append("settings") }
+      var singleContext = NativeViewContext()
+      singleContext.openSettingsScreen = OpenSettingsScreenAction(presenter: screenPresenter)
       let single = OffscreenWindow(
-        AnyView(
-          SidebarHeader(state: spy.state, actions: spy.actions)
-            .environment(\.openSettingsScreen, OpenSettingsScreenAction(presenter: screenPresenter))
-        ),
+        SidebarHeader(state: spy.state, actions: spy.actions).makeView(in: singleContext),
         width: 340, height: 60)
       defer { single.close() }
-      menu = try single.openMenu(#require(single.popUps.first))
+      menu = try single.openMenu(try single.headerAction("server-switcher"))
       #expect(menu.item(named: "Appearance\u{2026}") == nil)
       try single.choose("Settings\u{2026}", in: menu)
       #expect(opened.last == "settings")
@@ -169,34 +175,38 @@
 
     @Test("A quick filter's badge shows only with something to count, and Needs You stands out")
     func filterBadges() throws {
-      func row(_ filter: SessionFilter, count: Int?) -> OffscreenWindow<AnyView> {
-        OffscreenWindow(
-          AnyView(QuickFilterRow(filter: filter, isActive: false, count: count) {}), width: 300,
-          height: 40)
+      func row(_ filter: SessionFilter, count: Int?) throws -> MacSidebarNavigationButton {
+        var state = SidebarFixture.state
+        state.list.filterCounts[filter] = count
+        let spy = SidebarSpy(state)
+        let source = try #require(
+          SidebarNavigationSource(
+            .filter(filter), state: state, selection: nil, actions: spy.actions))
+        let cell = MacSidebarNavigationCell()
+        cell.show(source, environment: .init(), fonts: .init(), select: {})
+        return cell.button
       }
-      let counted = row(.running, count: 3)
-      defer { counted.close() }
-      #expect(try counted.shows("3"))
-      let zero = row(.running, count: 0)
-      defer { zero.close() }
-      #expect(try !zero.shows("0"))
-      let none = row(.running, count: nil)
-      defer { none.close() }
-      #expect(try none.shows(SessionFilter.running.title))
+      let counted = try row(.running, count: 3)
+      #expect(counted.accessibilityValue() as? String == "3")
+      let zero = try row(.running, count: 0)
+      #expect(zero.accessibilityValue() as? String == nil)
+      let none = try row(.running, count: nil)
+      #expect(none.accessibilityLabel() == SessionFilter.running.title)
+      #expect(none.accessibilityValue() as? String == nil)
 
-      func picture(_ filter: SessionFilter) throws -> Data {
-        try RenderSupport.picture(
-          QuickFilterRow(filter: filter, isActive: false, count: 3) {}, width: 300, height: 40)
+      func badgeColor(_ button: MacSidebarNavigationButton) throws -> NSColor {
+        try #require(
+          button.subviews.compactMap { $0 as? NSTextField }
+            .first { $0.stringValue == "3" }?.textColor)
       }
-      #expect(try picture(.needsResponse) != picture(.running))
+      let needsResponse = try row(.needsResponse, count: 3)
+      #expect(try badgeColor(needsResponse) != badgeColor(counted))
     }
 
     @Test("The display menu offers Shared sessions unless the server has no sharing")
     func displayMenuDefault() throws {
-      let screen = OffscreenWindow(
-        AnyView(DisplayMenu(options: SessionDisplayOptions()) { _ in }), width: 300, height: 100)
-      defer { screen.close() }
-      let menu = try screen.openMenu(#require(screen.popUps.first))
+      let display = DisplayMenu(options: SessionDisplayOptions()) { _ in }
+      let menu = display.sectionMenu(locale: .current)
       #expect(menu.item(named: SessionShowScope.shared.title) != nil)
     }
 
@@ -209,10 +219,9 @@
       actions.sessions.deleteWithBranch = { spy.calls.append("delete \($0.id) branch \($1)") }
       let screen = sidebar(spy, actions: actions)
       defer { screen.close() }
-      try screen.click(try screen.plainButtons(inRow: 9)[1])
+      try screen.clickListElement("toggle-selection-mode")
       try screen.clickRow(SidebarFixture.betaRow)
-      let delete = try #require(screen.controlFrames.last)
-      try screen.click(CGPoint(x: delete.midX, y: delete.midY))
+      try screen.clickSidebarBarButton("bulk-delete")
       let warning =
         "Optionally delete the local git branches of these worktree sessions. This is irreversible."
       #expect(try MainLoop.settle(until: { try screen.shows(warning) }))
@@ -221,11 +230,11 @@
       #expect(spy.calls == ["delete beta branch false"])
     }
 
-    @Test("A real double click on a row starts renaming it", arguments: [false, true])
-    func doubleClickRenames(native: Bool) throws {
+    @Test("A real double click on a row starts renaming it")
+    func doubleClickRenames() throws {
       let spy = SidebarSpy(SidebarFixture.state)
       let screen = OffscreenWindow(
-        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, native), width: 300,
+        SidebarHarness(spy: spy), width: 300,
         height: 800)
       defer { screen.close() }
       let point = try screen.center(ofRow: SidebarFixture.betaRow)
@@ -243,19 +252,12 @@
     @Test("A row outside selection mode has no check mark, and hides its hover buttons at rest")
     func rowDefaults() throws {
       let spy = SidebarSpy(SidebarFixture.state)
-      let row = SessionRow(
-        session: SidebarFixture.beta, info: SessionRowInfo(), isUnread: false, attention: 0,
-        details: [], now: Date(timeIntervalSince1970: 0),
-        menu: SessionRowMenu(
-          session: SidebarFixture.beta, isUnread: false, isShared: false, pinLimitReached: false,
-          projects: [], actions: spy.sessionActions, rename: {}, confirmDelete: {},
-          confirmLeave: {},
-          confirmStop: {}))
-      let screen = OffscreenWindow(
-        AnyView(row.frame(width: 280, height: 32)), width: 280, height: 32)
+      let row = SessionRowTestHost(spy: spy, session: SidebarFixture.beta)
+      let screen = OffscreenWindow(row.makeView(), width: 280, height: 32)
       defer { screen.close() }
       #expect(try screen.shows("Beta"))
-      #expect(screen.plainButtons.isEmpty)
+      let face = try #require(screen.allViews.compactMap { $0 as? MacSidebarSessionFace }.first)
+      #expect(!face.editing.isSelecting && face.controls == nil)
     }
 
     @Test("The sidebar shows Undo after an archive")
@@ -281,101 +283,98 @@
         session: SidebarFixture.beta, isUnread: true, isShared: false, pinLimitReached: false,
         projects: [], actions: spy.sessionActions, rename: { renames += 1 }, confirmDelete: {},
         confirmLeave: {}, confirmStop: {})
-      let screen = OffscreenWindow(
-        AnyView(VStack { menu.accessibilityItems }), width: 300, height: 200)
+      let row = SessionRow(
+        session: SidebarFixture.beta, info: .init(), isUnread: true, attention: 0, details: [],
+        now: nil, menu: menu)
+      let screen = OffscreenWindow(row.makeView(), width: 300, height: 32)
       defer { screen.close() }
-      #expect(screen.controlFrames.count == 4)
-      for index in 0..<4 { try screen.clickControl(at: index) }
+      let face = try #require(screen.allViews.compactMap { $0 as? MacSidebarSessionFace }.first)
+      let actions = try #require(face.accessibilityCustomActions())
+      #expect(actions.count == 4)
+      for action in actions { #expect(action.handler?() == true) }
       #expect(spy.calls == ["pin beta true", "unread beta false", "archive beta true"])
       #expect(renames == 1)
     }
 
-    @MainActor
-    @Observable
-    fileprivate final class EditState {
-      var isEditing = false
-    }
-
-    private struct EditingRow: View {
-      let state: EditState
-      let spy: SidebarSpy
-
-      var body: some View {
-        SessionRow(
-          session: SidebarFixture.beta, info: SessionRowInfo(), isUnread: false, attention: 0,
-          details: [], now: Date(timeIntervalSince1970: 0),
-          menu: SessionRowMenu(
-            session: SidebarFixture.beta, isUnread: false, isShared: false, pinLimitReached: false,
-            projects: [], actions: spy.sessionActions, rename: {}, confirmDelete: {},
-            confirmLeave: {}, confirmStop: {}),
-          inlineRename: state.isEditing
-            ? InlineRename(text: .constant("Beta"), commit: {}, cancel: {}) : nil)
-      }
+    private func editingRow(_ isEditing: Bool, spy: SidebarSpy) -> SessionRow {
+      SessionRow(
+        session: SidebarFixture.beta, info: SessionRowInfo(), isUnread: false, attention: 0,
+        details: [], now: Date(timeIntervalSince1970: 0),
+        menu: SessionRowMenu(
+          session: SidebarFixture.beta, isUnread: false, isShared: false, pinLimitReached: false,
+          projects: [], actions: spy.sessionActions, rename: {}, confirmDelete: {},
+          confirmLeave: {}, confirmStop: {}),
+        inlineRename: isEditing
+          ? InlineRename(text: .constant("Beta"), commit: {}, cancel: {}) : nil)
     }
 
     @Test("An edit that ends right after it starts leaves nothing waiting to take the focus")
     func quickEndOfEdit() throws {
-      let state = EditState()
       let spy = SidebarSpy(SidebarFixture.state)
-      let screen = OffscreenWindow(
-        AnyView(EditingRow(state: state, spy: spy).frame(width: 280, height: 32)), width: 280,
-        height: 32)
+      let view = editingRow(false, spy: spy).makeView()
+      let screen = OffscreenWindow(view, width: 280, height: 32)
       defer { screen.close() }
       // Started and ended inside the delay before the field takes focus.
-      state.isEditing = true
+      view.apply(editingRow(true, spy: spy), in: .init())
       screen.settle(0.01)
       #expect(screen.firstTextField != nil)
-      state.isEditing = false
+      view.apply(editingRow(false, spy: spy), in: .init())
       screen.settle(0.15)
       #expect(screen.firstTextField == nil)
     }
 
     @Test("A row reads as one element, and its parts apart while its title is edited in place")
-    func renameFieldIsReachable() {
-      #expect(SessionRow.accessibilityChildren(isRenaming: false) == .combine)
-      #expect(SessionRow.accessibilityChildren(isRenaming: true) == .contain)
+    func renameFieldIsReachable() throws {
+      let spy = SidebarSpy(SidebarFixture.state)
+      let view = editingRow(false, spy: spy).makeView()
+      let screen = OffscreenWindow(view, width: 280, height: 32)
+      defer { screen.close() }
+      let face = try #require(screen.allViews.compactMap { $0 as? MacSidebarSessionFace }.first)
+      #expect(face.isAccessibilityElement() && !face.labels.isAccessibilityElement())
+      view.apply(editingRow(true, spy: spy), in: .init())
+      #expect(MainLoop.settle(until: { face.editing.field != nil }))
+      let field = try #require(face.editing.field)
+      #expect(field.isAccessibilityElement())
+      let label = field.accessibilityLabel()
+      #expect(label == "Title", "Field label = \(String(describing: label))")
+      #expect(!face.accessibilityPerformPress())
     }
 
     @Test("The selected row has a fill of its own, outlined under Increase Contrast")
     func selectionBackground() throws {
-      let plain = try RenderSupport.picture(
-        SidebarSelectionBackground(isSelected: true), width: 200, height: 40)
-      let unselected = try RenderSupport.picture(
-        SidebarSelectionBackground(isSelected: false), width: 200, height: 40)
+      let spy = SidebarSpy(SidebarFixture.state)
+      var row = SessionRowTestHost(spy: spy, session: SidebarFixture.beta)
+      let unselected = try RenderSupport.picture(row.makeView(), width: 200, height: 40)
+      row.standaloneSelection = true
+      let plain = try RenderSupport.picture(row.makeView(), width: 200, height: 40)
       #expect(plain != unselected)
+      var context = NativeViewContext()
+      context.colorSchemeContrast = .increased
       let outlined = try RenderSupport.picture(
-        SidebarSelectionBackground(isSelected: true).environment(
-          \._colorSchemeContrast, .increased),
-        width: 200, height: 40)
+        row.makeView(in: context), width: 200, height: 40)
       #expect(outlined != plain)
     }
 
-    @Test("The header with one child just places it")
-    func headerLayoutSingleChild() throws {
-      let screen = OffscreenWindow(
-        AnyView(SidebarHeaderLayout(spacing: 4) { Text("only child") }), width: 300, height: 60)
-      defer { screen.close() }
-      #expect(try screen.shows("only child"))
+    @Test("A header without a server or tools fits the wordmark alone")
+    func headerLayoutSingleChild() {
+      let brand = CGSize(width: 72, height: 18)
+      let frames = SidebarHeaderFrames(
+        width: nil, brand: brand, server: nil, tools: .zero, spacing: 4)
+      #expect(frames.size == brand)
+      #expect(frames.brand == CGRect(origin: .zero, size: brand))
+      #expect(frames.server == nil)
     }
 
     @Test("A server name that doesn't fit beside the wordmark goes on its own line under it")
     func headerLayoutWrapsTheName() throws {
-      let log = FrameLog()
-      let header = SidebarHeaderLayout(spacing: 4) {
-        Text("Omnigent").recordingFrame("wordmark", in: log)
-        Text("A server name far too long for this row").recordingFrame("name", in: log)
-        Text("Buttons").recordingFrame("buttons", in: log)
-      }
-      let screen = OffscreenWindow(
-        AnyView(header.frame(width: 200).fixedSize(horizontal: false, vertical: true)),
-        width: 200, height: 80)
-      defer { screen.close() }
-      let wordmark = try #require(log.frames["wordmark"])
-      let name = try #require(log.frames["name"])
-      let buttons = try #require(log.frames["buttons"])
-      #expect(name.minY > wordmark.maxY, "\(name) under \(wordmark)")
-      #expect(abs(name.minX - wordmark.minX) < 1)
-      #expect(abs(buttons.midY - wordmark.midY) < 1)
+      let frames = SidebarHeaderFrames(
+        width: 200, brand: CGSize(width: 83, height: 24), server: CGSize(width: 240, height: 20),
+        tools: CGSize(width: 70, height: 28), spacing: 4)
+      let name = try #require(frames.server)
+      #expect(name.minY > frames.brand.maxY)
+      #expect(name.minX == frames.brand.minX)
+      #expect(name.width == frames.size.width)
+      #expect(frames.tools.midY == frames.brand.midY)
     }
   }
 #endif

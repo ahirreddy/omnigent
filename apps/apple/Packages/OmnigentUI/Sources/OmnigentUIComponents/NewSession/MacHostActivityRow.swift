@@ -1,20 +1,22 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
-  struct MacHostActivityRow: NSViewRepresentable {
+  struct MacHostActivityRow: NativeControlConfiguration {
     let name: String
     let summary: String
     let date: String
     let open: (() -> Void)?
 
-    func makeNSView(context: Context) -> HostActivityView { HostActivityView(frame: .zero) }
+    typealias Coordinator = Void
+    typealias Control = HostActivityView
+    func makeControl(context: Context) -> HostActivityView { HostActivityView(frame: .zero) }
 
-    func updateNSView(_ view: HostActivityView, context: Context) {
+    func refresh(_ view: HostActivityView, context: Context) {
       view.show(self, environment: context.environment)
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: HostActivityView, context: Context)
+    func measure(_ proposal: ControlSizeLimit, control nsView: HostActivityView, context: Context)
       -> CGSize?
     {
       guard let width = proposal.width, width.isFinite else { return nil }
@@ -49,7 +51,7 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-    func show(_ row: MacHostActivityRow, environment: EnvironmentValues) {
+    func show(_ row: MacHostActivityRow, environment: NativeViewContext) {
       open = row.open
       let rightToLeft = environment.layoutDirection == .rightToLeft
       let title = open.map { _ in String(localized: "Open Terminal", locale: environment.locale) }

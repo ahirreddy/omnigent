@@ -1,5 +1,5 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
   final class MobileTabModeSwitch: UIView {
@@ -34,9 +34,9 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func show(_ mode: SessionViewMode, in environment: EnvironmentValues) {
-      let accent = UIColor(Theme.accent.resolve(in: environment))
-      backgroundColor = UIColor(ThemeColor.hover.resolve(in: environment))
+    func show(_ mode: SessionViewMode, in environment: NativeViewContext) {
+      let accent = Theme.accent.resolve(in: environment)
+      backgroundColor = ThemeColor.hover.resolve(in: environment)
       for (side, button) in zip(SessionViewMode.allCases, choices) {
         let selected = side == mode
         button.accessibilityValue = selected ? TabViewModeSwitch.shown : nil

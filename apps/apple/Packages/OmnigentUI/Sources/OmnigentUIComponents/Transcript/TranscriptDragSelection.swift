@@ -1,6 +1,5 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
   /// A drag that starts in native message text and ends in a different run of the same transcript.
   @MainActor

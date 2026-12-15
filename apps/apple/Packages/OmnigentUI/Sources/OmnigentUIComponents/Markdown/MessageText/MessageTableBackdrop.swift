@@ -1,21 +1,27 @@
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Theme roles used by the chat table's toolbar, grid, and shaded header.
 nonisolated struct MessageTableColors: Hashable, Sendable {
-  let card: Color.Resolved
-  let grid: Color.Resolved
-  let header: Color.Resolved
-  let border: Color.Resolved
+  let card: NativeColor
+  let grid: NativeColor
+  let header: NativeColor
+  let border: NativeColor
 
-  @MainActor init(environment: EnvironmentValues) {
+  @MainActor init(environment: NativeViewContext) {
     let palette = environment.omnigentTheme.palette(for: environment.colorScheme)
     let dark = environment.colorScheme == .dark
-    let canvas = palette.canvas ?? (dark ? Color(white: 0.08) : .white)
-    grid = canvas.resolve(in: environment)
+    let canvas = palette.canvas ?? (dark ? NativeColor(white: 0.08, alpha: 1) : .white)
+    grid = canvas.resolved(in: environment)
     card = (palette.sidebarTint ?? ThemeColor.surface.resolve(in: environment))
-      .resolve(in: environment)
-    header = ThemeColor.userBubble.opacity(0.8).resolve(in: environment).resolve(in: environment)
-    border = ThemeColor.border.resolve(in: environment).resolve(in: environment)
+      .resolved(in: environment)
+    header = ThemeColor.userBubble.opacity(0.8).resolve(in: environment)
+    border = ThemeColor.border.resolve(in: environment)
   }
 }
 
@@ -34,7 +40,7 @@ nonisolated struct MessageTableBackdrop: Equatable {
   }
 
   func draw(in context: CGContext) {
-    func panel(_ rect: CGRect, radius: CGFloat, fill: Color.Resolved, header: Bool) {
+    func panel(_ rect: CGRect, radius: CGFloat, fill: NativeColor, header: Bool) {
       guard rect.width > 1, rect.height > 1 else { return }
       let outline = unsafe CGPath(
         roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), cornerWidth: radius - 0.5,

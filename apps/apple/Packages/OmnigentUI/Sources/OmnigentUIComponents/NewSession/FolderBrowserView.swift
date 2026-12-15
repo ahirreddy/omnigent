@@ -1,5 +1,11 @@
 import Foundation
-public import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// A folder on a host and the folders in it.
 nonisolated public struct FolderListing: Hashable, Sendable {
@@ -68,91 +74,160 @@ nonisolated public struct FolderBrowseError: Error, Hashable, Sendable {
 
 /// The web's workspace picker: browse the host's folders from its home or a typed path, then
 /// choose one. The host's filesystem, not this Mac's.
-struct FolderBrowserView: View {
+struct FolderBrowserView {
   let initialPath: String?
   let load: @MainActor (String?) async -> Result<FolderListing, FolderBrowseError>
   let choose: @MainActor (String) -> Void
   let cancel: @MainActor () -> Void
 
-  @State private var listing: FolderBrowserPage?
-  @State private var error: String?
-  @State private var isLoading = false
-  @State private var typedPath = ""
-  @State private var selection: String?
-  @State private var latestLoad = 0
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
-      Text("Choose a Folder").font(Theme.Typography.title)
-      HStack {
-        Button("Up", systemImage: "chevron.up") {
-          if let parent = listing?.parent { open(parent) }
-        }
-        .labelStyle(.iconOnly)
-        .disabled(listing?.parent == nil || isLoading)
-        .help("Enclosing folder")
-        .accessibilityIdentifier("folder-browser-up")
-        TextField("Path", text: $typedPath, prompt: Text("/path/on/the/host"))
-          .textFieldStyle(.roundedBorder)
-          .onSubmit { open(typedPath) }
-          .accessibilityIdentifier("folder-browser-path")
-        Button("Go") { open(typedPath) }
-          .disabled(!typedPath.hasPrefix("/") || isLoading)
-      }
-      HostFolderList(page: listing, select: { selection = $0 }, open: { open($0) })
-        .overlay {
-          if isLoading {
-            ProgressView()
-          } else if let error {
-            ContentUnavailableView(
-              "Cannot Read Folder", systemImage: "exclamationmark.triangle",
-              description: Text(error))
-          } else if listing?.folders.isEmpty == true {
-            ContentUnavailableView("No Folders", systemImage: "folder")
-          }
-        }
-        .frame(minHeight: 280)
-      HStack {
-        Text(chosenPath ?? "").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-          .truncationMode(.middle)
-        Spacer()
-        Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
-        Button("Choose") { if let chosenPath { choose(chosenPath) } }
-          .keyboardShortcut(.defaultAction)
-          .disabled(chosenPath == nil)
-          .accessibilityIdentifier("folder-browser-choose")
-      }
-    }
-    .padding(Theme.Spacing.extraLarge)
-    #if os(macOS)
-      .frame(minWidth: 520, minHeight: 440)
-    #endif
-    .task { open(initialPath) }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    HostFolderBrowser(self, in: context)
   }
 
-  /// The selected folder, else the one being shown.
+  func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? HostFolderBrowser)?.update(self, in: context)
+  }
+}
+
+private final class HostFolderBrowser: NativeSlot {
+  private var source: FolderBrowserView
+  private var context: NativeViewContext
+  private var listing: FolderBrowserPage?
+  private var selection: String?
+  private var error: String?
+  private var pending: Task<Void, Never>?
+  private let list = NativeSlot(frame: .zero)
+  private let enclosingFolder: ContentAction
+  private let openPath: ContentAction
+  private let choose: ContentAction
+  private let path: ContentField
+  private let current: ContentLabel
+  private var typedPath = ""
   private var chosenPath: String? { selection ?? listing?.path }
 
-  private func open(_ path: String?) {
-    let trimmed = path?.trimmingCharacters(in: .whitespaces)
-    let target = (trimmed?.isEmpty ?? true) ? nil : trimmed
-    isLoading = true
-    error = nil
-    latestLoad += 1
-    let thisLoad = latestLoad
-    Task {
-      let result = await load(target)
-      // A newer read took over; this answer is for a folder the user left.
-      guard thisLoad == latestLoad else { return }
-      isLoading = false
-      switch result {
-      case .success(let value):
-        listing = FolderBrowserPage(value)
-        selection = nil
-        typedPath = value.path ?? ""
-      case .failure(let failure):
-        error = failure.message
+  private func pathHeader() -> NativeView {
+    let header = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
+    enclosingFolder.invoke = { [weak self] in
+      if let parent = self?.listing?.parent { self?.open(parent) }
+    }
+    enclosingFolder.explain("Enclosing folder")
+    header.append(enclosingFolder.named("folder-browser-up"))
+    path.field.identify("folder-browser-path")
+    path.field.describeContent("Path")
+    path.update(value: "") { [weak self] text in
+      self?.typedPath = text
+      self?.refreshActions()
+    }
+    openPath.invoke = { [weak self] in self?.openTypedPath() }
+    path.onSubmit = openPath.invoke
+    header.append(path, share: 1)
+    header.append(openPath)
+    return header
+  }
+
+  init(_ source: FolderBrowserView, in context: NativeViewContext) {
+    self.context = context
+    self.source = source
+    enclosingFolder = ContentAction("Up", symbol: "chevron.up", iconOnly: true, in: context) {}
+    openPath = ContentAction("Go", in: context) {}
+    choose = ContentAction("Choose", in: context) {}
+    path = ContentField("/path/on/the/host", value: "", in: context) { _ in }
+    current = contentLabel("", font: context.font(.caption1), color: .secondaryText, lines: 1)
+    super.init(frame: .zero)
+    let stack = NativeStack(
+      .vertical, spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.extraLarge))
+    stack.append(contentLabel("Choose a Folder", font: context.font(.title2, weight: .semibold)))
+    let header = pathHeader()
+    stack.append(header)
+    stack.append(list, share: 1)
+    let footer = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
+    current.lineBreakMode = .byTruncatingMiddle
+    footer.append(current, share: 1)
+    let cancel = ContentAction("Cancel", in: context) { [weak self] in self?.source.cancel() }
+    choose.invoke = { [weak self] in
+      guard let self, let chosenPath, pending == nil, error == nil else { return }
+      self.source.choose(chosenPath)
+    }
+    #if os(macOS)
+      cancel.keyEquivalent = "\u{1b}"
+      choose.keyEquivalent = "\r"
+    #endif
+    footer.append(cancel)
+    footer.append(choose.named("folder-browser-choose"))
+    stack.append(footer)
+    content = stack
+    attachmentDidChange = { [weak self] attached in
+      guard let self else { return }
+      if attached {
+        if listing == nil, pending == nil { open(self.source.initialPath) }
+      } else {
+        pending?.cancel()
+        pending = nil
       }
     }
+    refreshActions()
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  func update(_ next: FolderBrowserView, in context: NativeViewContext) {
+    let changed = source.initialPath != next.initialPath
+    source = next
+    self.context = context
+    if changed { open(next.initialPath) }
+  }
+
+  private func refreshActions() {
+    current.setContent(chosenPath ?? "")
+    choose.isEnabled = chosenPath != nil && pending == nil && error == nil
+    enclosingFolder.isEnabled = listing?.parent != nil && pending == nil
+    openPath.isEnabled = typedPath.hasPrefix("/") && pending == nil
+  }
+
+  private func openTypedPath() {
+    let target = typedPath.trimmingCharacters(in: .whitespacesAndNewlines)
+    if target.hasPrefix("/") { open(target) }
+  }
+
+  private func open(_ path: String?) {
+    pending?.cancel()
+    let trimmed = path?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let target = trimmed?.isEmpty == true ? nil : trimmed
+    list.content = LoadingCaptionView(title: "Reading folder…")
+    error = nil
+    pending = Task { [weak self, load = source.load] in
+      let result = await load(target)
+      guard let self, !Task.isCancelled else { return }
+      pending = nil
+      switch result {
+      case .success(let value):
+        let page = FolderBrowserPage(value)
+        listing = page
+        selection = nil
+        typedPath = page.path ?? ""
+        self.path.update(value: typedPath) { [weak self] text in
+          self?.typedPath = text
+          self?.refreshActions()
+        }
+        list.content =
+          page.folders.isEmpty
+          ? contentCaption("No Folders", symbol: "folder", in: context)
+          : HostFolderList(
+            page: page,
+            select: { [weak self] chosen in
+              self?.selection = chosen
+              self?.refreshActions()
+            }, open: { [weak self] in self?.open($0) }
+          ).makeView(in: context)
+      case .failure(let failure):
+        error = failure.message
+        list.content = contentCaption(
+          "Cannot Read Folder\n\(failure.message)", symbol: "exclamationmark.triangle",
+          in: context, color: Theme.failure.resolve(in: context))
+      }
+      refreshActions()
+    }
+    refreshActions()
   }
 }

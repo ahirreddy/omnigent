@@ -1,13 +1,17 @@
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
 import OmnigentWorkspaceUI
-import SwiftUI
 
-/// How the window builds a session's chat, for its session chrome to read what the chat's
-/// toolbar and right panel are made from. A reference the window refreshes as it renders, so
-/// the chrome compares equal across the window's renders: a tab switch does not render it.
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+/// Provides session inputs without observing them in the whole window.
 @MainActor
 final class SessionChromeWiring {
   /// A session's chat as the window builds it; `nil` while the session is not open.
@@ -17,63 +21,102 @@ final class SessionChromeWiring {
 /// The shown session's toolbar controls and right panel, around the window's tabs
 /// (``SessionChrome``): they show whichever tab or pane has the focus, the panel at the
 /// window's trailing edge, and act on the session whose tabs the window shows.
-struct SessionChromeContainer: ViewModifier {
-  let session: ServerSession
-  let wiring: SessionChromeWiring
+final class SessionChromeContainer: NativeLayoutView {
+  private let session: ServerSession
+  private let wiring: SessionChromeWiring
+  private let chrome: SessionChromeView
+  private let commands = FocusedActionsRelay<SessionCommandActions>()
+  private let display = NativeObservation()
+  private let panel = ConversationPanelEffects()
+  private let dialogs = ConversationDialogs()
+  private var context = NativeViewContext()
+  private var onContextChanged: (@MainActor (NativeViewContext) -> Void)?
+  private var visibleSession: String?
+  private var hasChat = false
 
-  /// A page without a session follows no file changes.
-  private static let noChanges: @MainActor () -> Int = { 0 }
-
-  /// What a page without a session binds (`.constant` counts as changed on every update).
-  @State private var noChoice: WorkspacePanelDefault?
-  @State private var noExport: TranscriptExport?
-
-  func body(content: Content) -> some View {
-    let surface = surface
-    let kept = surface?.kept
-    let chat = surface?.chat
-    let export = kept.map { Bindable($0).export } ?? $noExport
-    return
-      content
-      .sessionChrome(surface?.chrome, panelShown: session.tabs.shownPanel)
-      .modifier(SessionChromeCommands(tabs: session.tabs, commands: surface?.commands))
-      .fileExporter(
-        isPresented: Binding(
-          get: { export.wrappedValue != nil }, set: { if !$0 { export.wrappedValue = nil } }),
-        document: export.wrappedValue, contentType: TranscriptExport.contentType,
-        defaultFilename: "\(chat?.conversation.sessionID ?? "").jsonl",
-        onCompletion: { surface?.exportFinished($0) }
-      )
-      .alert(
-        "Something Went Wrong", isPresented: .constant(kept?.failures.messages.isEmpty == false),
-        actions: { Button("OK") { kept?.failures.messages = [] } },
-        message: { Text(kept?.failures.messages.joined(separator: "\n") ?? "") }
-      )
-      .task(id: chat?.conversation.sessionID) { await surface?.load() }
-      .modifier(WorkspacePanelReader(chat: chat, kept: kept))
-      .modifier(PanelRefreshWhenSettled(chat: chat))
-      .modifier(
-        WorkspacePanelDefaults(
-          workspace: chat?.workspace, choice: kept?.panelChoice ?? $noChoice)
-      )
-      .modifier(
-        ChangedFilesFollower(
-          revision: chat?.changedFilesRevision ?? Self.noChanges,
-          workspace: chat?.showsWorkspaceFiles == true ? chat?.workspace : nil)
-      )
-      .countsRenders("chrome")
+  init(session: ServerSession, wiring: SessionChromeWiring, content: NativeView) {
+    self.session = session
+    self.wiring = wiring
+    chrome = SessionChromeView(content: content)
+    super.init(frame: .zero)
+    addSubview(chrome)
+    attachmentDidChange = { [weak self] attached in
+      guard let self else { return }
+      if attached {
+        refresh()
+      } else {
+        display.cancel()
+        panel.stop()
+        dialogs.stop()
+        _ = commands.publish(nil)
+      }
+    }
   }
 
-  /// The shown session's chrome, once its conversation is open.
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  func update(
+    in context: NativeViewContext,
+    onContextChanged: @escaping @MainActor (NativeViewContext) -> Void
+  ) {
+    self.context = context
+    self.context.presentationAnchor = self
+    self.onContextChanged = onContextChanged
+    if contentIsAttached { refresh() }
+  }
+
+  private func refresh() {
+    let tabs = session.tabs
+    var initial = true
+    display.start { [weak self] in
+      let surface = self?.surface
+      let active = tabs.selected?.content.showsConversation ?? true
+      let model = surface?.chrome
+      let shortcuts = active ? nil : surface?.commands(for: model)
+      return (surface, active, model, shortcuts)
+    } deliver: { [weak self] state in
+      guard let self else { return }
+      #if DEBUG
+        FrameMonitor.count("chrome")
+      #endif
+      let (surface, active, model, shortcuts) = state
+      var values = context
+      let published = commands.publish(shortcuts)
+      if !active {
+        values.sessionCommands = published
+        context.workspaceCommands?(values)
+      }
+      chrome.update(model, panelShown: tabs.shownPanel, in: values)
+      if let surface {
+        dialogs.update(surface.chat, kept: surface.kept, in: context)
+      } else {
+        dialogs.stop()
+      }
+      panel.update(surface?.chat, kept: surface?.kept)
+      let id = surface?.chat.conversation.sessionID
+      if initial || visibleSession != id || hasChat != active {
+        visibleSession = id
+        hasChat = active
+        initial = false
+        onContextChanged?(chrome.childContext)
+      }
+    }
+  }
+
   private var surface: SessionSurface? {
-    guard let sessionID = session.tabs.currentSessionID, let chat = wiring.chat(sessionID)
+    guard let sessionID = session.tabs.currentSessionID, var chat = wiring.chat(sessionID)
     else { return nil }
     let kept = session.tabs.chrome(sessionID)
+    chat.context = context
+    chat.workspaceViews = kept.views
     var linked: ConversationContainer?
     if let child = kept.linkedFileSessionID,
       session.tabs.selected?.content.discoverableChildID == child,
-      let target = wiring.chat(child), target.workspace?.document != nil
+      var target = wiring.chat(child), target.workspace?.document != nil
     {
+      target.context = context
+      target.workspaceViews = session.tabs.chrome(child).views
       linked = target
     }
     return SessionSurface(chat: chat, kept: kept, linkedFileChat: linked)
@@ -103,9 +146,11 @@ struct SessionSurface {
 
   var chrome: SessionChrome {
     SessionChrome(
-      state: state, extras: extras, actions: actions, mode: Bindable(kept).mode,
-      showsInspector: kept.panelIsShown, inspectorTab: Bindable(kept).inspectorTab,
-      fork: Bindable(kept.forkFlow).sheet)
+      state: state, extras: extras, actions: actions,
+      mode: NativeValue(get: { kept.mode }, set: { kept.mode = $0 }),
+      showsInspector: kept.panelIsShown,
+      inspectorTab: NativeValue(get: { kept.inspectorTab }, set: { kept.inspectorTab = $0 }),
+      fork: NativeValue(get: { kept.forkFlow.sheet }, set: { kept.forkFlow.sheet = $0 }))
   }
 
   private var report: @MainActor (String) -> Void {
@@ -186,7 +231,9 @@ struct SessionSurface {
 
   /// The menu commands the session answers while the focused tab is not a conversation, which
   /// publishes its own: the right panel, Chat or Terminal, and the sessions beside this one.
-  var commands: SessionCommandActions {
+  var commands: SessionCommandActions { commands(for: chrome) }
+
+  func commands(for model: SessionChrome?) -> SessionCommandActions {
     let kept = kept
     var toggleMode: (@MainActor () -> Void)?
     if state.terminalAvailable {
@@ -200,7 +247,7 @@ struct SessionSurface {
       toggleInspector: { kept.panel.isShown.toggle() },
       previousSession: chat.navigation.previousSession, nextSession: chat.navigation.nextSession,
       toggleViewMode: toggleMode, openChanges: openChanges)
-    commands.addNestedAgent = chrome.addNestedAgentCommand
+    commands.addNestedAgent = model?.addNestedAgentCommand
     return commands
   }
 
@@ -219,37 +266,6 @@ struct SessionSurface {
 /// Publishes the session's menu commands while the focused tab is not a conversation: the
 /// focused pane's conversation publishes its own. The focused tab is read here, so a tab
 /// switch runs this body and not the chrome's.
-private struct SessionChromeCommands: ViewModifier {
-  let tabs: SessionTabGroups
-  let commands: SessionCommandActions?
-  @State private var relay = FocusedActionsRelay<SessionCommandActions>()
-
-  func body(content: Content) -> some View {
-    let showsConversation = tabs.selected?.content.showsConversation ?? true
-    return content.focusedSceneValue(
-      \.sessionCommands, relay.publish(showsConversation ? nil : commands))
-  }
-}
-
-/// Re-reads the session's pull requests after a turn that may have opened or pushed to one.
-/// The turn is read here, so it renders nothing of the chrome.
-private struct PanelRefreshWhenSettled: ViewModifier {
-  let chat: ConversationContainer?
-
-  func body(content: Content) -> some View {
-    // Only a turn that ran: a chat that only now opens is not a turn that ended.
-    content.onChange(of: chat?.conversation.isRunning) { wasRunning, running in
-      if wasRunning == true, running == false {
-        if chat?.showsWorkspaceFiles == true {
-          Task { await chat?.panel?.refreshPullRequestsIfShown() }
-        }
-        // The agent may have switched browsers, or the owner answered which one to use.
-        Task { await chat?.panel?.loadBrowserTarget() }
-      }
-    }
-  }
-}
-
 extension AppTabContent {
   /// Whether the tab shows a conversation, which answers the Conversation menu itself.
   var showsConversation: Bool {

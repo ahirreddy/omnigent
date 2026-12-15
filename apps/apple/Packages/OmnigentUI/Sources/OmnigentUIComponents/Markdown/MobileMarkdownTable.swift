@@ -1,19 +1,17 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
   /// A bounded, single-line grid with a native text selection view for its active cell.
-  struct MobileMarkdownTable: UIViewRepresentable {
+  struct MobileMarkdownTable: NativeControlConfiguration {
     private static let maximumCells = 200
     let table: MarkdownTable
     let columns: [CGFloat]
     let hasLinks: Bool
 
-    init?(_ table: MarkdownTable, environment: EnvironmentValues) {
+    init?(_ table: MarkdownTable, environment: NativeViewContext) {
       let ramp = environment.typeRamp
-      guard environment.layoutDirection == .leftToRight,
-        environment.lineHeight == .exact(points: ramp.bodyLineHeight)
-      else { return nil }
+      guard environment.layoutDirection == .leftToRight else { return nil }
       let count = table.header.count
       guard count > 0, table.rows.count < Self.maximumCells / count else { return nil }
       let rows = [table.header] + table.rows
@@ -56,15 +54,17 @@
       return value.runs.allSatisfy { $0.attributes == supported }
     }
 
-    func makeUIView(context: Context) -> Scroll { Scroll() }
+    typealias Coordinator = Void
+    typealias Control = Scroll
+    func makeControl(context: Context) -> Scroll { Scroll() }
 
-    func updateUIView(_ view: Scroll, context: Context) {
+    func refresh(_ view: Scroll, context: Context) {
       view.openURL = context.environment.openURL
       view.show(
         self, style: MessageTextStyle(environment: context.environment, code: MessageCodeFont()))
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView view: Scroll, context: Context)
+    func measure(_ proposal: ControlSizeLimit, control view: Scroll, context: Context)
       -> CGSize?
     {
       let width =
@@ -76,7 +76,7 @@
       private let header = CALayer()
       private let rules = CAShapeLayer()
       private weak var activeCell: Cell?
-      var openURL: OpenURLAction?
+      var openURL: (@MainActor (URL) -> Void)?
       private var linkTap: UITapGestureRecognizer?
       private var table: MarkdownTable?
       private var style: MessageTextStyle?
@@ -158,11 +158,11 @@
       }
 
       private func applyColors(_ style: MessageTextStyle) {
-        backgroundColor = UIColor(Color(style.tableColors.grid))
+        backgroundColor = style.tableColors.grid
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        header.backgroundColor = UIColor(Color(style.tableColors.header)).cgColor
-        rules.strokeColor = UIColor(Color(style.tableColors.border)).cgColor
+        header.backgroundColor = style.tableColors.header.cgColor
+        rules.strokeColor = style.tableColors.border.cgColor
         CATransaction.commit()
       }
 

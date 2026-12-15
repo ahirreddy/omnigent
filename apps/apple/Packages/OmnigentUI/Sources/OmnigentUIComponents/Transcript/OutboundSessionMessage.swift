@@ -1,5 +1,11 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// An independent session's first task or a direct send, with the delivery outcome the result proves.
 nonisolated struct OutboundSessionMessage {
@@ -125,68 +131,10 @@ nonisolated struct OutboundSessionMessage {
   }
 }
 
-struct OutboundSessionMessageRow: View {
+struct OutboundSessionMessageRow {
   let entry: ToolEntry
   let message: OutboundSessionMessage
-  @RowDisclosure private var disclosure
-
-  var body: some View {
-    let opened = disclosure.binding("outbound-\(entry.id)")
-    let sent = message.status == .sent
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      if sent {
-        header(opened, stacked: false)
-      } else {
-        ViewThatFits(in: .horizontal) {
-          header(opened, stacked: false)
-          header(opened, stacked: true)
-        }
-      }
-      if opened.wrappedValue {
-        if let error = message.error { Text(error).font(.caption).foregroundStyle(.secondary) }
-        MarkdownView(message.body)
-      }
-    }
-    .padding(.horizontal, sent ? Theme.Spacing.medium : 0)
-    .padding(.vertical, sent ? Theme.Spacing.small : Theme.Spacing.tiny)
-    .overlay {
-      if sent { RoundedRectangle(cornerRadius: Theme.Radius.medium).strokeBorder(.separator) }
-    }
-    .accessibilityIdentifier("outbound-session-message-\(entry.id)")
+  func makeView(in context: NativeViewContext) -> NativeView {
+    TranscriptInlineStep(.tool(.outbound(entry, message)), in: context)
   }
-
-  private func header(_ opened: Binding<Bool>, stacked: Bool) -> some View {
-    let detail = message.detail(expanded: opened.wrappedValue)
-    let layout =
-      stacked
-      ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.Spacing.tiny))
-      : AnyLayout(HStackLayout(spacing: Theme.Spacing.small))
-    return layout {
-      SessionOriginLine(
-        sessionID: message.recipient, verb: message.status.verb, symbol: message.status.symbol,
-        identifier: "message-destination", stacksRecipient: stacked)
-      Button {
-        opened.wrappedValue.toggle()
-      } label: {
-        HStack(spacing: Theme.Spacing.tiny) {
-          if let detail {
-            Text(detail)
-              .lineLimit(stacked && message.status == .unconfirmed ? nil : 1)
-              .fixedSize(horizontal: false, vertical: true)
-          }
-          if message.showsDuration(for: entry) {
-            ToolExecutionTime(entry: entry)
-          }
-          Image(systemName: opened.wrappedValue ? "chevron.up" : "chevron.right").font(.caption2)
-        }
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-      .accessibilityLabel(opened.wrappedValue ? "Hide message" : "Show message")
-      .accessibilityValue(detail ?? "")
-    }
-  }
-
 }

@@ -1,5 +1,5 @@
 public import AppKit
-public import SwiftUI
+import OmnigentPlatform
 
 /// The floating New Agent panel: a small window over whatever app is in front, on the pointer's
 /// display, that takes the keyboard without making Omnigent the active app (as Spotlight does).
@@ -26,7 +26,7 @@ public final class FloatingPanelController {
   /// Shows the panel over the front app, building it with `content` the first time, and gives
   /// it the keyboard. A panel already up only takes the keyboard back.
   /// - Parameter content: The panel's content, kept between shows.
-  public func show(content: () -> AnyView) {
+  public func show(content: () -> NSView) {
     let panel = panel ?? makePanel(content: content())
     if !panel.isVisible {
       panel.setFrameOrigin(Self.origin(size: panel.frame.size, on: Self.pointerScreen()))
@@ -37,8 +37,8 @@ public final class FloatingPanelController {
 
   /// Replaces what the panel shows, as after a launch that clears it.
   /// - Parameter content: The new content.
-  public func replaceContent(_ content: AnyView) {
-    panel?.contentViewController = Self.hosting(content)
+  public func replaceContent(_ content: NSView) {
+    if let panel { Self.install(content, in: panel) }
   }
 
   /// Hides the panel, keeping its content for the next show.
@@ -46,21 +46,32 @@ public final class FloatingPanelController {
     panel?.orderOut(nil)
   }
 
-  private func makePanel(content: AnyView) -> FloatingPanelWindow {
+  private func makePanel(content: NSView) -> FloatingPanelWindow {
     let panel = FloatingPanelWindow(
       contentRect: NSRect(x: 0, y: 0, width: Self.width, height: 240))
-    panel.contentViewController = Self.hosting(content)
+    Self.install(content, in: panel)
     panel.onHide = { [weak self] in self?.hide() }
     self.panel = panel
     observe(panel)
     return panel
   }
 
-  private static func hosting(_ content: AnyView) -> NSViewController {
-    let hosting = NSHostingController(rootView: content.frame(width: width))
-    // The panel's height follows the composer as it grows.
-    hosting.sizingOptions = [.preferredContentSize]
-    return hosting
+  private static func install(_ content: NSView, in panel: FloatingPanelWindow) {
+    let controller = NSViewController()
+    controller.view = content
+    panel.contentViewController = controller
+    let resize = { [weak panel, weak content] in
+      guard let panel, let content, panel.contentViewController?.view === content else { return }
+      let measured = content.contentSizeThatFits(width: width).height
+      let height = measured > 0 ? measured : content.fittingSize.height
+      guard height > 0, height != panel.frame.height else { return }
+      let frame = panel.frame
+      panel.setFrame(
+        CGRect(x: frame.minX, y: frame.maxY - height, width: width, height: height),
+        display: panel.isVisible)
+    }
+    (content as? NativeLayoutView)?.sizeDidChange = resize
+    resize()
   }
 
   /// Hides the panel when one of Omnigent's own windows takes the keyboard (not an open or save

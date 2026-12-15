@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -20,10 +20,15 @@
     private func line(
       _ row: Row, actions: ConversationActions = ConversationActions(),
       rendering: OutputRendering = .styled
-    ) -> OffscreenWindow<AnyView> {
+    ) -> OffscreenWindow<NSView> {
       transcriptScreen(
-        CLIActivityLine(row: row)
-          .transcriptAppearance(TranscriptAppearance(style: .cli, outputRendering: rendering)),
+        { context in
+          let line = CLIActivityLine(row: row).makeView(
+            in: context.setting(
+              \.transcriptAppearance,
+              TranscriptAppearance(style: .cli, outputRendering: rendering)))
+          return NativeStack(views: [line])
+        },
         actions: actions)
     }
 
@@ -123,7 +128,7 @@
     }
 
     @Test("Generic details follow the output rendering")
-    func genericDetails() throws {
+    func genericDetails() async throws {
       let details = [DetailSection(id: "d", title: "Section", text: "Inside")]
       for rendering in OutputRendering.allCases {
         let screen = line(
@@ -131,6 +136,7 @@
         defer { screen.close() }
         let menu = try #require(try screen.firstContextMenu())
         try screen.choose("Show details", in: menu)
+        await screen.settleTasks()
         #expect(try screen.shows("Inside"), "\(rendering)")
       }
     }
@@ -182,14 +188,15 @@
     }
 
     @Test("A settled turn's work folds into one summary line, and opens again")
-    func workGroupFold() throws {
+    func workGroupFold() async throws {
       let entries = [
         ToolEntry(call: Fixture.toolCall("a"), result: Fixture.toolResult("ar", callID: "a")),
         ToolEntry(call: Fixture.toolCall("b"), result: Fixture.toolResult("br", callID: "b")),
       ]
       let screen = transcriptScreen(
         CLIWorkGroup(
-          id: "w", items: [.tools(id: "t", entries: entries)], isLive: false, decorations: [:]))
+          id: "w", items: [.tools(id: "t", entries: entries)], isLive: false, decorations: [:]
+        ).makeView(in:))
       defer { screen.close() }
       #expect(try screen.shows("Ran ls -la"))
       // The pointer resting on a line puts nothing over its text.
@@ -208,25 +215,30 @@
 
       try screen.choose(
         "Collapse work", in: try #require(try screen.contextMenu(offering: "Collapse work")))
+      await screen.settleTasks()
       #expect(try screen.shows("Ran 2 shell commands"))
       #expect(try !screen.shows("Ran ls -la"))
       try screen.choose(
         "Expand work", in: try #require(try screen.contextMenu(offering: "Expand work")))
+      await screen.settleTasks()
       #expect(try screen.shows("Ran ls -la"))
     }
 
     @Test("A work group with no tools says it worked; a live one can't be folded")
-    func workGroupEdges() throws {
+    func workGroupEdges() async throws {
       let row = Fixture.activityRow(.compaction, title: "Compacted")
       let settled = transcriptScreen(
-        CLIWorkGroup(id: "w", items: [.activity(row)], isLive: false, decorations: [:]))
+        CLIWorkGroup(id: "w", items: [.activity(row)], isLive: false, decorations: [:]).makeView(
+          in:))
       defer { settled.close() }
       try settled.choose(
         "Collapse work", in: try #require(try settled.contextMenu(offering: "Collapse work")))
+      await settled.settleTasks()
       #expect(try settled.shows("Worked \u{2026}"))
 
       let live = transcriptScreen(
-        CLIWorkGroup(id: "w", items: [.activity(row)], isLive: true, decorations: [:]))
+        CLIWorkGroup(id: "w", items: [.activity(row)], isLive: true, decorations: [:]).makeView(in:)
+      )
       defer { live.close() }
       #expect(try live.contextMenu(offering: "Collapse work") == nil)
       #expect(live.controlFrames.isEmpty)
@@ -235,23 +247,32 @@
 
     @Test("The working line shows the time, the interrupt hint, or what it waits on")
     func workingLine() throws {
-      let blocked = transcriptScreen(CLIWorkingLine(isBlocked: true, startedAt: Date()))
+      let blocked = transcriptScreen(
+        CLIWorkingLine(isBlocked: true, startedAt: Date()).makeView(in:))
       defer { blocked.close() }
       #expect(try blocked.shows("Waiting for your response to the request below."))
 
       let bare = transcriptScreen(
-        CLIWorkingLine(isBlocked: false).environment(\.composerLayoutStyle, .touch))
+        { context in
+          CLIWorkingLine(isBlocked: false).makeView(
+            in: context.setting(\.composerLayoutStyle, .touch))
+        })
       defer { bare.close() }
       #expect(try bare.shows("Working"))
       #expect(try !bare.shows("("))
 
       let timed = transcriptScreen(
-        CLIWorkingLine(isBlocked: false, startedAt: Date().addingTimeInterval(-12))
-          .environment(\.composerLayoutStyle, .card))
+        { context in
+          CLIWorkingLine(isBlocked: false, startedAt: Date().addingTimeInterval(-12)).makeView(
+            in: context.setting(\.composerLayoutStyle, .card))
+        })
       defer { timed.close() }
       #expect(try timed.shows("s \u{2022} esc to interrupt)"))
     }
 
+  }
+
+  extension TranscriptCLIActivityTests {
     @Test("Either transcript ends with its rows: no line per sub-agent and no agents bar")
     func noSubagentBlock() throws {
       var state = PreviewData.conversation
@@ -259,12 +280,14 @@
         PreviewData.childSection("a", title: "Child a", state: .working),
         PreviewData.childSection("b", title: "Child b", state: .done),
       ]
-      func screen(_ style: TranscriptStyle) -> OffscreenWindow<AnyView> {
+      func screen(_ style: TranscriptStyle) -> OffscreenWindow<NSView> {
         transcriptScreen(
-          TranscriptView(state: state, actions: ConversationActions())
-            .transcriptAppearance(TranscriptAppearance(style: style)), height: 900)
+          { context in
+            TranscriptView(state: state, actions: ConversationActions()).makeView(
+              in: context.setting(\.transcriptAppearance, TranscriptAppearance(style: style)))
+          }, height: 900)
       }
-      func namesAgents(_ screen: OffscreenWindow<AnyView>) throws -> Bool {
+      func namesAgents(_ screen: OffscreenWindow<NSView>) throws -> Bool {
         try screen.shownText().contains { $0.contains("Child a") || $0.contains("2 agents") }
       }
       let cli = screen(.cli)

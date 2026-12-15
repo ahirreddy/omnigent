@@ -1,4 +1,11 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// What a marker row says, shared by the chat and CLI styles.
 nonisolated enum TranscriptMarker {
@@ -13,6 +20,10 @@ nonisolated enum TranscriptMarker {
     default: "info.circle"
     }
   }
+
+  static let noticeLineLimit = 24
+
+  static func noticeKey(_ rowID: String) -> String { "notice-\(rowID)" }
 
   /// A notice's body, when it has one worth opening.
   static func noticeBody(_ activity: Activity) -> String? {
@@ -69,169 +80,86 @@ nonisolated enum TranscriptMarker {
 
 /// A runtime `[System: …]` notice, as the web's `SystemMessageView` shows it: centered and
 /// muted, its kind's symbol and "System: <label>", its body opening under it.
-struct SystemNoticeRowView: View {
+struct SystemNoticeRowView {
   let row: Row
   let activity: Activity
-  @RowDisclosure private var disclosure
 
-  private var disclosureKey: String { "notice-\(row.id)" }
-  private var isExpanded: Bool { disclosure.choice(disclosureKey) ?? false }
-
-  var body: some View {
+  func makeView(in context: NativeViewContext) -> NativeView {
     let body = TranscriptMarker.noticeBody(activity)
-    VStack(spacing: Theme.Spacing.extraSmall) {
-      if body != nil {
-        Button {
-          disclosure.choose(!isExpanded, for: disclosureKey)
-        } label: {
-          header(opens: true)
-        }
-        .buttonStyle(.plain)
-        .hoverHighlight()
-        .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
-        .accessibilityHint("Shows details")
-        .accessibilityIdentifier("system-notice-toggle-\(row.id)")
-      } else {
-        header(opens: false)
+    let expanded = RowDisclosure(context).binding(TranscriptMarker.noticeKey(row.id))
+    return ObservedContent {
+      let stack = NativeStack(.vertical, spacing: Theme.Spacing.extraSmall)
+      stack.append(
+        ExpandableHeader(
+          isExpanded: expanded, systemImage: TranscriptMarker.noticeSymbol(activity.status),
+          title: activity.title, titleLead: "System:", isEnabled: body != nil,
+          identifier: "system-notice-toggle-\(row.id)"
+        ).makeView(in: context))
+      if let body, expanded.value {
+        let detail = NativeStack(
+          .vertical, insets: .init(horizontal: Theme.Spacing.medium, vertical: Theme.Spacing.small))
+        detail.backdrop = ThemeBackdrop(.card(), in: context, radius: Theme.Radius.medium)
+        detail.append(
+          contentLabel(
+            body, font: context.font(.callout), color: .secondaryText,
+            lines: TranscriptMarker.noticeLineLimit, selectable: true))
+        stack.append(detail)
       }
-      if let body, isExpanded {
-        Text(verbatim: body)
-          .font(.callout)
-          .foregroundStyle(.secondary)
-          .lineLimit(24)
-          .textSelection(.enabled)
-          .fixedSize(horizontal: false, vertical: true)
-          .padding(.horizontal, Theme.Spacing.medium)
-          .padding(.vertical, Theme.Spacing.small)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .background(
-            .quinary, in: RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous))
-      }
+      return stack.named("system-notice-\(row.id)")
     }
-    .frame(maxWidth: .infinity)
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("system-notice-\(row.id)")
-  }
-
-  private func header(opens: Bool) -> some View {
-    HStack(spacing: Theme.Spacing.small) {
-      Image(systemName: TranscriptMarker.noticeSymbol(activity.status))
-        .accessibilityHidden(true)
-      Text("\(Text("System:").fontWeight(.semibold)) \(activity.title)")
-        .fixedSize(horizontal: false, vertical: true)
-      if opens {
-        Image(systemName: "chevron.right")
-          .font(.caption.weight(.semibold))
-          .rotationEffect(.degrees(isExpanded ? 90 : 0))
-          .accessibilityHidden(true)
-      }
-    }
-    .font(.callout)
-    .foregroundStyle(.secondary)
-    .padding(.horizontal, Theme.Spacing.small)
-    .padding(.vertical, Theme.Spacing.tiny)
-    .contentShape(Rectangle())
   }
 }
 
-/// A sub-agent's or a task's start or end, or a plan change, as the web's
-/// `SubagentActivityMessage` and `TaskActivityMessage` show them: a line between hairlines,
-/// its label muted and its subject in the text color. A sub-agent's title opens its session.
-struct ActivityMarkerRowView: View {
+struct ActivityMarkerRowView {
   let row: Row
   let activity: Activity
-  @Environment(\.conversationActions) private var actions
-  @Environment(\.taskMarkerLinks) private var taskLinks
 
-  var body: some View {
-    let listed = taskLinks?.listed() ?? .hidden
-    HStack(spacing: Theme.Spacing.small) {
-      MarkerRule()
-      HStack(spacing: Theme.Spacing.small) {
-        Image(systemName: activity.kind.systemImage)
-          .accessibilityHidden(true)
-        line(listed)
-          .multilineTextAlignment(.center)
-          .fixedSize(horizontal: false, vertical: true)
-      }
-      .font(.callout)
-      .foregroundStyle(.secondary)
-      .padding(.horizontal, Theme.Spacing.medium)
-      .padding(.vertical, Theme.Spacing.tiny)
-      .layoutPriority(1)
-      MarkerRule()
-    }
-    .padding(.vertical, Theme.Spacing.extraSmall)
-    // A row with a link keeps the button its own element, which combining would fold away.
-    .accessibilityElement(children: hasLink(listed) ? .contain : .combine)
-    .accessibilityLabel(row.text)
-    .accessibilityIdentifier(
-      activity.kind == .subagentMarker ? "subagent-marker-\(row.id)" : "task-marker-\(row.id)")
-  }
-
-  /// Whether the line shows a button: the Tasks tab's, or the sub-agent's session.
-  private func hasLink(_ listed: ListedTasks) -> Bool {
-    if TranscriptMarker.isPlanLine(activity), listed.isShown { return true }
-    if let task = TranscriptMarker.task(activity), listed.isShown { return listed.contains(task) }
-    return !activity.summary.isEmpty && TranscriptMarker.childSession(activity) != nil
-      && (actions.openChild ?? actions.openSession) != nil
-  }
-
-  /// The label and subject, linked to the Tasks tab while it lists them.
-  @ViewBuilder private func line(_ listed: ListedTasks) -> some View {
-    let tint = TranscriptMarker.waitsForReader(activity) ? Theme.brandAccent : Theme.secondary
-    let label = Text(activity.title).foregroundStyle(tint)
-    if TranscriptMarker.isPlanLine(activity), listed.isShown {
-      // A plan line opens the Tasks tab, as on the web.
-      Button(activity.title) { taskLinks?.open(nil) }
-        .buttonStyle(.plain)
-        .foregroundStyle(Theme.link)
-        .help("Show the tasks")
-        .accessibilityIdentifier("task-marker-open-\(row.id)")
-    } else if let task = TranscriptMarker.task(activity), listed.isShown {
-      HStack(spacing: Theme.Spacing.tiny) {
-        label
-        if listed.contains(task) {
-          Button(activity.summary) { taskLinks?.open(task) }
-            .buttonStyle(.plain)
-            .foregroundStyle(Theme.link)
-            .help("Show \(activity.summary) in Tasks")
-            .accessibilityIdentifier("task-marker-open-\(row.id)")
-        } else {
-          // Its plan dropped it: the marker stays where it happened but links nowhere.
-          Text(activity.summary)
-            .foregroundStyle(.primary)
-            .help(TranscriptMarker.droppedNote(activity))
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let links = context.taskMarkerLinks
+    let actions = context.conversationActions
+    return ObservedContent {
+      let listed = links?.listed() ?? .hidden
+      let color = TranscriptMarker.waitsForReader(activity) ? Theme.brandAccent : Theme.secondary
+      let line = NativeStack(
+        .horizontal, spacing: Theme.Spacing.small,
+        insets: .init(horizontal: Theme.Spacing.medium, vertical: Theme.Spacing.extraSmall),
+        alignment: .center)
+      line.append(contentDivider(), share: 1)
+      line.append(contentIcon(activity.kind.systemImage))
+      if TranscriptMarker.isPlanLine(activity), listed.isShown {
+        let button = ContentAction(activity.title, in: context) { links?.open(nil) }
+        button.explain("Show the tasks")
+        line.append(button.named("task-marker-open-\(row.id)"))
+      } else {
+        line.append(
+          contentLabel(
+            activity.title, font: context.font(.callout), color: color.resolve(in: context)))
+        if let task = TranscriptMarker.task(activity), listed.isShown {
+          if listed.contains(task) {
+            let button = ContentAction(activity.summary, in: context) { links?.open(task) }
+            button.explain("Show \(activity.summary) in Tasks")
+            line.append(button.named("task-marker-open-\(row.id)"))
+          } else {
+            let text = contentLabel(activity.summary, font: context.font(.callout))
+            text.explain(TranscriptMarker.droppedNote(activity))
+            line.append(text)
+          }
+        } else if !activity.summary.isEmpty {
+          if let session = TranscriptMarker.childSession(activity),
+            let open = actions.openChild ?? actions.openSession
+          {
+            let button = ContentAction(activity.summary, in: context) { open(session) }
+            button.explain("Open \(activity.summary)")
+            line.append(button.named("subagent-marker-open-\(row.id)"))
+          } else {
+            line.append(contentLabel(activity.summary, font: context.font(.callout)))
+          }
         }
       }
-    } else if activity.summary.isEmpty {
-      label
-    } else if let session = TranscriptMarker.childSession(activity),
-      let open = actions.openChild ?? actions.openSession
-    {
-      HStack(spacing: Theme.Spacing.tiny) {
-        label
-        Button(activity.summary) { open(session) }
-          .buttonStyle(.plain)
-          .foregroundStyle(Theme.link)
-          .help("Open \(activity.summary)")
-          .accessibilityIdentifier("subagent-marker-open-\(row.id)")
-      }
-    } else {
-      Text("\(label) \(Text(activity.summary).foregroundStyle(.primary))")
+      line.append(contentDivider(), share: 1)
+      line.describeContent(row.text)
+      return line.named(
+        activity.kind == .subagentMarker ? "subagent-marker-\(row.id)" : "task-marker-\(row.id)")
     }
-  }
-}
-
-/// A separator hairline, one pixel high, that fills the width it is offered.
-private struct MarkerRule: View {
-  @Environment(\.displayScale) private var displayScale
-
-  var body: some View {
-    Rectangle()
-      .fill(.separator)
-      .frame(height: 1 / max(displayScale, 1))
-      .frame(minWidth: 0, maxWidth: .infinity)
-      .accessibilityHidden(true)
   }
 }

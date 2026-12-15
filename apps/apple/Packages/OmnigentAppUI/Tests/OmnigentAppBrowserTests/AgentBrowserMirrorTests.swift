@@ -1,11 +1,17 @@
 import Foundation
+import OmnigentPlatform
 import OmnigentViewTesting
 import OmnigentViewTextReading
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppBrowser
 @testable import OmnigentBrowser
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// A page the agent drives, whose snapshot the test decides.
 private final class SnapshotTab: BrowserTab {
@@ -68,12 +74,12 @@ struct AgentBrowserMirrorTests {
       ))
   }
 
-  private func mirror(_ tab: SnapshotTab) -> OffscreenWindow<AgentBrowserMirror> {
+  private func mirror(_ tab: SnapshotTab) -> OffscreenWindow<NSView> {
     OffscreenWindow(AgentBrowserMirror(tab: tab), width: 500, height: 300)
   }
 
   /// Waits on the main actor's queue for the mirror's first snapshot to land.
-  private func settle(_ screen: OffscreenWindow<AgentBrowserMirror>, _ tab: SnapshotTab)
+  private func settle(_ screen: OffscreenWindow<NSView>, _ tab: SnapshotTab)
     async throws
   {
     let deadline = ContinuousClock.now + .seconds(5)

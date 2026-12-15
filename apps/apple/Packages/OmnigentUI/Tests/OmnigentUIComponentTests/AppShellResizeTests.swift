@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -17,6 +17,8 @@
   /// and puts a shown one's in.
   private final class MountCountingView: NSView {
     var joined: () -> Void = {}
+    var width: CGFloat = 28
+    override var intrinsicContentSize: NSSize { CGSize(width: width, height: 28) }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
       super.viewWillMove(toWindow: newWindow)
@@ -24,69 +26,94 @@
     }
   }
 
-  private struct MountCounter: NSViewRepresentable {
-    let name: String
-    let mounts: ItemMounts
-
-    func makeNSView(context: Context) -> MountCountingView {
-      let view = MountCountingView()
-      view.joined = { [mounts, name] in mounts.counts[name, default: 0] += 1 }
-      return view
-    }
-
-    func updateNSView(_ view: MountCountingView, context: Context) {}
-  }
-
-  /// A shell with two trailing controls whose actual widths can differ from the page's estimate.
-  private struct TrailingItemsHarness: View {
+  /// Trailing controls in the native toolbar, with widths differing from the initial estimate.
+  private struct TrailingItemsHarness {
     let mounts: ItemMounts
     var trailing = 1
     var secondWidth: CGFloat = 28
 
-    var body: some View {
-      AppShell(
+    func window(width: CGFloat) async throws -> OffscreenWindow<NSView> {
+      let shell = AppShell(
         sidebar: SidebarFixture.state, selection: .constant(nil), searchText: .constant(""),
         actions: SidebarActions(sessions: SessionListActions()),
         tabs: (TabsState(tabs: [TabFixture.tab("a")], selectedID: "a"), TabActions())
-      ) { _ in
-        Text("detail")
-          .preference(key: TitlebarTrailingItems.self, value: trailing)
-          .toolbar {
-            ForEach(["first", "second"], id: \.self) { name in
-              ToolbarItem(placement: .primaryAction) {
-                MountCounter(name: name, mounts: mounts)
-                  .frame(width: name == "second" ? secondWidth : 28, height: 28)
-              }
-            }
-          }
+      ) { _, context in
+        context.titlebarTrailingItems?(trailing)
+        context.publishConversationToolbar?(
+          ConversationToolbarItems(
+            state: ConversationViewState(header: TranscriptFixture.header),
+            extras: ConversationExtras(), offersTerminal: false, tabsInTitlebar: true,
+            isRegular: true,
+            mode: .constant(.chat), showsInspector: .constant(false), showsInfo: .constant(false),
+            showShare: {}, titleMenu: { [] }))
+        return NSTextField(labelWithString: "detail")
       }
+      let screen = titledShell(shell.makeView(), width: width)
+      await screen.settleTasks()
+      let toolbar = try #require(screen.window.toolbar)
+      for (id, width, name) in [
+        ("workspace.controls", 28.0, "first"), ("workspace.actions", secondWidth, "second"),
+      ] {
+        let item = try #require(toolbar.items.first { $0.itemIdentifier.rawValue == id })
+        let slot = try #require(item.view as? NativeSlot)
+        let view = MountCountingView()
+        view.width = width
+        view.joined = { mounts.counts[name, default: 0] += 1 }
+        slot.content = view
+      }
+      screen.window.setContentSize(CGSize(width: width, height: 701))
+      await screen.settleTasks()
+      return screen
     }
   }
 
   @Suite("The titlebar while the window resizes", .serialized)
   @MainActor
   struct AppShellResizeTests {
-    func titledShell(_ view: some View, width: CGFloat) -> OffscreenWindow<AnyView> {
-      let screen = OffscreenWindow(AnyView(view), width: width, height: 700)
-      screen.window.contentView = nil
-      screen.window.styleMask = [.titled, .resizable, .fullSizeContentView]
-      screen.host.sceneBridgingOptions = [.toolbars, .title]
-      screen.window.contentView = screen.host
-      screen.settle(0.5)
-      // The toolbar places its items in the first pass after the window has them. A taller
-      // window leaves the strip as it is.
-      screen.window.setContentSize(CGSize(width: width, height: 701))
-      screen.settle(0.5)
-      return screen
+    @Test(
+      "Moving a split workspace to a smaller display keeps both columns and the tabs in the window")
+    func smallerDisplay() async throws {
+      let split = TabSplitState(
+        leadingID: "one", trailingID: "two", focused: .trailing, fraction: 0.57)
+      let chat = NSView()
+      let browser = NSView()
+      var tabs = TabsState(tabs: [TabFixture.tab("one"), TabFixture.tab("two")], selectedID: "two")
+      tabs.split = split
+      let shell = AppShell(
+        sidebar: SidebarFixture.state, selection: .constant(nil), searchText: .constant(""),
+        actions: SidebarActions(sessions: SessionListActions()),
+        tabs: (tabs, TabActions())
+      ) { _, context in
+        TabSplitView(split: split, actions: TabActions()) { side, _ in
+          side == .leading ? chat : browser
+        }.makeView(in: context)
+      }
+      let screen = titledShell(shell.makeView(), width: 2_560, height: 1_500)
+      defer { screen.close() }
+      let toolbar = try #require(screen.window.toolbar)
+      let tabsItem = try #require(
+        toolbar.items.first { $0.itemIdentifier.rawValue == "workspace.tabs" })
+      for width in [1_728, 1_280, 2_560, 1_440] as [CGFloat] {
+        screen.window.setContentSize(CGSize(width: width, height: (width * 0.61).rounded()))
+        await screen.settleTasks()
+        let left = chat.convert(chat.bounds, to: nil)
+        let right = browser.convert(browser.bounds, to: nil)
+        #expect(left.minX >= AppShellMetrics.sidebarMinWidth)
+        #expect(abs(right.maxX - width) < 1)
+        #expect(abs(left.maxX - right.minX) <= 1)
+        #expect(abs(left.width - (left.width + right.width) * split.fraction) <= 1)
+        #expect(tabsItem.isVisible)
+      }
     }
 
     @Test("Growing the titlebar after a sidebar collapse keeps the trailing controls mounted")
-    func sidebarKeepsTrailingItems() throws {
+    func sidebarKeepsTrailingItems() async throws {
       let mounts = ItemMounts()
-      let screen = titledShell(TrailingItemsHarness(mounts: mounts, trailing: 2), width: 1_440)
+      let screen = try await TrailingItemsHarness(mounts: mounts, trailing: 2).window(width: 1_440)
       defer { screen.close() }
       let toolbar = try #require(screen.window.toolbar)
-      let strip = try #require(toolbar.items.first?.view)
+      let strip = try #require(
+        toolbar.items.first { $0.itemIdentifier.rawValue == "workspace.tabs" }?.view)
       let originalWidth = strip.frame.width
       let originalMounts = mounts.counts
       #expect(originalMounts.keys.sorted() == ["first", "second"])
@@ -101,12 +128,15 @@
       }
       let controller = try #require(findSplit(screen.host))
       controller.toggleSidebar(nil)
-      screen.settle(0.5)
+      await screen.settleTasks()
       #expect(strip.frame.width > originalWidth)
       #expect(mounts.counts == originalMounts)
       controller.toggleSidebar(nil)
-      screen.settle(0.5)
-      #expect(strip.frame.width == originalWidth)
+      await screen.settleTasks()
+      let restored = await screen.waitUntil(timeout: .seconds(1)) {
+        strip.frame.width == originalWidth
+      }
+      #expect(restored)
       #expect(mounts.counts == originalMounts)
     }
 
@@ -117,22 +147,28 @@
     @Test(
       "A resize step folds no shown trailing item and shows no folded one",
       arguments: [28.0, 820.0])
-    func resizeKeepsTrailingItems(secondWidth: CGFloat) throws {
+    func resizeKeepsTrailingItems(secondWidth: CGFloat) async throws {
       let mounts = ItemMounts()
-      let screen = titledShell(
-        TrailingItemsHarness(mounts: mounts, secondWidth: secondWidth), width: 1_100)
+      let screen = try await TrailingItemsHarness(mounts: mounts, secondWidth: secondWidth).window(
+        width: 1_100)
       defer { screen.close() }
       let toolbar = try #require(screen.window.toolbar)
       let shownAtRest = toolbar.items.map(\.isVisible)
       let fits = secondWidth == 28
-      #expect(shownAtRest == [true, true, true, true, fits])
+      let actions = try #require(
+        toolbar.items.first { $0.itemIdentifier.rawValue == "workspace.actions" })
+      #expect(actions.isVisible == fits)
+      #expect(
+        toolbar.items.first { $0.itemIdentifier.rawValue == "workspace.controls" }?.isVisible
+          == true)
       let mountsAtRest = mounts.counts
-      let strip = try #require(toolbar.items.first?.view)
+      let strip = try #require(
+        toolbar.items.first { $0.itemIdentifier.rawValue == "workspace.tabs" }?.view)
       let widthAtRest = strip.frame.width
 
       for width in [1_040, 980, 920, 980, 1_040, 1_100] as [CGFloat] {
         screen.window.setContentSize(CGSize(width: width, height: 700))
-        screen.settle(0.3)
+        await screen.settleTasks()
         #expect(mounts.counts == mountsAtRest, "at \(width)")
         #expect(toolbar.items.map(\.isVisible) == shownAtRest, "at \(width)")
         #expect(

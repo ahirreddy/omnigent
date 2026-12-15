@@ -1,20 +1,5 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
-
-  struct MacSessionFamilyDisclosure: NSViewRepresentable {
-    let sessionID: String
-    let isExpanded: Bool
-    let toggle: @MainActor () -> Void
-
-    func makeNSView(context: Context) -> MacSessionFamilyButton {
-      MacSessionFamilyButton()
-    }
-
-    func updateNSView(_ button: MacSessionFamilyButton, context: Context) {
-      button.show(sessionID: sessionID, expanded: isExpanded, toggle: toggle)
-    }
-  }
 
   final class MacSessionFamilyButton: NSButton {
     var willToggle: (() -> Void)?

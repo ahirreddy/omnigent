@@ -1,6 +1,6 @@
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   import UIKit
   @testable import OmnigentUIComponents
@@ -13,15 +13,9 @@
       let suite = "session-overview-\(UUID().uuidString)"
       let defaults = try #require(UserDefaults(suiteName: suite))
       defer { defaults.removePersistentDomain(forName: suite) }
-      let chrome = SessionChrome(
-        state: PreviewData.conversation, extras: ConversationExtras(),
-        actions: ConversationActions(), mode: .constant(.chat), showsInspector: .constant(false),
-        inspectorTab: .constant(.files), fork: .constant(nil))
-      let content = Text("Conversation").frame(maxWidth: .infinity, maxHeight: .infinity)
-        .sessionChrome(chrome).modifier(SessionOverviewWindowWidth())
-        .environment(\.offersSessionOverview, true).defaultAppStorage(defaults)
       let screen = try InProcessWindow(
-        content, width: 1366, height: 620, horizontalSizeClass: .regular)
+        view: overviewWindow(UIView(), defaults: defaults), width: 1366, height: 620,
+        horizontalSizeClass: .regular)
       defer { screen.close() }
       await screen.settle()
       let table = try #require(
@@ -46,9 +40,11 @@
             DetailSection(id: "overview_cost", title: "Session cost", text: "$12.50")
           ])
       ]
+      var context = NativeViewContext()
+      context.offersSessionOverview = true
       let screen = try InProcessWindow(
-        SessionCostChip(state: state, costs: nil)
-          .environment(\.offersSessionOverview, true), width: 393, height: 640,
+        view: SessionCostChip(state: state, costs: nil).makeView(in: context), width: 393,
+        height: 640,
         horizontalSizeClass: .compact)
       defer { screen.close() }
       try await screen.activate("header-session-cost")
@@ -76,8 +72,8 @@
           SessionOverviewRow(id: .cost, title: "Session cost", value: "$12"),
           SessionOverviewRow(id: .agents, title: "Sub-agents"),
         ] + agents
-      let host = UIHostingController(rootView: MobileSessionOverviewTable(rows: rows))
-      let screen = try InProcessWindow(controller: host, width: 300, height: 360)
+      let host = MobileSessionOverviewTable(rows: rows).makeView()
+      let screen = try InProcessWindow(view: host, width: 300, height: 360)
       defer { screen.close() }
       await screen.settle()
       let table = try #require(screen.views(UITableView.self).first)
@@ -95,12 +91,12 @@
       #expect(cell.accessibilityValue == "Estimated cost ~$0.10")
       let parked = table.contentOffset.y
       rows[62].value = "$0.28"
-      host.rootView = MobileSessionOverviewTable(rows: rows)
+      host.apply(MobileSessionOverviewTable(rows: rows), in: .init())
       await screen.settle()
       #expect(table.cellForRow(at: target) === cell && cell.accessibilityValue == "Cost $0.28")
       #expect(abs(table.contentOffset.y - parked) < 1)
       rows.insert(.init(id: .model("example"), title: "Example model", value: "$0.15"), at: 1)
-      host.rootView = MobileSessionOverviewTable(rows: rows)
+      host.apply(MobileSessionOverviewTable(rows: rows), in: .init())
       await screen.settle()
       #expect(abs(table.rectForRow(at: target).minY + 3 - table.contentOffset.y) < 2)
       #expect(table.cellForRow(at: target)?.accessibilityValue == "Cost $0.28")
@@ -115,9 +111,10 @@
         SessionOverviewRow(id: .agent("a"), title: "Agent with a longer descriptive name"),
         SessionOverviewRow(id: .failure, title: "Costs unavailable: Offline"),
       ]
+      var context = NativeViewContext()
+      context.dynamicTypeSize = InterfaceTextSize(.accessibilityExtraLarge)
       let screen = try InProcessWindow(
-        MobileSessionOverviewTable(rows: rows)
-          .environment(\.dynamicTypeSize, .accessibility3), width: 280, height: 540)
+        view: MobileSessionOverviewTable(rows: rows).makeView(in: context), width: 280, height: 540)
       defer { screen.close() }
       await screen.settle()
       let table = try #require(screen.views(UITableView.self).first)

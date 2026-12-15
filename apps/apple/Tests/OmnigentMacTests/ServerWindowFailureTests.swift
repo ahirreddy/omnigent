@@ -2,10 +2,10 @@ import AppKit
 import OmnigentAppUI
 import OmnigentCoreFFI
 import OmnigentDesktop
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentTestSupport
 import OmnigentViewTesting
-import SwiftUI
 import Testing
 
 #if OMNIGENT_CHROMIUM
@@ -19,39 +19,7 @@ import Testing
 @MainActor
 @Suite(.enabled(if: HostedOffscreen.isAllowed), .serialized)
 struct ServerWindowFailureTests {
-  @Observable
-  final class WindowBinding {
-    var id: ServerWindowID
-    init(_ id: ServerWindowID) { self.id = id }
-  }
-
-  /// Holds the inspector toggle the window publishes to the Debug menu.
-  final class InspectorToggle {
-    var current: CoreDebugToggle?
-  }
-
-  /// Reads the toggle as the Debug menu does.
-  struct InspectorProbe: View {
-    @FocusedValue(\.coreDebug) private var coreDebug
-    let toggle: InspectorToggle
-
-    var body: some View {
-      Color.clear.onChange(of: coreDebug != nil, initial: true) { toggle.current = coreDebug }
-    }
-  }
-
-  struct Host: View {
-    let binding: WindowBinding
-    let services: AppServices
-    let toggle: InspectorToggle
-
-    var body: some View {
-      ServerWindowRoot(
-        id: Binding(get: { binding.id }, set: { binding.id = $0 }), services: services
-      )
-      .background { InspectorProbe(toggle: toggle) }
-    }
-  }
+  typealias WindowBinding = ServerWindowRootTests.WindowBinding
 
   private func waitFor(_ condition: () -> Bool, seconds: Double = 10) async throws -> Bool {
     let deadline = Date(timeIntervalSinceNow: seconds)
@@ -62,7 +30,7 @@ struct ServerWindowFailureTests {
   /// An open window and what it was built over.
   @MainActor
   struct OpenWindow {
-    let screen: OffscreenWindow<Host>
+    let screen: OffscreenWindow<NSView>
     let binding: WindowBinding
     let scratch: TestScratch
     let http: FakeHttpTransport
@@ -81,7 +49,7 @@ struct ServerWindowFailureTests {
       makeDemoSession: { try FakeServerSession.make(http: http) })
     let binding = WindowBinding(ServerWindowID(serverURL: url))
     let screen = OffscreenWindow(
-      Host(binding: binding, services: scratch.services, toggle: InspectorToggle()),
+      binding.view(services: scratch.services),
       width: 1200, height: 800)
     return OpenWindow(screen: screen, binding: binding, scratch: scratch, http: http)
   }
@@ -115,17 +83,20 @@ struct ServerWindowFailureTests {
   @Test func theInspectorOpensFromTheDebugCommandAndDoneClosesIt() async throws {
     let scratch = try TestScratch(launchArguments: ["-OmnigentDemo"])
     defer { scratch.remove() }
-    let toggle = InspectorToggle()
     let binding = WindowBinding(ServerWindowID(serverURL: URL(string: ServerSession.demoServerURL)))
-    let screen = OffscreenWindow(
-      Host(binding: binding, services: scratch.services, toggle: toggle), width: 1200, height: 800)
+    let view = binding.view(services: scratch.services)
+    let screen = OffscreenWindow(view, width: 1200, height: 800)
     defer { screen.close() }
-    #expect(try await waitFor { toggle.current != nil }, "the window published no toggle")
-    try #require(toggle.current).toggle()
+    try #require(view.commandValues?.coreDebug).toggle()
     #expect(try await waitFor { screen.window.attachedSheet != nil }, "no inspector sheet")
 
-    let done = try #require(screen.controlFrames.last)
-    try screen.click(CGPoint(x: done.midX, y: done.midY))
+    let sheet = try #require(screen.window.attachedSheet)
+    func doneButton(_ view: NSView) -> NSButton? {
+      if let button = view as? NSButton, button.title == "Done" { return button }
+      return view.subviews.lazy.compactMap(doneButton).first
+    }
+    let content = try #require(sheet.contentView)
+    try #require(doneButton(content)).performClick(nil)
     #expect(try await waitFor { screen.window.attachedSheet == nil }, "Done left the sheet up")
   }
 
@@ -135,7 +106,7 @@ struct ServerWindowFailureTests {
     defer { scratch.remove() }
     let binding = WindowBinding(ServerWindowID(serverURL: nil))
     let root = ServerWindowRoot(
-      id: Binding(get: { binding.id }, set: { binding.id = $0 }), services: scratch.services)
+      id: NativeValue(get: { binding.id }, set: { binding.id = $0 }), services: scratch.services)
     var opened: [SettingsDestination] = []
     let spy = OpenSettingsDestinationAction { opened.append($0) }
     let session = ServerSession(connection: try await PreviewData.connectedDemoStore())
@@ -159,7 +130,7 @@ struct ServerWindowFailureTests {
     let url = try #require(URL(string: "https://omnigent.example.com"))
     let binding = WindowBinding(ServerWindowID(serverURL: nil))
     let root = ServerWindowRoot(
-      id: Binding(get: { binding.id }, set: { binding.id = $0 }), services: scratch.services)
+      id: NativeValue(get: { binding.id }, set: { binding.id = $0 }), services: scratch.services)
 
     root.openNewWindow(on: "session")
     try await Task.sleep(for: .milliseconds(50))
@@ -177,7 +148,8 @@ struct ServerWindowFailureTests {
     defer { unavailable.remove() }
     let noServer = WindowBinding(ServerWindowID(serverURL: nil))
     let noHost = ServerWindowRoot(
-      id: Binding(get: { noServer.id }, set: { noServer.id = $0 }), services: unavailable.services)
+      id: NativeValue(get: { noServer.id }, set: { noServer.id = $0 }),
+      services: unavailable.services)
     #expect(noHost.useThisMachine == nil)
 
     let scratch = try TestScratch(localServerCapability: .available)
@@ -190,7 +162,7 @@ struct ServerWindowFailureTests {
       return false
     }
     let root = ServerWindowRoot(
-      id: Binding(get: { noServer.id }, set: { noServer.id = $0 }), services: scratch.services)
+      id: NativeValue(get: { noServer.id }, set: { noServer.id = $0 }), services: scratch.services)
     let action = try #require(root.useThisMachine)
     let url = try #require(URL(string: "https://omnigent.example.com"))
 
@@ -207,7 +179,7 @@ struct ServerWindowFailureTests {
     defer { scratch.remove() }
     let binding = WindowBinding(ServerWindowID(serverURL: nil))
     let root = ServerWindowRoot(
-      id: Binding(get: { binding.id }, set: { binding.id = $0 }), services: scratch.services)
+      id: NativeValue(get: { binding.id }, set: { binding.id = $0 }), services: scratch.services)
     let session = try ServerSession.demo()
     root.configure(session)
     let file = scratch.desktop.localServer.cliConfigFile

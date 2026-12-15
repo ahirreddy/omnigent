@@ -310,6 +310,7 @@ public final class TabStore {
   /// out of view whose work stopped since the last call becomes unread.
   /// - Parameter current: The busy tabs now.
   public func noteBusy(_ current: Set<String>) {
+    guard current != busy else { return }
     let settled = busy.subtracting(current).subtracting(visibleIDs)
     busy = current
     let open = Set(tabs.map(\.id))

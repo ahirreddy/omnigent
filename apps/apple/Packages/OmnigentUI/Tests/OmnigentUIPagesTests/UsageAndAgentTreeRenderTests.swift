@@ -1,6 +1,6 @@
 #if os(macOS)
-  import Foundation
-  import SwiftUI
+  import AppKit
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -90,25 +90,28 @@
     }
 
     nonisolated static let screens: [ScreenCase] = [
-      ScreenCase("usage-realistic", realistic: true) {
-        UsageView(state: PreviewData.usage, actions: usageActions)
+      ScreenCase("usage-realistic", realistic: true) { environment in
+        UsageView(state: PreviewData.usage, actions: usageActions).makeView(in: environment)
       },
-      ScreenCase("usage-empty", realistic: true, narrowOnly: true) {
-        UsageView(state: UsageViewState(), actions: usageActions)
+      ScreenCase("usage-empty", realistic: true, narrowOnly: true) { environment in
+        UsageView(state: UsageViewState(), actions: usageActions).makeView(in: environment)
       },
-      ScreenCase("usage-loading", narrowOnly: true) {
-        UsageView(state: UsageViewState(isLoading: true), actions: usageActions)
+      ScreenCase("usage-loading", narrowOnly: true) { environment in
+        UsageView(state: UsageViewState(isLoading: true), actions: usageActions).makeView(
+          in: environment)
       },
-      ScreenCase("usage-load-error", narrowOnly: true) {
+      ScreenCase("usage-load-error", narrowOnly: true) { environment in
         UsageView(state: UsageViewState(loadError: HostileData.unbroken), actions: usageActions)
+          .makeView(in: environment)
       },
-      ScreenCase("usage-hostile") {
-        UsageView(state: hostileUsage, actions: usageActions)
+      ScreenCase("usage-hostile") { environment in
+        UsageView(state: hostileUsage, actions: usageActions).makeView(in: environment)
       },
-      ScreenCase("usage-long-total", narrowOnly: true) {
+      ScreenCase("usage-long-total", narrowOnly: true) { environment in
         UsageView(state: UsageViewState(totalText: HostileData.unbroken), actions: usageActions)
+          .makeView(in: environment)
       },
-      ScreenCase("usage-zero-and-negative-only", narrowOnly: true) {
+      ScreenCase("usage-zero-and-negative-only", narrowOnly: true) { environment in
         let amounts = [
           UsageAmount(label: "zero", costUSD: 0), UsageAmount(label: "negative", costUSD: -1),
         ]
@@ -119,34 +122,40 @@
               UsageAmount(label: "2026-10-18", costUSD: 0),
               UsageAmount(label: "2026-10-18", costUSD: -1),
             ], byHarness: amounts, byModel: amounts, sessions: sessionRows(2)),
-          actions: usageActions)
+          actions: usageActions
+        ).makeView(in: environment)
       },
-      ScreenCase("agent-tree-realistic", realistic: true) {
+      ScreenCase("agent-tree-realistic", realistic: true) { environment in
         AgentTreePanel(state: realisticTree, actions: AgentTreeActions(open: { _ in }, refresh: {}))
+          .makeView(in: environment)
       },
-      ScreenCase("agent-tree-empty", realistic: true, narrowOnly: true) {
+      ScreenCase("agent-tree-empty", realistic: true, narrowOnly: true) { environment in
         AgentTreePanel(
           state: AgentTreeState(nodes: [], currentID: "", isLoading: true),
-          actions: AgentTreeActions())
+          actions: AgentTreeActions()
+        ).makeView(in: environment)
       },
-      ScreenCase("agent-tree-empty-error", narrowOnly: true) {
+      ScreenCase("agent-tree-empty-error", narrowOnly: true) { environment in
         AgentTreePanel(
           state: AgentTreeState(nodes: [], currentID: "", errorMessage: HostileData.unbroken),
-          actions: AgentTreeActions())
+          actions: AgentTreeActions()
+        ).makeView(in: environment)
       },
-      ScreenCase("agent-tree-only-root", narrowOnly: true) {
+      ScreenCase("agent-tree-only-root", narrowOnly: true) { environment in
         AgentTreePanel(
           state: AgentTreeState(nodes: [AgentTreeNode(id: "r", name: "")], currentID: "r"),
-          actions: AgentTreeActions())
+          actions: AgentTreeActions()
+        ).makeView(in: environment)
       },
-      ScreenCase("agent-tree-hostile") {
+      ScreenCase("agent-tree-hostile") { environment in
         AgentTreePanel(state: hostileTree, actions: AgentTreeActions(open: { _ in }, refresh: {}))
+          .makeView(in: environment)
       },
-      ScreenCase("agent-graph-realistic", realistic: true, narrowOnly: true) {
-        AgentTreeGraph(state: realisticTree, open: { _ in })
+      ScreenCase("agent-graph-realistic", realistic: true, narrowOnly: true) { environment in
+        AgentTreeGraph(state: realisticTree, open: { _ in }).makeView(in: environment)
       },
-      ScreenCase("agent-graph-hostile", narrowOnly: true) {
-        AgentTreeGraph(state: hostileTree, open: { _ in })
+      ScreenCase("agent-graph-hostile", narrowOnly: true) { environment in
+        AgentTreeGraph(state: hostileTree, open: { _ in }).makeView(in: environment)
       },
     ]
 

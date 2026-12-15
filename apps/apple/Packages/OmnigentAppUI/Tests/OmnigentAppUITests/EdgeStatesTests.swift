@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import OmnigentAuthUI
 import OmnigentCoreFFI
@@ -6,7 +7,6 @@ import OmnigentUIComponents
 import OmnigentViewTesting
 import OmnigentViewTextReading
 import OmnigentWorkspaceUI
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI

@@ -1,62 +1,67 @@
 #if os(macOS)
   import AppKit
-  import ObjectiveC
-  import os
 
-  /// Counts how often SwiftUI updates the AppKit view behind a selectable `Text`. SwiftUI's
-  /// selectable text is an `NSTextField` subclass that is handed its string on every update, and
-  /// a new string makes AppKit rebuild the window's cursor rectangles.
-  nonisolated enum SelectableTextUpdates {
-    enum Failure: Error, CustomStringConvertible {
-      case noSelectableTextField
+  @testable import OmnigentUIComponents
 
-      var description: String {
-        "SwiftUI's selectable text field class (\(SelectableTextUpdates.className)) is gone"
+  /// The mounted message surfaces and pointer tracking areas during a scroll.
+  @MainActor
+  struct SelectableTextUpdates: Equatable {
+    private struct Surface: Equatable {
+      let document: UInt64
+      let raster: ObjectIdentifier?
+      let areas: [ObjectIdentifier]
+    }
+
+    private var surfaces: [ObjectIdentifier: Surface] = [:]
+    var isEmpty: Bool { surfaces.isEmpty }
+
+    init(in views: [NSView]) {
+      for view in views {
+        let document: MessageTextDocument
+        let target: NSView
+        let raster: ObjectIdentifier?
+        if let drawn = view as? MessageTextRasterView {
+          document = drawn.document
+          target = drawn
+          raster = ObjectIdentifier(drawn.raster)
+        } else if let live = view as? MessageTextContentView {
+          document = live.document
+          target = live.textView
+          raster = nil
+        } else {
+          continue
+        }
+        let areas = target.trackingAreas.filter { $0.options.contains(.cursorUpdate) }
+        surfaces[ObjectIdentifier(target)] = Surface(
+          document: document.serial, raster: raster, areas: areas.map(ObjectIdentifier.init))
       }
     }
 
-    /// The Objective-C name of SwiftUI's selectable text field.
-    static let className = "_TtC7SwiftUI18SelectionTextField"
-
-    private struct State {
-      var isInstalled = false
-      var isRecording = false
-      var count = 0
+    /// Also catch an in-place assignment of the same string to a live TextKit view.
+    static func recording(in views: [NSView], _ update: () -> Void) -> Int {
+      let edits = CharacterEdits()
+      let center = NotificationCenter.default
+      for case let text as NSTextView in views {
+        guard let storage = text.textContentStorage?.textStorage else { continue }
+        center.addObserver(
+          edits, selector: #selector(CharacterEdits.edited),
+          name: NSTextStorage.didProcessEditingNotification, object: storage)
+      }
+      defer { center.removeObserver(edits) }
+      update()
+      return edits.count
     }
 
-    private static let state = OSAllocatedUnfairLock(initialState: State())
-
-    /// Runs `update` and returns how many selectable texts were handed their string meanwhile.
     @MainActor
-    static func recording(_ update: () throws -> Void) throws -> Int {
-      try install()
-      state.withLock {
-        $0.isRecording = true
-        $0.count = 0
-      }
-      defer { state.withLock { $0.isRecording = false } }
-      try update()
-      return state.withLock { $0.count }
-    }
+    private final class CharacterEdits: NSObject {
+      private(set) var count = 0
 
-    private typealias Setter = @convention(c) (AnyObject, Selector, AnyObject?) -> Void
-
-    /// Wraps the field's string setter once per process; it counts while recording.
-    private static func install() throws {
-      guard !state.withLock({ $0.isInstalled }) else { return }
-      guard let field = NSClassFromString(className) else { throw Failure.noSelectableTextField }
-      let selector = #selector(setter: NSControl.attributedStringValue)
-      guard let method = unsafe class_getInstanceMethod(field, selector) else {
-        throw Failure.noSelectableTextField
+      @objc func edited(_ notification: Notification) {
+        guard let storage = notification.object as? NSTextStorage,
+          storage.editedMask.contains(.editedCharacters)
+        else { return }
+        count += 1
       }
-      let original = unsafe unsafeBitCast(method_getImplementation(method), to: Setter.self)
-      let counting: @convention(block) (AnyObject, AnyObject?) -> Void = { field, string in
-        state.withLock { if $0.isRecording { $0.count += 1 } }
-        original(field, selector, string)
-      }
-      unsafe class_replaceMethod(
-        field, selector, imp_implementationWithBlock(counting), method_getTypeEncoding(method))
-      state.withLock { $0.isInstalled = true }
     }
   }
 #endif

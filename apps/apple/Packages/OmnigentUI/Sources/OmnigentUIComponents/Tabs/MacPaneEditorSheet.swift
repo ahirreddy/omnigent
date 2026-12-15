@@ -1,13 +1,13 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// Presents the workspace editor on the initiating workspace window.
-  struct MacPaneEditorSheet: View {
+  struct MacPaneEditorSheet {
     let source: PaneArrangerButton
     let dismissed: () -> Void
 
-    var body: some View {
+    var panel: MacAttachedPanel<Panel> {
       MacAttachedPanel<Panel> { dismiss in
         let panel = Panel()
         panel.editor.dismiss = dismiss

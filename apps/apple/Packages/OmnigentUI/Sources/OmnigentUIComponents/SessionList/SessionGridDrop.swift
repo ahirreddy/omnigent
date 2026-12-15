@@ -1,11 +1,24 @@
 import CoreTransferable
 import Foundation
-public import SwiftUI
+public import OmnigentPlatform
 import UniformTypeIdentifiers
 
-extension EnvironmentValues {
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
+
+extension NativeViewContext {
   /// A keyboard move between grid cells asks the new cell's editor to take input.
-  @Entry public var gridComposerFocusRequest = 0
+  public var gridComposerFocusRequest: Int {
+    get { self[GridComposerFocusRequestOption.self] }
+    set { self[GridComposerFocusRequestOption.self] = newValue }
+  }
+
+  private enum GridComposerFocusRequestOption: NativeContextKey {
+    static let defaultValue: Int = 0
+  }
 }
 
 /// A saved grid or target session shown by its title.
@@ -25,16 +38,6 @@ nonisolated public struct SidebarGrid: Hashable, Sendable, Identifiable {
 extension SidebarGrid {
   var labelInfo: SidebarNavigationItem.LabelInfo {
     .init(title: title, symbol: "square.grid.2x2", identifier: "sidebar-grid-\(id)")
-  }
-
-  @MainActor func label(delete: (@MainActor () -> Void)?) -> some View {
-    Label(title, systemImage: labelInfo.symbol)
-      .accessibilityIdentifier(labelInfo.identifier)
-      .contextMenu {
-        if let delete {
-          Button(Self.deleteTitle, systemImage: "trash", role: .destructive, action: delete)
-        }
-      }
   }
 
   static var deleteTitle: String { String(localized: "Delete Grid") }
@@ -72,124 +75,188 @@ nonisolated struct GridCellDrag: Codable, Transferable {
   }
 }
 
-extension View {
-  /// A grid's cell title can be dragged to swap or rearrange its panes.
-  @ViewBuilder public func gridCellDrag(_ id: String, grid: String, account: String?) -> some View {
-    if let account { draggable(GridCellDrag(id: id, grid: grid, account: account)) } else { self }
+/// A conversation can receive another session at an edge, or a sibling pane at its center.
+public final class SessionGridDropView: NativeSlot {
+  private var account: String?
+  private var grid: String?
+  private var acceptsSessions = false
+  private var move: (@MainActor (String, TabPaneEdge?) -> Void)?
+  private var split: (@MainActor (String, TabPaneEdge) -> Void)?
+  private let highlight = CALayer()
+
+  /// Installs the native drop surface around a conversation.
+  public init(content: NativeView) {
+    super.init(frame: .zero)
+    self.content = content
+    highlight.isHidden = true
+    highlight.borderWidth = 2
+    highlight.zPosition = 1
+    #if os(macOS)
+      wantsLayer = true
+      layer?.addSublayer(highlight)
+    #else
+      layer.addSublayer(highlight)
+      addInteraction(UIDropInteraction(delegate: self))
+    #endif
   }
 
-  /// Accept a sidebar session on an edge of this conversation.
-  public func sessionGridDrop(
+  /// Use a content view when constructing a grid target.
+  @available(*, unavailable)
+  public required init?(coder: NSCoder) { nil }
+
+  /// Only cells belonging to this grid and sessions belonging to this account can be dropped.
+  public func configure(
     account: String?, grid: String? = nil, acceptsSessions: Bool = true,
     move: (@MainActor (String, TabPaneEdge?) -> Void)? = nil,
     split: @escaping @MainActor (String, TabPaneEdge) -> Void
-  ) -> some View {
-    modifier(
-      GridDropTarget(
-        account: account, grid: grid, acceptsSessions: acceptsSessions, move: move, split: split))
-  }
-}
-
-private struct GridDropTarget: ViewModifier {
-  let account: String?
-  let grid: String?
-  let acceptsSessions: Bool
-  let move: (@MainActor (String, TabPaneEdge?) -> Void)?
-  let split: @MainActor (String, TabPaneEdge) -> Void
-  @State private var size = CGSize.zero
-  @State private var preview: CGRect?
-
-  @ViewBuilder func body(content: Content) -> some View {
-    if let account {
-      content
-        .onGeometryChange(for: CGSize.self) {
-          $0.size
-        } action: {
-          size = $0
-        }
-        .onDrop(
-          of: (acceptsSessions ? [.gridSession] : []) + (grid == nil ? [] : [.gridCell]),
-          delegate: GridDropDelegate(
-            account: account, grid: grid, size: size, preview: $preview, move: move, split: split)
-        )
-        .overlay(alignment: .topLeading) {
-          if let preview {
-            Rectangle().fill(Color.accentColor.opacity(0.18))
-              .overlay { Rectangle().strokeBorder(Color.accentColor, lineWidth: 2) }
-              .frame(width: preview.width, height: preview.height)
-              .offset(x: preview.minX, y: preview.minY)
-              .allowsHitTesting(false)
-          }
-        }
-    } else {
-      content
-    }
-  }
-}
-
-private struct GridDropDelegate: DropDelegate {
-  let account: String
-  let grid: String?
-  let size: CGSize
-  @Binding var preview: CGRect?
-  let move: (@MainActor (String, TabPaneEdge?) -> Void)?
-  let split: @MainActor (String, TabPaneEdge) -> Void
-
-  func dropUpdated(info: DropInfo) -> DropProposal? {
-    let cell = info.hasItemsConforming(to: [.gridCell])
-    let bounds = CGRect(origin: .zero, size: size)
-    preview = cell && isCenter(info.location) ? bounds : target(info.location)?.preview
-    return DropProposal(operation: cell ? .move : .copy)
-  }
-
-  private func isCenter(_ point: CGPoint) -> Bool {
-    CGRect(origin: .zero, size: size).insetBy(dx: size.width / 4, dy: size.height / 4).contains(
-      point)
-  }
-
-  private func target(_ point: CGPoint) -> TabTileDrop? {
-    TabTileDrop.find(in: .pane("cell"), size: size, at: point)
-  }
-
-  func dropExited(info: DropInfo) { preview = nil }
-
-  func performDrop(info: DropInfo) -> Bool {
-    defer { preview = nil }
-    guard let edge = target(info.location)?.edge else { return false }
-    if let grid, let move, let provider = info.itemProviders(for: [.gridCell]).first {
-      let position = isCenter(info.location) ? nil : edge
-      _ = provider.loadTransferable(type: GridCellDrag.self) { result in
-        guard case .success(let cell) = result, cell.account == account, cell.grid == grid else {
-          return
-        }
-        Task { @MainActor in move(cell.id, position) }
+  ) {
+    self.account = account
+    self.grid = grid
+    self.acceptsSessions = acceptsSessions
+    self.move = move
+    self.split = split
+    #if os(macOS)
+      var types: [NSPasteboard.PasteboardType] = []
+      if account != nil {
+        if acceptsSessions { types.append(Self.sessionType) }
+        if grid != nil, move != nil { types.append(Self.cellType) }
       }
-      return true
-    }
-    guard let provider = info.itemProviders(for: [.gridSession]).first else { return false }
-    _ = provider.loadTransferable(type: GridSessionDrag.self) { result in
-      guard case .success(let row) = result, row.account == account else { return }
-      Task { @MainActor in split(row.id, edge) }
-    }
+      if registeredDraggedTypes != types {
+        unregisterDraggedTypes()
+        if !types.isEmpty { registerForDraggedTypes(types) }
+      }
+    #endif
+  }
+
+  private func target(at location: CGPoint) -> TabTileDrop? {
+    TabTileDrop.find(in: .pane("cell"), size: bounds.size, at: location)
+  }
+
+  @discardableResult
+  func perform(_ cell: GridCellDrag, at location: CGPoint) -> Bool {
+    guard cell.account == account, cell.grid == grid, let move, let target = target(at: location)
+    else { return false }
+    move(cell.id, target.isCenter ? nil : target.edge)
     return true
   }
+
+  @discardableResult
+  func perform(_ row: GridSessionDrag, at location: CGPoint) -> Bool {
+    guard acceptsSessions, row.account == account, let split, let target = target(at: location)
+    else { return false }
+    split(row.id, target.edge)
+    return true
+  }
+
+  private func preview(cell: Bool, at location: CGPoint) -> Bool {
+    guard let target = target(at: location) else {
+      highlight.isHidden = true
+      return false
+    }
+    let tint = NativeColor.systemAccent
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    highlight.backgroundColor = tint.withAlphaComponent(0.18).cgColor
+    highlight.borderColor = tint.cgColor
+    highlight.frame = cell ? target.highlight : target.preview
+    highlight.isHidden = false
+    CATransaction.commit()
+    return true
+  }
+
+  #if os(macOS)
+    private static let cellType = NSPasteboard.PasteboardType(UTType.gridCell.identifier)
+    private static let sessionType = NSPasteboard.PasteboardType(UTType.gridSession.identifier)
+
+    public override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+      draggingUpdated(sender)
+    }
+
+    public override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+      let types = sender.draggingPasteboard.types ?? []
+      let cell = types.contains(Self.cellType)
+      guard account != nil,
+        cell ? grid != nil && move != nil : acceptsSessions && types.contains(Self.sessionType),
+        preview(cell: cell, at: convert(sender.draggingLocation, from: nil))
+      else { return [] }
+      return cell ? .move : .copy
+    }
+
+    public override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+      highlight.isHidden = true
+    }
+
+    public override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+      highlight.isHidden = true
+      let point = convert(sender.draggingLocation, from: nil)
+      let board = sender.draggingPasteboard
+      if let data = board.data(forType: Self.cellType),
+        let cell = try? JSONDecoder().decode(GridCellDrag.self, from: data)
+      {
+        return perform(cell, at: point)
+      }
+      guard let data = board.data(forType: Self.sessionType),
+        let row = try? JSONDecoder().decode(GridSessionDrag.self, from: data)
+      else { return false }
+      return perform(row, at: point)
+    }
+  #endif
 }
 
-extension SidebarView {
-  @ViewBuilder var gridSection: some View {
-    if !state.grids.isEmpty {
-      Section("Grids", isExpanded: expansion(of: "Grids")) {
-        ForEach(state.grids) { grid in
-          gridRow(grid)
+#if os(iOS)
+  extension SessionGridDropView: UIDropInteractionDelegate {
+    private func provider(_ session: any UIDropSession, type: UTType) -> NSItemProvider? {
+      session.items.first { $0.itemProvider.hasItemConformingToTypeIdentifier(type.identifier) }?
+        .itemProvider
+    }
+
+    /// Matches the session and sibling pane formats accepted by the current board.
+    public func dropInteraction(
+      _ interaction: UIDropInteraction, canHandle session: any UIDropSession
+    ) -> Bool {
+      guard account != nil else { return false }
+      if grid != nil, move != nil, provider(session, type: .gridCell) != nil { return true }
+      return acceptsSessions && provider(session, type: .gridSession) != nil
+    }
+
+    /// Updates the split or swap preview as the drag crosses an edge.
+    public func dropInteraction(
+      _ interaction: UIDropInteraction, sessionDidUpdate session: any UIDropSession
+    ) -> UIDropProposal {
+      let cell = provider(session, type: .gridCell) != nil
+      guard preview(cell: cell, at: session.location(in: self)) else {
+        return UIDropProposal(operation: .cancel)
+      }
+      return UIDropProposal(operation: cell ? .move : .copy)
+    }
+
+    /// Clears the edge highlight when the pointer leaves.
+    public func dropInteraction(
+      _ interaction: UIDropInteraction, sessionDidExit session: any UIDropSession
+    ) { highlight.isHidden = true }
+
+    /// Clears the edge highlight after a drag cancellation.
+    public func dropInteraction(
+      _ interaction: UIDropInteraction, sessionDidEnd session: any UIDropSession
+    ) { highlight.isHidden = true }
+
+    /// Loads the selected payload and checks the destination when the data arrives.
+    public func dropInteraction(
+      _ interaction: UIDropInteraction, performDrop session: any UIDropSession
+    ) {
+      highlight.isHidden = true
+      let point = session.location(in: self)
+      if let provider = provider(session, type: .gridCell) {
+        _ = provider.loadTransferable(type: GridCellDrag.self) { [weak self] result in
+          guard case .success(let cell) = result else { return }
+          Task { @MainActor in self?.perform(cell, at: point) }
+        }
+      } else if let provider = provider(session, type: .gridSession) {
+        _ = provider.loadTransferable(type: GridSessionDrag.self) { [weak self] result in
+          guard case .success(let row) = result else { return }
+          Task { @MainActor in self?.perform(row, at: point) }
         }
       }
     }
   }
-
-  func gridRow(_ grid: SidebarGrid) -> some View {
-    grid.label(delete: grid.deleteAction(in: actions))
-      .tag(SidebarDestination.grid(grid.id))
-      .sidebarSelection(selection == .grid(grid.id))
-  }
-
-}
+#endif

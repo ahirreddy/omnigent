@@ -1,4 +1,6 @@
-import SwiftUI
+import CoreGraphics
+import Foundation
+import OmnigentPlatform
 
 #if os(iOS)
   import UIKit
@@ -115,11 +117,11 @@ enum DuoDisplays {
   /// "LCD-1", 2007x2853 px @3x with a native rotation of 270: the inner display, landscape.
   static let inner = CGSize(width: 951, height: 669)
   /// Outer corners: 8 pt along the spine on the left, 59 pt on the right.
-  static let outerCorners = RectangleCornerRadii(
+  static let outerCorners = CatalogCorners(
     topLeading: 8, bottomLeading: 8, bottomTrailing: 59, topTrailing: 59)
   static let innerCorner: CGFloat = 55
   /// Folded, the status bar and Dynamic Island take a column on the right, not the top.
-  static let outerSafeArea = EdgeInsets(top: 0, leading: 0, bottom: 34, trailing: 84)
+  static let outerSafeArea = ContentInsets(top: 0, leading: 0, bottom: 34, trailing: 84)
   /// The Dynamic Island in the outer display's status column: screenshots do not draw it, so
   /// its frame is inferred from the column and where the system puts the time below it.
   static let outerIsland = CGRect(x: 466 - 42 - 18.5, y: 11, width: 37, height: 62)
@@ -187,20 +189,20 @@ struct CatalogScreen: Hashable, Sendable, Identifiable {
   }
 
   /// The hardware's safe-area insets: status bar, Dynamic Island, home indicator.
-  var safeArea: EdgeInsets {
+  var safeArea: ContentInsets {
     switch (device, isLandscape) {
-    case (.mac, _): EdgeInsets()
-    case (.iPhone, false): EdgeInsets(top: 62, leading: 0, bottom: 34, trailing: 0)
-    case (.iPhone, true): EdgeInsets(top: 0, leading: 62, bottom: 21, trailing: 62)
-    case (.iPhoneSE, false): EdgeInsets(top: 20, leading: 0, bottom: 0, trailing: 0)
-    case (.iPhoneSE, true): EdgeInsets()
+    case (.mac, _): ContentInsets()
+    case (.iPhone, false): ContentInsets(top: 62, leading: 0, bottom: 34, trailing: 0)
+    case (.iPhone, true): ContentInsets(top: 0, leading: 62, bottom: 21, trailing: 62)
+    case (.iPhoneSE, false): ContentInsets(top: 20, leading: 0, bottom: 0, trailing: 0)
+    case (.iPhoneSE, true): ContentInsets()
     case (.duo, _) where !isUnfolded: DuoDisplays.outerSafeArea
     // iPads, and the unfolded Duo (iPad-like: the simulator cannot unfold to measure it).
-    default: EdgeInsets(top: 24, leading: 0, bottom: 20, trailing: 0)
+    default: ContentInsets(top: 24, leading: 0, bottom: 20, trailing: 0)
     }
   }
 
-  var horizontalSizeClass: UserInterfaceSizeClass {
+  var horizontalSizeClass: LayoutWidth {
     switch device.family {
     case .mac, .pad: .regular
     case .phone: .compact
@@ -209,7 +211,7 @@ struct CatalogScreen: Hashable, Sendable, Identifiable {
     }
   }
 
-  var verticalSizeClass: UserInterfaceSizeClass {
+  var verticalSizeClass: LayoutWidth {
     device.family == .phone && isLandscape ? .compact : .regular
   }
 
@@ -249,7 +251,7 @@ struct CatalogScreen: Hashable, Sendable, Identifiable {
   }
 
   /// The display's corner radii; only the folded Duo's differ, small along its spine.
-  var cornerRadii: RectangleCornerRadii {
+  var cornerRadii: CatalogCorners {
     let radius: CGFloat
     switch device {
     case .mac: radius = 10
@@ -260,23 +262,18 @@ struct CatalogScreen: Hashable, Sendable, Identifiable {
       radius = DuoDisplays.innerCorner
     default: radius = 18
     }
-    return RectangleCornerRadii(
+    return CatalogCorners(
       topLeading: radius, bottomLeading: radius, bottomTrailing: radius, topTrailing: radius)
   }
 
-  /// The display's outline.
-  var displayShape: UnevenRoundedRectangle {
-    UnevenRoundedRectangle(cornerRadii: cornerRadii, style: .continuous)
-  }
-
   /// Bezel around the display: top, sides, bottom (the SE keeps its forehead and chin).
-  var bezel: EdgeInsets {
+  var bezel: ContentInsets {
     switch (device, isLandscape) {
-    case (.mac, _): EdgeInsets()
-    case (.iPhoneSE, false): EdgeInsets(top: 92, leading: 18, bottom: 92, trailing: 18)
-    case (.iPhoneSE, true): EdgeInsets(top: 18, leading: 92, bottom: 18, trailing: 92)
-    case (.iPhone, _), (.duo, _): EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12)
-    default: EdgeInsets(top: 22, leading: 22, bottom: 22, trailing: 22)
+    case (.mac, _): ContentInsets()
+    case (.iPhoneSE, false): ContentInsets(top: 92, leading: 18, bottom: 92, trailing: 18)
+    case (.iPhoneSE, true): ContentInsets(top: 18, leading: 92, bottom: 18, trailing: 92)
+    case (.iPhone, _), (.duo, _): ContentInsets(top: 12, leading: 12, bottom: 12, trailing: 12)
+    default: ContentInsets(top: 22, leading: 22, bottom: 22, trailing: 22)
     }
   }
 
@@ -287,4 +284,11 @@ struct CatalogScreen: Hashable, Sendable, Identifiable {
       width: display.width + bezel.leading + bezel.trailing,
       height: display.height + bezel.top + bezel.bottom)
   }
+}
+
+struct CatalogCorners: Hashable, Sendable {
+  let topLeading: CGFloat
+  let bottomLeading: CGFloat
+  let bottomTrailing: CGFloat
+  let topTrailing: CGFloat
 }

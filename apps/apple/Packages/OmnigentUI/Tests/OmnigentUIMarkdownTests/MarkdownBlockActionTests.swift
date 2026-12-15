@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -36,7 +36,9 @@
     func codeDownloadSaves() async throws {
       let url = try exportURL("snippet.swift")
       SystemSideEffects.answer(panel: .OK, panelURL: url)
-      let screen = transcriptScreen(CodeBlockView(code: "let a = 1", language: "swift"))
+      let screen = transcriptScreen {
+        CodeBlockView(code: "let a = 1", language: "swift").makeView(in: $0)
+      }
       defer { screen.close() }
       let download = try #require(
         screen.allViews.compactMap { $0 as? NSButton }.first {
@@ -54,7 +56,9 @@
     func codeDownloadCancelled() async throws {
       let url = try exportURL("snippet.swift")
       SystemSideEffects.answer(panel: .cancel, panelURL: url)
-      let screen = transcriptScreen(CodeBlockView(code: "let a = 1", language: "swift"))
+      let screen = transcriptScreen {
+        CodeBlockView(code: "let a = 1", language: "swift").makeView(in: $0)
+      }
       defer { screen.close() }
       let download = try #require(
         screen.allViews.compactMap { $0 as? NSButton }.first {
@@ -72,11 +76,12 @@
 
     @Test("A table downloads as CSV and as Markdown, each to the file the panel names")
     func tableDownloads() async throws {
-      let screen = transcriptScreen(
-        MarkdownView("| Name | Size |\n| --- | ---: |\n| a | 1 |\n| b | 2 |"))
+      let screen = transcriptScreen {
+        MarkdownView("| Name | Size |\n| --- | ---: |\n| a | 1 |\n| b | 2 |").makeView(in: $0)
+      }
       defer { screen.close() }
       let frames = screen.controlFrames
-      #expect(frames.count == 3, "Copy, Download and Expand")
+      try #require(frames.count == 3, "Copy, Download and Expand")
       let download = CGPoint(x: frames[1].midX, y: frames[1].midY)
 
       let csv = try exportURL("table.csv")
@@ -98,19 +103,19 @@
     // MARK: The enlarged image
 
     /// The enlarged image as a sheet, as the transcript shows it, drawn far larger than the sheet.
-    private func lightbox() -> OffscreenWindow<AnyView> {
-      let screen = OffscreenWindow(
-        AnyView(
-          ComposerSheetHost(
-            sheet: ImageLightbox(
-              image: Image(systemName: "photo"), size: CGSize(width: 4_000, height: 3_000),
-              title: "A chart"))), width: 1_000, height: 800)
+    private func lightbox() -> OffscreenWindow<NSView> {
+      let screen = OffscreenWindow(NSView(), width: 1000, height: 800)
+      let natural = CGSize(width: 4000, height: 3000)
+      let panel = MacChatImagePanel(
+        image: NSImage(size: natural), natural: natural, title: "A chart", document: nil,
+        owner: screen.window)
+      screen.window.beginSheet(panel)
       _ = MainLoop.settle(until: { screen.window.attachedSheet != nil })
       return screen
     }
 
     /// How many times larger than its viewport the image's canvas is, along its longer side.
-    private func extent(_ screen: OffscreenWindow<AnyView>) throws -> CGFloat {
+    private func extent(_ screen: OffscreenWindow<NSView>) throws -> CGFloat {
       let scroll = try #require(screen.allViews.compactMap { $0 as? NSScrollView }.first)
       let canvas = try #require(scroll.documentView).frame.size
       let viewport = scroll.contentView.bounds.size
@@ -119,7 +124,7 @@
 
     /// Expects the image's canvas to be `expected` viewports along its longer side.
     private func expectExtent(
-      _ expected: CGFloat, on screen: OffscreenWindow<AnyView>,
+      _ expected: CGFloat, on screen: OffscreenWindow<NSView>,
       sourceLocation: SourceLocation = #_sourceLocation
     ) throws {
       let found = try extent(screen)
@@ -129,7 +134,7 @@
     }
 
     /// The sheet's last four buttons: Zoom Out, Fit to Window, Zoom In and Done.
-    private func tap(_ button: LightboxButton, on screen: OffscreenWindow<AnyView>) throws {
+    private func tap(_ button: LightboxButton, on screen: OffscreenWindow<NSView>) throws {
       try screen.clickControl(at: screen.controlFrames.count - 1 - button.rawValue)
       screen.settle(0.1)
     }
@@ -170,7 +175,7 @@
       try expectExtent(8 / 1.5, on: screen)
     }
 
-    private func pressCommand(_ key: String, on screen: OffscreenWindow<AnyView>) throws -> Bool {
+    private func pressCommand(_ key: String, on screen: OffscreenWindow<NSView>) throws -> Bool {
       let sheet = screen.activeWindow
       let event = NSEvent.keyEvent(
         with: .keyDown, location: .zero, modifierFlags: .command,

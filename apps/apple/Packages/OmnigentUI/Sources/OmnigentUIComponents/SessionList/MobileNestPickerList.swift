@@ -1,16 +1,18 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
-  struct MobileNestPickerList: UIViewControllerRepresentable {
+  struct MobileNestPickerList: NativeControlConfiguration {
     let entries: [NestPickerEntry]
     let actions: NestPickerActions
 
-    func makeUIViewController(context: Context) -> MobileNestPickerController {
+    typealias Coordinator = Void
+    typealias Control = MobileNestPickerController
+    func makeControl(context: Context) -> MobileNestPickerController {
       MobileNestPickerController(style: .plain)
     }
 
-    func updateUIViewController(_ controller: MobileNestPickerController, context: Context) {
+    func refresh(_ controller: MobileNestPickerController, context: Context) {
       controller.update(entries: entries, actions: actions)
     }
   }
@@ -95,23 +97,6 @@
     ) {
       tableView.deselectRow(at: indexPath, animated: false)
       if let id = source.itemIdentifier(for: indexPath) { _ = activate(id) }
-    }
-  }
-
-  extension NestPickerEntry {
-    fileprivate var isAction: Bool {
-      switch self {
-      case .destination, .page: true
-      case .searching, .empty: false
-      }
-    }
-
-    fileprivate var accessibilityID: String? {
-      switch self {
-      case .destination(let row): "nest-destination-\(row.id)"
-      case .page: "nest-search-more"
-      case .searching, .empty: nil
-      }
     }
   }
 

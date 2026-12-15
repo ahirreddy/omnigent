@@ -1,4 +1,5 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
 
 /// Actions shared by the project board and its sidebar folder.
 struct ProjectMenu {
@@ -8,7 +9,7 @@ struct ProjectMenu {
   let actions: SidebarActions
   let rename: () -> Void
   let confirmDelete: () -> Void
-  var showAll: Binding<Bool>?
+  var showAll: NativeValue<Bool>?
 
   var commands: [PagePaletteAction] {
     var commands: [PagePaletteAction] = []
@@ -47,24 +48,10 @@ struct ProjectMenu {
     return .init("delete", "Delete project…", symbol: "trash") { confirmDelete() }
   }
 
-  @ViewBuilder var items: some View {
-    ForEach(commands, id: \.id) { command in
-      Button(LocalizedStringKey(command.title), systemImage: command.symbol, action: command.run)
-    }
-    sortPicker
-    if let showAll { Toggle("Show All Sessions", isOn: showAll) }
-    moveMenu
-    if let deleteCommand {
-      Divider()
-      Button(
-        LocalizedStringKey(deleteCommand.title), systemImage: deleteCommand.symbol,
-        role: .destructive, action: deleteCommand.run)
-    }
-  }
 }
 
 /// The viewer's mute control, shared by the sidebar and the project board.
-struct ProjectMuteButton: View {
+struct ProjectMuteButton {
   let project: SessionProject
   let actions: SidebarActions
 
@@ -79,9 +66,4 @@ struct ProjectMuteButton: View {
     }
   }
 
-  var body: some View {
-    if let command {
-      Button(LocalizedStringKey(command.title), systemImage: command.symbol, action: command.run)
-    }
-  }
 }

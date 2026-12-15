@@ -1,14 +1,16 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
-  extension PaneHeaderControls: NSViewRepresentable {
-    func makeNSView(context: Context) -> MacPaneHeaderBar { MacPaneHeaderBar() }
+  extension PaneHeaderControls {
+    func makeView(in context: NativeViewContext) -> MacPaneHeaderBar {
+      let bar = MacPaneHeaderBar(frame: .zero)
+      update(bar, in: context)
+      return bar
+    }
 
-    func updateNSView(_ view: MacPaneHeaderBar, context: Context) {
-      view.show(
-        self, mirrored: context.environment.layoutDirection == .rightToLeft,
-        enabled: context.environment.isEnabled)
+    func update(_ view: MacPaneHeaderBar, in context: NativeViewContext) {
+      view.show(self, mirrored: context.isRightToLeft, enabled: context.isEnabled)
     }
   }
 

@@ -1,131 +1,198 @@
+import Foundation
 import OmnigentPlatform
-import SwiftUI
 
-/// Every non-tool activity row.
-struct ActivityRowView: View, Equatable {
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+struct ActivityRowView: Equatable {
   let row: Row
 
-  static func == (lhs: Self, rhs: Self) -> Bool { lhs.row == rhs.row }
-
-  var body: some View {
-    if let activity = row.activity {
-      switch activity.kind {
-      case .reasoning: ReasoningRowView(row: row, activity: activity)
-      case .terminal: TerminalRowView(row: row, activity: activity)
-      case .error: ErrorRowView(row: row, activity: activity)
-      case .retry: RetryRowView(row: row, activity: activity)
-      case .compaction: CompactionRowView(row: row, activity: activity)
-      case .sidechat: SidechatRowView(row: row, activity: activity)
-      case .answeredDecision: AnsweredDecisionRow(row: row, activity: activity)
-      case .unknown: UnknownRowView(row: row, activity: activity)
-      case .systemNotice: SystemNoticeRowView(row: row, activity: activity)
-      case .subagentMarker, .taskMarker: ActivityMarkerRowView(row: row, activity: activity)
-      case .routing, .command, .resource, .file, .policy, .clientTask, .browser, .toolCall,
-        .toolResult, .nativeTool:
-        GenericActivityRowView(row: row, activity: activity)
-      }
-    } else {
-      UnknownRowView(
-        row: row,
-        activity: Activity(kind: .unknown, title: "Activity", summary: row.text))
+  func makeView(in context: NativeViewContext) -> NativeView {
+    if row.activity != nil, let step = TranscriptWorkedContent.Step(.activity(row)) {
+      return TranscriptInlineStep(step, in: context)
+    }
+    let activity = row.activity ?? Activity(kind: .unknown, title: "Activity", summary: row.text)
+    switch activity.kind {
+    case .reasoning: return ReasoningRowView(row: row, activity: activity).makeView(in: context)
+    case .terminal: return terminal(activity, in: context)
+    case .error: return ErrorRowView(row: row, activity: activity).makeView(in: context)
+    case .retry: return retry(activity, in: context)
+    case .sidechat: return sideChat(activity, in: context)
+    case .answeredDecision:
+      return AnsweredDecisionRow(row: row, activity: activity).makeView(in: context)
+    case .systemNotice:
+      return SystemNoticeRowView(row: row, activity: activity).makeView(in: context)
+    case .subagentMarker, .taskMarker:
+      return ActivityMarkerRowView(row: row, activity: activity).makeView(in: context)
+    case .unknown, .compaction, .routing, .command, .resource, .file, .policy, .clientTask,
+      .browser,
+      .toolCall, .toolResult, .nativeTool:
+      return recorded(activity, in: context)
     }
   }
-}
 
-private struct TerminalRowView: View {
-  let row: Row
-  let activity: Activity
-  @RowDisclosure private var disclosure
-  private var disclosureKey: String { "terminal-\(row.id)" }
-  private var isExpanded: Bool {
-    get { disclosure.choice(disclosureKey) ?? false }
-    nonmutating set { disclosure.choose(newValue, for: disclosureKey) }
+  private func retry(_ activity: Activity, in context: NativeViewContext) -> NativeView {
+    let label = NativeStack(.vertical, spacing: Theme.Spacing.tiny)
+    label.append(contentLabel(activity.title, font: context.font(.callout, weight: .medium)))
+    if !activity.summary.isEmpty {
+      label.append(
+        contentLabel(activity.summary, font: context.font(.caption1), color: .secondaryText))
+    }
+    let icon =
+      row.isStreaming
+      ? LiveIndicator.makeView(in: context)
+      : contentIcon("arrow.clockwise", color: Theme.warning.resolve(in: context))
+    return TurnStatusRow.make(glyph: icon, label: label).named("retry-\(row.id)")
   }
 
-  private var input: String? { activity.detail("input") }
-  private var stdout: String? { activity.detail("stdout") }
-  private var stderr: String? { activity.detail("stderr") }
-  private var hasOutput: Bool { stdout?.isEmpty == false || stderr?.isEmpty == false }
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      if hasOutput {
-        Button {
-          isExpanded.toggle()
-        } label: {
-          terminalHeader
+  private func terminal(_ activity: Activity, in context: NativeViewContext) -> NativeView {
+    let input = activity.detail("input")
+    let stdout = activity.detail("stdout")
+    let stderr = activity.detail("stderr")
+    let hasOutput = stdout?.isEmpty == false || stderr?.isEmpty == false
+    let expanded = RowDisclosure(context).binding("terminal-\(row.id)")
+    let stack = ObservedContent {
+      let card = NativeStack(.vertical)
+      card.backdrop = ThemeBackdrop(
+        .card(tint: .codeSurface, stroke: .border), in: context, radius: Theme.Radius.medium)
+      let title =
+        input.flatMap { $0.isEmpty ? nil : "$ \($0)" }
+        ?? (hasOutput ? "Terminal output" : "Terminal (no output)")
+      let header = ExpandableHeader(
+        isExpanded: expanded, systemImage: "apple.terminal", tint: .success,
+        title: title, titleLineLimit: 1, monospacedTitle: true, isEnabled: hasOutput,
+        identifier: "terminal-toggle-\(row.id)",
+        accessory: row.isStreaming ? LiveIndicator.makeView(in: context) : nil)
+      card.append(header.makeView(in: context))
+      if expanded.value {
+        let output = NativeStack(
+          .vertical, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium))
+        for (line, color) in [(stdout, NativeColor.primaryText), (stderr, NativeColor.systemRed)] {
+          guard let line, !line.isEmpty else { continue }
+          let label = contentLabel(line, font: Theme.codeFont, color: color, selectable: true)
+          output.append(NativeScrollPane(content: label, axis: .horizontal))
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(input.map { "Terminal command \($0)" } ?? "Terminal output")
-        .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
-        .accessibilityIdentifier("terminal-toggle-\(row.id)")
-      } else {
-        terminalHeader
-          .accessibilityElement(children: .combine)
+        output.append(
+          contentLabel(
+            "Recorded output. Nothing runs on this device.", font: context.font(.caption2),
+            color: .secondaryText))
+        card.append(output)
       }
-      if isExpanded {
-        VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-          if let stdout, !stdout.isEmpty { terminalText(stdout, color: .primary) }
-          if let stderr, !stderr.isEmpty { terminalText(stderr, color: .red) }
-          Label("Recorded output. Nothing runs on this device.", systemImage: "info.circle")
-            .font(.caption2)
-            .foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, Theme.Spacing.medium)
-        .padding(.bottom, Theme.Spacing.medium)
+      return card
+    }
+    return ContentMenuHost(stack) { _ in
+      var items: [TabMenuEntry] = []
+      if let input {
+        items.append(
+          .action(.init(title: "Copy Command", symbol: "doc.on.doc") { Pasteboard.copy(input) }))
       }
-    }
-    .background(
-      Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: Theme.Radius.medium)
-    )
-    .overlay {
-      RoundedRectangle(cornerRadius: Theme.Radius.medium).strokeBorder(.separator.opacity(0.5))
-    }
-    .contextMenu {
-      if let input { Button("Copy Command", systemImage: "doc.on.doc") { Pasteboard.copy(input) } }
-      if let stdout { Button("Copy Output", systemImage: "doc.on.doc") { Pasteboard.copy(stdout) } }
-    }
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("terminal-\(row.id)")
+      if let stdout {
+        items.append(
+          .action(.init(title: "Copy Output", symbol: "doc.on.doc") { Pasteboard.copy(stdout) }))
+      }
+      return items
+    }.named("terminal-\(row.id)")
   }
 
-  private var terminalHeader: some View {
-    HStack(spacing: Theme.Spacing.small) {
-      Image(systemName: "apple.terminal")
-        .foregroundStyle(.green)
-        .accessibilityHidden(true)
-      if let input, !input.isEmpty {
-        Text("\(Text(verbatim: "$").foregroundStyle(.green).bold()) \(input)")
-          .font(Theme.codeFont)
-          .lineLimit(1)
-      } else {
-        Text(hasOutput ? "Terminal output" : "Terminal (no output)")
-          .font(Theme.codeFont)
-          .foregroundStyle(.secondary)
-      }
-      Spacer(minLength: 8)
-      if row.isStreaming { ProgressView().controlSize(.small) }
-      if hasOutput {
-        Image(systemName: "chevron.right")
-          .font(.caption.weight(.semibold))
-          .foregroundStyle(.tertiary)
-          .rotationEffect(.degrees(isExpanded ? 90 : 0))
-          .accessibilityHidden(true)
-      }
+  private func sideChat(_ activity: Activity, in context: NativeViewContext) -> NativeView {
+    let box = NativeStack(
+      .vertical, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium))
+    let line = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
+    line.append(contentIcon("bubble.left.and.text.bubble.right"))
+    line.append(
+      contentLabel(
+        "Side question", font: context.font(.caption1, weight: .semibold), color: .secondaryText),
+      share: 1)
+    if let open = context.conversationActions.openSideChat {
+      let button = ContentAction(
+        "Open in Tab", symbol: "rectangle.portrait.and.arrow.right", iconOnly: true, in: context
+      ) { open(row) }
+      button.explain("Open this side question in its own tab")
+      line.append(button.named("sidechat-open-tab-\(row.id)"))
     }
-    .padding(.horizontal, Theme.Spacing.medium)
-    .padding(.vertical, 7)
-    .contentShape(Rectangle())
+    box.append(line)
+    if let question = activity.detail("question") {
+      box.append(
+        contentLabel(question, font: context.font(.body, weight: .medium), selectable: true))
+    }
+    if let answer = activity.detail("answer") {
+      box.append(MarkdownView(answer).makeView(in: context))
+    } else if !activity.summary.isEmpty {
+      box.append(
+        contentLabel(activity.summary, font: context.font(.callout), color: .secondaryText))
+    }
+    let group = NativeStack(.horizontal)
+    group.append(contentDivider(vertical: true), fixed: 3)
+    group.append(box, share: 1)
+    return group.named("sidechat-\(row.id)")
   }
 
-  private func terminalText(_ text: String, color: Color) -> some View {
-    SidewaysScrollView {
-      Text(verbatim: text)
-        .font(Theme.codeFont)
-        .foregroundStyle(color)
-        .textSelection(.enabled)
-        .fixedSize(horizontal: true, vertical: true)
+  private func recorded(_ activity: Activity, in context: NativeViewContext) -> NativeView {
+    let unknown = activity.kind == .unknown
+    let compacted = activity.kind == .compaction
+    let prefix = unknown ? "unknown" : (compacted ? "compaction" : "activity")
+    let key = "\(prefix)-\(row.id)"
+    let disclosure = RowDisclosure(context).binding(key)
+    let color: ThemeColor =
+      if activity.isFailure { .failure } else if activity.kind == .policy {
+        .warning
+      } else if activity.kind == .routing { .system(.systemPurple) } else { .secondary }
+    return ObservedContent {
+      let stack = NativeStack(.vertical)
+      let tail = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
+      if unknown || compacted {
+        stack.backdrop = ThemeBackdrop(
+          .card(stroke: .border), in: context, radius: Theme.Radius.medium)
+      }
+      if unknown {
+        tail.append(
+          contentLabel("Unsupported", font: context.font(.caption1), color: .secondaryText))
+      } else if let status = activity.status, !status.isEmpty, !activity.isFailure {
+        tail.append(
+          contentLabel(
+            status.replacingOccurrences(of: "_", with: " ").capitalized,
+            font: context.font(.caption1), color: .secondaryText))
+      }
+      if activity.isFailure || row.isStreaming {
+        tail.append(
+          ActivityStatusView(isRunning: row.isStreaming, isFailure: activity.isFailure).makeView(
+            in: context))
+      }
+      stack.append(
+        ExpandableHeader(
+          isExpanded: disclosure, systemImage: activity.kind.systemImage, tint: color,
+          title: unknown && activity.title.isEmpty ? "Unsupported item" : activity.title,
+          subtitle: unknown && activity.summary.isEmpty
+            ? "This item type is not supported in the app yet." : activity.summary,
+          monospacedSubtitle: activity.kind == .command,
+          isEnabled: !activity.details.isEmpty || !row.attachments.isEmpty,
+          identifier: "\(prefix)-toggle-\(row.id)", accessory: tail
+        ).makeView(in: context))
+      if disclosure.value {
+        stack.append(details(activity, in: context))
+      }
+      return stack.named(key)
     }
+  }
+
+  private func details(_ activity: Activity, in context: NativeViewContext) -> NativeView {
+    let details = NativeStack(
+      .vertical, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium))
+    if [.browser, .clientTask].contains(activity.kind) {
+      details.append(
+        contentLabel(
+          "Recorded activity only. Nothing runs on this device.", font: context.font(.caption1),
+          color: .secondaryText))
+    }
+    details.append(
+      DetailSectionsView(sections: activity.details, rowID: row.id).makeView(in: context))
+    if !row.attachments.isEmpty {
+      details.append(AttachmentStrip(attachments: row.attachments).makeView(in: context))
+    }
+    return details
   }
 }
 
@@ -134,217 +201,5 @@ extension FailureRecovery {
   var title: String { self == .continue ? "Retry" : "Resume" }
   var help: String {
     self == .continue ? "Continue the turn from where it stopped" : "Restart the agent and continue"
-  }
-}
-
-private struct RetryRowView: View {
-  let row: Row
-  let activity: Activity
-
-  var body: some View {
-    HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.small) {
-      // The system spinner animates in the render server; a symbol effect redraws every frame.
-      if row.isStreaming {
-        ProgressView().controlSize(.small).accessibilityHidden(true)
-      } else {
-        Image(systemName: "arrow.clockwise")
-          .foregroundStyle(Theme.warning)
-          .accessibilityHidden(true)
-      }
-      VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
-        Text(activity.title).font(Theme.Typography.label)
-        if !activity.summary.isEmpty {
-          Text(activity.summary).font(.caption).foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-      }
-    }
-    .padding(.horizontal, Theme.Spacing.small)
-    .accessibilityElement(children: .combine)
-    .accessibilityIdentifier("retry-\(row.id)")
-  }
-}
-
-private struct CompactionRowView: View {
-  let row: Row
-  let activity: Activity
-  @RowDisclosure private var disclosure
-  private var disclosureKey: String { "compaction-\(row.id)" }
-  private var isExpanded: Bool {
-    get { disclosure.choice(disclosureKey) ?? false }
-    nonmutating set { disclosure.choose(newValue, for: disclosureKey) }
-  }
-
-  var body: some View {
-    VStack(spacing: Theme.Spacing.small) {
-      Button {
-        isExpanded.toggle()
-      } label: {
-        HStack(spacing: Theme.Spacing.medium) {
-          line
-          Label(activity.title, systemImage: "arrow.down.right.and.arrow.up.left")
-            .font(Theme.Typography.section)
-            .foregroundStyle(.secondary)
-            .fixedSize()
-          line
-        }
-        .contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-      .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
-      .accessibilityIdentifier("compaction-toggle-\(row.id)")
-      if isExpanded {
-        DetailSectionsView(sections: activity.details, rowID: row.id)
-          .padding(Theme.Spacing.medium)
-          .cardSurface(cornerRadius: Theme.Radius.medium)
-      }
-    }
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("compaction-\(row.id)")
-  }
-
-  private var line: some View {
-    Rectangle().fill(.separator).frame(height: 0.5)
-  }
-}
-
-private struct SidechatRowView: View {
-  let row: Row
-  let activity: Activity
-  @Environment(\.conversationActions) private var actions
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      HStack {
-        Label("Side question", systemImage: "bubble.left.and.text.bubble.right")
-          .font(.caption.weight(.semibold))
-          .foregroundStyle(.secondary)
-        Spacer(minLength: 0)
-        if let openSideChat = actions.openSideChat {
-          Button("Open in Tab", systemImage: "rectangle.portrait.and.arrow.right") {
-            openSideChat(row)
-          }
-          .labelStyle(.iconOnly)
-          .buttonStyle(.borderless)
-          .help("Open this side question in its own tab")
-          .accessibilityIdentifier("sidechat-open-tab-\(row.id)")
-        }
-      }
-      if let question = activity.detail("question") {
-        Text(verbatim: question)
-          .font(Theme.Typography.label)
-          .textSelection(.enabled)
-          .fixedSize(horizontal: false, vertical: true)
-      }
-      if let answer = activity.detail("answer") {
-        MarkdownView(answer).font(.callout)
-      } else if !activity.summary.isEmpty {
-        Text(activity.summary).font(.callout).foregroundStyle(.secondary)
-      }
-    }
-    .padding(Theme.Spacing.medium)
-    .overlay(alignment: .leading) {
-      Rectangle().fill(ThemeColor.border).frame(width: 3)
-    }
-    .cardSurface(cornerRadius: Theme.Radius.medium)
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("sidechat-\(row.id)")
-  }
-}
-
-private struct UnknownRowView: View {
-  let row: Row
-  let activity: Activity
-  @RowDisclosure private var disclosure
-  private var disclosureKey: String { "unknown-\(row.id)" }
-  private var isExpanded: Bool {
-    get { disclosure.choice(disclosureKey) ?? false }
-    nonmutating set { disclosure.choose(newValue, for: disclosureKey) }
-  }
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      ExpandableHeader(
-        isExpanded: disclosure.binding(disclosureKey), systemImage: "questionmark.square.dashed",
-        title: activity.title.isEmpty ? "Unsupported item" : activity.title,
-        subtitle: activity.summary.isEmpty
-          ? "This item type is not supported in the app yet." : activity.summary,
-        isEnabled: !activity.details.isEmpty, identifier: "unknown-toggle-\(row.id)"
-      ) {
-        Pill(text: "Unsupported")
-      }
-      if isExpanded {
-        DetailSectionsView(sections: activity.details, rowID: row.id)
-          .padding(.horizontal, Theme.Spacing.medium)
-          .padding(.bottom, Theme.Spacing.medium)
-      }
-    }
-    .background {
-      RoundedRectangle(cornerRadius: Theme.Radius.medium)
-        .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-        .foregroundStyle(.tertiary)
-    }
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("unknown-\(row.id)")
-  }
-}
-
-private struct GenericActivityRowView: View {
-  let row: Row
-  let activity: Activity
-  @RowDisclosure private var disclosure
-  private var disclosureKey: String { "activity-\(row.id)" }
-  private var isExpanded: Bool {
-    get { disclosure.choice(disclosureKey) ?? false }
-    nonmutating set { disclosure.choose(newValue, for: disclosureKey) }
-  }
-
-  private var tint: ThemeColor {
-    if activity.isFailure { return Theme.failure }
-    switch activity.kind {
-    case .policy: return Theme.warning
-    case .routing: return .system(.purple)
-    default: return Theme.secondary
-    }
-  }
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      ExpandableHeader(
-        isExpanded: disclosure.binding(disclosureKey), systemImage: activity.kind.systemImage,
-        tint: tint,
-        title: activity.title, subtitle: activity.summary,
-        monospacedSubtitle: activity.kind == .command,
-        isEnabled: !activity.details.isEmpty, identifier: "activity-toggle-\(row.id)"
-      ) {
-        HStack(spacing: Theme.Spacing.small) {
-          if let status = activity.status, !status.isEmpty, !activity.isFailure {
-            Text(status.replacingOccurrences(of: "_", with: " ").capitalized)
-              .font(.caption)
-              .foregroundStyle(.secondary)
-          }
-          if activity.isFailure || row.isStreaming {
-            ActivityStatusView(isRunning: row.isStreaming, isFailure: activity.isFailure)
-          }
-        }
-      }
-      if isExpanded {
-        VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-          if [.browser, .clientTask].contains(activity.kind) {
-            Label(
-              "Recorded activity only. Nothing runs on this device.", systemImage: "info.circle"
-            )
-            .font(.caption)
-            .foregroundStyle(.secondary)
-          }
-          DetailSectionsView(sections: activity.details, rowID: row.id)
-          AttachmentStrip(attachments: row.attachments)
-        }
-        .padding(.horizontal, Theme.Spacing.medium)
-        .padding(.bottom, Theme.Spacing.medium)
-      }
-    }
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("activity-\(row.id)")
   }
 }

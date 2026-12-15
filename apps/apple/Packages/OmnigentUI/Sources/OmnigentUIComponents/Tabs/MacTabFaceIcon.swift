@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// Keeps the decoded favicon when a tab changes its status, focus, or hover state.
   final class MacTabFaceIcon: NSView {
@@ -41,7 +41,7 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func show(_ tab: TabItemState, selected: Bool, environment: EnvironmentValues) {
+    func show(_ tab: TabItemState, selected: Bool, environment: NativeViewContext) {
       let newIcon = data != tab.favicon
       if newIcon {
         data = tab.favicon
@@ -60,12 +60,12 @@
         needsLayout = true
       }
       guard let marks else { return }
-      let surface = ThemeColor.surface.resolve(in: environment).resolve(in: environment).cgColor
+      let surface = ThemeColor.surface.resolve(in: environment).cgColor
       marks.pinned.isHidden = dot == nil
       marks.pinned.layer?.backgroundColor =
-        dot?.resolve(in: environment).resolve(in: environment).cgColor
+        dot?.resolve(in: environment).cgColor
       marks.profile.isHidden = tab.profileColor == nil
-      marks.profile.layer?.backgroundColor = tab.profileColor?.resolve(in: environment).cgColor
+      marks.profile.layer?.backgroundColor = tab.profileColor?.resolved(in: environment).cgColor
       marks.profile.layer?.borderColor = surface
       marks.agent.isHidden = tab.agentControl == nil
       if let control = tab.agentControl {
@@ -75,7 +75,7 @@
         marks.agent.contentTintColor = control == .active ? .white : .secondaryLabelColor
         marks.agent.layer?.backgroundColor =
           control == .active
-          ? Color.accentColor.resolve(in: environment).cgColor : surface
+          ? NativeColor.systemAccent.resolved(in: environment).cgColor : surface
         marks.agent.layer?.borderColor = NSColor.separatorColor.cgColor
       }
       lastControl = tab.agentControl

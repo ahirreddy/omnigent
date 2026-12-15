@@ -1,6 +1,5 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
   extension TranscriptTableController {
     /// Puts a change into the table without animation; kept rows on screen show their new
@@ -76,7 +75,7 @@
         }
       } else if finishedRead, isShown, !follow.follows,
         previous?.header.id == sessionID, anchor?.id == first.id,
-        case .header(let header) = first.content, header.historyControl != nil, cellStyle == .native
+        case .header(let header) = first.content, header.historyControl != nil
       {
         parkedHistoryHeight = tableView.rect(ofRow: 0).height
       }

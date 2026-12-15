@@ -1,23 +1,45 @@
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
 
-/// Asks before archiving sessions, or deleting a project, whose agents are still working.
-struct RunningWorkPrompts: ViewModifier {
-  let view: ConnectedServerView
+extension SidebarModel {
+  /// Keeps the current value readable from a native sheet's callbacks.
+  func binding<Value>(_ field: ReferenceWritableKeyPath<SidebarModel, Value>) -> NativeValue<Value>
+  {
+    NativeValue(get: { self[keyPath: field] }, set: { self[keyPath: field] = $0 })
+  }
+}
 
-  func body(content: Content) -> some View {
-    let model = Bindable(view.sidebarModel)
-    let view = view
-    content
-      .archiveRunningPrompt(model.archiveRunningRequest) { request in
-        view.requestArchive(request.sessionIDs, archived: true, confirmedRunning: true)
-      }
-      .projectDeleteRunningPrompt(model.projectDeleteRunning) { project in
-        Task { await view.connection.sessionList.deleteProject(ProjectSummary(project)) }
-      }
+extension ConnectedServerView {
+  /// The second prompt can follow confirmation that archiving will stop a running agent.
+  func presentSidebarAlerts(in context: NativeViewContext) {
+    let model = sidebarModel
+    if context.archiveRunningPrompt(
+      model.binding(\.archiveRunningRequest),
+      archive: { request in
+        requestArchive(request.sessionIDs, archived: true, confirmedRunning: true)
+      })
+    {
+      return
+    }
+    if context.projectDeleteRunningPrompt(
+      model.binding(\.projectDeleteRunning),
+      delete: { project in
+        Task { await connection.sessionList.deleteProject(ProjectSummary(project)) }
+      })
+    {
+      return
+    }
+    if context.archiveWorktreePrompt(model.binding(\.archiveRequest), choose: archiveAnswered) {
+      return
+    }
+    context.sessionRenamePrompt(
+      model.binding(\.renamingFromTab), text: model.binding(\.renameText)
+    ) { summary, title in
+      rename(summary.id, to: title)
+    }
   }
 }
 
@@ -97,20 +119,18 @@ extension ConnectedServerView {
   }
 
   /// The Share sheet a sidebar row opened.
-  var sidebarSharePresented: Binding<Bool> {
+  var sidebarSharePresented: NativeValue<Bool> {
     let model = sidebarModel
-    return Binding(get: { model.share != nil }, set: { if !$0 { model.share = nil } })
+    return NativeValue(get: { model.share != nil }, set: { if !$0 { model.share = nil } })
   }
 
-  @ViewBuilder var sidebarShareSheet: some View {
-    if let store = sidebarModel.share {
-      ShareSheet(
-        state: ShareAdapter.state(
-          store,
-          link: SidebarAdapter.webURL(
-            server: connection.connectedServer, sessionID: store.sessionID)),
-        actions: ShareAdapter.actions(store, openAutomation: openAutomationSharing)
-      ) { sidebarModel.share = nil }
-    }
+  func sidebarShareSheet(_ store: ShareStore) -> ShareSheet {
+    ShareSheet(
+      state: ShareAdapter.state(
+        store,
+        link: SidebarAdapter.webURL(
+          server: connection.connectedServer, sessionID: store.sessionID)),
+      actions: ShareAdapter.actions(store, openAutomation: openAutomationSharing)
+    ) { sidebarModel.share = nil }
   }
 }

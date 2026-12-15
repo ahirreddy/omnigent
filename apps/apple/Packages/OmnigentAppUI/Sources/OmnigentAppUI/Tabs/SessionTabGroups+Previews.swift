@@ -1,5 +1,5 @@
+import OmnigentPlatform
 import OmnigentUIComponents
-import SwiftUI
 
 #if os(iOS)
   extension SessionTabGroups {
@@ -11,17 +11,3 @@ import SwiftUI
     }
   }
 #endif
-
-extension View {
-  /// Marks the visible pane for the phone or tablet overview.
-  @ViewBuilder func tabOverviewSource(for tab: AppTab, in groups: SessionTabGroups) -> some View {
-    #if os(iOS)
-      tabPreviewSource(
-        tab.id,
-        allowed: tab.content.kind.allowsOverviewPicture
-          && tab.content.conversationID.map { groups.viewMode($0) != .terminal } != false)
-    #else
-      self
-    #endif
-  }
-}

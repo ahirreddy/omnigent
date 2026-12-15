@@ -1,132 +1,118 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
 
-/// Switch Host's fields for a new sandbox, as the web's: the repository cloned as the working
-/// directory and its branch, both optional, with the problem under the field it belongs to.
-struct HostMoveSandboxSection: View {
-  @Binding var repository: String
-  @Binding var branch: String
-  let problem: HostMoveRepoProblem?
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
-  var body: some View {
-    Section {
-      // The field's text is code; its label stays in the form's font.
-      LabeledContent("Repository (optional)") {
-        TextField(
-          "Repository (optional)", text: $repository, prompt: Text("https://github.com/org/repo")
-        )
-        .labelsHidden()
-        .font(Theme.codeFont)
-        .autocorrectionDisabled()
-        #if os(iOS)
-          .textInputAutocapitalization(.never)
-          .keyboardType(.URL)
-        #endif
-        .accessibilityIdentifier("switch-host-sandbox-repo")
-      }
-      if let problem, !problem.isBranch {
-        problemLabel(problem)
-      } else {
-        Text(
-          "Cloned into the sandbox as the session\u{2019}s working directory. Leave blank to "
-            + "start in an empty sandbox."
-        )
-        .font(.callout)
-        .foregroundStyle(.secondary)
-      }
-      LabeledContent("Branch (optional)") {
-        TextField("Branch (optional)", text: $branch, prompt: Text("main"))
-          .labelsHidden()
-          .font(Theme.codeFont)
-          .autocorrectionDisabled()
-          #if os(iOS)
-            .textInputAutocapitalization(.never)
-          #endif
-          .accessibilityIdentifier("switch-host-sandbox-branch")
-      }
-      if let problem, problem.isBranch {
-        problemLabel(problem)
-      }
-    } header: {
-      Label("Repository", systemImage: "arrow.triangle.branch")
-    } footer: {
-      Label(
-        "Files don\u{2019}t move into the sandbox. Anything uncommitted stays on the old machine, "
-          + "and the agent picks up in the new sandbox instead.",
-        systemImage: "exclamationmark.triangle"
-      )
-      .foregroundStyle(Theme.warning)
-      .accessibilityIdentifier("switch-host-sandbox-warning")
-    }
+func hostMoveField(_ prompt: String, text: NativeValue<String>, in context: NativeViewContext)
+  -> ContentField
+{
+  let field = ContentField(prompt, text: text, in: context)
+  field.setFont(.monospacedSystemFont(ofSize: context.font(.body).pointSize, weight: .regular))
+  field.setVerbatim()
+  return field
+}
+
+struct HostMoveSandboxSection {
+  let repository: NativeValue<String>
+  let branch: NativeValue<String>
+  let problem: @MainActor () -> HostMoveRepoProblem?
+
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let repo = hostMoveField("https://github.com/org/repo", text: repository, in: context)
+    #if os(iOS)
+      repo.field.keyboardType = .URL
+    #endif
+    let name = hostMoveField("main", text: branch, in: context)
+    let note =
+      "Cloned into the sandbox as the session’s working directory. Leave blank to "
+      + "start in an empty sandbox."
+    let warning =
+      "Files don’t move into the sandbox. Anything uncommitted stays on the old machine, "
+      + "and the agent picks up in the new sandbox instead."
+    return context.formSection(
+      "Repository",
+      views: [
+        ContentPair(
+          contentLabel("Repository (optional)", font: context.font(.body)),
+          repo.named("switch-host-sandbox-repo")),
+        ObservedContent(reading: problem) { issue in
+          guard let issue, !issue.isBranch else { return context.formDetail(note) }
+          return problemLabel(issue, in: context)
+        },
+        ContentPair(
+          contentLabel("Branch (optional)", font: context.font(.body)),
+          name.named("switch-host-sandbox-branch")),
+        ObservedContent(reading: problem) { issue in
+          guard let issue, issue.isBranch else { return nil }
+          return problemLabel(issue, in: context)
+        },
+        contentCaption(
+          warning, symbol: "exclamationmark.triangle", in: context,
+          color: Theme.warning.resolve(in: context)
+        ).named("switch-host-sandbox-warning"),
+      ])
   }
 
-  private func problemLabel(_ problem: HostMoveRepoProblem) -> some View {
-    Label(problem.message, systemImage: "exclamationmark.circle")
-      .font(.callout)
-      .foregroundStyle(Theme.failure)
-      .accessibilityIdentifier("switch-host-sandbox-problem")
+  private func problemLabel(_ problem: HostMoveRepoProblem, in context: NativeViewContext)
+    -> NativeView
+  {
+    contentCaption(
+      problem.message, symbol: "exclamationmark.circle", in: context,
+      color: Theme.failure.resolve(in: context)
+    ).named("switch-host-sandbox-problem")
   }
 }
 
-/// Resume on a Machine's optional worktree: a new branch, and its base once a branch is typed.
-struct HostMoveWorktreeSection: View {
-  @Binding var branch: String
-  @Binding var baseBranch: String
+struct HostMoveWorktreeSection {
+  let branch: NativeValue<String>
+  let baseBranch: NativeValue<String>
 
-  var body: some View {
-    Section {
-      TextField("Branch", text: $branch, prompt: Text("feature/my-branch"))
-        .font(Theme.codeFont)
-        .autocorrectionDisabled()
-        .accessibilityIdentifier("resume-dir-branch")
-      if !branch.trimmingCharacters(in: .whitespaces).isEmpty {
-        TextField(
-          "Base branch", text: $baseBranch,
-          prompt: Text("Base branch (defaults to the current branch)")
-        )
-        .font(Theme.codeFont)
-        .autocorrectionDisabled()
-        .accessibilityIdentifier("resume-dir-base-branch")
-      }
-    } header: {
-      Label("Git worktree (optional)", systemImage: "arrow.triangle.branch")
-    } footer: {
-      Text(
-        "Creates a git worktree for a new branch in an isolated directory. Leave blank to "
-          + "start in the picked directory.")
-    }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    context.formSection(
+      "Git worktree (optional)",
+      views: [
+        hostMoveField("feature/my-branch", text: branch, in: context).named("resume-dir-branch"),
+        ObservedContent(
+          reading: { !branch.value.trimmingCharacters(in: .whitespaces).isEmpty },
+          render: { shows in
+            guard shows else { return nil }
+            return hostMoveField(
+              "Base branch (defaults to the current branch)", text: baseBranch, in: context
+            )
+            .named("resume-dir-base-branch")
+          }),
+        context.formDetail(
+          "Creates a git worktree for a new branch in an isolated directory. Leave blank to "
+            + "start in the picked directory."),
+      ])
   }
 }
 
-/// Why a move failed. A move that left the old host and didn't start says the session may run
-/// nowhere, in the web's words for a host launch and for a sandbox request.
-struct HostMoveErrorSection: View {
+struct HostMoveErrorSection {
   let error: String
   let stranded: Bool
-  /// The sandbox request failed after the release, so whether it moved isn't known.
   let unconfirmed: Bool
 
-  var body: some View {
-    Section {
-      if unconfirmed {
-        Text(
-          "The session left its old host, but we could not confirm the move completed. Check "
-            + "its current host before retrying. Pick a host \u{2014} including the one it came "
-            + "from \u{2014} and try again."
-        )
-        .foregroundStyle(Theme.failure)
-        Text(error).font(.callout).foregroundStyle(.secondary)
-      } else if stranded {
-        Text(
-          "The session left its old host but didn\u{2019}t start on the new one, so it isn\u{2019}t "
-            + "running anywhere. Pick a host \u{2014} including the one it came from \u{2014} and "
-            + "try again."
-        )
-        .foregroundStyle(Theme.failure)
-        Text(error).font(.callout).foregroundStyle(.secondary)
-      } else {
-        Text(error).foregroundStyle(Theme.failure)
-      }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let failure = Theme.failure.resolve(in: context)
+    let stack = NativeStack(spacing: Theme.Spacing.small)
+    if unconfirmed || stranded {
+      let reason =
+        unconfirmed
+        ? "The session left its old host, but we could not confirm the move completed. Check its current host before retrying."
+        : "The session left its old host but didn’t start on the new one, so it isn’t running anywhere."
+      stack.append(
+        contentLabel(
+          reason + " Pick a host — including the one it came from — and try again.",
+          font: context.font(.body), color: failure))
+      stack.append(context.formDetail(error))
+    } else {
+      stack.append(contentLabel(error, font: context.font(.body), color: failure))
     }
-    .accessibilityIdentifier("host-move-error")
+    return stack.named("host-move-error")
   }
 }

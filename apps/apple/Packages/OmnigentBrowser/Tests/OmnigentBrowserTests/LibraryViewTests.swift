@@ -2,7 +2,6 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentBrowser
@@ -15,7 +14,7 @@
   }
 
   extension OffscreenWindow {
-    /// The middle of each table row, top to bottom. SwiftUI's `List` is an `NSTableView`.
+    /// The middle of each table row, top to bottom.
     var rowPoints: [CGPoint] {
       allViews.compactMap { $0 as? NSTableRowView }
         .map { $0.convert($0.bounds, to: host) }
@@ -39,7 +38,8 @@
     func listingAndSearch() async throws {
       let (store, recorder) = try fixture()
       let screen = OffscreenWindow(
-        BrowserHistoryView(store: store, open: recorder.open), width: 640, height: 480)
+        controller: BrowserHistoryController(store: store, open: recorder.open), width: 640,
+        height: 480)
       defer { screen.close() }
       await screen.catchUp()
       // A header and the day's two visits, one named and one by its address.
@@ -65,12 +65,13 @@
     func contextMenu() async throws {
       let (store, recorder) = try fixture()
       let screen = OffscreenWindow(
-        BrowserHistoryView(store: store, open: recorder.open), width: 640, height: 480)
+        controller: BrowserHistoryController(store: store, open: recorder.open), width: 640,
+        height: 480)
       defer { screen.close() }
       await screen.catchUp()
       // A section header comes first, so the visits are the last rows.
       let point = try #require(screen.rowPoints.last)
-      let menu = try #require(try screen.rowMenu(at: point))
+      let menu = try #require(try screen.contextMenu(at: point))
 
       try screen.choose("Open", in: menu)
       #expect(recorder.opened.last?.newTab == false)
@@ -88,7 +89,8 @@
     func historySelectionSurvivesInsertion() async throws {
       let (store, recorder) = try fixture()
       let screen = OffscreenWindow(
-        BrowserHistoryView(store: store, open: recorder.open), width: 640, height: 480)
+        controller: BrowserHistoryController(store: store, open: recorder.open), width: 640,
+        height: 480)
       defer { screen.close() }
       await screen.catchUp()
       let table = try #require(screen.allViews.compactMap { $0 as? NSTableView }.first)
@@ -96,7 +98,7 @@
       await screen.catchUp()
       let page = try #require(store.visits.last)
       let point = try #require(screen.rowPoints.last)
-      let menu = try #require(try screen.rowMenu(at: point))
+      let menu = try #require(try screen.contextMenu(at: point))
 
       store.recordVisit(url: try testURL("https://other.example/"), title: "Another page")
       await screen.catchUp()
@@ -113,7 +115,8 @@
     func searchRetainsControlsAndProtectsHiddenVisits() async throws {
       let (store, recorder) = try fixture()
       let screen = OffscreenWindow(
-        BrowserHistoryView(store: store, open: recorder.open), width: 640, height: 480)
+        controller: BrowserHistoryController(store: store, open: recorder.open), width: 640,
+        height: 480)
       defer { screen.close() }
       await screen.catchUp()
       let search = try #require(screen.fields.first as? NSSearchField)
@@ -141,7 +144,8 @@
     func removeSelected() async throws {
       let (store, recorder) = try fixture()
       let screen = OffscreenWindow(
-        BrowserHistoryView(store: store, open: recorder.open), width: 640, height: 480)
+        controller: BrowserHistoryController(store: store, open: recorder.open), width: 640,
+        height: 480)
       defer { screen.close() }
       await screen.catchUp()
       let remove = try #require(screen.buttons.first { $0.title == "Remove Selected" })
@@ -164,7 +168,8 @@
       let (store, recorder) = try fixture()
       var cleared = 0
       let screen = OffscreenWindow(
-        BrowserHistoryView(store: store, open: recorder.open) { cleared += 1 }, width: 640,
+        controller: BrowserHistoryController(store: store, open: recorder.open) { cleared += 1 },
+        width: 640,
         height: 480)
       defer { screen.close() }
       await screen.catchUp()
@@ -249,7 +254,7 @@
       #expect(try screen.shows("a.example"))
 
       let row = try #require(screen.rowPoints.dropFirst().first)
-      let menu = try #require(try screen.rowMenu(at: row))
+      let menu = try #require(try screen.contextMenu(at: row))
       try screen.choose("Open", in: menu)
       #expect(recorder.opened.last?.newTab == false)
       try screen.choose("Open in New Tab", in: menu)

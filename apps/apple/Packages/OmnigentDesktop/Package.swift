@@ -51,7 +51,9 @@ let package = Package(
     ),
     .executableTarget(
       name: "OmnigentDesktopExample",
-      dependencies: ["OmnigentDesktop"],
+      dependencies: [
+        "OmnigentDesktop", .product(name: "OmnigentPlatform", package: "OmnigentPlatform"),
+      ],
       swiftSettings: mainActorSwiftSettings
     ),
     .testTarget(
@@ -66,7 +68,7 @@ let package = Package(
       dependencies: [
         .product(name: "OmnigentViewTesting", package: "OmnigentViewTesting"),
         .product(name: "OmnigentViewTextReading", package: "OmnigentViewTesting"),
-        "OmnigentDesktop",
+        "OmnigentDesktop", .product(name: "OmnigentPlatform", package: "OmnigentPlatform"),
       ],
       swiftSettings: strictSwiftSettings
     ),

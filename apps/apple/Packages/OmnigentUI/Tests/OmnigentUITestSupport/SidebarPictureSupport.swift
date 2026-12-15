@@ -1,7 +1,6 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
 
   /// A window as drawn, read a point at a time, in points from the top left of its host.
@@ -10,7 +9,7 @@
     let bitmap: NSBitmapImageRep
     let scale: CGFloat
 
-    init(_ screen: OffscreenWindow<some View>) throws {
+    init(_ screen: OffscreenWindow<NSView>) throws {
       let host = screen.host
       bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
       host.cacheDisplay(in: host.bounds, to: bitmap)
@@ -21,16 +20,6 @@
     func inks(_ point: CGPoint, against background: CGPoint) -> Bool {
       guard let ink = color(point), let blank = color(background) else { return false }
       return Self.differs(ink, blank)
-    }
-
-    /// The first point along the height `line` from `start` that draws in another color than
-    /// `background`.
-    func firstInk(
-      from start: CGFloat, to end: CGFloat, along line: CGFloat, against background: CGPoint
-    ) -> CGFloat? {
-      stride(from: start, to: end, by: 0.5).first {
-        inks(CGPoint(x: $0, y: line), against: background)
-      }
     }
 
     /// The runs of columns from `start` to `end`, leading to trailing, where a pixel within the
@@ -99,11 +88,11 @@
     /// An icon stays wide above and below the middle; the line does not.
     let solid: [ClosedRange<CGFloat>]
 
-    /// The row's icon, a session's harness mark or a folder: its first mark wider than 13 points
-    /// that is solid too, past a chevron, which is narrower, and a connector, which is a line.
+    /// The native folder symbol inks 12–13 points of its 16-point slot. A chevron is narrower,
+    /// and a connector disappears outside the middle band.
     var icon: ClosedRange<CGFloat>? {
       marks.first { mark in
-        mark.upperBound - mark.lowerBound > 13
+        mark.upperBound - mark.lowerBound >= 12
           && solid.contains { $0.upperBound - $0.lowerBound >= 8 && mark.contains($0.lowerBound) }
       }
     }

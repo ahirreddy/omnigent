@@ -1,96 +1,101 @@
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
-import SwiftUI
+import OmnigentUIComponents
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// The actions this session host offers for the currently displayed PR.
-struct PullRequestLifecycleMenu: View {
+struct PullRequestLifecycleMenu {
   let panel: SessionPanelStore
   let canEdit: Bool
   let open: @MainActor (String) -> Void
-  @State private var confirmation: Confirmation?
 
-  private struct Confirmation {
-    let change: PullRequestLifecycleChange
-    let url: String
-    let number: UInt64
-  }
-
-  @Environment(\.reviewTabID) private var tabID
-
-  var body: some View {
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let bar = NativeStack(.horizontal, spacing: 6)
+    var environment = context
+    environment.presentationAnchor = bar
     if canEdit, !panel.offeredLifecycleChanges.isEmpty,
       let pullRequest = panel.detail.value?.pullRequest
     {
-      Menu("Pull request actions", systemImage: "ellipsis.circle") {
-        ForEach(panel.offeredLifecycleChanges, id: \.self) { change in
-          Button(Self.title(change), role: change == .close ? .destructive : nil) {
-            confirmation = Confirmation(
-              change: change, url: pullRequest.url, number: pullRequest.number)
-          }
+      let button = contentMenu("Pull request actions", symbol: "ellipsis.circle", in: environment) {
+        panel.offeredLifecycleChanges.map { change in
+          .action(
+            .init(title: Self.title(change), symbol: change == .close ? "xmark" : nil) {
+              environment.confirm(
+                "Change pull request #\(pullRequest.number)?", message: Self.explanation(change),
+                accept: Self.title(change), destructive: change == .close
+              ) {
+                Task { await panel.changeLifecycle(change, on: pullRequest.url) }
+              }
+            })
         }
       }
-      .disabled(panel.pendingEdit != nil || panel.hasUnconfirmedPullRequestWrite)
-      .alert(
-        "Change pull request #\(confirmation?.number ?? 0)?",
-        isPresented: Binding(
-          get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }),
-        presenting: confirmation
-      ) { action in
-        Button("Cancel", role: .cancel) {}
-        Button(Self.title(action.change), role: action.change == .close ? .destructive : nil) {
-          Task { await panel.changeLifecycle(action.change, on: action.url) }
-        }
-      } message: { action in
-        Text(Self.explanation(action.change))
-      }
+      button.isEnabled =
+        context.isEnabled && panel.pendingEdit == nil && !panel.hasUnconfirmedPullRequestWrite
+      bar.append(button)
     }
     if panel.offersPullRequestStack {
-      Menu {
+      let stack = contentMenu("Pull request stack", symbol: "square.stack.3d.up", in: context) {
         stackContents
-        Button("Refresh stack") { Task { await panel.refreshPullRequestStack() } }
-      } label: {
-        Label("Pull request stack", systemImage: "square.stack.3d.up")
       }
-      .task(id: [
-        panel.stackScope, panel.detail.value?.pullRequest?.headSha,
-        panel.detail.value?.pullRequest?.baseSha, panel.detail.value?.pullRequest?.body,
-      ]) { await panel.refreshPullRequestStack() }
-      .preference(key: PullRequestTabCommandsPreference.self, value: stackCommands)
+      bar.append(stack)
     }
-  }
-
-  private var stackCommands: [String: PullRequestTabCommands] {
-    guard let tabID, let basis = panel.stackDiffBasis else { return [:] }
-    return [
-      tabID: .stack(
+    let commands = panel.stackDiffBasis.map { basis in
+      PullRequestTabCommands.stack(
         StackDiffMenuCommand(panel: panel, basis: basis, selected: panel.stackDiffChoice))
-    ]
+    }
+    let anchor = ReviewMenuAnchor(bar, menu: commands, in: context)
+    if panel.offersPullRequestStack {
+      anchor.onAttach = {
+        let revision = panel.detail.value?.pullRequest
+        let key = [panel.stackScope, revision?.headSha, revision?.baseSha, revision?.body]
+        if let registry = context.reviewMenuSources, let tab = context.reviewTabID {
+          guard registry.needsStack(tab: tab, revision: key) else { return }
+        } else if panel.pullRequestStack != .idle {
+          return
+        }
+        Task { await panel.refreshPullRequestStack() }
+      }
+    }
+    return anchor
   }
 
-  @ViewBuilder private var stackContents: some View {
+  private var stackContents: [TabMenuEntry] {
+    var entries: [TabMenuEntry] = []
+    func note(_ text: String) {
+      entries.append(.action(.init(title: text, enabled: false) {}))
+    }
     switch panel.pullRequestStack {
-    case .idle, .loading: Text("Loading stack…")
-    case .failed(let error): Text(error.message)
+    case .idle, .loading: note("Loading stack…")
+    case .failed(let error): note(error.message)
     case .loaded(let stack):
       if let stack, stack.members.count > 1 || stack.partial {
-        if stack.partial { Text("Some stack members are unavailable.") }
-        ForEach(stack.members, id: \.url) { member in
+        if stack.partial { note("Some stack members are unavailable.") }
+        for member in stack.members {
           let current = member.url == panel.openPullRequest
-          Button {
-            if !current { open(member.url) }
-          } label: {
-            if current {
-              Label("#\(member.number) \(member.title)", systemImage: "checkmark")
-            } else {
-              Text("#\(member.number) \(member.title)")
-            }
-          }
-          .disabled(current)
+          entries.append(
+            .action(
+              .init(
+                title: "#\(member.number) \(member.title)",
+                symbol: current ? "checkmark" : nil, enabled: !current
+              ) { if !current { open(member.url) } }))
         }
       } else {
-        Text("No linked stack members")
+        note("No linked stack members")
       }
     }
+    entries.append(.divider)
+    entries.append(
+      .action(
+        .init(title: "Refresh stack", symbol: "arrow.clockwise") {
+          Task { await panel.refreshPullRequestStack() }
+        }))
+    return entries
   }
 
   static func title(_ change: PullRequestLifecycleChange) -> String {

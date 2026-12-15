@@ -1,28 +1,11 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
-  struct MacPasswordForm: NSViewRepresentable {
+  struct MacPasswordForm {
     let serverURL: String
     let isSubmitting: Bool
     let actions: AuthActions
 
-    func makeNSView(context: Context) -> Form { Form(frame: .zero) }
-    func updateNSView(_ form: Form, context: Context) {
-      form.update(
-        self, enabled: context.environment.isEnabled,
-        compact: context.environment.horizontalSizeClass == .compact,
-        direction: context.environment.layoutDirection == .rightToLeft ? .rightToLeft : .leftToRight
-      )
-    }
-
-    static func dismantleNSView(_ form: Form, coordinator: Void) { form.clearPassword() }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Form, context: Context) -> CGSize? {
-      CGSize(
-        width: min(AuthMetrics.cardWidth, max(0, proposal.width ?? AuthMetrics.cardWidth)),
-        height: nsView.formHeight)
-    }
   }
 
   extension MacPasswordForm {
@@ -79,6 +62,7 @@
 
       override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if unsafe window == nil { clearPassword() }
         unsafe username.focusInitially(in: window)
       }
 

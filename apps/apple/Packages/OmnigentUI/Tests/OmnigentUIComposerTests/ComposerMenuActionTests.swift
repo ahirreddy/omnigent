@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -24,7 +24,7 @@
     // MARK: The Send button's menu
 
     /// The Send button's context menu: the one that names the other way's keys.
-    private func sendMenu(_ screen: OffscreenWindow<ComposerScreen>) throws -> NSMenu? {
+    private func sendMenu(_ screen: OffscreenWindow<NSView>) throws -> NSMenu? {
       for frame in screen.buttons {
         guard let menu = try screen.contextMenu(at: screen.clickPoint(frame)) else { continue }
         if menu.items.contains(where: { $0.title == Self.shortcutHint }) { return menu }
@@ -33,7 +33,7 @@
     }
 
     private func chooseAlternative(
-      in menu: NSMenu, on screen: OffscreenWindow<ComposerScreen>
+      in menu: NSMenu, on screen: OffscreenWindow<NSView>
     ) throws {
       let other = try #require(
         menuTitles(menu).first { $0 != Self.shortcutHint }, "\(menuTitles(menu))")
@@ -140,7 +140,7 @@
 
     /// A composer whose send does the store's part for `/permissions`: it takes the command out
     /// of the draft and asks for the approval dialog.
-    private func permissionsComposer() -> (OffscreenWindow<ComposerScreen>, ComposerScreenModel) {
+    private func permissionsComposer() -> (OffscreenWindow<NSView>, ComposerScreenModel) {
       let model = ComposerScreenModel(
         state: ComposerViewState(approvalModes: ComposerSamples.codexModes()))
       var actions = log.actions

@@ -1,30 +1,57 @@
+import OmnigentPlatform
+
+@testable import OmnigentUIComponents
+
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import Observation
   import Testing
+#else
+  import UIKit
+#endif
 
-  @testable import OmnigentUIComponents
+/// Keeps the sidebar mounted as its observable fixtures change.
+@MainActor
+final class SidebarHarness: NativeSlot {
+  private let observation = NativeObservation()
 
+  init(in context: NativeViewContext = .init(), build: @escaping @MainActor () -> SidebarView) {
+    super.init(frame: .zero)
+    observation.observe { [weak self] in
+      guard let self else { return }
+      let next = build()
+      if let content {
+        next.update(content, in: context)
+      } else {
+        content = next.makeView(in: context)
+      }
+    }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+}
+
+#if os(macOS)
   /// The list, its rows and the hover a real pointer causes, on top of `OffscreenWindow`.
   extension OffscreenWindow {
     /// The first list in the window.
     var list: NSTableView? { allViews.lazy.compactMap { $0 as? NSTableView }.first }
 
-    /// The AppKit-backed borderless buttons, in tree order.
+    /// Borderless actions in tree order, excluding hidden controls and popup menus.
     var plainButtons: [NSButton] {
-      allViews.compactMap { view in
-        String(describing: Swift.type(of: view)) == "SwiftUIAppKitButton" ? view as? NSButton : nil
+      drawnViews.compactMap { $0 as? NSButton }.filter {
+        !($0 is NSPopUpButton) && !$0.isBordered && !$0.isHiddenOrHasHiddenAncestor
       }
     }
 
     /// The buttons that collapse and expand a list's sections, top to bottom.
     var sectionToggles: [NSButton] {
-      // The search field's own Search and Clear buttons are not the list's.
-      let searchFields = allViews.compactMap { $0 as? NSSearchField }
-      return allViews.compactMap { $0 as? NSButton }
-        .filter { Swift.type(of: $0) == NSButton.self && $0.accessibilityLabel() != nil }
-        .filter { button in !searchFields.contains { button.isDescendant(of: $0) } }
+      guard let list else { return [] }
+      return allViews.compactMap { $0 as? MacSidebarHeadingButton }
+        .filter { $0.accessibilityIdentifier().hasPrefix("sidebar-disclosure-") }
+        .sorted { list.row(for: $0) < list.row(for: $1) }
     }
 
     /// A list row's middle, from the top left of the view.
@@ -86,7 +113,7 @@
       return unsafe opened
     }
 
-    /// Hovers a list row: it hosts its content in its own hosting view, which tracks by itself.
+    /// Delivers hover events to the native tracking areas at the row center.
     func hoverRow(_ row: Int) throws {
       let point = try center(ofRow: row)
       let event = try #require(
@@ -94,10 +121,7 @@
           with: .mouseMoved, location: host.convert(point, to: nil), modifierFlags: [],
           timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
           context: nil, eventNumber: 1, clickCount: 0, pressure: 0))
-      let targets = allViews.filter { view in
-        String(describing: Swift.type(of: view)).contains("HostingView")
-          && view.convert(view.bounds, to: host).contains(point)
-      }
+      let targets = trackedListViews.filter { $0.convert($0.visibleRect, to: host).contains(point) }
       for target in targets {
         target.mouseEntered(with: event)
         target.mouseMoved(with: event)
@@ -113,11 +137,9 @@
       return row < 0 ? nil : row
     }
 
-    /// Native table cells and embedded SwiftUI rows each expose their own accessibility subtree.
+    /// Native cells can expose custom accessibility elements alongside their child controls.
     func listElement(_ identifier: String) throws -> NSObject {
-      var pending: [Any] = allViews.filter {
-        $0 is NSTableCellView || String(describing: Swift.type(of: $0)).contains("HostingView")
-      }
+      var pending: [Any] = allViews.filter { !$0.isHiddenOrHasHiddenAncestor }
       var seen = Set<ObjectIdentifier>()
       while let next = pending.popLast() {
         guard let element = next as? NSObject, seen.insert(ObjectIdentifier(element)).inserted
@@ -157,11 +179,18 @@
           with: .mouseMoved, location: .zero, modifierFlags: [],
           timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
           context: nil, eventNumber: 1, clickCount: 0, pressure: 0))
-      for target in allViews
-      where String(describing: Swift.type(of: target)).contains("HostingView") {
+      for target in trackedListViews {
         target.mouseExited(with: event)
       }
       settle()
+    }
+
+    private var trackedListViews: [NSView] {
+      guard let list else { return [] }
+      return drawnViews.filter { view in
+        view.isDescendant(of: list) && !view.isHiddenOrHasHiddenAncestor
+          && view.trackingAreas.contains { $0.options.contains(.mouseEnteredAndExited) }
+      }
     }
 
     /// The borderless buttons in a list row.
@@ -291,19 +320,20 @@
     }
   }
 
-  /// The real sidebar, bound to a spy as a host binds it.
-  struct SidebarHarness: View {
-    let spy: SidebarSpy
-    var actions: SidebarActions?
-    var isPeek = false
-
-    var body: some View {
-      SidebarView(
-        state: spy.state, selection: Binding(get: { spy.selection }, set: { spy.selection = $0 }),
-        searchText: Binding(get: { spy.search }, set: { spy.search = $0 }),
-        actions: actions ?? spy.actions
-      )
-      .environment(\.isSidebarPeek, isPeek)
+  extension SidebarHarness {
+    convenience init(
+      spy: SidebarSpy, actions: SidebarActions? = nil, isPeek: Bool = false,
+      in context: NativeViewContext = .init()
+    ) {
+      var context = context
+      context.isSidebarPeek = isPeek
+      let selection = NativeValue(get: { spy.selection }, set: { spy.selection = $0 })
+      let search = NativeValue(get: { spy.search }, set: { spy.search = $0 })
+      self.init(in: context) {
+        SidebarView(
+          state: spy.state, selection: selection, searchText: search,
+          actions: actions ?? spy.actions)
+      }
     }
   }
 

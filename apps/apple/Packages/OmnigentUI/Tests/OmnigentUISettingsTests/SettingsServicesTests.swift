@@ -2,7 +2,6 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentUIComponents
@@ -39,7 +38,7 @@
 
     private func tokenSheet(
       connects: Bool = true, errorMessage: String? = nil
-    ) throws -> OffscreenWindow<some View> {
+    ) throws -> OffscreenWindow<NSView> {
       let service = MCPServiceRow(id: "docs", name: "Docs", isConnected: false, acceptsToken: true)
       let actions = actions(connects: connects)
       let screen = settingsForm(store: store) {

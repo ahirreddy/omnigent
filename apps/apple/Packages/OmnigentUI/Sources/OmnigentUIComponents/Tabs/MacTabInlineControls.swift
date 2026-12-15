@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   @MainActor
   final class MacTabInlineControls: NSObject {
@@ -24,11 +24,11 @@
     }
 
     func update(
-      tab: TabItemState, environment: EnvironmentValues, in owner: NSView
+      tab: TabItemState, environment: NativeViewContext, in owner: NSView
     ) {
       tabID = tab.id
       tabTitle = tab.displayTitle
-      hoverColor = NSColor(ThemeColor.hover.resolve(in: environment))
+      hoverColor = ThemeColor.hover.resolve(in: environment)
       close?.show(title: tabTitle, id: tabID, hoverColor: hoverColor)
       if !tab.isPinned, let value = tab.viewMode, strip?.actions?.setViewMode != nil {
         let buttons: MacTabModeButtons

@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -21,8 +21,10 @@
       let link: CGRect
     }
 
-    private func host(_ view: some View) throws -> Hosted {
-      let hosted = LinkedTextScreen(view.environment(\.messageTextRenderer, .textKit))
+    private func host(_ view: MessageMarkdown, padding: CGFloat = 0) throws -> Hosted {
+      let hosted = LinkedTextScreen({ values in
+        NativeStack(insets: .init(padding), views: [view.makeView(in: values)])
+      })
       // The hand is kept up only in the key window, where the pointer's moves are tracked.
       hosted.screen.window.makeKey()
       let content = try #require(MessageTextFixture.contentViews(in: hosted.screen).first)
@@ -34,7 +36,7 @@
 
     @Test("Over a link the hand; beside it, the I-beam; off the text, the arrow")
     func hover() throws {
-      let found = try host(MessageMarkdown(text: Self.source).padding(40))
+      let found = try host(MessageMarkdown(text: Self.source), padding: 40)
       let (hosted, text, link) = (found.screen, found.text, found.link)
       defer { hosted.screen.close() }
       let beside = CGPoint(x: link.minX - 30, y: link.midY)
@@ -86,7 +88,8 @@
 
     @Test("A link under something else shows no hand")
     func coveredLink() throws {
-      let found = try host(MessageMarkdown(text: Self.source).overlay { Color.gray })
+      let found = try host(MessageMarkdown(text: Self.source))
+      found.screen.coverText()
       let (hosted, text, link) = (found.screen, found.text, found.link)
       defer { hosted.screen.close() }
       text.mouseMoved(with: try hosted.moved(to: link.center))

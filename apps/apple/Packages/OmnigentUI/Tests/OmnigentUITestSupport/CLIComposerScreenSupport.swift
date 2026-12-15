@@ -1,34 +1,37 @@
 #if os(macOS)
   import Foundation
   import OmnigentViewTesting
-  import SwiftUI
+  import AppKit
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
 
   /// The CLI composer with a real draft, the way a screen hosts it.
-  struct CLIComposerHost: View {
+  @MainActor
+  struct CLIComposerHost {
     let state: ComposerViewState
     let actions: ComposerActions
     let layoutStyle: ComposerLayoutStyle
     let preferences: TranscriptPreferences
-    @State private var draft: String
+    let draft: String
 
-    init(
-      state: ComposerViewState, actions: ComposerActions, layoutStyle: ComposerLayoutStyle,
-      preferences: TranscriptPreferences, draft: String
-    ) {
-      self.state = state
-      self.actions = actions
-      self.layoutStyle = layoutStyle
-      self.preferences = preferences
-      _draft = State(initialValue: draft)
-    }
-
-    var body: some View {
-      CLIComposer(draft: $draft, state: state, actions: actions)
-        .environment(\.composerLayoutStyle, layoutStyle)
-        .transcriptAppearance(preferences.appearance(style: .cli))
+    func makeView(in context: NativeViewContext) -> NSView {
+      let composer = CLIComposer(draft: .local(draft), state: state, actions: actions)
+      var editor: NSView?
+      return ObservedContent(
+        reading: { preferences.appearance(style: .cli) },
+        render: { appearance in
+          var values = context
+          values.composerLayoutStyle = layoutStyle
+          values.transcriptAppearance = appearance
+          if let editor {
+            composer.update(editor, in: values)
+          } else {
+            editor = composer.makeView(in: values)
+          }
+          return editor
+        })
     }
   }
 
@@ -37,12 +40,13 @@
   func cliComposerScreen(
     _ state: ComposerViewState, actions: ComposerActions, layoutStyle: ComposerLayoutStyle = .card,
     layout: LayoutWidth = .regular, draft: String = "", width: CGFloat = 800
-  ) throws -> OffscreenWindow<AnyView> {
+  ) throws -> OffscreenWindow<NSView> {
     let defaults = try #require(UserDefaults(suiteName: "cli-composer-\(UUID().uuidString)"))
     return transcriptScreen(
       CLIComposerHost(
         state: state, actions: actions, layoutStyle: layoutStyle,
-        preferences: TranscriptPreferences(defaults: defaults), draft: draft),
+        preferences: TranscriptPreferences(defaults: defaults), draft: draft
+      ).makeView(in:),
       width: width, height: 300, layout: layout)
   }
 #endif

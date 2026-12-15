@@ -1,4 +1,4 @@
-import SwiftUI
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
@@ -30,7 +30,7 @@ final class EditorHighlighter: NSObject, NSTextStorageDelegate {
   private var highlighter: SyntaxHighlighter?
   private var font: PlatformFont
   private var colors: [SyntaxToken: PlatformColor] = [:]
-  private(set) var scheme: ColorScheme
+  private(set) var scheme: InterfaceScheme
   /// Counts character edits, so a background scan of an older text is not applied.
   private var findRanges: [NSRange] = []
   private var activeFind: NSRange?
@@ -38,7 +38,7 @@ final class EditorHighlighter: NSObject, NSTextStorageDelegate {
   private var background: Task<Void, Never>?
 
   /// A highlighter for `language` (plain text when `nil`).
-  init(language: SyntaxLanguage?, scheme: ColorScheme, markdownEditing: Bool = false) {
+  init(language: SyntaxLanguage?, scheme: InterfaceScheme, markdownEditing: Bool = false) {
     self.markdownEditing = markdownEditing
     highlighter = language.map { SyntaxHighlighter(language: $0) }
     font =
@@ -64,7 +64,7 @@ final class EditorHighlighter: NSObject, NSTextStorageDelegate {
   }
 
   /// Switches to `scheme`'s colors; the caller colors the whole text again.
-  func update(scheme: ColorScheme) -> Bool {
+  func update(scheme: InterfaceScheme) -> Bool {
     guard scheme != self.scheme else { return false }
     self.scheme = scheme
     colors = Self.colors(scheme)
@@ -102,7 +102,7 @@ final class EditorHighlighter: NSObject, NSTextStorageDelegate {
       let overlap = NSIntersectionRange(match, range)
       guard overlap.length > 0 else { continue }
       let color = match == activeFind ? WorkspaceMarkdownFind.active : WorkspaceMarkdownFind.passive
-      storage.addAttribute(.backgroundColor, value: PlatformColor(color), range: overlap)
+      storage.addAttribute(.backgroundColor, value: color, range: overlap)
     }
   }
 
@@ -177,11 +177,11 @@ final class EditorHighlighter: NSObject, NSTextStorageDelegate {
     return colored
   }
 
-  private static func colors(_ scheme: ColorScheme) -> [SyntaxToken: PlatformColor] {
+  private static func colors(_ scheme: InterfaceScheme) -> [SyntaxToken: PlatformColor] {
     let tokens: [SyntaxToken] = [.keyword, .string, .comment, .number, .type]
     return Dictionary(
       uniqueKeysWithValues: tokens.map {
-        ($0, PlatformColor(WorkspaceTheme.tokenColor($0, scheme)))
+        ($0, WorkspaceTheme.tokenColor($0, scheme))
       })
   }
 }

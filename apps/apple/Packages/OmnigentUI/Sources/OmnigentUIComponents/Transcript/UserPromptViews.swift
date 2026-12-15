@@ -1,4 +1,11 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// A user message as the web shows it: the `[Attached: path]` markers an @-mention adds become
 /// chips, and a prompt over 12,000 characters starts collapsed.
@@ -61,7 +68,7 @@ nonisolated enum UserPrompt {
 
 /// The text of a user bubble: mention chips above Markdown, collapsed with "Show full prompt" when long, as the web.
 /// A design-tool message shows its words and what it was about (``DesignRequestSubject``).
-struct UserPromptBody: View {
+struct UserPromptBody {
   let text: String
   var references: ChatPullRequestReferences?
   /// Reads a design-tool message as its card; a message from another session stays words.
@@ -69,43 +76,44 @@ struct UserPromptBody: View {
   /// Tints a leading command the session knows (``PromptCommand``); not for a message from
   /// another session or with attachments, which aren't commands.
   var tintsCommand = false
-  @Environment(\.promptCommands) private var commands
-  @State private var isExpanded = false
 
-  var body: some View {
+  func makeView(in context: NativeViewContext) -> NativeView {
     let prompt = UserPrompt.parse(text)
-    let collapsed = isExpanded ? nil : UserPrompt.collapsed(prompt.text)
+    let shortened = UserPrompt.collapsed(prompt.text)
     let design = showsDesignRequest ? DesignRequest.parse(prompt.text) : nil
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      if !prompt.mentions.isEmpty {
-        AttachedPathChips(mentions: prompt.mentions)
-      }
-      if let design {
-        let shown = collapsed == nil ? design : design.clipped(to: UserPrompt.collapseThreshold)
-        words(shown.request)
-        DesignRequestSubject(request: shown)
-      } else {
-        let shown = collapsed.map { $0 + "\u{2026}" } ?? prompt.text
-        words(tintsCommand ? PromptCommand.marked(shown, commands: commands) : shown)
-      }
-      if collapsed != nil {
-        UserPromptToggle(title: UserPrompt.expandTitle(prompt.text), collapses: false) {
-          isExpanded = true
-        }
-      } else if UserPrompt.collapsed(prompt.text) != nil {
-        UserPromptToggle(title: UserPrompt.collapseTitle, collapses: true) { isExpanded = false }
-      }
-    }
-  }
-}
+    let slot = NativeSlot(frame: .zero)
 
-extension UserPromptBody {
-  @ViewBuilder fileprivate func words(_ text: String) -> some View {
-    if !text.isEmpty {
-      MessageMarkdown(text: text, fillsWidth: false, linkedText: references?.resolve(text))
-        .environment(\.markdownFillsWidth, false)
-        .fixedSize(horizontal: false, vertical: true)
+    @MainActor func show(_ expanded: Bool, in container: NativeSlot) {
+      let stack = NativeStack(.vertical, spacing: Theme.Spacing.small)
+      if !prompt.mentions.isEmpty {
+        stack.append(AttachedPathChips(mentions: prompt.mentions).makeView(in: context))
+      }
+      let collapsed = expanded ? nil : shortened
+      let subject = collapsed == nil ? design : design?.clipped(to: UserPrompt.collapseThreshold)
+      let shown = collapsed.map { $0 + "\u{2026}" } ?? prompt.text
+      let words =
+        subject?.request
+        ?? (tintsCommand ? PromptCommand.marked(shown, commands: context.promptCommands) : shown)
+      if !words.isEmpty {
+        stack.append(
+          MessageMarkdown(text: words, fillsWidth: false, linkedText: references?.resolve(words))
+            .makeView(in: context))
+      }
+      if let subject { stack.append(DesignRequestSubject(request: subject).makeView(in: context)) }
+      if shortened != nil {
+        stack.append(
+          UserPromptToggle(
+            title: expanded ? UserPrompt.collapseTitle : UserPrompt.expandTitle(prompt.text),
+            collapses: expanded
+          ) { [weak container] in
+            if let container { show(!expanded, in: container) }
+          }.makeView(in: context))
+      }
+      container.content = stack
     }
+
+    show(false, in: slot)
+    return slot
   }
 }
 
@@ -115,45 +123,46 @@ extension UserPrompt {
 }
 
 /// A long prompt's "Show full prompt" button, or, once it shows whole, "Collapse prompt".
-struct UserPromptToggle: View {
+struct UserPromptToggle {
   let title: String
   /// It folds the prompt again.
   let collapses: Bool
   let toggle: @MainActor () -> Void
 
-  var body: some View {
-    if collapses {
-      button
-    } else {
-      button.accessibilityIdentifier("user-prompt-show-more")
-    }
-  }
-
-  private var button: some View {
-    Button(title, action: toggle)
-      .buttonStyle(.borderless)
-      .font(.callout)
+  func makeView(in context: NativeViewContext) -> NativeView {
+    #if os(macOS)
+      if let view = MacMessageAccessory(
+        .promptToggle(title: title, collapses: collapses), in: context, onToggle: toggle
+      ) {
+        return view
+      }
+    #endif
+    let button = ContentAction(title, in: context, action: toggle)
+    if !collapses { button.identify("user-prompt-show-more") }
+    return button
   }
 }
 
-/// A prompt's @-mentioned workspace paths as chips.
-struct AttachedPathChips: View {
+struct AttachedPathChips {
   let mentions: [UserPrompt.Mention]
 
-  var body: some View {
-    FlowLayout(spacing: Theme.Spacing.extraSmall) {
-      ForEach(mentions, id: \.self) { mention in
-        Label(mention.path, systemImage: mention.symbol)
-          .font(.caption)
-          .lineLimit(1)
-          .truncationMode(.middle)
-          .padding(.horizontal, Theme.Spacing.small)
-          .padding(.vertical, Theme.Spacing.tiny)
-          .background(.quaternary, in: Capsule())
-          .help(mention.path)
-      }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    #if os(macOS)
+      if let view = MacMessageAccessory(.mentions(mentions), in: context) { return view }
+    #endif
+    let flow = FlowLayout(spacing: Theme.Spacing.extraSmall)
+    for mention in mentions {
+      let label = contentLabel(mention.path, font: context.font(.caption1), lines: 1)
+      label.lineBreakMode = .byTruncatingMiddle
+      let chip = NativeStack(
+        .horizontal, spacing: Theme.Spacing.tiny,
+        insets: .init(horizontal: Theme.Spacing.small, vertical: Theme.Spacing.tiny),
+        alignment: .center, views: [contentIcon(mention.symbol, size: 14), label])
+      chip.backdrop = ThemeBackdrop(.card(tint: .hover), in: context, radius: 14)
+      chip.explain(mention.path)
+      flow.addSubview(chip)
     }
-    .accessibilityElement(children: .combine)
-    .accessibilityLabel(Text(UserPrompt.attachedPathLabel(mentions)))
+    flow.describeContent(String(localized: UserPrompt.attachedPathLabel(mentions)))
+    return flow
   }
 }

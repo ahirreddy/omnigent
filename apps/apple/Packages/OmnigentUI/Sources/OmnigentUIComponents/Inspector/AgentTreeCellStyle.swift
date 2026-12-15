@@ -1,4 +1,4 @@
-import SwiftUI
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
@@ -7,13 +7,13 @@ import SwiftUI
 #endif
 
 struct AgentTreeCellStyle: Equatable {
-  let scheme: ColorScheme
+  let scheme: InterfaceScheme
   let scale: CGFloat
-  let failure: Color
-  let attention: Color
-  let success: Color
+  let failure: NativeColor
+  let attention: NativeColor
+  let success: NativeColor
 
-  init(environment: EnvironmentValues) {
+  init(environment: NativeViewContext) {
     scheme = environment.colorScheme
     scale = environment.displayScale
     failure = Theme.failure.resolve(in: environment)
@@ -23,9 +23,9 @@ struct AgentTreeCellStyle: Equatable {
 
   func tint(_ activity: AgentTreeActivity) -> PlatformColor {
     switch activity {
-    case .needsYou: PlatformColor(attention)
-    case .failed: PlatformColor(failure)
-    case .done: PlatformColor(success)
+    case .needsYou: attention
+    case .failed: failure
+    case .done: success
     default:
       #if os(macOS)
         .secondaryLabelColor
@@ -36,42 +36,12 @@ struct AgentTreeCellStyle: Equatable {
   }
 }
 
-struct AgentHarnessImageKey: Hashable {
-  let identifier: String?
-  var style: HarnessIconStyle = .color
-  let scheme: ColorScheme
-  let scale: CGFloat
-
-  private static var images: [Self: PlatformImage] = [:]
-
-  func image() -> PlatformImage? {
-    if let image = Self.images[self] { return image }
-    guard let rendered = HarnessMarkBitmap.image(for: self) ?? renderedImage() else { return nil }
-    #if os(macOS)
-      let image = NSImage(cgImage: rendered, size: NSSize(width: 16, height: 16))
-    #else
-      let image = UIImage(cgImage: rendered, scale: scale, orientation: .up)
-    #endif
-    if Self.images.count >= 64 { Self.images.removeAll(keepingCapacity: true) }
-    Self.images[self] = image
-    return image
-  }
-
-  private func renderedImage() -> CGImage? {
-    let renderer = ImageRenderer(
-      content: HarnessIcon(harness: identifier, style: style)
-        .environment(\.colorScheme, scheme))
-    renderer.scale = scale
-    return renderer.cgImage
-  }
-}
-
 struct AgentGraphCardStyle: Equatable {
   let cell: AgentTreeCellStyle
-  let running: Color
-  let border: Color
+  let running: NativeColor
+  let border: NativeColor
 
-  init(_ environment: EnvironmentValues) {
+  init(_ environment: NativeViewContext) {
     cell = AgentTreeCellStyle(environment: environment)
     running = Theme.running.resolve(in: environment)
     border = ThemeColor.border.resolve(in: environment)
@@ -80,8 +50,8 @@ struct AgentGraphCardStyle: Equatable {
   func outline(_ activity: AgentTreeActivity) -> PlatformColor {
     switch activity {
     case .needsYou, .failed: cell.tint(activity)
-    case .working: PlatformColor(running)
-    default: PlatformColor(border)
+    case .working: running
+    default: border
     }
   }
 }

@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   enum MacStackedCellKind: String {
     case unified, split, context, review
@@ -42,29 +42,20 @@
       fatalError("init(coder:) is unavailable")
     }
 
-    func show(_ row: StackedDiffRow, model: MacStackedDiffTable, environment: EnvironmentValues) {
+    func show(_ row: StackedDiffRow, model: StackedDiffPage, environment: NativeViewContext) {
       let rtl = environment.layoutDirection == .rightToLeft
       let scheme = environment.colorScheme
       switch row {
       case .line(let path, let hunk, let line, let highlight):
         guard let face = face as? MacPatchLineView else { return }
         let compact = DiffGutter.isCompact(model.width)
-        let width = (compact ? DiffGutter.compactWidth : DiffGutter.width * 2) + 8
-        face.updateReview(
-          PatchLineReview(
-            anchor: DiffLineAnchor.of(line, path: path), hunk: hunk, gutter: width,
-            annotations: model.content.annotations))
+        face.updateReview(model.review(line: line, path: path, hunk: hunk))
         face.show(
           .unified(line, compact: compact), highlight: highlight, scheme: scheme, rightToLeft: rtl)
       case .split(let path, let hunk, let left, let right, let highlight):
         guard let pair = face as? PatchPair else { return }
-        func review(_ cell: SplitCell?, side: DiffLineAnchor.Side) -> PatchLineReview? {
-          PatchLineReview(
-            anchor: cell.map { DiffLineAnchor(path: path, side: side, line: $0.number) },
-            hunk: hunk, gutter: 52, annotations: model.content.annotations)
-        }
-        pair.left.updateReview(review(left, side: .old))
-        pair.right.updateReview(review(right, side: .new))
+        pair.left.updateReview(model.review(left, side: .old, path: path, hunk: hunk))
+        pair.right.updateReview(model.review(right, side: .new, path: path, hunk: hunk))
         pair.show(left, right, scheme: scheme, rightToLeft: rtl, highlight: highlight)
       default: return
       }
@@ -76,36 +67,37 @@
   }
 
   final class MacStackedReviewCell: NSTableCellView {
-    private let host = NSHostingView(rootView: AnyView(EmptyView()))
+    private let review = StackedReviewRow(frame: .zero)
+    private lazy var height = heightAnchor.constraint(equalToConstant: 1)
+    private var viewport: CGFloat = 0
 
-    override init(frame: NSRect) {
+    override init(frame: CGRect) {
       super.init(frame: frame)
-      host.sizingOptions = [.intrinsicContentSize]
-      host.translatesAutoresizingMaskIntoConstraints = false
-      addSubview(host)
-      NSLayoutConstraint.activate([
-        host.leadingAnchor.constraint(equalTo: leadingAnchor),
-        host.topAnchor.constraint(equalTo: topAnchor),
-        host.bottomAnchor.constraint(equalTo: bottomAnchor),
-      ])
+      addSubview(review)
+      height.isActive = true
+      review.sizeDidChange = { [weak self] in self?.measure() }
     }
 
-    @available(*, unavailable) required init?(coder: NSCoder) {
-      fatalError("init(coder:) is unavailable")
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    func show(_ entry: StackedDiffEntry, model: StackedDiffPage, environment: NativeViewContext) {
+      viewport = model.width
+      review.show(entry, model: model, context: environment)
+      measure()
     }
 
-    func show(_ entry: StackedDiffEntry, model: MacStackedDiffTable, environment: EnvironmentValues)
-    {
-      host.rootView = AnyView(
-        StackedDiffRowView(
-          row: entry.row, content: model.content, actions: model.actions, split: model.split,
-          width: model.width
-        )
-        .textSelection(.enabled)
-        .frame(width: model.width, alignment: .leading)
-        .fixedSize(horizontal: false, vertical: true)
-        .id(entry.id)
-        .environment(\.self, environment))
+    private func measure() {
+      let size = review.preferredSize(in: .init(width: viewport))
+      if height.constant != size.height { height.constant = max(1, size.height) }
+      needsLayout = true
+    }
+
+    override func layout() {
+      super.layout()
+      let width = min(viewport, bounds.width)
+      review.place(
+        x: review.rtl ? bounds.width - width : 0, y: 0, width: width, height: bounds.height)
     }
   }
 #endif

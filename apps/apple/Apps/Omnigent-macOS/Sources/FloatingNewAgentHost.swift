@@ -3,9 +3,9 @@ import OmnigentAppUI
 import OmnigentBrowser
 import OmnigentCoreFFI
 import OmnigentDesktop
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
 
 /// The floating New Agent panel (`floating_composer`): server windows whose server turns the
 /// panel on announce it, which registers the system-wide shortcut; pressing it shows the panel
@@ -83,37 +83,40 @@ final class FloatingNewAgentHost {
   /// Shows the panel, built for the target server (rebuilt when that server changed).
   func show() {
     guard let connection = target else { return }
-    if let shown, shown !== connection { panel.replaceContent(content(connection)) }
+    if shown !== connection {
+      let pane = content(connection)
+      panel.replaceContent(pane)
+      panel.show { pane }
+    } else {
+      panel.show { content(connection) }
+    }
     shown = connection
-    panel.show { content(connection) }
   }
 
   private func closePanel() {
     panel.hide()
     shown = nil
-    panel.replaceContent(AnyView(EmptyView()))
+    panel.replaceContent(NSView())
   }
 
-  private func content(_ connection: ConnectionStore) -> AnyView {
-    AnyView(
-      FloatingNewAgentView(
-        connection: connection,
-        claimsEscape: { [weak self] claimed in self?.panel.contentClaimsEscape = claimed },
-        opened: { [weak self, weak connection] sessionID in
-          guard let self, let connection else { return }
-          self.launched(sessionID, on: connection)
-        }
-      )
-      .appearanceSettings(theme)
-      .omnigentAppearance(theme)
-      .environment(\.useThisMachine, useThisMachine)
-      .remoteHostLaunching(available: desktop.localServer.capability.isAvailable, browser: browser)
-      .environment(
-        \.openSettingsAt,
-        OpenSettingsDestinationAction { [weak self] destination in
-          self?.openSettings(destination)
-        })
-    )
+  private func content(_ connection: ConnectionStore) -> NSView {
+    let composer = FloatingNewAgentView(
+      connection: connection,
+      claimsEscape: { [weak self] claimed in self?.panel.contentClaimsEscape = claimed },
+      opened: { [weak self, weak connection] sessionID in
+        guard let self, let connection else { return }
+        self.launched(sessionID, on: connection)
+      })
+    let pane = FloatingComposerPane(frame: .zero)
+    var context = NativeViewContext(view: pane)
+    context.useThisMachine = useThisMachine
+    context.remoteHostLaunching(
+      available: desktop.localServer.capability.isAvailable, browser: browser)
+    context.openSettingsAt = OpenSettingsDestinationAction { [weak self] destination in
+      self?.openSettings(destination)
+    }
+    pane.show(composer, theme: theme, context: context)
+    return pane
   }
 
   /// "Use This Mac" in the panel's Connect a Host, where this edition runs the CLI.
@@ -138,39 +141,21 @@ final class FloatingNewAgentHost {
   }
 }
 
-extension View {
-  /// Tells the floating New Agent panel whether this window's server offers it, and when the
-  /// window takes the keyboard, as the desktop app's main windows announce support.
-  func floatingNewAgentSupport(
-    _ connection: ConnectionStore, window: UUID, registry: ServerWindowRegistry,
-    host: FloatingNewAgentHost, settings: SettingsNavigator
-  ) -> some View {
-    modifier(
-      FloatingNewAgentSupport(
-        connection: connection, window: window, registry: registry, host: host,
-        settings: settings))
-  }
-}
+private final class FloatingComposerPane: NativeSlot {
+  private let appearanceSettings = NativeObservation()
 
-private struct FloatingNewAgentSupport: ViewModifier {
-  let connection: ConnectionStore
-  let window: UUID
-  let registry: ServerWindowRegistry
-  let host: FloatingNewAgentHost
-  let settings: SettingsNavigator
-
-  func body(content: Content) -> some View {
-    let offered = connection.pages?.offered?.floatingComposer == true
-    return
-      content
-      .onChange(of: offered, initial: true) { _, offered in
-        host.announce(
-          window: window, connection: offered ? connection : nil, settings: settings)
-        if offered, registry.keyWindow == window { host.focused(window) }
+  func show(_ composer: FloatingNewAgentView, theme: ThemePreferences, context: NativeViewContext) {
+    appearanceSettings.observe { [weak self] in
+      guard let self else { return }
+      var values = context
+      values.resolveAppearance(of: self)
+      values.appearanceSettings(theme)
+      values.apply(theme)
+      if let content {
+        composer.update(content, in: values)
+      } else {
+        content = composer.makeView(in: values)
       }
-      .onChange(of: registry.keyWindow == window) { _, isKey in
-        if isKey { host.focused(window) }
-      }
-      .onDisappear { host.closed(window) }
+    }
   }
 }

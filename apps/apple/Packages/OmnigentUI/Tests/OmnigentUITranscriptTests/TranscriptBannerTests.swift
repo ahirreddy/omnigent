@@ -1,11 +1,20 @@
 #if os(macOS)
+  import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
+
+  extension OffscreenWindow {
+    fileprivate var terminalResumeButton: NSButton? {
+      drawnViews.compactMap { $0 as? NSButton }.first {
+        $0.title.hasPrefix("Resume ") || $0.title == "Resuming…"
+      }
+    }
+  }
 
   @Suite("Transcript banners and empty states", .serialized)
   @MainActor
@@ -16,7 +25,9 @@
     func failureBanner() throws {
       let log = HostLog()
       let screen = transcriptScreen(
-        FailureBanner(message: "It broke", resume: { log.add("resume") }))
+        { context in
+          FailureBanner(message: "It broke", resume: { log.add("resume") }).makeView(in: context)
+        })
       defer { screen.close() }
       #expect(try screen.shows("The last turn failed"))
       #expect(try screen.shows("It broke"))
@@ -24,7 +35,9 @@
       try screen.clickControl(at: screen.controlFrames.count - 1)
       #expect(log.entries == ["resume"])
 
-      let stuck = transcriptScreen(FailureBanner(message: "It broke", resume: nil))
+      let stuck = transcriptScreen({ context in
+        FailureBanner(message: "It broke", resume: nil).makeView(in: context)
+      })
       defer { stuck.close() }
       #expect(try !stuck.shows("Resume session"))
     }
@@ -33,8 +46,11 @@
     func errorBannerActions() throws {
       let log = HostLog()
       let screen = transcriptScreen(
-        ErrorBanner(
-          message: "No connection", dismiss: { log.add("dismiss") }, retry: { log.add("retry") }))
+        { context in
+          ErrorBanner(
+            message: "No connection", dismiss: { log.add("dismiss") }, retry: { log.add("retry") }
+          ).makeView(in: context)
+        })
       defer { screen.close() }
       #expect(try screen.shows("No connection"))
       let count = screen.controlFrames.count
@@ -45,7 +61,9 @@
 
     @Test("An error banner with no actions has only its overflow menu")
     func errorBannerAlone() throws {
-      let screen = transcriptScreen(ErrorBanner(message: "No connection", title: "Offline"))
+      let screen = transcriptScreen({ context in
+        ErrorBanner(message: "No connection", title: "Offline").makeView(in: context)
+      })
       defer { screen.close() }
       #expect(try screen.shows("Offline"))
       #expect(try !screen.shows("Retry"))
@@ -60,15 +78,21 @@
     @Test("A notice's overflow copy isn't called an error, and it has none without text to copy")
     func noticeMenu() throws {
       let screen = transcriptScreen(
-        StatusBanner(
-          kind: .notice, title: "Moved", detail: "Elsewhere", copyText: "Elsewhere", identifier: "n"
-        ))
+        { context in
+          StatusBanner(
+            kind: .notice, title: "Moved", detail: "Elsewhere", copyText: "Elsewhere",
+            identifier: "n"
+          ).makeView(in: context)
+        })
       defer { screen.close() }
       let menu = try screen.openMenu(center(of: screen.controlFrames[0]))
       #expect(menu.items.map(\.title) == ["Copy"])
 
       let bare = transcriptScreen(
-        StatusBanner(kind: .uncertain, title: nil, detail: "Unclear", identifier: "u"))
+        { context in
+          StatusBanner(kind: .uncertain, title: nil, detail: "Unclear", identifier: "u").makeView(
+            in: context)
+        })
       defer { bare.close() }
       #expect(try bare.shows("Unclear"))
       #expect(bare.controlFrames.isEmpty)
@@ -86,14 +110,16 @@
       let section = EventSection(
         id: "superseded", title: "Moved on", summary: "Continued elsewhere", sessionId: "next")
       let screen = transcriptScreen(
-        SupersededBanner(section: section, target: "next"),
+        { context in SupersededBanner(section: section, target: "next").makeView(in: context) },
         actions: ConversationActions(openSession: { log.add($0) }))
       defer { screen.close() }
       #expect(try screen.shows("Moved on"))
       try screen.clickControl(at: 0)
       #expect(log.entries == ["next"])
 
-      let readOnly = transcriptScreen(SupersededBanner(section: section, target: "next"))
+      let readOnly = transcriptScreen({ context in
+        SupersededBanner(section: section, target: "next").makeView(in: context)
+      })
       defer { readOnly.close() }
       #expect(try readOnly.shows("Continued elsewhere"))
       #expect(readOnly.controlFrames.isEmpty)
@@ -102,18 +128,24 @@
     @Test("Startup is a spinner line until the launch fails, then a banner with the reason")
     func startup() throws {
       let starting = transcriptScreen(
-        StartupLine(section: EventSection(id: "startup", title: "", summary: "Provisioning")))
+        { context in
+          StartupLine(section: EventSection(id: "startup", title: "", summary: "Provisioning"))
+            .makeView(in: context)
+        })
       defer { starting.close() }
       #expect(try starting.shows("Provisioning"))
 
       let failed = transcriptScreen(
-        StartupLine(
-          section: EventSection(
-            id: "startup", title: "", summary: "Sandbox failed",
-            details: [
-              DetailSection(id: "stage", title: "Stage", text: "failed"),
-              DetailSection(id: "error", title: "Error", text: "Out of disk"),
-            ])))
+        { context in
+          StartupLine(
+            section: EventSection(
+              id: "startup", title: "", summary: "Sandbox failed",
+              details: [
+                DetailSection(id: "stage", title: "Stage", text: "failed"),
+                DetailSection(id: "error", title: "Error", text: "Out of disk"),
+              ])
+          ).makeView(in: context)
+        })
       defer { failed.close() }
       #expect(try failed.shows("Sandbox failed"))
       #expect(try failed.shows("Out of disk"))
@@ -135,18 +167,24 @@
     func emptyStates() throws {
       var state = ConversationViewState(header: Fixture.header)
       state.isHydrating = true
-      let loading = transcriptScreen(EmptyTranscriptView(state: state))
+      let loading = transcriptScreen({ context in
+        EmptyTranscriptView(state: state).makeView(in: context)
+      })
       defer { loading.close() }
       #expect(try loading.shows("Loading conversation\u{2026}"))
       #expect(try !loading.shows(EmptyTranscriptView.heading))
 
       state.isHydrating = false
-      let empty = transcriptScreen(EmptyTranscriptView(state: state))
+      let empty = transcriptScreen({ context in
+        EmptyTranscriptView(state: state).makeView(in: context)
+      })
       defer { empty.close() }
       #expect(try empty.shows(EmptyTranscriptView.heading))
 
       state.turnStartedAt = Date(timeIntervalSince1970: 0)
-      let running = transcriptScreen(EmptyTranscriptView(state: state))
+      let running = transcriptScreen({ context in
+        EmptyTranscriptView(state: state).makeView(in: context)
+      })
       defer { running.close() }
       #expect(try !running.shows(EmptyTranscriptView.heading))
     }
@@ -154,11 +192,21 @@
     @Test("The terminal pane shows the surface, its stage, or the way back")
     func terminalStates() throws {
       let log = HostLog()
-      func pane(_ status: TerminalStatus, resumes: Bool = true) -> OffscreenWindow<AnyView> {
-        transcriptScreen(
-          TerminalPane(status: status, resume: resumes ? { log.add("resume") } : nil) {
-            Text("The surface")
-          })
+      func pane(_ status: TerminalStatus, resumes: Bool = true, keepsPanes: Bool = false)
+        -> OffscreenWindow<NSView>
+      {
+        var state = ConversationViewState(header: Fixture.header, terminal: status)
+        state.terminalKeepsPanes = keepsPanes
+        var actions = ConversationActions()
+        if resumes { actions.resume = { log.add(keepsPanes ? "kept" : "resume") } }
+        return transcriptScreen { context in
+          ConversationScreen(
+            state: state, composer: ComposerViewState(), draft: ComposerDraft(.constant("")),
+            showsInspector: .constant(false), mode: .constant(.terminal),
+            actions: actions, composerActions: ComposerActions(send: {})
+          ) { _ in NSTextField(labelWithString: keepsPanes ? "The shells" : "The surface") }
+          .makeView(in: context)
+        }
       }
       let ready = pane(.ready)
       defer { ready.close() }
@@ -175,7 +223,7 @@
       defer { offline.close() }
       #expect(try offline.shows("The sandbox is offline."))
       #expect(try offline.shows("Resume sandbox"))
-      try offline.clickControl(at: 0)
+      try offline.click(#require(offline.terminalResumeButton))
       #expect(log.entries == ["resume"])
 
       let harness = pane(.harnessNotRunning)
@@ -187,33 +235,35 @@
       defer { resuming.close() }
       #expect(try resuming.shows("Resuming\u{2026}"))
       // While it resumes, the button can't take a second click.
-      #expect(resuming.controlFrames.isEmpty)
+      #expect(resuming.terminalResumeButton?.isEnabled == false)
 
       let noHost = pane(.sandboxOffline, resumes: false)
       defer { noHost.close() }
-      #expect(noHost.controlFrames.isEmpty)
+      #expect(noHost.terminalResumeButton == nil)
 
       // A split whose shells still run keeps its panes under the state, as the web's.
-      let kept = transcriptScreen(
-        TerminalPane(
-          status: .harnessNotRunning, keepsPanes: true, resume: { log.add("kept") },
-          content: { Text("The shells") }))
+      let kept = pane(.harnessNotRunning, keepsPanes: true)
       defer { kept.close() }
       #expect(try kept.shows("The shells"))
       #expect(try kept.shows("The harness is not running."))
-      try kept.clickControl(at: 0)
+      try kept.click(#require(kept.terminalResumeButton))
       #expect(log.entries == ["resume", "kept"])
     }
 
     @Test("The agent info popover lists only what the agent has")
     func agentInfo() throws {
       let full = transcriptScreen(
-        AgentInfoPopover(info: AgentInfo(name: "Otto", tools: ["Bash"], policies: ["No main"])))
+        { context in
+          AgentInfoPopover(info: AgentInfo(name: "Otto", tools: ["Bash"], policies: ["No main"]))
+            .makeView(in: context)
+        })
       defer { full.close() }
       for text in ["Otto", "Tools", "Bash", "Policies", "No main"] {
         #expect(try full.shows(text), "\(text)")
       }
-      let bare = transcriptScreen(AgentInfoPopover(info: AgentInfo(name: "Otto")))
+      let bare = transcriptScreen({ context in
+        AgentInfoPopover(info: AgentInfo(name: "Otto")).makeView(in: context)
+      })
       defer { bare.close() }
       #expect(try !bare.shows("Tools"))
       #expect(try !bare.shows("Policies"))
@@ -221,7 +271,9 @@
 
     @Test("The terminal placeholder names its harness")
     func placeholder() throws {
-      let screen = transcriptScreen(TerminalPlaceholderView(harness: nil))
+      let screen = transcriptScreen({ context in
+        TerminalPlaceholderView(harness: nil).makeView(in: context)
+      })
       defer { screen.close() }
       #expect(try screen.shows("Terminal surface placeholder."))
     }

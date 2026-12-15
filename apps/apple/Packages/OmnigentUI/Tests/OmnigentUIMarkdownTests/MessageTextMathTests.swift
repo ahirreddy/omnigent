@@ -1,38 +1,34 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
-  /// Inline math typeset by KaTeX in a TextKit message, as ``MarkdownParagraphText`` sets it.
+  /// Inline math typeset by KaTeX in a TextKit message, with selectable text.
   @MainActor
   @Suite("Typeset inline math in a TextKit message", .serialized)
   struct MessageTextMathTests {
-    private func height(_ renderer: MessageTextRenderer, _ markdown: String) -> CGFloat {
-      let view = MessageMarkdown(text: markdown).environment(\.messageTextRenderer, renderer)
-      let host = NSHostingView(
-        rootView: view.frame(width: 600).fixedSize(horizontal: false, vertical: true))
-      host.layoutSubtreeIfNeeded()
-      return host.fittingSize.height
-    }
-
     nonisolated static let math =
       "The ratio \\(\\frac{a}{b} + x_i^2\\) grows, and so does \\(\\sqrt{2}\\). "
       + String(repeating: "More words around it. ", count: 10)
 
-    @Test("A paragraph with typeset inline math takes the height SwiftUI gives it")
+    @Test("A paragraph with typeset inline math takes the height of its measured document")
     func mathHeight() async throws {
-      for tex in MarkdownBlock.inlineMath(in: MarkdownParser.parse(Self.math)) {
-        _ = try await RichBlockRenderer.shared.render(
+      let blocks = MarkdownParser.parse(Self.math)
+      var builder = MessageTextBuilder(palette: MessageTextPalette(MessageTextFixture.style))
+      for tex in MarkdownBlock.inlineMath(in: blocks) {
+        builder.typesetMath[tex] = try await RichBlockRenderer.shared.render(
           RichBlockRequest(
             kind: .math(display: false, size: MessageTextFixture.ramp.body), source: tex))
       }
-      let swiftUI = height(.swiftUI, Self.math)
-      let textKit = height(.textKit, Self.math)
-      #expect(abs(swiftUI - textKit) < 1, "SwiftUI \(swiftUI), TextKit \(textKit)")
+      let detached = MessageTextContentView(document: builder.document(blocks))
+      let expected = detached.fittingSize(for: 600, fillsWidth: true)
+      let article = MessageMarkdown(text: Self.math).makeView(in: .init())
+      let actual = article.contentSizeThatFits(width: 600)
+      #expect(abs(actual.height - expected.height) < 1)
     }
 
     @Test("A paragraph's typeset math is an image on its baseline; headings and cells keep text")
@@ -85,8 +81,7 @@
         RichBlockRequest(
           kind: .math(display: false, size: MessageTextFixture.ramp.body), source: tex))
       let screen = transcriptScreen(
-        MessageMarkdown(text: "Ratio \\(\(tex)\\) here.").environment(
-          \.messageTextRenderer, .textKit),
+        MessageMarkdown(text: "Ratio \\(\(tex)\\) here.").makeView(in: .init()),
         width: 600, height: 300)
       defer { screen.close() }
       let content = try #require(MessageTextFixture.contentViews(in: screen).first)

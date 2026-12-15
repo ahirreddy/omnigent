@@ -1,6 +1,6 @@
 import Foundation
+import OmnigentPlatform
 import OmnigentUIComponents
-import SwiftUI
 
 /// The composer's stored preferences, as the screen that builds a composer holds them.
 nonisolated struct StoredComposerPreferences: Equatable {
@@ -19,19 +19,17 @@ nonisolated struct StoredComposerPreferences: Equatable {
   }
 }
 
-/// Keeps a screen's copy of the composer's preferences current. `@AppStorage` renders its view
-/// for every write to the store when its key has a dot in it, so it is read here, where a
-/// render costs nothing, and the screen renders only when one of these changes.
-struct ComposerPreferencesReader: ViewModifier {
-  @Binding var preferences: StoredComposerPreferences
-  @AppStorage(ComposerPreferences.submitWithCommandReturnKey) private var commandReturnSends = false
-  @AppStorage(ComposerPreferences.alwaysSteerKey) private var alwaysSteer = true
+/// Only the two relevant settings can invalidate a mounted composer.
+@MainActor
+final class ComposerPreferencesReader {
+  private let monitor = SettingsDefaultsMonitor()
 
-  func body(content: Content) -> some View {
-    let stored = StoredComposerPreferences(
-      submitWithCommandReturn: commandReturnSends, alwaysSteer: alwaysSteer)
-    content.onChange(of: stored, initial: true) {
-      if preferences != stored { preferences = stored }
+  init(preferences: NativeValue<StoredComposerPreferences>, defaults: UserDefaults = .standard) {
+    func refresh() {
+      let stored = StoredComposerPreferences.stored(in: defaults)
+      if preferences.value != stored { preferences.value = stored }
     }
+    monitor.watch(defaults, action: refresh)
+    refresh()
   }
 }

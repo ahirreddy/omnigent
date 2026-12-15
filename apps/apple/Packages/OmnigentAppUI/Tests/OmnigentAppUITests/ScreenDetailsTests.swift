@@ -1,12 +1,12 @@
 import Foundation
 import OmnigentAuthUI
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentServices
 import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
 import OmnigentViewTextReading
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI

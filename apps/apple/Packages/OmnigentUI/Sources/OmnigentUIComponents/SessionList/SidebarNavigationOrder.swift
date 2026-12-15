@@ -1,5 +1,4 @@
 public import Foundation
-import SwiftUI
 
 /// The sidebar's rows in the order the user sees them, for Previous and Next Session and the
 /// numbered session keys (the web's `useSessionNumberHotkeys`).

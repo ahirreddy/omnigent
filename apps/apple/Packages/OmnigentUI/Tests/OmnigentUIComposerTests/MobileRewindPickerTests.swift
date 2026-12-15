@@ -1,6 +1,7 @@
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
+  import Observation
+  import OmnigentPlatform
   import Testing
   import UIKit
 
@@ -20,15 +21,20 @@
       var events: [String] = []
     }
 
-    private struct Screen: View {
-      let model: Model
-
-      var body: some View {
-        RewindPickerSheet(
+    private func picker(_ model: Model, rtl: Bool = false) -> UIView {
+      ComposerTouchHost { view, environment in
+        var context = environment
+        context.isRightToLeft = rtl
+        let picker = RewindPickerSheet(
           state: model.state,
           actions: .init(
             choose: { model.events.append($0) }, loadOlder: { model.events.append("older") },
             dismiss: { model.events.append("dismiss") }))
+        if let view {
+          picker.update(view, in: context)
+          return view
+        }
+        return picker.makeView(in: context)
       }
     }
 
@@ -38,7 +44,7 @@
     func searchAndRetry(width: Int) async throws {
       let model = Model()
       let screen = try InProcessWindow(
-        Screen(model: model), width: CGFloat(width), height: 780,
+        view: picker(model), width: CGFloat(width), height: 780,
         horizontalSizeClass: width < 600 ? .compact : .regular)
       defer { screen.close() }
       await screen.settle()
@@ -79,7 +85,7 @@
       let model = Model()
       model.state.phase = .loading
       let screen = try InProcessWindow(
-        Screen(model: model), width: CGFloat(width), height: 780,
+        view: picker(model), width: CGFloat(width), height: 780,
         horizontalSizeClass: width < 600 ? .compact : .regular)
       defer { screen.close() }
       await screen.settle()
@@ -129,7 +135,7 @@
       let model = Model()
       model.state.prompts = (0..<200).map { .init(id: "row-\($0)", text: "Prompt \($0)") }
       let screen = try InProcessWindow(
-        Screen(model: model).environment(\.layoutDirection, .rightToLeft))
+        view: picker(model, rtl: true))
       defer { screen.close() }
       await screen.settle()
       let table = try #require(screen.views(UITableView.self).first)

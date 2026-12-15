@@ -1,7 +1,12 @@
-import SwiftUI
+import Foundation
+public import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#endif
 
 /// The session list's display options and each group's sort as the menu bar shows and sets
-/// them. The sidebar publishes it with `focusedSceneValue`.
+/// them. The sidebar supplies the actions to its window.
 struct SessionListCommandActions {
   /// What the menu shows: a new value is published only when this changes.
   nonisolated struct MenuSignature: Hashable {
@@ -45,57 +50,64 @@ extension SessionListCommandActions: FocusedActions {
   }
 }
 
-extension FocusedValues {
+extension NativeViewContext {
   /// The key window's session list display options.
-  @Entry var sessionListCommands: SessionListCommandActions?
-}
+  var sessionListCommands: SessionListCommandActions? {
+    get { self[SessionListCommandsOption.self] }
+    set { self[SessionListCommandsOption.self] = newValue }
+  }
 
-extension View {
-  /// Publishes the sidebar's display options and group sorts to the menu bar; none where the
-  /// sidebar cannot change its display.
-  func sessionListCommands(_ state: SidebarViewState, actions: SidebarActions) -> some View {
-    modifier(
-      SessionListCommandsPublisher(
-        actions: actions.setDisplay.map { setDisplay in
-          SessionListCommandActions(
-            options: state.display, showsShared: state.showsSharedScope,
-            groups: actions.setGroupSort == nil ? [] : GroupSortChoice.choices(state),
-            saved: actions.savedViews.map { _ in SidebarSavedMenuState(state) },
-            savedActions: actions.savedViews,
-            set: setDisplay, setGroupSort: actions.setGroupSort)
-        }))
+  private enum SessionListCommandsOption: NativeContextKey {
+    static let defaultValue: SessionListCommandActions? = nil
   }
 }
 
-private struct SessionListCommandsPublisher: ViewModifier {
-  let actions: SessionListCommandActions?
-  @State private var relay = FocusedActionsRelay<SessionListCommandActions>()
-
-  func body(content: Content) -> some View {
-    content.focusedSceneValue(\.sessionListCommands, relay.publish(actions))
-  }
-}
-
-/// View: the sidebar's display menu in the menu bar, where the keyboard and assistive clients
-/// reach it. A list's section header, which holds the sidebar's, is one accessibility element.
-struct SessionListMenuItems: View {
-  let display: SessionListCommandActions?
-
-  var body: some View {
-    if let display {
-      Menu("Session List") {
-        DisplayMenuItems(
-          options: display.options, showsShared: display.showsShared, set: display.set)
-        if let saved = display.saved, let actions = display.savedActions {
-          SidebarSavedViewMenu(state: saved, actions: actions)
-        }
-        if let setGroupSort = display.setGroupSort {
-          GroupSortMenuItems(groups: display.groups, set: setGroupSort)
-        }
-      }
-    } else {
-      // A disabled menu still opens, empty; an item with nothing to run greys out.
-      Button("Session List") {}.disabled(true)
+extension NativeViewContext {
+  /// Updates the window’s View > Session List submenu, including saved views and group ordering.
+  public mutating func setSessionListCommands(_ state: SidebarViewState, actions: SidebarActions) {
+    sessionListCommands = actions.setDisplay.map { setDisplay in
+      SessionListCommandActions(
+        options: state.display, showsShared: state.showsSharedScope,
+        groups: actions.setGroupSort == nil ? [] : GroupSortChoice.choices(state),
+        saved: actions.savedViews.map { _ in SidebarSavedMenuState(state) },
+        savedActions: actions.savedViews,
+        set: setDisplay, setGroupSort: actions.setGroupSort)
     }
+  }
+}
+
+extension SessionListCommandActions {
+  func menu(locale: Locale) -> SidebarHeadingMenu {
+    let savedViews: SidebarSavedViewMenu?
+    if let saved, let savedActions {
+      savedViews = SidebarSavedViewMenu(state: saved, actions: savedActions)
+    } else {
+      savedViews = nil
+    }
+    let menu = DisplayMenu(
+      options: options, showsShared: showsShared, savedViews: savedViews, set: set
+    ).sectionMenu(locale: locale)
+    guard let setGroupSort, !groups.isEmpty else { return menu }
+    #if os(macOS)
+      menu.addItem(.separator())
+    #endif
+    var projects: SidebarHeadingMenu?
+    for choice in groups {
+      let submenu: SidebarHeadingMenu
+      if choice.group == .pinned {
+        submenu = menu.sidebarSubmenu(String(localized: "Sort Pinned Sessions By", locale: locale))
+      } else {
+        let projectMenu =
+          projects
+          ?? menu.sidebarSubmenu(
+            String(localized: "Sort Project Sessions By", locale: locale))
+        projects = projectMenu
+        submenu = projectMenu.sidebarSubmenu(choice.title)
+      }
+      let picker = GroupSortPicker(sort: choice.sort) { setGroupSort(choice.group, $0) }
+      submenu.addSidebarChoices(
+        SessionGroupSort.allCases.map { ($0, $0.title) }, selection: picker.selection)
+    }
+    return menu
   }
 }

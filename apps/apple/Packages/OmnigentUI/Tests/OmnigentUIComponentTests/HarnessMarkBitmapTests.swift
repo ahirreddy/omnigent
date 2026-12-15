@@ -1,5 +1,5 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
 import Testing
 
 @testable import OmnigentUIComponents
@@ -20,7 +20,7 @@ struct HarnessMarkBitmapTests {
     let harnesses = HarnessMark.marks.keys.sorted() + ["claude-sdk", "openai-agents", "zeta"]
     for identifier in harnesses {
       for style in [HarnessIconStyle.color, .monochrome] {
-        for scheme in [ColorScheme.light, .dark] {
+        for scheme in [InterfaceScheme.light, .dark] {
           let key = AgentHarnessImageKey(
             identifier: identifier, style: style, scheme: scheme, scale: scale)
           let image = try #require(key.image())
@@ -33,16 +33,25 @@ struct HarnessMarkBitmapTests {
             let pixels = image.cgImage
           #endif
           let actual = try #require(pixels)
-          let renderer = ImageRenderer(
-            content: HarnessIcon(harness: identifier, style: style)
-              .environment(\.colorScheme, scheme))
-          renderer.scale = scale
-          let reference = try #require(renderer.cgImage)
+          var context = NativeViewContext()
+          context.colorScheme = scheme
+          context.displayScale = scale
+          let icon = HarnessIcon(harness: identifier, style: style).makeView(in: context)
+          #if os(macOS)
+            let view = try #require(icon as? NSImageView)
+            let standalone = try #require(view.image)
+            let reference = try #require(
+              unsafe standalone.cgImage(forProposedRect: nil, context: nil, hints: nil))
+          #else
+            let view = try #require(icon as? UIImageView)
+            let reference = try #require(view.image?.cgImage)
+          #endif
           let width = Int(16 * scale)
           try #require(actual.width == width && actual.height == width)
           try #require(reference.width == width && reference.height == width)
           let drawn = try rgba(actual)
           let expected = try rgba(reference)
+          #expect(drawn.contains { $0 != 0 })
           let difference = zip(drawn, expected).reduce(0) { sum, channels in
             sum + abs(Int(channels.0) - Int(channels.1))
           }

@@ -1,22 +1,15 @@
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// The row's kind at a glance, as the web's tiles: a raised hand for requests, the author's
 /// initials for comments, and a check or an alert for finished sessions.
-struct InboxKindTile: View {
+struct InboxKindTile {
   let item: InboxItem
-
-  var body: some View {
-    if let comment = item.comment {
-      AuthorAvatar(name: comment.author, size: 32)
-    } else {
-      Image(systemName: symbol)
-        .font(.body.weight(.medium))
-        .foregroundStyle(tone)
-        .frame(width: 32, height: 32)
-        .background(tone.opacity(0.12), in: RoundedRectangle(cornerRadius: Theme.Radius.small))
-        .accessibilityHidden(true)
-    }
-  }
 
   var symbol: String {
     switch item.kind {
@@ -37,36 +30,15 @@ struct InboxKindTile: View {
   }
 }
 
-/// Opens the agent's whole reply when the row's preview is cut from it, rendered as the chat
-/// renders it.
-struct FullReplyButton: View {
-  let text: String
-  let itemID: String
-  @State private var isPresented = false
-
-  var body: some View {
-    Button("Show full reply") { isPresented = true }
-      .buttonStyle(.borderless)
-      .font(.callout)
-      .accessibilityIdentifier("inbox-full-reply-\(itemID)")
-      .popover(isPresented: $isPresented, arrowEdge: .bottom) {
-        FullInboxReply(text: text, itemID: itemID)
-          .frame(width: 560)
-          .frame(maxHeight: 480)
-      }
-  }
-}
-
-struct FullInboxReply: View {
+/// The full reply uses the same Markdown view as the conversation.
+struct FullInboxReply {
   let text: String
   let itemID: String
 
-  var body: some View {
-    ScrollView {
-      MarkdownView(text)
-        .padding(Theme.Spacing.medium)
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-    .accessibilityIdentifier("inbox-full-reply-text-\(itemID)")
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let body = NativeStack(
+      insets: .init(Theme.Spacing.medium),
+      views: [MarkdownView(text).makeView(in: context)])
+    return NativeScrollPane(content: body).named("inbox-full-reply-text-\(itemID)")
   }
 }

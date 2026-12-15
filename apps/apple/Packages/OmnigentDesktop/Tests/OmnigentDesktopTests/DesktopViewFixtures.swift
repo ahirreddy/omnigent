@@ -4,7 +4,6 @@
   import ObjectiveC
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import os
 
   @testable import OmnigentDesktop
@@ -57,13 +56,13 @@
 
   /// Lets started tasks run and the view update.
   @MainActor
-  func flush<Content: View>(_ screen: OffscreenWindow<Content>) async {
+  func flush<Content>(_ screen: OffscreenWindow<Content>) async {
     await screen.settleTasks()
   }
 
   /// Waits for a condition while tasks and the run loop proceed.
   @MainActor
-  func settle<Content: View>(
+  func settle<Content>(
     _ screen: OffscreenWindow<Content>, until condition: () -> Bool
   ) async -> Bool {
     await screen.waitUntil(timeout: .seconds(5), condition)
@@ -168,13 +167,14 @@
   }
   // swiftlint:enable legacy_objc_type
 
-  /// A menu hosted for its items, as `CommandGroup` would list them.
-  struct MenuHost<Items: View>: View {
-    @ViewBuilder let items: Items
-
-    var body: some View {
-      Menu("Menu") { items }
-        .menuStyle(.button)
+  /// Presents the same items a desktop menu provides to AppKit.
+  @MainActor
+  final class MenuHost: NSView {
+    init(_ items: () -> any DesktopMenuSection) {
+      let section = items()
+      super.init(frame: .zero)
+      menu = DesktopMenu("Menu") { section.append(to: $0) }
     }
+    required init?(coder: NSCoder) { nil }
   }
 #endif

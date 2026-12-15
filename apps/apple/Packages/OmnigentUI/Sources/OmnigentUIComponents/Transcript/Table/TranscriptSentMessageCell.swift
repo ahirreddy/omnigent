@@ -6,7 +6,7 @@
 
 #if os(macOS) || os(iOS)
   import Observation
-  import SwiftUI
+  import OmnigentPlatform
 
   /// A cross-session delivery in the table or nested in an expanded group of tools.
   final class TranscriptSentMessageCell: LoopingPlatformView, TranscriptGroupCard {
@@ -160,7 +160,7 @@
         #if os(macOS)
           showDetails(root)
         #else
-          rich.show(root, in: self, width: width) { [weak self] in self?.resized() }
+          rich.show(root, in: self) { [weak self] in self?.resized() }
         #endif
       } else {
         #if os(macOS)
@@ -264,22 +264,20 @@
     }
   }
 
-  private struct TranscriptSentDetails: View {
+  private struct TranscriptSentDetails: TranscriptTablePieceContent {
     let id: String
     let message: OutboundSessionMessage
     let width: CGFloat
     let environment: TranscriptTableEnvironment
 
-    var body: some View {
-      VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-        if let error = message.error { Text(error).font(.caption).foregroundStyle(.secondary) }
-        MarkdownView(message.body)
-      }.id(id)
-        .frame(width: width, alignment: .leading)
-        .fixedSize(horizontal: false, vertical: true)
-        .transformEnvironment(\.self) { own in
-          if let values = environment.values { own = values }
-        }
+    func makeView(reusing previous: NativeView?) -> NativeView {
+      let context = environment.values ?? NativeViewContext()
+      let stack = NativeStack(spacing: Theme.Spacing.small)
+      if let error = message.error {
+        stack.append(contentLabel(error, font: context.font(.caption1), color: .secondaryText))
+      }
+      stack.append(MarkdownView(message.body).makeView(in: context))
+      return stack
     }
   }
 #endif
@@ -309,7 +307,6 @@
         let host = rich ?? TranscriptTablePieceView(rootView: root)
         if rich == nil {
           rich = host
-          host.configure()
           host.sizeChanged = { [weak self] in self?.resized() }
           addSubview(host)
         }

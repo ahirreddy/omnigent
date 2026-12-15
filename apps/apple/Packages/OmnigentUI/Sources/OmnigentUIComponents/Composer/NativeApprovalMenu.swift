@@ -1,4 +1,4 @@
-import SwiftUI
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
@@ -59,7 +59,7 @@ struct NativeApprovalMenu {
     let font: PlatformFont
     let touch: Bool
 
-    init(_ source: NativeApprovalMenu, environment: EnvironmentValues) {
+    init(_ source: NativeApprovalMenu, environment: NativeViewContext) {
       let mode = source.modes.selected
       let name = mode?.label ?? String(localized: "Approvals", locale: environment.locale)
       let risk = mode?.risk ?? .ask
@@ -84,13 +84,12 @@ struct NativeApprovalMenu {
         font = .monospacedSystemFont(ofSize: points, weight: .regular)
         symbol = nil
       } else {
-        text = PlatformColor(
-          (risk == .fullAccess ? Theme.warning : ThemeColor.primary).resolve(in: environment))
+        text = (risk == .fullAccess ? Theme.warning : ThemeColor.primary).resolve(in: environment)
         #if os(macOS)
           font = .preferredFont(forTextStyle: .callout)
         #else
           let traits = UITraitCollection(
-            preferredContentSizeCategory: UIContentSizeCategory(environment.dynamicTypeSize))
+            preferredContentSizeCategory: environment.dynamicTypeSize.category)
           font = .preferredFont(forTextStyle: .callout, compatibleWith: traits)
         #endif
         symbol = risk.systemImage
@@ -103,10 +102,10 @@ struct NativeApprovalMenu {
       } else {
         symbolTint = risk <= .ask ? .secondary : .primary
       }
-      symbolColor = PlatformColor(symbolTint.resolve(in: environment))
+      symbolColor = symbolTint.resolve(in: environment)
     }
 
-    func size(_ intrinsic: CGSize, proposal: ProposedViewSize) -> CGSize {
+    func size(_ intrinsic: CGSize, proposal: ControlSizeLimit) -> CGSize {
       let overflow =
         touch
         ? max(

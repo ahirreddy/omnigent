@@ -1,4 +1,10 @@
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Design system: themes, color roles, surfaces, type, pills and glyphs.
 enum DesignSystemCatalog {
@@ -9,7 +15,11 @@ enum DesignSystemCatalog {
         summary: "Every built-in palette and Custom, light and dark side by side.",
         systemImage: "paintpalette", canvas: .column(width: 1_000),
         keywords: ["palette", "colors"],
-        states: [CatalogState("all", "All palettes") { ThemeGalleryView().frame(height: 1_100) }]),
+        states: [
+          CatalogState("all", "All palettes") {
+            SizedContent(ThemeGalleryView().makeView(in: $0.environment), height: 1100)
+          }
+        ]),
       .component(
         .designSystem, "color-roles", "Color Roles",
         summary: "The theme's semantic roles: one primary action, needs-you, links and status.",
@@ -18,7 +28,7 @@ enum DesignSystemCatalog {
         states: [
           CatalogState("roles", "Roles", note: "Pink is for needs-you and the primary action only.")
           {
-            ColorRoleSheet()
+            ColorRoleSheet().makeView(in: $0.environment)
           }
         ]),
       .component(
@@ -28,7 +38,9 @@ enum DesignSystemCatalog {
         keywords: ["appearance", "custom"],
         states: [
           CatalogState("pane", "Pane", note: "Changes here restyle the whole gallery.") { context in
-            AnyView(ThemeSettingsView(preferences: context.preferences))
+            NativeScrollPane(
+              content: ThemeSettingsView(preferences: context.preferences).makeView(
+                in: context.environment))
           }
         ]),
       .component(
@@ -36,16 +48,16 @@ enum DesignSystemCatalog {
         summary: "The opaque card with its semantic border and status washes.",
         systemImage: "rectangle.on.rectangle", canvas: .column(width: 640),
         keywords: ["card", "border"],
-        states: [CatalogState("tints", "Tints") { SurfaceSheet() }]),
+        states: [CatalogState("tints", "Tints") { SurfaceSheet().makeView(in: $0.environment) }]),
       .component(
         .designSystem, "type", "Type and Reading Column",
         summary: "Prose style and the transcript's readable column.",
         systemImage: "textformat.size", canvas: .column(width: 900),
         keywords: ["typography", "font"],
         states: [
-          CatalogState("prose", "Prose") { TypeSheet() },
+          CatalogState("prose", "Prose") { TypeSheet().makeView(in: $0.environment) },
           CatalogState("long", "Long words", note: "Unbroken paths and URLs must wrap.") {
-            TypeSheet(text: CatalogSamples.longText)
+            TypeSheet(text: CatalogSamples.longText).makeView(in: $0.environment)
           },
         ]),
       .component(
@@ -54,30 +66,36 @@ enum DesignSystemCatalog {
         systemImage: "button.horizontal", canvas: .column(width: 560),
         keywords: ["primary", "copy"],
         states: [
-          CatalogState("enabled", "Enabled") { ButtonSheet(isEnabled: true) },
-          CatalogState("disabled", "Disabled") { ButtonSheet(isEnabled: false) },
+          CatalogState("enabled", "Enabled") {
+            ButtonSheet(isEnabled: true).makeView(in: $0.environment)
+          },
+          CatalogState("disabled", "Disabled") {
+            ButtonSheet(isEnabled: false).makeView(in: $0.environment)
+          },
         ]),
       .component(
         .designSystem, "pills", "Pills and Indicators",
         summary: "Status pills, the live dot and the typing indicator.",
         systemImage: "capsule", canvas: .column(width: 560), keywords: ["status", "badge", "live"],
-        states: [CatalogState("all", "All") { PillSheet() }]),
+        states: [CatalogState("all", "All") { PillSheet().makeView(in: $0.environment) }]),
       .component(
         .designSystem, "harness-glyphs", "Harness Glyphs",
         summary: "Each harness's glyph and label, plus an unknown harness.",
         systemImage: "seal", canvas: .column(width: 560), keywords: ["codex", "claude", "agent"],
-        states: [CatalogState("all", "All") { HarnessSheet() }]),
+        states: [CatalogState("all", "All") { HarnessSheet().makeView(in: $0.environment) }]),
       .component(
         .designSystem, "otto", "Otto",
         summary: "The mascot, idle, looking around and working.",
         systemImage: "face.smiling", canvas: .column(width: 420), keywords: ["mascot"],
         states: [
-          CatalogState("idle", "Idle") { OttoView().padding(Theme.Spacing.extraLarge) },
+          CatalogState("idle", "Idle") { catalogStack([OttoView().makeView(in: $0.environment)]) },
           CatalogState("gaze", "Looking") {
-            OttoView(gaze: CGSize(width: 0.6, height: -0.4)).padding(Theme.Spacing.extraLarge)
+            catalogStack([
+              OttoView(gaze: CGSize(width: 0.6, height: -0.4)).makeView(in: $0.environment)
+            ])
           },
           CatalogState("working", "Working") {
-            OttoView(isWorking: true).padding(Theme.Spacing.extraLarge)
+            catalogStack([OttoView(isWorking: true).makeView(in: $0.environment)])
           },
         ]),
     ]
@@ -94,7 +112,7 @@ enum CatalogSamples {
     """
 }
 
-private struct ColorRoleSheet: View {
+private struct ColorRoleSheet {
   private let roles: [(String, ThemeColor)] = [
     ("Accent: the primary action", Theme.accent),
     ("Brand accent: needs you", Theme.brandAccent),
@@ -110,161 +128,178 @@ private struct ColorRoleSheet: View {
     ("Diff removed", ThemeColor.diffRemoved),
   ]
 
-  var body: some View {
-    CatalogStack {
-      LazyVGrid(
-        columns: [GridItem(.adaptive(minimum: 200), spacing: Theme.Spacing.medium)],
-        alignment: .leading, spacing: Theme.Spacing.medium
-      ) {
-        ForEach(roles, id: \.0) { name, color in
-          HStack(spacing: Theme.Spacing.small) {
-            RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous)
-              .fill(color)
-              .frame(width: 36, height: 36)
-              .overlay {
-                RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous)
-                  .strokeBorder(.separator)
-              }
-            Text(name).font(.callout)
-          }
-        }
-      }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let cards = roles.map { name, color -> NativeView in
+      let colorBox = NativeView(frame: .zero)
+      colorBox.catalogLayer.cornerRadius = Theme.Radius.small
+      colorBox.catalogLayer.backgroundColor = color.resolve(in: context).cgColor
+      colorBox.catalogLayer.borderWidth = 0.5
+      colorBox.catalogLayer.borderColor = NativeColor.secondaryText.withAlphaComponent(0.55).cgColor
+      let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+      row.append(SizedContent(colorBox, width: 36, height: 36))
+      row.append(contentLabel(name, font: context.font(.callout)), share: 1)
+      return SizedContent(row, width: 206)
     }
-    .themeCanvas()
+    return catalogStack([FlowLayout(spacing: Theme.Spacing.medium, views: cards)])
   }
 }
 
-private struct SurfaceSheet: View {
-  var body: some View {
-    CatalogStack {
-      ForEach(
-        [
-          ("Plain", nil), ("Needs you", Theme.brandAccent), ("Failure", Theme.failure),
-          ("Warning", Theme.warning), ("Success", Theme.success),
-        ] as [(String, ThemeColor?)], id: \.0
-      ) { title, tint in
-        VStack(alignment: .leading, spacing: Theme.Spacing.extraSmall) {
-          Text(title).font(Theme.Typography.label)
-          Text("A card surface with \(title.lowercased()) emphasis.")
-            .font(.callout).foregroundStyle(.secondary)
-        }
-        .padding(Theme.Spacing.card)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .cardSurface(tint: tint, stroke: tint?.opacity(0.4))
-      }
-    }
-    .themeCanvas()
+private struct SurfaceSheet {
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let tints: [(String, ThemeColor?)] = [
+      ("Plain", nil), ("Needs you", Theme.brandAccent), ("Failure", Theme.failure),
+      ("Warning", Theme.warning), ("Success", Theme.success),
+    ]
+    return catalogStack(
+      tints.map { title, tint in
+        let card = NativeStack(spacing: Theme.Spacing.extraSmall, insets: .init(Theme.Spacing.card))
+        card.append(contentLabel(title, font: context.font(.body, weight: .medium)))
+        card.append(
+          contentLabel(
+            "A card surface with \(title.lowercased()) emphasis.", font: context.font(.callout),
+            color: .secondaryText))
+        card.backdrop = ThemeBackdrop(.card(tint: tint, stroke: tint?.opacity(0.4)), in: context)
+        return card
+      })
   }
 }
 
-private struct TypeSheet: View {
+private struct TypeSheet {
   var text = PreviewData.assistantMarkdown
 
-  var body: some View {
-    CatalogStack {
-      Text("What should we work on?").font(Theme.Typography.title)
-      Text("Section label").font(Theme.Typography.section).foregroundStyle(.secondary)
-      TypeRampTable().readingProseStyle()
-      MarkdownView(text).readingColumn()
+  func makeView(in context: NativeViewContext) -> NativeView {
+    var environment = context
+    environment.applyReadingStyle(context.transcriptAppearance, hasHinge: context.hasDeviceHinge)
+    let ramp = environment.typeRamp
+    func row(_ name: String, size: CGFloat, lineHeight: CGFloat, font: NativeFont) -> NativeView {
+      let metrics = "\(size.formatted()) / \(lineHeight.formatted()) pt"
+      return ContentPair(contentLabel(name, font: font), context.formDetail(metrics))
     }
-    .themeCanvas()
-  }
-}
-
-/// The reading ramp itself: each role at its size, with its size and line height.
-private struct TypeRampTable: View {
-  @Environment(\.typeRamp) private var ramp
-
-  var body: some View {
-    Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: Theme.Spacing.large) {
-      ForEach(1...4, id: \.self) { level in
+    let table = NativeStack(spacing: Theme.Spacing.small)
+    for level in 1...4 {
+      table.append(
         row(
           "Heading \(level)", size: ramp.heading(level), lineHeight: ramp.headingLineHeight(level),
-          font: .system(size: ramp.heading(level), weight: .semibold))
-      }
+          font: .systemFont(ofSize: ramp.heading(level), weight: .semibold)))
+    }
+    table.append(
       row(
-        "Body", size: ramp.body, lineHeight: ramp.bodyLineHeight, font: .system(size: ramp.body))
+        "Body", size: ramp.body, lineHeight: ramp.bodyLineHeight,
+        font: .systemFont(ofSize: ramp.body)))
+    table.append(
       row(
         "Code", size: ramp.code, lineHeight: ramp.codeLineHeight,
-        font: .system(size: ramp.code, design: .monospaced))
-    }
-  }
-
-  private func row(_ name: String, size: CGFloat, lineHeight: CGFloat, font: Font) -> some View {
-    GridRow {
-      Text(name).font(font)
-      Text(verbatim: "\(size.formatted()) / \(lineHeight.formatted()) pt")
-        .font(Theme.Typography.section)
-        .foregroundStyle(Theme.mutedText)
-        .monospacedDigit()
-    }
+        font: .monospacedSystemFont(ofSize: ramp.code, weight: .regular)))
+    let markdown = MarkdownView(text).makeView(in: environment)
+    return catalogStack([
+      contentLabel("What should we work on?", font: context.font(.title1, weight: .semibold)),
+      context.formDetail("Section label"), table,
+      ContentColumn(markdown, maximum: Theme.transcriptWidth),
+    ])
   }
 }
 
-private struct ButtonSheet: View {
+private struct ButtonSheet {
   let isEnabled: Bool
 
-  var body: some View {
-    CatalogStack {
-      HStack(spacing: Theme.Spacing.medium) {
-        Button("Send") {}.primaryActionStyle()
-        Button("Share") {}.buttonStyle(.bordered)
-        Button("Cancel", role: .cancel) {}
-        Button("Delete", role: .destructive) {}.buttonStyle(.bordered)
-      }
-      HStack(spacing: Theme.Spacing.medium) {
-        Button("Approve") {}.primaryActionStyle().controlSize(.large)
-        Button("Reject") {}.buttonStyle(.bordered).controlSize(.large)
-        CopyButton(text: "cargo test -p omnigent-core")
-      }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let environment = context.setting(\.isEnabled, isEnabled)
+    func button(
+      _ title: String, primary: Bool = false, destructive: Bool = false, large: Bool = false
+    ) -> ContentAction {
+      let action = ContentAction(title, in: environment) {}
+      #if os(macOS)
+        action.isBordered = true
+        action.bezelStyle = .push
+        action.controlSize = large ? .large : .regular
+        action.contentTintColor = nil
+        if primary { action.bezelColor = context.controlAccent }
+        action.hasDestructiveAction = destructive
+      #else
+        var appearance: UIButton.Configuration = primary ? .filled() : .bordered()
+        appearance.title = title
+        appearance.buttonSize = large ? .large : .medium
+        action.configuration = appearance
+        if destructive { action.tintColor = .systemRed }
+      #endif
+      return action
     }
-    .disabled(!isEnabled)
-    .themeCanvas()
+    let actions = FlowLayout(
+      spacing: Theme.Spacing.medium,
+      views: [
+        button("Send", primary: true), button("Share"), ContentAction("Cancel", in: environment) {},
+        button("Delete", destructive: true),
+      ])
+    let decisions = FlowLayout(
+      spacing: Theme.Spacing.medium,
+      views: [
+        button("Approve", primary: true, large: true), button("Reject", large: true),
+        CopyButton(text: "cargo test -p omnigent-core").makeView(in: environment),
+      ])
+    return catalogStack([actions, decisions])
   }
 }
 
-private struct PillSheet: View {
-  var body: some View {
-    CatalogStack {
-      CatalogSample("Pills") {
-        FlowLayout {
-          Pill(text: "Needs you", systemImage: "hand.raised", tint: Theme.brandAccent)
-          Pill(text: "Running", systemImage: "circle.dotted", tint: Theme.running)
-          Pill(text: "Failed", systemImage: "exclamationmark.triangle", tint: Theme.failure)
-          Pill(text: "Done", systemImage: "checkmark", tint: Theme.success)
-          Pill(text: "Read only", systemImage: "eye")
-          Pill(text: "A long pill label that should truncate or wrap gracefully")
-        }
-      }
-      CatalogSample("Live and typing") {
-        HStack(spacing: Theme.Spacing.large) {
-          LiveIndicator()
-          LiveIndicator(color: Theme.brandAccent)
-          TypingIndicator()
-        }
-      }
+private struct PillSheet {
+  func makeView(in context: NativeViewContext) -> NativeView {
+    func pill(_ title: String, _ image: String? = nil, _ tint: ThemeColor = .secondary)
+      -> NativeView
+    {
+      let row = NativeStack(.horizontal, spacing: 5, insets: .init(horizontal: 8, vertical: 4))
+      let color = tint.resolve(in: context)
+      if let image { row.append(contentIcon(image, size: 13, color: color)) }
+      row.append(
+        contentLabel(title, font: context.font(.caption1, weight: .medium), color: color, lines: 1))
+      row.backdrop = ThemeBackdrop(.card(tint: tint.opacity(0.13)), in: context, radius: 14)
+      return row
     }
-    .themeCanvas()
+    let pills = FlowLayout(views: [
+      pill("Needs you", "hand.raised", Theme.brandAccent),
+      pill("Running", "circle.dotted", Theme.running),
+      pill("Failed", "exclamationmark.triangle", Theme.failure),
+      pill("Done", "checkmark", Theme.success),
+      pill("Read only", "eye"), pill("A long pill label that should truncate or wrap gracefully"),
+    ])
+    let indicators = NativeStack(.horizontal, spacing: Theme.Spacing.large)
+    for color in [Theme.running, Theme.brandAccent] {
+      let dot = LoopingIndicator(
+        shape: LiveIndicator.shape, motion: LiveIndicator.motion, color: color)
+      indicators.append(
+        SizedContent(
+          dot.makeView(in: context), width: LiveIndicator.size.width,
+          height: LiveIndicator.size.height))
+    }
+    let dots = LoopingIndicator(shape: TypingIndicator.shape, motion: TypingIndicator.motion)
+    indicators.append(
+      SizedContent(
+        dots.makeView(in: context), width: TypingIndicator.size.width,
+        height: TypingIndicator.size.height))
+    return catalogStack([
+      catalogSample("Pills", view: pills, in: context),
+      catalogSample("Live and typing", view: indicators, in: context),
+    ])
   }
 }
 
-private struct HarnessSheet: View {
+private struct HarnessSheet {
   private let harnesses = [
     "codex", "claude", "claude-sdk", "cursor", "antigravity", "gemini", "pi", "openai-agents",
     "something-new",
   ]
 
-  var body: some View {
-    CatalogStack(spacing: Theme.Spacing.medium) {
-      ForEach(harnesses, id: \.self) { harness in
-        HStack(spacing: Theme.Spacing.small) {
-          HarnessGlyph(harness: harness, size: 24)
-          Text(HarnessAppearance(harness: harness).label)
-          Spacer()
-          Text(harness).font(.caption.monospaced()).foregroundStyle(.secondary)
-        }
-      }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let rows = harnesses.map { harness -> NativeView in
+      let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+      row.append(HarnessGlyph(harness: harness, size: 24).makeView(in: context))
+      row.append(
+        contentLabel(HarnessAppearance(harness: harness).label, font: context.font(.body)), share: 1
+      )
+      row.append(
+        contentLabel(
+          harness, font: .monospacedSystemFont(ofSize: 12, weight: .regular), color: .secondaryText)
+      )
+      return row
     }
-    .themeCanvas()
+    return catalogStack(rows, spacing: Theme.Spacing.medium)
   }
 }

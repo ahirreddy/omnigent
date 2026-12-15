@@ -1,15 +1,22 @@
 import Foundation
+import Observation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentTerminalStores
 import OmnigentTerminalUI
 import OmnigentUIComponents
 import OmnigentWorkspaceUI
-import SwiftUI
 import UniformTypeIdentifiers
 
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
 /// One open conversation: `ConversationScreen` over a ``ConversationStore``, failures included.
-struct ConversationContainer: View {
+struct ConversationContainer: PageContent {
   let conversation: ConversationStore
   let summary: OmnigentCoreFFI.SessionSummary?
   let terminals: TerminalStore?
@@ -67,175 +74,99 @@ struct ConversationContainer: View {
   /// Where sessions' splits are kept.
   var terminalSplits = TerminalSplitRegistry.shared
   /// Connects this Mac as a host, where the edition can; the reconnect sheet's one click.
-  @Environment(\.useThisMachine) var useThisMachine
+  var useThisMachine: UseThisMachineAction? { context.useThisMachine }
   /// The workspace the window's right panel shows, where a side chat's or sub-agent's file
   /// links open; `nil` opens them in the chat's own workspace.
   var linkedWorkspace: WorkspaceBrowserModel?
   /// The window's Browser design tool requests, listed above the composer until sent.
   var designOutbox: DesignRequestOutbox?
 
-  /// The right panel once this chat shows or hides it; until then the default it opened with.
-  @State private var panelRoute = ConversationPanelRoute()
-  @State private var panelDefault = WorkspacePanelDefault.stored()
-  #if os(iOS)
-    @Environment(\.horizontalSizeClass) var sizeClass
-  #endif
-  @Environment(\.openSettingsAt) var openSettingsAt
-  @State private var inspectorTab: InspectorTab = DefaultWorkspaceTab.stored().inspectorTab
-  @State private var showsGoal = false
-  // swiftlint:disable:next private_swiftui_state
-  @State var modeRoute = ConversationModeRoute()
-  @State private var rowProjection = ConversationRowsProjection()
-  @State private var textSource = ComposerTextSource()
-  @State private var isStopping = false
-  @State private var dismissedSendError: CoreError?
-  // Not private: a test passes its own objects to watch them.
-  // swiftlint:disable:next private_swiftui_state
-  @State var failureList = ConversationFailures()
-  @State private var legacyQueue = ClaudeQueuePresentation()
-  // swiftlint:disable:next private_swiftui_state
-  @State var harnessSurface: TerminalSurfaceController?
-  // swiftlint:disable:next private_swiftui_state
-  @State var forkFlow = ForkFlow()
-  // swiftlint:disable:next private_swiftui_state
-  @State var export: TranscriptExport?
-  @State private var shareStore: ShareStore?
-  @State private var composerPreferences = StoredComposerPreferences.stored()
-  // The liveness row's open sheet; a send can open Resume on a Machine.
-  // swiftlint:disable:next private_swiftui_state
-  @State var livenessSheets = SessionLivenessSheets()
-  // One object for the chat's task markers, so the environment holding it stays the same.
-  // swiftlint:disable:next private_swiftui_state
-  @State var markerLinks = TaskMarkerLinks()
+  var modeRoute = ConversationModeRoute()
+  var failureList = ConversationFailures()
+  var forkFlow = ForkFlow()
+  var livenessSheets = SessionLivenessSheets()
+  var markerLinks = TaskMarkerLinks()
+  var context = NativeViewContext()
+  var workspaceViews = WorkspacePanelViews()
+  var local = ConversationLocals()
 
-  /// The session's grants once read, for author badges.
-  var loadedGrants: [OmnigentCoreFFI.SessionGrant] { shareStore?.grants.value ?? [] }
+  var openSettingsAt: OpenSettingsDestinationAction? { context.openSettingsAt }
+  var harnessSurface: TerminalSurfaceController? {
+    get { local.harnessSurface }
+    nonmutating set { local.harnessSurface = newValue }
+  }
+  var export: TranscriptExport? {
+    get { local.export }
+    nonmutating set { local.export = newValue }
+  }
+  var loadedGrants: [OmnigentCoreFFI.SessionGrant] { local.shareStore?.grants.value ?? [] }
 
-  var body: some View {
-    let composer = conversation.composer
-    let screen = state
-    ConversationScreen(
-      state: screen, composer: composerState(screen),
-      draft: textSource.draft(conversation.composer, $textSource),
-      showsInspector: showsInspector, inspectorTab: $inspectorTab,
-      mode: modeRoute.mode(tabRoutes?.viewChoice, $modeRoute),
-      fork: $forkFlow.sheet,
-      actions: routed(forkable(actions)), composerActions: composerActions,
-      extras: extras(sharing: shareStore),
-      liveRows: ConversationAdapter.liveRows(conversation, projection: rowProjection)
-    ) { harnessTerminal }
-    #if os(macOS)
-      .workspaceComposerOwner(conversation)
-    #endif
-    .modifier(ChatPullRequestEnvironment(panel: panel, conversation: conversation))
-    .modifier(
-      MessageMediaEnvironment(
-        workspace: workspace, viewer: linkedWorkspace, conversation: conversation,
-        report: { failures.append($0) })
-    )
-    .environment(\.taskMarkerLinks, taskMarkerLinks)
-    .environment(\.answerSessionDirectory, answerSessions)
-    .environment(\.openDecisionBrowser, decisionBrowserAction)
-    .task(id: conversation.sessionID) { await tasks?.load() }
-    .modifier(
-      TasksTabOnOpen(
-        sessionID: conversation.sessionID,
-        known: TasksAdapter.tasksKnown(tasks, conversation: conversation),
-        hasTasks: { TasksAdapter.hasTasks(tasks, conversation: conversation) }, show: showTasks)
-    )
-    .fileExporter(
-      isPresented: Binding(get: { export != nil }, set: { if !$0 { export = nil } }),
-      document: export, contentType: TranscriptExport.contentType,
-      defaultFilename: "\(conversation.sessionID).jsonl",
-      onCompletion: exportFinished
-    )
-    .alert(
-      "Something Went Wrong", isPresented: .constant(!failures.isEmpty),
-      actions: { Button("OK") { failures = [] } },
-      message: { Text(failures.joined(separator: "\n")) }
-    )
-    .task {
-      if shareStore == nil { shareStore = makeShareStore?() }
-      if offersShare, let shareStore, ConversationAdapter.ownedByViewer(summary, server: server) {
-        await shareStore.load()
-      }
-      composer.searchMentions = workspace.map(Self.mentionSearch)
-      SessionToolsAdapter.watchForks(conversation, routes: toolRoutes)
-    }
-    .task(id: composer.configurationLoadID) {
-      await composer.loadConfiguration()
-      guard !Task.isCancelled else { return }
-      if let agentID = composer.configuration?.agentId {
-        await conversation.loadAgentInfo(agentID: agentID)
-      }
-      await composer.loadSkills()
-    }
-    .modifier(
-      NativeQueueReader(
-        chat: self, presentation: legacyQueue, terminalAvailable: screen.terminalAvailable)
-    )
-    .modifier(WorkspacePanelReader(chat: windowLoadsPanel ? nil : self))
-    .task { if !windowLoadsPanel { await panel?.loadBrowserTarget() } }
-    // The composer's chip keeps its PRs' checks and merge state current.
-    .whileVisible(composerWatch)
-    .task(id: conversation.isRunning) {
-      if conversation.isRunning { await composer.watchRunningSubmissionModes() }
-    }
-    .modifier(
-      SessionGoalPresenter(
-        conversation: conversation, summary: summary, isPresented: $showsGoal,
-        health: connectionHealth,
-        report: { failures.append($0) })
-    )
-    .modifier(
-      SessionRewindPresenter(
-        composer: composer, open: toolRoutes.openSession, report: { failures.append($0) })
-    )
-    .onChange(of: conversation.isRunning) { _, running in
-      Task { await composer.drainQueue(isRunning: running) }
-      if !running, !windowLoadsPanel {
-        if showsWorkspaceFiles { Task { await panel?.refreshPullRequestsIfShown() } }
-        Task { await panel?.loadBrowserTarget() }
-      }
-    }
-    .onChange(of: terminals?.terminals.harness, initial: true) { attachHarness() }
-    .modifier(WorkspacePanelDefaults(workspace: ownPanelWorkspace, choice: $panelRoute.choice))
-    .modifier(ComposerPreferencesReader(preferences: $composerPreferences))
-    #if DEBUG
-      .modifier(
-        PerfConversationHooks(
-          showPanel: PerfConversationHooks.showingPanel(
-            window: tabRoutes?.windowPanel?.chrome, ownPanel: showsInspector,
-            ownTab: $inspectorTab),
-          openBrowser: tabRoutes?.openBrowser, openSideChat: tabRoutes?.openNewSideChat))
-    #endif
-    .modifier(ChangedFilesFollower(revision: changedFilesRevision, workspace: ownPanelWorkspace))
+  func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let host = NativeSlot(frame: .zero)
+    update(host, in: context)
+    return host
   }
 
-  /// The workspace this chat's own right panel shows; none where the window shows the
-  /// session's panel and follows its files itself.
-  private var ownPanelWorkspace: WorkspaceBrowserModel? {
+  func update(_ view: NativeView, in context: NativeViewContext) {
+    guard let host = view as? NativeSlot else { return }
+    if let mounted = host.content as? ConversationHost, mounted.input.conversation === conversation
+    {
+      mounted.apply(self, in: context)
+    } else {
+      host.content = ConversationHost(self, in: context)
+    }
+  }
+
+  func keepingState(of previous: Self) -> Self {
+    var next = self
+    next.modeRoute = previous.modeRoute
+    next.failureList = previous.failureList
+    next.forkFlow = previous.forkFlow
+    next.livenessSheets = previous.livenessSheets
+    next.markerLinks = previous.markerLinks
+    next.workspaceViews = previous.workspaceViews
+    next.local = previous.local
+    return next
+  }
+
+  func screen(_ screen: ConversationViewState) -> ConversationScreen {
+    ConversationScreen(
+      state: screen, composer: composerState(screen),
+      draft: local.textSource.draft(conversation.composer, .constant(local.textSource)),
+      showsInspector: showsInspector, inspectorTab: local.inspectorTab,
+      mode: modeRoute.mode(tabRoutes?.viewChoice, .constant(modeRoute)),
+      fork: NativeValue(get: { forkFlow.sheet }, set: { forkFlow.sheet = $0 }),
+      actions: routed(forkable(actions)), composerActions: composerActions,
+      extras: extras(sharing: local.shareStore),
+      liveRows: ConversationAdapter.liveRows(conversation, projection: local.rowProjection),
+      updateTerminal: { view, context in harnessTerminal.update(view, in: context) },
+      terminal: { context in harnessTerminal.makeView(in: context) })
+  }
+
+  var ownPanelWorkspace: WorkspaceBrowserModel? {
     tabRoutes?.windowPanel == nil && showsWorkspaceFiles ? workspace : nil
   }
 
   /// The chat's own panel: whether it shows, by the chat's choice or else the default where
   /// it is a column. The window's panel is not this one.
-  private var showsInspector: Binding<Bool> {
+  var showsInspector: NativeValue<Bool> {
     #if os(iOS)
-      let isSheet = sizeClass == .compact
+      let isSheet = context.layoutWidth == .compact
     #else
       let isSheet = false
     #endif
-    return panelRoute.isShown(default: panelDefault, isSheet: isSheet, $panelRoute)
+    return local.panelRoute.isShown(
+      default: local.panelDefault, isSheet: isSheet, .constant(local.panelRoute))
   }
 
   private func composerState(_ screen: ConversationViewState) -> ComposerViewState {
     var composer = ComposerAdapter.state(
-      conversation, isStopping: isStopping, dismissedError: dismissedSendError, server: server,
-      submitWithCommandReturn: composerPreferences.submitWithCommandReturn,
+      conversation, isStopping: local.isStopping, dismissedError: local.dismissedSendError,
+      server: server,
+      submitWithCommandReturn: local.composerPreferences.value.submitWithCommandReturn,
       windowShowsOutage: connectionHealth.map(ConnectionIssuesBanner.showsOutage) ?? false)
-    applyTerminalQueue(legacyQueue, to: &composer)
-    composer.prefersSteer = composerPreferences.alwaysSteer
+    applyTerminalQueue(local.legacyQueue, to: &composer)
+    composer.prefersSteer = local.composerPreferences.value.alwaysSteer
     composer.designRequests = DesignRequestAdapter.rows(designOutbox, in: conversation.sessionID)
     if conversation.header?.settings?.sideChatSourceId != nil {
       composer.placeholder = SideChatCopy.placeholder
@@ -262,7 +193,7 @@ struct ConversationContainer: View {
       openNewSideChat: tabRoutes?.openNewSideChat,
       awaitForkedSideChat: tabRoutes?.awaitForkedSideChat,
       showPullRequests: showPullRequests,
-      showGoal: { showsGoal = true },
+      showGoal: { local.showsGoal.value = true },
       report: { failures.append($0) },
       showPullRequest: { [panel] url in
         if showPullRequestTab(url) { return }
@@ -282,8 +213,8 @@ struct ConversationContainer: View {
     if let panel = tabRoutes?.windowPanel {
       panel.show(tab)
     } else {
-      inspectorTab = tab
-      panelRoute.choice = .open
+      local.inspectorTab.value = tab
+      local.panelRoute.choice = .open
     }
   }
 
@@ -338,6 +269,7 @@ extension ConversationContainer {
     if !ComposerAdapter.isReadOnly(conversation) {
       let composer = conversation.composer
       actions.editSentMessage = { row in composer.editSentMessage(row.text) }
+      actions.pendingSubmission = { pendingSubmission(for: $0) }
       actions.viewerID = server?.userId
     }
     let link = SidebarAdapter.webURL(server: server, sessionID: conversation.sessionID)
@@ -359,10 +291,10 @@ extension ConversationContainer {
     return ComposerActions(
       send: { [livenessSheets] in if !holdsSendForResume(livenessSheets) { sendDraft() } },
       interrupt: {
-        isStopping = true
+        local.isStopping = true
         Task {
           await conversation.interrupt()
-          isStopping = false
+          local.isStopping = false
         }
       },
       addAttachments: { inputs in
@@ -380,20 +312,38 @@ extension ConversationContainer {
       selectAgent: { agentID in switchHarness(to: agentID) },
       acknowledgeUncertainDelivery: { composer.acknowledgeUncertainSend() },
       dismissDeliveryError: {
-        dismissedSendError = composer.lastError
+        local.dismissedSendError = composer.lastError
         composer.dismissConfigurationError()
         // Dismissing also drops a message the banner offered to restore.
         composer.discardUnsent()
       },
-      extras: nativeQueueActions(extras, legacyQueue))
+      extras: nativeQueueActions(extras, local.legacyQueue))
   }
 
   /// Sends the composer's draft.
   func sendDraft() {
-    dismissedSendError = nil
+    local.dismissedSendError = nil
     let (conversation, newSession, routes) = (conversation, sessionActions.newSession, toolRoutes)
     Task {
       await SessionToolsAdapter.send(conversation, newSession: newSession, routes: routes)
     }
   }
+}
+
+/// Observable state belongs to the mounted chat, independent of the parent’s snapshots.
+@Observable
+final class ConversationLocals {
+  let panelRoute = ConversationPanelRoute()
+  let panelDefault = WorkspacePanelDefault.stored()
+  let inspectorTab = NativeValue.local(DefaultWorkspaceTab.stored().inspectorTab)
+  let showsGoal = NativeValue.local(false)
+  let rowProjection = ConversationRowsProjection()
+  let textSource = ComposerTextSource()
+  let composerPreferences = NativeValue.local(StoredComposerPreferences.stored())
+  let legacyQueue = ClaudeQueuePresentation()
+  var isStopping = false
+  var dismissedSendError: CoreError?
+  var harnessSurface: TerminalSurfaceController?
+  var export: TranscriptExport?
+  var shareStore: ShareStore?
 }

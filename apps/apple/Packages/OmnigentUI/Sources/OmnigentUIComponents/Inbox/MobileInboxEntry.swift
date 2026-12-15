@@ -18,11 +18,7 @@
       {
         return .approval(item.id)
       }
-      if item.kind == .unread, item.decision == nil, item.comment == nil,
-        item.suggestion == nil, item.automationFailure == nil
-      {
-        return .reply(item.id)
-      }
+      if item.hasReplyDetail { return .reply(item.id) }
       return .detail(item.id)
     }
   }
@@ -33,7 +29,8 @@
       case .summary: "summary"
       case .reply: "reply"
       case .approval: "approval"
-      case .detail, .paging: "hosted"
+      case .paging: "paging"
+      case .detail: "detail"
       }
     }
     var itemID: String? {
@@ -72,7 +69,7 @@
         }
         snapshot.appendItems(rows, toSection: section)
       }
-      if offersPaging {
+      if !paging.isEmpty {
         snapshot.appendSections([.paging])
         snapshot.appendItems([.paging], toSection: .paging)
       }

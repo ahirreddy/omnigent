@@ -9,10 +9,7 @@ public struct TabWindowState {
   /// Groups visited by this window, by session.
   public var groups: [String: TabGroupState]
 
-  /// Creates a state.
-  /// - Parameters:
-  ///   - page: The page.
-  ///   - groups: Changed groups.
+  /// Records the current page and the groups visited in this window.
   public init(page: SidebarDestination?, groups: [String: TabGroupState] = [:]) {
     self.page = page
     self.groups = groups
@@ -26,25 +23,18 @@ public struct TabGroupState {
   /// When they last changed.
   public var changedAt: Date?
 
-  /// Creates a state.
-  /// - Parameters:
-  ///   - snapshot: The tabs.
-  ///   - changedAt: The last change.
+  /// Pairs the current tabs with their last change time.
   public init(snapshot: TabWindowSnapshot, changedAt: Date?) {
     self.snapshot = snapshot
     self.changedAt = changedAt
   }
 }
 
-/// Saves each session's tabs and each window's page, one JSON file per account under Application
-/// Support, so a relaunch restores them. A session's tabs are shared across its account: the window
-/// changing their membership updates other open groups. Selection and split layout belong to
-/// each window. A fresh window starts with the newest available group.
-///
-/// Writes are atomic and debounced. A window registers a provider, read when the write happens
-/// (so browser pages save their latest state), and claims a saved page when it opens: its own
-/// record when SwiftUI restored the window, else the most recent record from a previous launch
-/// that no open window has claimed. Closing a window drops its page, never sessions' tabs.
+/// Saves each account's tabs in Application Support. Windows share tab membership, while
+/// selection and splits belong to each window. A fresh window starts with the latest group.
+/// Debounced writes read the latest tab state and replace the saved file atomically.
+/// Restored windows claim their saved page. New windows claim the most recent unclaimed page
+/// from a previous launch. Closing a window drops its page and keeps the sessions' tabs.
 @Observable
 public final class TabPersistence {
   /// A save or restore failure, shown in the tab strip.

@@ -4,11 +4,10 @@ public import AppKit
 // the reference is broken ("CKShareMetadata ... found only in CloudKit").
 import CloudKit
 
-/// App delegate for `@NSApplicationDelegateAdaptor`. Owns the `DesktopController`, installs the
+/// The app delegate owns the `DesktopController`, installs the
 /// notification delegate before launch finishes, and receives `omnigent://` URLs.
 ///
-/// Implementing `application(_:open:)` makes AppKit hand URLs here instead of SwiftUI opening a
-/// new window for each one, so the router decides which window shows the link.
+/// Routes incoming links to the matching window, including during a cold launch.
 ///
 /// At launch it hands the local server manager its chance to reuse or start a server, and at
 /// quit it stops the server and host the app started (never ones it adopted), delaying

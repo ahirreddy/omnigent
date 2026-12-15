@@ -1,7 +1,7 @@
 #if os(iOS)
   import Observation
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   import UIKit
 
@@ -37,7 +37,8 @@
       row.project = .init(id: "project", name: "Examples", sessionIds: [session.id])
       row.harnessIcon = .colorWhileActive
       let window = try InProcessWindow(
-        List { row }, width: CGFloat(width), horizontalSizeClass: width < 500 ? .compact : .regular)
+        view: row.makeView(), width: CGFloat(width),
+        horizontalSizeClass: width < 500 ? .compact : .regular)
       defer { window.close() }
       await window.settle()
       let face = try #require(window.views(MobileSessionFaceView.self).first)
@@ -57,7 +58,7 @@
       var row = makeRow(session, info: SessionRowInfo(harness: "codex"))
       row.harnessIcon = .colorWhileActive
       let face = MobileSessionFaceView(frame: CGRect(x: 0, y: 0, width: 280, height: 48))
-      var environment = EnvironmentValues()
+      var environment = NativeViewContext()
       func draw(_ posture: HingePosture) -> CGFloat {
         environment.hingePosture = posture
         face.show(
@@ -79,7 +80,7 @@
     func reuse() {
       let face = MobileSessionFaceView()
       let title = face.title
-      var environment = EnvironmentValues()
+      var environment = NativeViewContext()
       func draw(_ row: SessionRow, at offset: TimeInterval = 0) {
         face.show(
           row, labels: row.nativeText(row.visibleDetails), now: now.addingTimeInterval(offset),
@@ -112,7 +113,7 @@
       draw(row, at: 3600)
       #expect(!face.indicator.ageLabel.isHidden && face.indicator.ageLabel.text == "2h")
       let normal = face.idealSize.height
-      environment.dynamicTypeSize = .accessibility3
+      environment.dynamicTypeSize = .init(.accessibilityExtraLarge)
       environment.layoutDirection = .rightToLeft
       draw(row)
       #expect(face.idealSize.height > normal)
@@ -133,7 +134,8 @@
       info.goal = .init(objective: "Run the checks", status: "active")
       let row = makeRow(session, info: info, unread: true, requests: 4)
       let window = try InProcessWindow(
-        List { row }, width: CGFloat(width), horizontalSizeClass: width < 500 ? .compact : .regular)
+        view: row.makeView(), width: CGFloat(width),
+        horizontalSizeClass: width < 500 ? .compact : .regular)
       defer { window.close() }
       await window.settle()
       let face = try #require(window.views(MobileSessionFaceView.self).first)
@@ -150,25 +152,25 @@
 
     @Test("The running glyph respects reduced motion, scene activity and window attachment")
     func runningMotion() throws {
-      let window = try InProcessWindow(Color.clear)
+      let window = try InProcessWindow(view: UIView())
       defer { window.close() }
       var session = session
       session.attention = .working
       let row = makeRow(session)
       let face = MobileSessionFaceView()
       window.window.addSubview(face)
-      var values = EnvironmentValues()
+      var values = NativeViewContext()
       values.appearsActive = true
-      values.scenePhase = .active
+      values.windowIsActive = true
       func draw() {
         face.show(row, labels: row.nativeText(row.visibleDetails), now: now, environment: values)
       }
-      values._accessibilityReduceMotion = true
+      values.accessibilityReduceMotion = true
       draw()
       #expect(face.indicator.spinner == nil)
       #expect(!face.indicator.symbol.isHidden && face.indicator.symbol.image != nil)
       #expect(face.accessibilityLabel?.contains("Running") == true)
-      values._accessibilityReduceMotion = false
+      values.accessibilityReduceMotion = false
       draw()
       let spinner = try #require(face.indicator.spinner)
       #expect(spinner.isAnimating)
@@ -176,14 +178,14 @@
       #expect(!spinner.isAnimating && face.indicator.spinner == nil)
       window.window.addSubview(face)
       #expect(face.indicator.spinner?.isAnimating == true)
-      values.scenePhase = .background
+      values.windowIsActive = false
       draw()
       #expect(face.indicator.spinner == nil)
     }
 
     @Test("One native face follows live requests, background work, failure and draft precedence")
     func activeReuse() throws {
-      let window = try InProcessWindow(Color.clear)
+      let window = try InProcessWindow(view: UIView())
       defer { window.close() }
       var session = session
       session.attention = .working
@@ -222,35 +224,70 @@
       #expect(!face.indicator.ageLabel.isHidden && face.indicator.ageLabel.text == "1h")
     }
 
-    @Test("Family controls, inline rename and bulk selection keep their existing interactions")
-    func eligibility() {
+  }
+
+  extension MobileSessionRowTests {
+    @Test("Standalone family controls remain separate from the checked row")
+    func standaloneControls() async throws {
       var row = makeRow(session)
-      #expect(row.usesMobileSessionFace)
-      row.family = .nested(continues: false)
-      #expect(row.usesMobileSessionFace)
-      row.family = .head(isExpanded: true, toggle: {})
-      #expect(row.usesMobileSessionFace)
-      row.family = .standalone
-      row.inlineRename = .init(text: .constant("New title"), commit: {}, cancel: {})
-      #expect(!row.usesMobileSessionFace)
-      row.inlineRename = nil
+      var toggles = 0
+      row.family = .head(isExpanded: true, toggle: { toggles += 1 })
       row.isSelecting = true
-      #expect(!row.usesMobileSessionFace)
-      for attention in [SessionAttentionState.working, .failed, .needsYou, .unread] {
-        var session = session
-        session.attention = attention
-        #expect(makeRow(session).usesMobileSessionFace)
-      }
+      row.isChecked = true
+      let window = try InProcessWindow(view: row.makeView())
+      defer { window.close() }
+      await window.settle()
+      let face = try #require(window.views(MobileSessionFaceView.self).first)
+      #expect(face.isAccessibilityElement && face.accessibilityTraits.contains(.selected))
+      try await window.activate("session-family-toggle-s")
+      #expect(toggles == 1)
+    }
+
+    @Test("A standalone row edits the caller's binding and commits once on Return")
+    func standaloneEditor() async throws {
+      var row = makeRow(session)
+      var begins = 0
+      var draft = "New title"
+      var saves: [String] = []
+      row.beginInlineRename = { begins += 1 }
+      let window = try InProcessWindow(view: row.makeView())
+      defer { window.close() }
+      await window.settle()
+      let cell = try #require(window.views(MobileRecentSessionCell.self).first)
+      let face = try #require(window.views(MobileSessionFaceView.self).first)
+      cell.startEditing()
+      #expect(begins == 1 && face.titleEditor == nil)
+      row.inlineRename = .init(
+        text: NativeValue(get: { draft }, set: { draft = $0 }), commit: { saves.append(draft) },
+        cancel: {})
+      cell.show(row.standaloneSource, environment: .init())
+      let field = try #require(face.titleEditor)
+      #expect(field.text == draft && !face.isAccessibilityElement)
+      #expect(cell.menuConfiguration() == nil)
+      field.text = "Edited"
+      field.sendActions(for: .editingChanged)
+      #expect(draft == "Edited")
+      cell.show(row.standaloneSource, environment: .init())
+      #expect(face.titleEditor === field)
+      field.becomeFirstResponder()
+      #expect(field.delegate?.textFieldShouldReturn?(field) == true)
+      #expect(saves == ["Edited"])
+      row.inlineRename = nil
+      cell.show(row.standaloneSource, environment: .init())
+      #expect(face.isAccessibilityElement && face.titleEditor == nil)
+      #expect(cell.menuConfiguration() != nil)
     }
   }
   extension MobileSessionRowTests {
     @Test("Attached live session ages update together and stop after reuse or detachment")
-    func liveAge() {
-      let window = UIWindow()
+    func liveAge() throws {
+      let screen = try InProcessWindow(view: UIView())
+      defer { screen.close() }
+      let window = screen.window
       let first = MobileSessionFaceView()
       let second = MobileSessionFaceView()
-      var environment = EnvironmentValues()
-      environment.scenePhase = .active
+      var environment = NativeViewContext()
+      environment.windowIsActive = true
       let clock = MobileSessionAgeClock.shared
       let session = SessionSummary(id: "aged", title: "Joined session", updatedAt: 0)
       let row = makeRow(session, live: true)
@@ -275,11 +312,11 @@
       #expect(
         second.indicator.ageLabel.text == RelativeTime.short(session.updatedDate, now: Date()))
       #expect(second.accessibilityLabel == row.accessibilityText(for: row.visibleDetails))
-      environment.scenePhase = .background
+      environment.windowIsActive = false
       show(second, row)
       clock.refresh(at: later)
       #expect(second.indicator.ageLabel.text == "1h")
-      environment.scenePhase = .active
+      environment.windowIsActive = true
       var active = session
       active.attention = .working
       let activeRow = makeRow(active, live: true)
@@ -304,10 +341,10 @@
         row: { id, _ in live.row?.session.id == id ? live.row : nil }, counts: { .init() })
       let sidebar = SidebarView(
         state: state,
-        selection: Binding(get: { live.selection }, set: { live.selection = $0 }),
+        selection: NativeValue(get: { live.selection }, set: { live.selection = $0 }),
         searchText: .constant(""), actions: actions)
       let screen = try InProcessWindow(
-        sidebar, width: CGFloat(width), height: 520,
+        view: sidebar.makeView(), width: CGFloat(width), height: 520,
         horizontalSizeClass: width == 393 ? .compact : .regular)
       defer { screen.close() }
       await screen.settle()

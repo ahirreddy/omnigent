@@ -1,4 +1,5 @@
 import Foundation
+import OmnigentPlatform
 import Testing
 
 @testable import OmnigentUIComponents
@@ -7,7 +8,6 @@ import Testing
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
 
   @testable import OmnigentUITestSupport
 
@@ -72,7 +72,7 @@ import Testing
     @Test("A new look drops the old one's idle views and documents; another display's keeps them")
     func staleLooks() {
       let light = MessageTextFixture.style
-      var darkEnvironment = EnvironmentValues()
+      var darkEnvironment = NativeViewContext()
       darkEnvironment.colorScheme = .dark
       let dark = MessageTextStyle(environment: darkEnvironment, code: MessageCodeFont())
       var scaled = light
@@ -113,7 +113,7 @@ import Testing
         | 3 | 4 |
         """
       let screen = transcriptScreen(
-        MessageMarkdown(text: markdown).environment(\.messageTextRenderer, .textKit),
+        MessageMarkdown(text: markdown).makeView(in: .init()),
         width: 600, height: 700)
       defer { screen.close() }
       let content = try #require(MessageTextFixture.contentViews(in: screen).first)
@@ -149,10 +149,11 @@ import Testing
     @Test("A link opens through the app on a click and shows the hand under the pointer")
     func links() throws {
       let address = "https://example.com/first"
-      let hosted = LinkedTextScreen(
-        MessageMarkdown(text: "Plain words, then [the site](\(address)), then more plain words.")
-          .environment(\.messageTextRenderer, .textKit)
-          .padding(40))
+      let hosted = LinkedTextScreen({ values in
+        let message = MessageMarkdown(
+          text: "Plain words, then [the site](\(address)), then more plain words.")
+        return NativeStack(insets: .init(40), views: [message.makeView(in: values)])
+      })
       defer { hosted.screen.close() }
       let content = try #require(MessageTextFixture.contentViews(in: hosted.screen).first)
       let link = try #require(content.linkRects.first)
@@ -174,19 +175,87 @@ import Testing
     @Test("A rich message draws with TextKit, streaming or settled, chosen or by default")
     func chooses() throws {
       let screen = transcriptScreen(
-        VStack {
-          MessageMarkdown(text: "Settled").environment(\.messageTextRenderer, .textKit)
-          MessageMarkdown(text: "Streaming", isStreaming: true)
-            .environment(\.messageTextRenderer, .textKit)
-          MessageMarkdown(text: "Default")
-          MessageMarkdown(text: "Plain").environment(\.messageTextRenderer, .textKit)
-            .environment(\.markdownOutputRendering, .plain)
+        { context in
+          NativeStack(views: [
+            MessageMarkdown(text: "Settled").makeView(in: context),
+            MessageMarkdown(text: "Streaming", isStreaming: true).makeView(in: context),
+            MarkdownView("Default").makeView(in: context),
+            MessageMarkdown(text: "Plain").makeView(
+              in: context.setting(\.markdownOutputRendering, .plain)),
+          ])
         }, width: 400, height: 300)
       defer { screen.close() }
       let texts = MessageTextFixture.contentViews(in: screen).map(\.textView.string)
-      // The launch's renderer draws the rest: TextKit, unless the run's arguments choose.
-      let byDefault = MessageTextRenderer.launchValue == .textKit
-      #expect(texts == ["Settled", "Streaming"] + (byDefault ? ["Default"] : []))
+      #expect(texts == ["Settled", "Streaming", "Default", "Plain"])
+    }
+  }
+#else
+  import UIKit
+
+  @MainActor
+  @Suite("A live UIKit Markdown run")
+  struct MobileMessageRunTests {
+    @Test("The quote, rule and inline expression follow the laid-out lines across widths")
+    func decorationGeometry() throws {
+      let image = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 18)).image { renderer in
+        renderer.fill(CGRect(x: 0, y: 0, width: 20, height: 18))
+      }
+      let math = RenderedRichBlock(
+        image: try #require(image.cgImage), scale: 1, size: image.size, baseline: 14)
+      let markdown =
+        "> A quoted sentence with enough words to wrap on a narrow screen.\n\n---\n\nArea \\(x^2\\)"
+      let block = MessageTextBlocksView(
+        source: nil, blocks: MarkdownParser.parse(markdown), linked: [], math: ["x^2": math],
+        code: MessageCodeFont(), fillsWidth: true)
+      let view = block.makeView(in: .init())
+      func layout(width: CGFloat) throws -> (CGFloat, CGFloat) {
+        view.frame.size = view.contentSizeThatFits(width: width)
+        view.layoutIfNeeded()
+        view.control.layoutIfNeeded()
+        let layers = try #require(
+          view.control.subviews.compactMap { $0 as? MessageTextLayersView }.first)
+        #expect(!layers.isUserInteractionEnabled && layers.accessibilityElementsHidden)
+        try #require(layers.shapes.count == 3)
+        guard case .fill(let bar, .quoteBar) = layers.shapes[0],
+          case .fill(let rule, .separator) = layers.shapes[1],
+          case .image(_, let formula) = layers.shapes[2]
+        else {
+          Issue.record("Missing quote, separator or formula")
+          return (0, 0)
+        }
+        #expect(bar.width == MessageTextMetrics.quoteBarWidth)
+        #expect(rule.width == width && rule.minY >= bar.maxY)
+        #expect(formula.minY > rule.maxY && formula.size == image.size)
+        #expect(layers.bounds.contains(formula))
+        return (bar.height, formula.minY)
+      }
+      let wide = try layout(width: 600)
+      let narrow = try layout(width: 160)
+      #expect(narrow.0 > wide.0 && narrow.1 > wide.1)
+      let text = try #require(
+        view.control.subviews.compactMap { $0 as? MessageTextSelectionView }.first)
+      text.selectedRange = NSRange(location: 0, length: text.attributedText.length)
+      #expect(text.copiedText.contains("Area x²"))
+    }
+
+    @Test("A streaming update keeps the selection in a completed paragraph")
+    func selectedPrefix() throws {
+      func block(_ tail: String) -> MessageTextBlocksView {
+        MessageTextBlocksView(
+          source: nil, blocks: MarkdownParser.parse("Select this.\n\n" + tail), linked: [],
+          code: MessageCodeFont(), fillsWidth: true, isStreaming: true, lastBlockIsOpen: true)
+      }
+      let view = block("Next").makeView(in: .init())
+      let initial = view.contentSizeThatFits(width: 180)
+      let text = try #require(
+        view.control.subviews.compactMap { $0 as? MessageTextSelectionView }.first)
+      text.selectedRange = NSRange(location: 0, length: 6)
+      view.apply(block(String(repeating: "More words ", count: 20)), in: .init())
+      #expect(view.contentSizeThatFits(width: 180).height > initial.height)
+      #expect(text.copiedText == "Select")
+      view.control.releaseContent()
+      #expect(text.text.isEmpty)
+      #expect(view.control.fittingSize(for: 180) == nil)
     }
   }
 #endif
@@ -194,28 +263,12 @@ import Testing
 /// The transcript settings a launch with nothing chosen gets, on the Mac, iPhone and iPad.
 @Suite("Transcript launch defaults")
 struct TranscriptLaunchDefaultsTests {
-  @Test("With nothing chosen, the table draws messages as TextKit runs drawn ahead")
+  @MainActor
+  @Test("Chat defaults to TextKit and rasterized text runs")
   func launchDefaults() throws {
-    // Every `UserDefaults` reads the run's launch arguments over its own values.
+    #expect(NativeViewContext().markdownOutputRendering == .rich)
     let arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
-    let keys = [TranscriptListKind.key, MessageTextRenderer.key, MessageTextSurface.key]
-    try #require(keys.allSatisfy { arguments[$0] == nil }, "the run chose a transcript setting")
-    let list = TranscriptListKind.key
-    let text = MessageTextRenderer.key
-    #expect(TranscriptListKind.read(from: Self.defaults([:])) == .table)
-    #expect(TranscriptListKind.read(from: Self.defaults([list: "stack"])) == .stack)
-    #expect(TranscriptListKind.read(from: Self.defaults([list: "other"])) == .table)
-    // The Mac's table and the iPhone and iPad collection both draw text rows.
-    #expect(MessageTextRenderer(defaults: Self.defaults([:])) == .textKit)
-    #expect(MessageTextRenderer(defaults: Self.defaults([list: "table"])) == .textKit)
-    #expect(MessageTextRenderer(defaults: Self.defaults([text: "other"])) == .textKit)
-    #expect(MessageTextRenderer(defaults: Self.defaults([text: "swiftui"])) == .swiftUI)
-    #expect(
-      MessageTextRenderer(defaults: Self.defaults([list: "table", text: "swiftui"])) == .swiftUI)
-    // The stack falls back with SwiftUI's text unless TextKit is chosen.
-    #expect(MessageTextRenderer(defaults: Self.defaults([list: "stack"])) == .swiftUI)
-    #expect(
-      MessageTextRenderer(defaults: Self.defaults([list: "stack", text: "textkit"])) == .textKit)
+    try #require(arguments[MessageTextSurface.key] == nil, "the run chose a text surface")
     #expect(MessageTextSurface(defaults: Self.defaults([:])) == .raster)
     #expect(
       MessageTextSurface(defaults: Self.defaults([MessageTextSurface.key: "textkit"]))

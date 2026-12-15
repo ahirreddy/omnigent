@@ -1,48 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
-
-  struct MacSidebarNavigationSource {
-    let item: SidebarNavigationItem
-    let label: SidebarNavigationItem.LabelInfo
-    let selected: Bool
-    var snapshotBadge: String?
-    var liveBadge: (@MainActor () -> String?)?
-    var toggle: (@MainActor () -> Void)?
-    var deleteGrid: (@MainActor () -> Void)?
-    var help: String?
-    var hint: String?
-
-    init?(
-      _ item: SidebarNavigationItem, state: SidebarViewState, selection: SidebarDestination?,
-      actions: SidebarActions
-    ) {
-      guard let label = item.labelInfo else { return nil }
-      self.item = item
-      self.label = label
-      selected = item.isSelected(in: state, selection: selection)
-      let live = actions.live
-      switch item {
-      case .grid(let grid): deleteGrid = grid.deleteAction(in: actions)
-      case .inbox:
-        snapshotBadge = state.counts.inboxBadge
-        if let live { liveBadge = { live.inboxBadge() } }
-      case .filter(let filter):
-        guard let set = actions.setQuickFilter else { return nil }
-        let active = selected
-        func badgeText(_ count: Int?) -> String? {
-          guard let count, count > 0 else { return nil }
-          return String(count)
-        }
-        snapshotBadge = badgeText(state.list.filterCounts[filter])
-        if let live { liveBadge = { badgeText(live.filterCount(filter)) } }
-        toggle = { set(active ? nil : filter) }
-        help = filter.sidebarHelp(active: active)
-        hint = filter.sidebarHint(active: active)
-      default: break
-      }
-    }
-  }
+  import OmnigentPlatform
 
   final class MacSidebarNavigationCell: NSTableCellView {
     struct Fonts: Equatable {
@@ -50,9 +8,9 @@
       var badge = NSFont.preferredFont(forTextStyle: .caption1).pointSize
     }
 
-    private let observation = MacSidebarCellObservation()
+    private let observation = SidebarCellObservation()
     let button = MacSidebarNavigationButton()
-    private var source: MacSidebarNavigationSource?
+    private var source: SidebarNavigationSource?
 
     override init(frame: NSRect) {
       super.init(frame: frame)
@@ -70,7 +28,7 @@
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     func show(
-      _ source: MacSidebarNavigationSource, environment: EnvironmentValues, fonts: Fonts,
+      _ source: SidebarNavigationSource, environment: NativeViewContext, fonts: Fonts,
       select: @escaping @MainActor () -> Void
     ) {
       let reused = self.source?.item != source.item

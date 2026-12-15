@@ -1,3 +1,5 @@
+import OmnigentPlatform
+
 #if os(macOS)
   import AppKit
   typealias RoutingCaption = NSTextField
@@ -11,7 +13,6 @@
 #endif
 
 #if os(macOS) || os(iOS)
-  import SwiftUI
 
   enum RoutingText {
     static func label() -> RoutingCaption {
@@ -51,8 +52,8 @@
         NSFont.preferredFont(forTextStyle: .callout)
       #else
         let traits = UITraitCollection(
-          preferredContentSizeCategory: UIContentSizeCategory(
-            style.environment.values?.dynamicTypeSize ?? .large))
+          preferredContentSizeCategory: (style.environment.values?.dynamicTypeSize ?? .large)
+            .category)
         return UIFont.preferredFont(forTextStyle: .callout, compatibleWith: traits)
       #endif
     }

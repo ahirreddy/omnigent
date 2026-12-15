@@ -4,7 +4,7 @@ import Testing
 
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
   import OmnigentViewTesting
 #endif
 
@@ -58,7 +58,8 @@ struct RecentSessionsSwitcherTests {
     func panelLayout() throws {
       let state = try #require(RecentSessionsSwitcherState(rows: rows, active: "b", offset: 1))
       let switcher = RecentSessionsSwitcherView(state: state, select: { _ in }, commit: {})
-      let host = OffscreenWindow(switcher, width: 560, height: 400)
+      let host = OffscreenWindow(
+        NativeStack(alignment: .center, views: [switcher.makeView()]), width: 560, height: 400)
       defer { host.close() }
       let panel = try #require(host.allViews.compactMap { $0 as? RecentSessionsPanel }.first)
       let heading = try #require(
@@ -93,8 +94,9 @@ struct RecentSessionsSwitcherTests {
           rows: (0..<80).map {
             RecentSessionRow(id: "row-\($0)", title: "Session \($0)", agent: "Codex")
           }, active: nil, offset: -1))
+      let root = RecentSessionsSwitcherView(state: state, select: { _ in }, commit: {}).makeView()
       let host = OffscreenWindow(
-        RecentSessionsSwitcherView(state: state, select: { _ in }, commit: {}),
+        root,
         width: 500, height: 430)
       defer { host.close() }
       let table = try #require(host.allViews.compactMap { $0 as? NSTableView }.first)
@@ -113,13 +115,15 @@ struct RecentSessionsSwitcherTests {
       let last = try selected()
       #expect(last.accessibilityLabel() == "Session 79, Codex")
       state.step(by: 1)
-      host.host.rootView = RecentSessionsSwitcherView(state: state, select: { _ in }, commit: {})
+      RecentSessionsSwitcherView(state: state, select: { _ in }, commit: {}).update(
+        root, in: .init())
       host.settle()
       let first = try selected()
       #expect(first.accessibilityLabel() == "Session 0, Codex")
       #expect(host.window.firstResponder === originalResponder)
       state.rows[0].title = "Renamed session"
-      host.host.rootView = RecentSessionsSwitcherView(state: state, select: { _ in }, commit: {})
+      RecentSessionsSwitcherView(state: state, select: { _ in }, commit: {}).update(
+        root, in: .init())
       host.settle()
       #expect(try selected() === first)
       #expect(first.accessibilityLabel() == "Renamed session, Codex")
@@ -141,7 +145,8 @@ struct RecentSessionsSwitcherTests {
             selections.append(state.rows[index].id)
           }, commit: { if let id = state.selectedID { commits.append(id) } })
       }
-      let host = OffscreenWindow(view(), width: 420, height: 350)
+      let root = view().makeView()
+      let host = OffscreenWindow(root, width: 420, height: 350)
       defer { host.close() }
       let button = try #require(
         host.allViews.compactMap { $0 as? RecentSessionButton }.first {
@@ -160,7 +165,7 @@ struct RecentSessionsSwitcherTests {
       try host.click(button)
       #expect(commits == ["b"])
       state.keepAvailable(direction: 1) { $0 != "a" }
-      host.host.rootView = view()
+      view().update(root, in: .init())
       host.settle()
       let retained = try #require(
         host.allViews.compactMap { $0 as? RecentSessionButton }.first {

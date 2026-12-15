@@ -1,4 +1,4 @@
-import SwiftUI
+import OmnigentPlatform
 
 // The compact (iPhone) header, as the web's mobile header: the title keeps its menu, which leads
 // with Chat and Terminal and lists the right panel's tabs with their counts.
@@ -46,31 +46,30 @@ extension SessionViewMode {
 }
 
 /// Chat and Terminal at the top of the compact title menu, the current one checked.
-struct CompactViewModeItems: View {
-  @Binding var mode: SessionViewMode
-
-  var body: some View {
-    Picker("View", selection: $mode) {
-      ForEach(SessionViewMode.allCases, id: \.self) { mode in
-        Label(mode.title, systemImage: mode.systemImage).tag(mode)
-      }
+struct CompactViewModeItems {
+  @NativeValue var mode: SessionViewMode
+  var entries: [TabMenuEntry] {
+    SessionViewMode.allCases.map { choice in
+      .action(
+        .init(
+          title: choice.title, symbol: choice == mode ? "checkmark" : choice.systemImage,
+          identifier: "header-view-mode-\(choice.rawValue)"
+        ) { mode = choice })
     }
-    .pickerStyle(.inline)
-    .accessibilityIdentifier("header-view-mode")
   }
 }
 
-/// The right panel's tabs in the compact title menu, each with its count, opening the panel on it.
-struct CompactPanelItems: View {
+struct CompactPanelItems {
   let labels: InspectorTabLabels
   let show: (InspectorTab) -> Void
 
-  var body: some View {
-    Section("Right Panel") {
-      ForEach(labels.tabs) { tab in
-        Button(labels.label(for: tab), systemImage: tab.systemImage) { show(tab) }
-          .accessibilityIdentifier("header-panel-\(tab.rawValue)")
-      }
+  var entries: [TabMenuEntry] {
+    labels.tabs.map { tab in
+      .action(
+        .init(
+          title: labels.label(for: tab), symbol: tab.systemImage,
+          identifier: "header-panel-\(tab.rawValue)"
+        ) { show(tab) })
     }
   }
 }

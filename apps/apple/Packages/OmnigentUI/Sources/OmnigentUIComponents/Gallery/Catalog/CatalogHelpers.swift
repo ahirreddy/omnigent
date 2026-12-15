@@ -1,4 +1,10 @@
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 extension CatalogEntry {
   /// A component: a column that grows to fit unless `canvas` says otherwise.
@@ -6,7 +12,7 @@ extension CatalogEntry {
     _ area: CatalogArea, _ name: String, _ title: String, summary: String,
     systemImage: String = "square.dashed", canvas: CatalogCanvas = .column(width: 640),
     keywords: [String] = [], states: [CatalogState],
-    live: (@MainActor (CatalogContext) -> AnyView)? = nil
+    live: (@MainActor (CatalogContext) -> NativeView)? = nil
   ) -> Self {
     Self(
       .components, area, name, title: title, summary: summary, systemImage: systemImage,
@@ -18,7 +24,7 @@ extension CatalogEntry {
     _ area: CatalogArea, _ name: String, _ title: String, summary: String,
     systemImage: String = "macwindow", canvas: CatalogCanvas = .anyDevice,
     keywords: [String] = [], states: [CatalogState],
-    live: (@MainActor (CatalogContext) -> AnyView)? = nil
+    live: (@MainActor (CatalogContext) -> NativeView)? = nil
   ) -> Self {
     Self(
       .pages, area, name, title: title, summary: summary, systemImage: systemImage, canvas: canvas,
@@ -30,7 +36,7 @@ extension CatalogEntry {
     _ area: CatalogArea, _ name: String, _ title: String, summary: String,
     systemImage: String = "arrow.triangle.turn.up.right.diamond",
     canvas: CatalogCanvas = .anyDevice, keywords: [String] = [],
-    script: CatalogFlowScript<Model>, live: (@MainActor (CatalogContext) -> AnyView)? = nil
+    script: CatalogFlowScript<Model>, live: (@MainActor (CatalogContext) -> NativeView)? = nil
   ) -> Self {
     Self(
       .flows, area, name, title: title, summary: summary, systemImage: systemImage, canvas: canvas,
@@ -52,36 +58,18 @@ struct CatalogSampleItem<Value> {
 }
 
 /// A captioned sample inside a component state, for showing variants together.
-struct CatalogSample<Content: View>: View {
-  let title: String
-  @ViewBuilder var content: Content
-
-  init(_ title: String, @ViewBuilder content: () -> Content) {
-    self.title = title
-    self.content = content()
-  }
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      Text(title)
-        .font(Theme.Typography.section)
-        .foregroundStyle(.secondary)
-      content
-    }
-    .frame(maxWidth: .infinity, alignment: .leading)
-  }
+func catalogSample(_ title: String, view: NativeView, in context: NativeViewContext) -> NativeView {
+  NativeStack(
+    spacing: Theme.Spacing.small,
+    views: [
+      contentLabel(title, font: context.font(.caption1, weight: .medium), color: .secondaryText),
+      view,
+    ])
 }
 
-/// A padded column of samples on the theme canvas.
-struct CatalogStack<Content: View>: View {
-  var spacing: CGFloat = Theme.Spacing.extraLarge
-  @ViewBuilder var content: Content
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: spacing) { content }
-      .padding(Theme.Spacing.extraLarge)
-      .frame(maxWidth: .infinity, alignment: .topLeading)
-  }
+func catalogStack(_ views: [NativeView], spacing: CGFloat = Theme.Spacing.extraLarge) -> NativeStack
+{
+  NativeStack(spacing: spacing, insets: .init(Theme.Spacing.extraLarge), views: views)
 }
 
 /// No-op actions beyond the gallery's own, for catalog states.
@@ -93,4 +81,28 @@ enum CatalogActions {
 
   static let newTab = NewTabPageActions(
     newSideChat: {}, newTerminal: { _ in }, openBrowser: {}, openRemoteBrowser: { _ in })
+}
+
+/// A sample control stays mounted as the flow's state changes around an edit.
+final class CatalogRegion: NativeSlot {
+  private let observation = NativeObservation()
+
+  init(_ render: @escaping @MainActor (NativeView?) -> NativeView?) {
+    super.init(frame: .zero)
+    observation.observe { [weak self] in
+      guard let self else { return }
+      self.content = render(self.content)
+    }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+}
+
+func catalogCard(
+  _ view: NativeView, radius: CGFloat = Theme.Radius.large, in context: NativeViewContext
+) -> NativeView {
+  let card = NativeStack(views: [view])
+  card.backdrop = ThemeBackdrop(.card(tint: .surface, stroke: .border), in: context, radius: radius)
+  return catalogStack([card])
 }

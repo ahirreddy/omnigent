@@ -1,206 +1,239 @@
-import SwiftUI
+import Foundation
+import Observation
+import OmnigentPlatform
 
-/// Run a workflow (web `WorkflowPicker` and `WorkflowDialog`): pick one of the saved workflows,
-/// or describe a new one; then the run's details or the description, and whether to review the
-/// plan before work starts. Without saved workflows it opens on the description.
-struct RunWorkflowSheet: View {
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+struct RunWorkflowSheet {
   let source: WorkflowRunSource
   let close: @MainActor () -> Void
-  @State private var search = ""
-  @State private var picked: WorkflowRowState?
-  @State private var describing = false
-  @State private var text = ""
-  @State private var reviewPlanFirst = true
-  @FocusState private var textFocused: Bool
 
-  var body: some View {
-    let choices = source.choices(search)
-    Group {
-      if picked == nil, !describing, choices.hasAny || choices.hasMore || !search.isEmpty {
-        picker(choices)
-      } else {
-        form
-      }
-    }
-    .onAppear {
-      source.refresh()
-      text = source.draft()
-    }
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("run-workflow-sheet")
+  func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    RunWorkflowContent(self, in: context)
+  }
+}
+
+private final class RunWorkflowContent: NativeSlot {
+  @Observable fileprivate final class Form {
+    var search = ""
+    var text = ""
+    var reviewPlanFirst = true
   }
 
-  /// The saved workflows by name, with New workflow under them.
-  private func picker(_ choices: RunWorkflowChoices) -> some View {
-    WorkflowSheetChrome(
-      title: "Run a workflow", actionTitle: Self.newTitle, canSubmit: true,
-      submit: describeNew, cancel: close, actionIdentifier: "run-workflow-describe"
-    ) {
-      Section {
-        SearchField("Search workflows", text: $search, identifier: "run-workflow-search")
-        if choices.rows.isEmpty {
-          Text("No matching workflows").foregroundStyle(.secondary)
-        }
-        ForEach(choices.rows) { row in
-          Button {
-            pick(row)
-          } label: {
-            HStack(spacing: Theme.Spacing.small) {
-              Image(systemName: "flowchart").foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-              Self.rowLayout {
-                Text(row.name).lineLimit(1)
-                Text(line(row)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-              }
-              Spacer(minLength: 0)
-            }
-            .contentShape(Rectangle())
-          }
-          .buttonStyle(.plain)
-          .accessibilityIdentifier("run-workflow-pick-\(row.id)")
-        }
-        if choices.hasMore, let more = source.loadMore {
-          Button(choices.isLoadingMore ? "Loading\u{2026}" : "Load more workflows", action: more)
-            .disabled(choices.isLoadingMore)
-        }
+  private let source: WorkflowRunSource
+  private let close: @MainActor () -> Void
+  private let context: NativeViewContext
+  private let form = Form()
+  private let observation = NativeObservation()
+  private let results = NativeSlot(frame: .zero)
+  private var picking = false
+  private var picked: WorkflowRowState?
+
+  init(_ sheet: RunWorkflowSheet, in context: NativeViewContext) {
+    source = sheet.source
+    close = sheet.close
+    self.context = context
+    super.init(frame: .zero)
+    identify("run-workflow-sheet")
+    form.text = source.draft()
+    attachmentDidChange = { [weak self] attached in
+      if attached {
+        self?.attachmentDidChange = nil
+        self?.source.refresh()
       }
     }
+    observation.observe { [weak self] in self?.refreshChoices() }
   }
 
-  /// A navigation bar on iPhone and iPad keeps its button short, so the title fits.
-  private static var newTitle: String {
+  private func refreshChoices() {
+    let choices = source.choices(form.search)
+    let showsPicker = choices.hasAny || choices.hasMore || !form.search.isEmpty
+    if showsPicker {
+      if !picking { content = picker() }
+      results.content = rows(choices)
+    } else if picking || content == nil {
+      content = details()
+    }
+    picking = showsPicker
+  }
+
+  private func picker() -> NativeView {
     #if os(macOS)
-      "New workflow"
+      let action = "New workflow"
     #else
-      "New"
+      let action = "New"
     #endif
+    let panel = PageSheet(
+      "Run a workflow", action: action, identifier: "run-workflow-describe",
+      in: context, cancel: close, submit: { [weak self] in self?.choose(nil) })
+    let query = ContentField(
+      "Search workflows",
+      text: NativeValue(
+        get: { [form] in form.search }, set: { [form] in form.search = $0 }), in: context)
+    query.field.identify("run-workflow-search")
+    panel.fields.append(query)
+    panel.fields.append(results)
+    return panel
   }
 
-  /// A row's line sits beside its name on Mac and under it on iPhone and iPad.
-  private static var rowLayout: AnyLayout {
-    #if os(macOS)
-      AnyLayout(HStackLayout(spacing: Theme.Spacing.small))
-    #else
-      AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.Spacing.tiny))
-    #endif
-  }
-
-  /// "Shared by Ada · first line of its description".
-  private func line(_ row: WorkflowRowState) -> String {
-    let first = row.description.split(separator: "\n").first.map(String.init) ?? ""
-    return row.sharedBy.map { "Shared by \($0) \u{00B7} \(first)" } ?? first
-  }
-
-  private var form: some View {
-    let blocked = source.blockedReason()
-    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    return WorkflowSheetChrome(
-      title: picked.map { "Run \($0.name)" } ?? "Run a workflow", actionTitle: "Run workflow",
-      canSubmit: (picked != nil || !trimmed.isEmpty) && blocked == nil, blockedReason: blocked,
-      submit: submit, cancel: close, actionIdentifier: "run-workflow-run"
-    ) {
-      Section {
-        Text(
-          picked?.description
-            ?? "The agent turns your description into a plan and works through it step by step. Follow along in the Tasks tab."
-        )
-        .foregroundStyle(.secondary)
-        .lineLimit(picked == nil ? nil : 3)
-        .help(picked?.description ?? "")
-        .accessibilityIdentifier("run-workflow-about")
-      }
-      Section(picked == nil ? "Description" : "Details") {
-        TextField(
-          picked == nil ? "Description" : "Details", text: $text,
-          prompt: Text(
-            picked == nil
-              ? "Add retries to the uploader, with tests" : "Anything specific to this run"),
-          axis: .vertical
-        )
-        .lineLimit(5...10)
-        .labelsHidden()
-        .focused($textFocused)
-        .accessibilityIdentifier("run-workflow-text")
-      }
-      Section {
-        Toggle("Review the plan before work starts", isOn: $reviewPlanFirst)
-          .accessibilityIdentifier("run-workflow-review")
-      } footer: {
-        VStack(alignment: .leading, spacing: Theme.Spacing.extraSmall) {
-          Text("The agent shows you its plan and waits for your approval.")
-          if let blocked { Text(blocked) }
-        }
-      }
+  private func rows(_ choices: RunWorkflowChoices) -> NativeView {
+    let list = NativeStack(spacing: Theme.Spacing.medium)
+    if choices.rows.isEmpty {
+      list.append(
+        contentLabel("No matching workflows", font: context.font(.body), color: .secondaryText))
     }
-    .onAppear { textFocused = true }
+    for row in choices.rows {
+      let line = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+      line.append(contentIcon("flowchart"))
+      let first = row.description.split(separator: "\n").first.map(String.init) ?? ""
+      let about = row.sharedBy.map { "Shared by \($0) · \(first)" } ?? first
+      let name = contentLabel(row.name, font: context.font(.body), lines: 1)
+      let description = contentLabel(
+        about, font: context.font(.caption1), color: .secondaryText, lines: 1)
+      #if os(macOS)
+        line.append(name, share: 1)
+        line.append(description, share: 1)
+      #else
+        line.append(NativeStack(spacing: Theme.Spacing.tiny, views: [name, description]), share: 1)
+      #endif
+      let button = PressableContent(
+        line, label: "\(row.name), \(about)", in: context
+      ) { [weak self] in
+        self?.choose(row)
+      }
+      button.button.identify("run-workflow-pick-\(row.id)")
+      list.append(button)
+    }
+    if choices.hasMore, let more = source.loadMore {
+      let button = ContentAction(
+        choices.isLoadingMore ? "Loading…" : "Load more workflows",
+        in: context, action: more)
+      button.isEnabled = !choices.isLoadingMore && context.isEnabled
+      list.append(button)
+    }
+    return list
   }
 
-  /// A saved workflow runs without a review unless asked; a described one starts with it.
-  private func pick(_ row: WorkflowRowState) {
-    picked = row
-    text = ""
-    reviewPlanFirst = false
+  private func choose(_ workflow: WorkflowRowState?) {
+    observation.cancel()
+    picked = workflow
+    if workflow != nil {
+      form.text = ""
+    } else if !form.search.trimmingCharacters(in: .whitespaces).isEmpty {
+      form.text = form.search
+    }
+    form.reviewPlanFirst = workflow == nil
+    results.content = nil
+    content = details()
   }
 
-  /// New workflow starts from what was typed in the search.
-  private func describeNew() {
-    describing = true
-    if !search.trimmingCharacters(in: .whitespaces).isEmpty { text = search }
-    reviewPlanFirst = true
+  private func details() -> NativeView {
+    let title = picked.map { "Run \($0.name)" } ?? "Run a workflow"
+    let panel = PageSheet(
+      title, action: "Run workflow", identifier: "run-workflow-run", in: context,
+      cancel: close, submit: { [weak self] in self?.submit() })
+    let about = contentLabel(
+      picked?.description
+        ?? "The agent turns your description into a plan and works through it step by step. Follow along in the Tasks tab.",
+      font: context.font(.body), color: .secondaryText, lines: picked == nil ? 0 : 3)
+    about.explain(picked?.description)
+    panel.fields.append(about.named("run-workflow-about"))
+    panel.fields.append(
+      contentLabel(picked == nil ? "Description" : "Details", font: context.font(.headline)))
+    let prompt =
+      picked == nil ? "Add retries to the uploader, with tests" : "Anything specific to this run"
+    let editor = ContentField(
+      prompt,
+      text: NativeValue(
+        get: { [form] in form.text }, set: { [form] in form.text = $0 }), lines: 5...10, in: context
+    )
+    editor.identifyEditor("run-workflow-text")
+    panel.fields.append(editor)
+    editor.focusWhenShown()
+    panel.fields.append(
+      ContentToggle(
+        "Review the plan before work starts",
+        isOn: NativeValue(
+          get: { [form] in form.reviewPlanFirst }, set: { [form] in form.reviewPlanFirst = $0 }),
+        identifier: "run-workflow-review", in: context))
+    panel.fields.append(
+      contentLabel(
+        "The agent shows you its plan and waits for your approval.",
+        font: context.font(.caption1), color: .secondaryText))
+    panel.fields.append(
+      ObservedContent { [source, context] in
+        source.blockedReason().map {
+          contentLabel($0, font: context.font(.caption1), color: .secondaryText)
+        }
+      })
+    panel.validate { [weak self] in
+      guard let self else { return .init(enabled: false) }
+      let blocked = self.source.blockedReason()
+      return .init(
+        enabled: (self.picked != nil || !self.trimmed.isEmpty) && blocked == nil, reason: blocked)
+    }
+    return panel
   }
+
+  private var trimmed: String { form.text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
   private func submit() {
+    guard source.blockedReason() == nil, picked != nil || !trimmed.isEmpty else { return }
     source.run(
       RunWorkflowRequest(
-        description: text.trimmingCharacters(in: .whitespacesAndNewlines),
-        reviewPlanFirst: reviewPlanFirst, savedWorkflowID: picked?.id))
+        description: trimmed, reviewPlanFirst: form.reviewPlanFirst, savedWorkflowID: picked?.id))
     close()
   }
 }
 
-/// Save as workflow (web `SaveWorkflowDialog`): the name the agent saves the session's plan
-/// under, from the plan's.
-struct SaveWorkflowSheet: View {
+/// Save the session's plan under a name prefilled from the plan.
+struct SaveWorkflowSheet {
   let source: WorkflowSaveSource
   let close: @MainActor () -> Void
-  @State private var name = ""
-  @FocusState private var nameFocused: Bool
 
-  var body: some View {
-    let blocked = source.blockedReason()
-    WorkflowSheetChrome(
-      title: "Save as workflow", actionTitle: "Save workflow",
-      canSubmit: !name.trimmingCharacters(in: .whitespaces).isEmpty && blocked == nil,
-      blockedReason: blocked, submit: submit, cancel: close,
-      actionIdentifier: "save-workflow-save"
-    ) {
-      Section {
-        TextField("Name", text: $name, prompt: Text("Triage flaky tests"))
-          .focused($nameFocused)
-          .onChange(of: name) { _, text in
-            if text.count > NewWorkflowSheet.nameLimit {
-              name = String(text.prefix(NewWorkflowSheet.nameLimit))
-            }
-          }
-          .accessibilityIdentifier("save-workflow-name")
-      } header: {
-        Text(
-          "The agent saves this plan as a workflow you can run again from Run a workflow. It leaves out the details that change from run to run."
-        )
-        .textCase(nil)
-      } footer: {
-        if let blocked { Text(blocked) }
-      }
-    }
-    .onAppear {
-      name = String(source.initialName.prefix(NewWorkflowSheet.nameLimit))
-      nameFocused = true
-    }
-    .accessibilityIdentifier("save-workflow-sheet")
+  @Observable fileprivate final class Name {
+    var value = ""
+    var trimmed: String { value.trimmingCharacters(in: .whitespacesAndNewlines) }
   }
 
-  private func submit() {
-    source.save(name.trimmingCharacters(in: .whitespacesAndNewlines))
-    close()
+  func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let name = Name()
+    name.value = String(source.initialName.prefix(NewWorkflowSheet.nameLimit))
+    let panel = PageSheet(
+      "Save as workflow", action: "Save workflow", identifier: "save-workflow-save",
+      in: context, cancel: close
+    ) {
+      guard !name.trimmed.isEmpty, source.blockedReason() == nil else { return }
+      source.save(name.trimmed)
+      close()
+    }
+    panel.identify("save-workflow-sheet")
+    panel.fields.append(
+      contentLabel(
+        "The agent saves this plan as a workflow you can run again from Run a workflow. It leaves out the details that change from run to run.",
+        font: context.font(.body), color: .secondaryText))
+    let field = ContentField(
+      "Triage flaky tests",
+      text: NativeValue(
+        get: { name.value },
+        set: { name.value = String($0.prefix(NewWorkflowSheet.nameLimit)) }), in: context)
+    field.field.identify("save-workflow-name")
+    field.focusWhenShown()
+    panel.fields.append(field)
+    panel.fields.append(
+      ObservedContent {
+        source.blockedReason().map {
+          contentLabel($0, font: context.font(.caption1), color: .secondaryText)
+        }
+      })
+    panel.validate {
+      let blocked = source.blockedReason()
+      return .init(enabled: !name.trimmed.isEmpty && blocked == nil, reason: blocked)
+    }
+    return panel
   }
 }

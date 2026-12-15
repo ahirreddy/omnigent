@@ -1,4 +1,4 @@
-public import SwiftUI
+public import Foundation
 
 /// What the file viewer offers for reviewing a file: its comments, leaving new ones, and
 /// handing a span to the agent.
@@ -64,32 +64,6 @@ extension FileTextSpan: Identifiable {
   public var id: String { "\(path)#\(start)-\(end)" }
 }
 
-/// The review actions for a span: Comment, Attach to Agent and Ask About This.
-struct FileSpanActions: View {
-  let span: FileTextSpan
-  let review: FileReviewContext
-  /// Comments need the saved text, so they wait for edits to be saved.
-  var commentDisabled = false
-  let comment: (FileTextSpan) -> Void
-
-  @Environment(\.locale) private var locale
-
-  var body: some View {
-    ForEach(
-      FileSpanCommand.available(
-        for: span, review: review, commentDisabled: commentDisabled, comment: comment)
-    ) { action in
-      Button(
-        String(localized: action.title, locale: locale), systemImage: action.symbol,
-        action: action.perform
-      )
-      .disabled(!action.enabled)
-      .help(String(localized: action.help, locale: locale))
-      .accessibilityIdentifier(action.id)
-    }
-  }
-}
-
 struct FileSpanCommand: Identifiable {
   let id: String
   let title: String.LocalizationValue
@@ -124,87 +98,6 @@ struct FileSpanCommand: Identifiable {
     return result
   }
 
-}
-
-/// Writes a comment on a span.
-struct CommentComposer: View {
-  let span: FileTextSpan
-  let add: (String, FileTextSpan) async throws(WorkspaceFailure) -> Void
-  @Environment(\.dismiss) private var dismiss
-  @State private var text = ""
-  @State private var isSending = false
-  @State private var failure: String?
-  @FocusState private var focused: Bool
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      Text("Comment on \(span.linesTitle)")
-        .font(.headline)
-      Text(span.text)
-        .font(WorkspaceTheme.code)
-        .lineLimit(4)
-        .foregroundStyle(.secondary)
-        .padding(6)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 6))
-      TextField("Add a comment…", text: $text, axis: .vertical)
-        .lineLimit(3...8)
-        .textFieldStyle(.roundedBorder)
-        .focused($focused)
-        .accessibilityIdentifier("workspace.review.commentText")
-      if let failure {
-        Label(failure, systemImage: "exclamationmark.triangle")
-          .font(.caption)
-          .foregroundStyle(.red)
-      }
-      HStack {
-        Spacer()
-        Button("Cancel", role: .cancel) { dismiss() }
-          .keyboardShortcut(.cancelAction)
-        Button("Add Comment") { send() }
-          .keyboardShortcut(.defaultAction)
-          .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSending)
-          .accessibilityIdentifier("workspace.review.commentSend")
-      }
-    }
-    .padding(16)
-    .frame(minWidth: 320, idealWidth: 420)
-    .onAppear { focused = true }
-  }
-
-  private func send() {
-    isSending = true
-    failure = nil
-    Task {
-      do throws(WorkspaceFailure) {
-        try await add(text, span)
-        dismiss()
-      } catch {
-        failure = error.message
-      }
-      isSending = false
-    }
-  }
-}
-
-/// The viewer header's Comments toggle, with the open comments' count, as the web's toolbar.
-struct FileCommentsToggle: View {
-  let openCount: Int
-  @Binding var isShown: Bool
-
-  var body: some View {
-    Toggle(isOn: $isShown) {
-      Label(openCount > 0 ? "\(openCount)" : "Comments", systemImage: "text.bubble")
-        .labelStyle(.titleAndIcon)
-        .font(.caption)
-    }
-    .toggleStyle(.button)
-    .buttonStyle(.borderless)
-    .fixedSize()
-    .help(isShown ? "Hide comments" : "Show comments")
-    .accessibilityLabel("Comments, \(openCount) open")
-    .accessibilityIdentifier("workspace.review.comments")
-  }
 }
 
 extension WorkspaceFile {

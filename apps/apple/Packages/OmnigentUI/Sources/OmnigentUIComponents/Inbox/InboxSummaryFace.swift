@@ -1,4 +1,4 @@
-import SwiftUI
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
@@ -26,7 +26,7 @@ final class InboxSummaryFace: InboxSummaryPlatformView {
   #endif
 
   @discardableResult
-  func update(_ summary: InboxSummary, environment: EnvironmentValues) -> Bool {
+  func update(_ summary: InboxSummary, environment: NativeViewContext) -> Bool {
     let style = InboxSummaryStyle(environment)
     guard self.summary != summary || self.style != style else { return false }
     self.summary = summary

@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -159,14 +159,13 @@
       #expect(nest.outer.taken == [.began, .changed, .ended])
     }
 
-    @Test("SwiftUI content that fits shows plainly; wider content scrolls in an inner scroll view")
+    @Test("Fitting content stays inline and wider content scrolls in an inner scroll view")
     func sidewaysContent() throws {
       SystemSideEffects.reset()
-      func screen(width: CGFloat) -> OffscreenWindow<some View> {
-        OffscreenWindow(
-          SidewaysScrollView { Color.red.frame(width: width, height: 40) }
-            .frame(maxHeight: .infinity, alignment: .top),
-          width: 300, height: 200)
+      func screen(width: CGFloat) -> OffscreenWindow<NSView> {
+        let block = SizedContent(NSView(), width: width, height: 40)
+        let column = NativeStack(views: [SidewaysScrollView(content: block)])
+        return OffscreenWindow(column, width: 300, height: 200)
       }
       let narrow = screen(width: 100)
       defer { narrow.close() }
@@ -194,7 +193,7 @@
 
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   import UIKit
 
@@ -208,13 +207,8 @@
       arguments: [30, 500])
     func boundedHeight(contentHeight: Int) async throws {
       let height = CGFloat(contentHeight)
-      let content = UIHostingConfiguration {
-        BoundedScrollView(maxHeight: 100) { Color.red.frame(height: height) }
-      }.margins(.all, 0).minSize(width: 0, height: 0).makeContentView()
-      let measured = content.systemLayoutSizeFitting(
-        CGSize(width: 200, height: 0),
-        withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel
-      ).height
+      let content = boundedScrollView(SizedContent(UIView(), height: height), maxHeight: 100)
+      let measured = content.contentSizeThatFits(width: 200).height
       #expect(measured == min(100, height))
       let window = try InProcessWindow(view: UIView(), width: 320, height: 640)
       defer { window.close() }

@@ -3,7 +3,6 @@
   import Foundation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentWorkspaceUI
@@ -15,9 +14,9 @@
     private func hosted(
       _ model: ChangesModel, source: any WorkspaceDataSource, actions: WorkspaceActions = .none,
       onOpen: @escaping (ChangedFile) -> Void = { _ in }
-    ) -> OffscreenWindow<ChangedFilesList> {
+    ) -> OffscreenWindow<NSView> {
       OffscreenWindow(
-        ChangedFilesList(model: model, source: source, actions: actions, onOpen: onOpen),
+        ChangedFilesList(model: model, source: source, actions: actions, onOpen: onOpen).makeView(),
         width: 360, height: 400)
     }
 
@@ -26,22 +25,31 @@
       let source = ListedSource(["": FileTreeViewTests.files])
       let model = ChangesModel(source: source)
       let tree = FileTreeModel(source: source)
-      func panel(_ phase: WorkspaceListSandbox) -> some View {
-        VStack {
-          FileTreeView(model: tree, source: source, actions: .none, sandbox: phase)
-          ChangedFilesList(model: model, source: source, actions: .none, sandbox: phase) { _ in }
-        }
+      func files(_ phase: WorkspaceListSandbox) -> FileTreeView {
+        FileTreeView(model: tree, source: source, actions: .none, sandbox: phase)
       }
-      let screen = OffscreenWindow(panel(.starting), width: 460, height: 580)
+      func changes(_ phase: WorkspaceListSandbox) -> ChangedFilesList {
+        ChangedFilesList(model: model, source: source, actions: .none, sandbox: phase) { _ in }
+      }
+      let fileView = files(.starting).makeView()
+      let changeView = changes(.starting).makeView()
+      let panel = NSView(frame: NSRect(x: 0, y: 0, width: 460, height: 580))
+      fileView.frame = NSRect(x: 0, y: 290, width: 460, height: 290)
+      changeView.frame = NSRect(x: 0, y: 0, width: 460, height: 290)
+      panel.addSubview(fileView)
+      panel.addSubview(changeView)
+      let screen = OffscreenWindow(panel, width: 460, height: 580)
       defer { screen.close() }
       await flush(screen)
       #expect(try shownString(screen).contains("Starting sandbox"))
       #expect(source.requests.isEmpty)
       #expect(model.state.value == nil)
 
-      screen.host.rootView = panel(.available)
+      files(.available).update(fileView)
+      changes(.available).update(changeView)
       #expect(await settle(screen) { tree.hasLoadedRoot && model.state.value != nil })
-      screen.host.rootView = panel(.asleep)
+      files(.asleep).update(fileView)
+      changes(.asleep).update(changeView)
       await flush(screen)
       #expect(
         screen.allViews.compactMap { $0 as? MacFileTreeCell }
@@ -203,7 +211,7 @@
       let model = browser.changes
       let screen = hosted(model, source: source)
       defer { screen.close() }
-      #expect(await settle(screen) { model.snapshot != nil })
+      try #require(await settle(screen) { model.snapshot != nil && !screen.popUps.isEmpty })
       let menu = try screen.menu(ofPopUp: 0)
       #expect(menu.items.contains { $0.title == "Custom Comparison…" })
       try screen.choose("Last Commit", in: menu)
@@ -266,6 +274,43 @@
   }
 
   extension ChangedFilesListTests {
+    @Test("Custom comparisons accept a full commit and a branch, and reject a blank base")
+    func customComparison() async throws {
+      let source = FailingChanges(source: ListedSource([:]))
+      source.features = .init(branchPoint: true, revisions: true, refs: true, commits: true)
+      source.branches = [.init(revision: "topic", subject: "")]
+      source.commits = [.init(revision: "12345678abcdef", subject: "Add a test")]
+      let model = ChangesModel(source: source)
+      await model.reload()
+      var closed = 0
+      let form = RevisionForm(model: model) { closed += 1 }
+      let screen = OffscreenWindow(form, width: 390, height: 200)
+      defer { screen.close() }
+      try #require(await settle(screen) { screen.popUps.count == 2 })
+      let compare = try #require(screen.appKitButtons.first { $0.title == "Compare" })
+      let base = try #require(
+        screen.allViews.compactMap { $0 as? NSTextField }.first {
+          $0.accessibilityIdentifier() == "workspace.revision.base"
+        })
+      try screen.click(base)
+      try screen.type("   ")
+      #expect(!compare.isEnabled)
+      let menu = try screen.menu(ofPopUp: 0)
+      #expect(menu.item(withTitle: "Working Copy") == nil)
+      try screen.choose("12345678  Add a test", in: menu)
+      #expect(compare.isEnabled)
+      #expect(base.stringValue == "12345678abcdef")
+      let head = try screen.menu(ofPopUp: 1)
+      #expect(head.item(withTitle: "Working Copy") != nil)
+      try screen.choose("topic", in: head)
+      try screen.click(compare)
+      #expect(closed == 1)
+      #expect(
+        await settle(screen) {
+          source.choice == .revisions(base: "12345678abcdef", head: "topic")
+        })
+    }
+
     @Test("keyboard selection survives refreshed counts and reordered paths")
     func keyboardAndRefresh() async throws {
       let source = FailingChanges(source: ListedSource([:]))

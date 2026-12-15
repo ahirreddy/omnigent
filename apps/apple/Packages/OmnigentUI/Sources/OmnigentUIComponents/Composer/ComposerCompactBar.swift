@@ -1,4 +1,11 @@
-public import SwiftUI
+import Foundation
+public import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// How the composer lays out: the Mac's card, or the touch bar that iPhone and iPad use (see
 /// `docs/composer-sizing.md`). Touch never mentions Escape and keeps Stop in the thumb zone.
@@ -19,12 +26,26 @@ nonisolated public enum ComposerLayoutStyle: Hashable, Sendable {
   }
 }
 
-extension EnvironmentValues {
+extension NativeViewContext {
   /// The composer's layout; the playground sets `.touch` to preview the iPhone bar on the Mac.
-  @Entry public var composerLayoutStyle: ComposerLayoutStyle = .platformDefault
+  public var composerLayoutStyle: ComposerLayoutStyle {
+    get { self[ComposerLayoutStyleOption.self] }
+    set { self[ComposerLayoutStyleOption.self] = newValue }
+  }
+
+  private enum ComposerLayoutStyleOption: NativeContextKey {
+    static let defaultValue: ComposerLayoutStyle = .platformDefault
+  }
   /// The composer is its window's whole content, as in the floating New Agent panel: the window
   /// is its card, its footer sits apart under a line, and its send chord shows beside Send.
-  @Entry public var composerFillsWindow = false
+  public var composerFillsWindow: Bool {
+    get { self[ComposerFillsWindowOption.self] }
+    set { self[ComposerFillsWindowOption.self] = newValue }
+  }
+
+  private enum ComposerFillsWindowOption: NativeContextKey {
+    static let defaultValue: Bool = false
+  }
 }
 
 /// Metrics for the touch bar, from the ChatGPT, Claude and Gemini comparison.
@@ -32,7 +53,7 @@ enum ComposerBarMetrics {
   /// The idle bar's height: one 44 pt row plus 2 pt above and below.
   static let collapsedVerticalPadding: CGFloat = 2
   static let collapsedHorizontalPadding: CGFloat = 6
-  static let openPadding = EdgeInsets(top: 6, leading: 10, bottom: 4, trailing: 6)
+  static let openPadding = ContentInsets(top: 6, leading: 10, bottom: 4, trailing: 6)
   /// Space above and below the composer (12 pt on the Mac).
   static let outerPadding: CGFloat = 6
   /// Lines before the editor scrolls.
@@ -74,50 +95,65 @@ extension ComposerLayoutStyle {
 }
 
 /// Keeps the editor mounted as the controls move below it in a narrow pane.
-struct ComposerPillLayout: Layout {
-  let spacing: CGFloat
-  private let minimumEditorWidth: CGFloat = 96
+final class ComposerPillLayout: NativeLayoutView {
+  let leading = NativeSlot(frame: .zero)
+  let editor = NativeSlot(frame: .zero)
+  let trailing = NativeSlot(frame: .zero)
+  var spacing: CGFloat = Theme.Spacing.extraSmall
+  var usesPill = true
 
-  private func frames(width: CGFloat?, subviews: Subviews) -> [CGRect] {
-    guard subviews.count == 3 else { return [] }
-    let add = subviews[0].sizeThatFits(.unspecified)
-    let actions = subviews[2].sizeThatFits(.unspecified)
-    let controlWidth = add.width + actions.width + 2 * spacing
-    let width = width ?? controlWidth + 320
-    let stacked = width - controlWidth < minimumEditorWidth
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    for child in [leading, editor, trailing] { addSubview(child) }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    layout(width: limit.width, rect: nil)
+  }
+
+  override func arrange(in rect: CGRect) { _ = layout(width: rect.width, rect: rect) }
+
+  private func layout(width proposal: CGFloat?, rect: CGRect?) -> CGSize {
+    let left = leading.contentSizeThatFits()
+    let right = trailing.contentSizeThatFits()
+    let leadingGap = left.width > 0 ? spacing : 0
+    let trailingGap = right.width > 0 ? spacing : 0
+    let controlWidth = left.width + right.width + leadingGap + trailingGap
+    let width = proposal ?? controlWidth + 320
+    let stacked = controlWidth > 0 && width - controlWidth < 96
     let editorWidth = max(0, stacked ? width : width - controlWidth)
-    let editor = subviews[1].sizeThatFits(ProposedViewSize(width: editorWidth, height: nil))
-    let available = max(0, width - add.width - spacing)
-    let trailing =
-      stacked
-      ? subviews[2].sizeThatFits(ProposedViewSize(width: available, height: nil)) : actions
+    let measured = editor.contentSizeThatFits(width: editorWidth).height
+    let padding = usesPill ? Theme.Spacing.small - Theme.Spacing.tiny : 0
+    let line = max(usesPill ? ComposerPillMetrics.row : 0, measured + 2 * padding)
+    let available = max(0, width - left.width - leadingGap)
+    let controls = stacked ? trailing.contentSizeThatFits(width: available) : right
     let height =
       stacked
-      ? editor.height + spacing + max(add.height, trailing.height)
-      : max(editor.height, add.height, trailing.height)
-    return [
-      CGRect(origin: CGPoint(x: 0, y: height - add.height), size: add),
-      CGRect(
-        x: stacked ? 0 : add.width + spacing, y: stacked ? 0 : height - editor.height,
-        width: editorWidth, height: editor.height),
-      CGRect(
-        origin: CGPoint(x: width - trailing.width, y: height - trailing.height), size: trailing),
-    ]
-  }
-
-  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    let items = frames(width: proposal.width, subviews: subviews)
-    return CGSize(
-      width: proposal.width ?? items.last?.maxX ?? 0, height: items.map(\.maxY).max() ?? 0)
-  }
-
-  func placeSubviews(
-    in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
-  ) {
-    for (view, frame) in zip(subviews, frames(width: bounds.width, subviews: subviews)) {
-      view.place(
-        at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
-        proposal: ProposedViewSize(frame.size))
+      ? line + spacing + max(left.height, controls.height) : max(line, left.height, controls.height)
+    if let rect {
+      let rtl = isLayoutRightToLeft
+      let offset = stacked ? 0 : (rtl ? right.width + trailingGap : left.width + leadingGap)
+      let editorY = stacked ? 0 : height - line
+      let endWidth = min(available, controls.width)
+      let rowHeight = max(
+        left.height, controls.height, usesPill && !stacked ? ComposerPillMetrics.row : 0)
+      let center = rect.maxY - rowHeight / 2
+      leading.place(
+        in: CGRect(
+          x: rtl ? rect.maxX - left.width : rect.minX, y: center - left.height / 2,
+          width: left.width, height: left.height))
+      trailing.place(
+        in: CGRect(
+          x: rtl ? rect.minX : rect.maxX - endWidth, y: center - controls.height / 2,
+          width: endWidth, height: controls.height))
+      editor.place(
+        in: CGRect(
+          x: rect.minX + offset, y: rect.minY + editorY + (line - measured) / 2,
+          width: editorWidth, height: measured))
     }
+    return CGSize(width: width, height: height)
   }
 }

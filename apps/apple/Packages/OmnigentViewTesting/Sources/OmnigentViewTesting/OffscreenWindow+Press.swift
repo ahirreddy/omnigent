@@ -2,6 +2,29 @@
   public import AppKit
 
   extension OffscreenWindow {
+    func mouseEvent(
+      _ type: NSEvent.EventType, _ point: CGPoint, _ clickCount: Int,
+      _ modifiers: NSEvent.ModifierFlags, delay: TimeInterval = 0
+    ) throws -> NSEvent {
+      let location = activeRoot.convert(point, to: nil)
+      let timestamp = ProcessInfo.processInfo.systemUptime + delay
+      let event: NSEvent?
+      if type == .mouseEntered || type == .mouseExited {
+        // AppKit text views read the tracking number, which a mouseMoved event cannot supply.
+        event = unsafe NSEvent.enterExitEvent(
+          with: type, location: location, modifierFlags: modifiers, timestamp: timestamp,
+          windowNumber: activeWindow.windowNumber, context: nil, eventNumber: 1,
+          trackingNumber: 0, userData: nil)
+      } else {
+        event = NSEvent.mouseEvent(
+          with: type, location: location, modifierFlags: modifiers, timestamp: timestamp,
+          windowNumber: activeWindow.windowNumber, context: nil, eventNumber: 1,
+          clickCount: clickCount, pressure: 1)
+      }
+      guard let event else { throw OffscreenWindowError.eventUnavailable }
+      return event
+    }
+
     /// Sends an event from a run loop of its own. AppKit can stop the current loop while handling
     /// one, such as a list row with a drag source, and a test body's loop is the test runner's.
     func deliver(_ event: NSEvent, to target: NSWindow) {

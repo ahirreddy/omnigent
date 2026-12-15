@@ -2,13 +2,12 @@ import AppKit
 import Foundation
 import OmnigentViewTesting
 import OmnigentViewTextReading
-import SwiftUI
 import Testing
 
 /// Lets the screen's tasks and the core's events run until `condition` holds. A main-actor test
 /// must suspend for that: a nested run loop doesn't drain the main queue the test itself runs on.
 @MainActor
-func settle<Content: View>(
+func settle<Content>(
   _ screen: OffscreenWindow<Content>, until description: String,
   timeout: Duration = .seconds(5), _ condition: () -> Bool
 ) async throws {
@@ -19,7 +18,7 @@ func settle<Content: View>(
 
 /// Lets the screen's tasks and the core's events run until the window shows `text`.
 @MainActor
-func settle<Content: View>(
+func settle<Content>(
   _ screen: OffscreenWindow<Content>, untilShowing text: String, contains: Bool = false,
   timeout: Duration = .seconds(5)
 ) async throws {
@@ -35,7 +34,7 @@ func settle<Content: View>(
 /// Lets the screen's tasks run until the window is at rest, or for `time` while work keeps
 /// coming. A task's later `Task.sleep` is not waited for.
 @MainActor
-func pause<Content: View>(_ screen: OffscreenWindow<Content>, _ time: Duration = .milliseconds(60))
+func pause<Content>(_ screen: OffscreenWindow<Content>, _ time: Duration = .milliseconds(60))
   async throws
 {
   await screen.settleTasks(limit: time)
@@ -45,7 +44,7 @@ func pause<Content: View>(_ screen: OffscreenWindow<Content>, _ time: Duration =
 /// window at rest, and none moved for 50 ms. A page that loads, a tab that opens and a banner
 /// that arrives lay the window out over several updates, and a click must land where a control is.
 @MainActor
-func settledControlFrames<Content: View>(_ screen: OffscreenWindow<Content>) async throws
+func settledControlFrames<Content>(_ screen: OffscreenWindow<Content>) async throws
   -> [CGRect]
 {
   var frames = screen.controlFrames
@@ -77,7 +76,7 @@ func menuTitles(_ menu: NSMenu) -> [String] {
 
 /// Opens the menu at `point`, requiring it to offer `title`.
 @MainActor
-func menu<Content: View>(
+func menu<Content>(
   _ screen: OffscreenWindow<Content>, at point: CGPoint, offering title: String
 ) throws -> NSMenu {
   let menu = try screen.openMenu(point)
@@ -89,17 +88,18 @@ func menu<Content: View>(
 
 /// The tab overview's menu for a visible open tab.
 @MainActor
-func overviewMenu<Content: View>(for id: String, in screen: OffscreenWindow<Content>) throws
+func overviewMenu<Content>(for id: String, in screen: OffscreenWindow<Content>) throws
   -> NSMenu
 {
   let row = try #require(
     screen.allViews.first { $0.accessibilityIdentifier() == "tab-overview-row-\(id)" })
-  return try #require(screen.contextMenu(of: row))
+  let menu = try screen.contextMenu(of: row)
+  return try #require(menu)
 }
 
 /// The context menu of a row of the screen's first list, as a right click on the row opens it.
 @MainActor
-func contextMenu<Content: View>(
+func contextMenu<Content>(
   ofListRow row: Int, in screen: OffscreenWindow<Content>
 ) throws -> NSMenu {
   let list = try #require(screen.allViews.lazy.compactMap { $0 as? NSTableView }.first)
@@ -126,7 +126,7 @@ func contextMenu<Content: View>(
 /// shows or after the pick that changes it (an agent's models are read when it is chosen), so
 /// this opens it again until the title is there.
 @MainActor
-func menu<Content: View>(
+func menu<Content>(
   _ screen: OffscreenWindow<Content>, at point: CGPoint, onceOffering title: String,
   timeout: Duration = .seconds(5)
 ) async throws -> NSMenu {
@@ -157,7 +157,7 @@ struct AccessibleElement {
 /// Every accessibility element under the window, including the sidebar's and the panels' own
 /// hosting views that a read of the root view's text doesn't reach.
 @MainActor
-func accessibleElements<Content: View>(_ screen: OffscreenWindow<Content>) -> [AccessibleElement] {
+func accessibleElements<Content>(_ screen: OffscreenWindow<Content>) -> [AccessibleElement] {
   var found: [AccessibleElement] = []
   var seen = Set<ObjectIdentifier>()
   func visit(_ node: Any) {
@@ -178,13 +178,13 @@ func accessibleElements<Content: View>(_ screen: OffscreenWindow<Content>) -> [A
 
 /// All the words the window offers an assistive tool, in every hosting view it holds.
 @MainActor
-func readableText<Content: View>(_ screen: OffscreenWindow<Content>) -> [String] {
+func readableText<Content>(_ screen: OffscreenWindow<Content>) -> [String] {
   accessibleElements(screen).map(\.text).filter { !$0.isEmpty }
 }
 
 /// Where an element is, from the top left of the screen's root view.
 @MainActor
-func location<Content: View>(
+func location<Content>(
   of element: AccessibleElement, in screen: OffscreenWindow<Content>
 ) -> CGRect? {
   guard let source = element.object as? any NSAccessibilityProtocol else { return nil }
@@ -196,10 +196,9 @@ func location<Content: View>(
 
 /// The middle of the element identified `identifier`, from the top left of the screen's root
 /// view, once two reads in a row agree: where to click a control whose place moves with the
-/// layout. SwiftUI builds its accessibility tree only once an assistive client says it is
-/// there, so this says so first.
+/// layout. Enable accessibility before walking the window.
 @MainActor
-func center<Content: View>(
+func center<Content>(
   of identifier: String, in screen: OffscreenWindow<Content>, timeout: TimeInterval = 2
 ) throws -> CGPoint {
   let setter = NSSelectorFromString("accessibilitySetValue:forAttribute:")
@@ -219,7 +218,7 @@ func center<Content: View>(
 
 /// The middle of the element identified `identifier` in the accessibility tree as it is now.
 @MainActor
-private func accessibilityCenter<Content: View>(
+private func accessibilityCenter<Content>(
   of identifier: String, in screen: OffscreenWindow<Content>
 ) throws -> CGPoint {
   func attribute(_ name: String, of element: NSObject) -> Any? {
@@ -245,7 +244,7 @@ private func accessibilityCenter<Content: View>(
 
 /// Clicks, with a real mouse down and up, the element labeled or identified `name`.
 @MainActor
-func click<Content: View>(_ name: String, in screen: OffscreenWindow<Content>) throws {
+func click<Content>(_ name: String, in screen: OffscreenWindow<Content>) throws {
   let elements = accessibleElements(screen)
   let isNamed: (AccessibleElement) -> Bool = {
     $0.identifier == name || $0.label == name || $0.value == name
@@ -262,7 +261,7 @@ func click<Content: View>(_ name: String, in screen: OffscreenWindow<Content>) t
 /// of the accessibility tree, so a test knows one there by where it is; a disabled control is
 /// not among them at all.
 @MainActor
-func controls<Content: View>(
+func controls<Content>(
   under view: NSView, in screen: OffscreenWindow<Content>
 ) -> [CGRect] {
   let bottom = view.convert(view.bounds, to: screen.activeWindow.contentView).maxY
@@ -273,7 +272,7 @@ func controls<Content: View>(
 /// view. Returns whether anything took it.
 @MainActor
 @discardableResult
-func pressShortcut<Content: View>(
+func pressShortcut<Content>(
   _ screen: OffscreenWindow<Content>, keyCode: UInt16, characters: String,
   modifiers: NSEvent.ModifierFlags
 ) throws -> Bool {
@@ -292,7 +291,7 @@ func pressShortcut<Content: View>(
 /// Picks the `index`th segment of the screen's `control`th segmented control (in view order),
 /// as a click on it does.
 @MainActor
-func chooseSegment<Content: View>(
+func chooseSegment<Content>(
   _ index: Int, on screen: OffscreenWindow<Content>, control position: Int = 0
 ) throws {
   let controls = screen.allViews.compactMap { $0 as? NSSegmentedControl }

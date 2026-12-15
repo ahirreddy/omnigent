@@ -1,6 +1,6 @@
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   import UIKit
 
@@ -33,7 +33,7 @@
       let closed = controller.model.height(at: index)
       #expect(button.accessibilityLabel == "1 step")
       #expect(button.accessibilityValue == "Collapsed")
-      #expect(!cell.subviews.contains { $0 is any UIContentView })
+      #expect(!cell.subviews.contains { $0 is TranscriptPieceSlot })
       button.sendActions(for: .primaryActionTriggered)
       await screen.settle()
       #expect(controller.model.height(at: index) > closed)
@@ -47,7 +47,7 @@
       button.sendActions(for: .primaryActionTriggered)
       await screen.settle()
       #expect(cell.button === button)
-      #expect(!cell.subviews.contains { $0 is any UIContentView })
+      #expect(!cell.subviews.contains { $0 is TranscriptPieceSlot })
       #expect(controller.model.height(at: index) == closed)
     }
 
@@ -163,7 +163,7 @@
       _ row: TranscriptTableRow, version: Int, disclosures: TranscriptDisclosures
     ) throws {
       let rtlStyle = textRowStyle {
-        $0.dynamicTypeSize = .accessibility2
+        $0.dynamicTypeSize = .init(.accessibilityLarge)
         $0.layoutDirection = .rightToLeft
       }
       let rtlFold = TranscriptCollectionFoldView(
@@ -246,7 +246,7 @@
       #expect(content.bounds.width - thought.frame.maxX == Theme.Spacing.medium)
       fold.show(row(with: .error), version: 2, width: 834)
       #expect(content.superview == nil)
-      #expect(fold.subviews.contains { $0 is any UIContentView })
+      #expect(fold.subviews.contains { $0 is TranscriptPieceSlot })
     }
 
     @Test(

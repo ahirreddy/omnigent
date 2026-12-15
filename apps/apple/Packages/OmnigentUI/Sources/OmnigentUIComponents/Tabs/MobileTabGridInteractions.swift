@@ -1,6 +1,5 @@
 #if os(iOS)
   import CoreTransferable
-  import SwiftUI
   import UIKit
 
   extension MobileTabGridController: UICollectionViewDragDelegate, UICollectionViewDropDelegate {

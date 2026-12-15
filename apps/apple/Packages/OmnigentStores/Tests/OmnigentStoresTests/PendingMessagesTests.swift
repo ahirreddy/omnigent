@@ -137,6 +137,32 @@ struct PendingMessagesTests {
     #expect(pending.rows.count == 1)
   }
 
+  @Test("An exact pending receipt wins and duplicate native journal text stays ambiguous")
+  func awaitingReceipt() throws {
+    var pending = PendingMessages()
+    let first = pending.add(
+      text: "follow up", attachments: [], transcript: [], awaitingAgentSince: Date())
+    let row = try #require(first)
+    let input = HarnessQueueItem(id: "first", text: "follow up", action: nil)
+    let other = HarnessQueueItem(id: "second", text: "follow up", action: nil)
+    let queue = HarnessQueue(scope: "pending", items: [other, input])
+    pending.acknowledge(row, itemID: nil, pendingID: "first")
+    #expect(pending.input(for: row, in: queue) == input)
+    #expect(pending.input(for: row, in: HarnessQueue(scope: "pending", items: [other])) == nil)
+
+    let journal = HarnessQueue(scope: "one", items: [other])
+    #expect(pending.input(for: row, in: journal) == other)
+    let duplicate = pending.add(
+      text: "follow up", attachments: [], transcript: [], awaitingAgentSince: Date())
+    let same = try #require(duplicate)
+    pending.acknowledge(same, itemID: nil, pendingID: "third")
+    #expect(pending.input(for: row, in: journal) == nil)
+    #expect(pending.input(for: same, in: queue) == nil)
+    #expect(pending.input(for: row, in: queue) == input)
+    pending.withdraw(row)
+    #expect(pending.input(for: row, in: journal) == nil)
+  }
+
   @Test("a failed startup copy only retires its matching queued input")
   func failedStartupCopy() throws {
     var pending = PendingMessages()

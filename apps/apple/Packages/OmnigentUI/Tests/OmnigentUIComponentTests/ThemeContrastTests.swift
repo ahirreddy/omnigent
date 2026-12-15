@@ -1,4 +1,4 @@
-import SwiftUI
+import OmnigentPlatform
 import Testing
 
 @testable import OmnigentUIComponents
@@ -22,18 +22,18 @@ struct ThemeContrastTests {
 
   struct Variant: CustomStringConvertible {
     let theme: OmnigentTheme
-    let scheme: ColorScheme
+    let scheme: InterfaceScheme
     let increased: Bool
 
     var description: String {
       "\(theme.id) \(scheme == .dark ? "dark" : "light")\(increased ? " increased" : "")"
     }
 
-    var environment: EnvironmentValues {
-      var environment = EnvironmentValues()
+    var environment: NativeViewContext {
+      var environment = NativeViewContext()
       environment.omnigentTheme = theme
       environment.colorScheme = scheme
-      environment._colorSchemeContrast = increased ? .increased : .standard
+      environment.colorSchemeContrast = increased ? .increased : .standard
       return environment
     }
 
@@ -45,14 +45,14 @@ struct ThemeContrastTests {
     var textMinimum: Double { increased ? 7 : 4.5 }
 
     func resolve(_ color: ThemeColor) -> SRGB {
-      let resolved = color.resolve(in: environment).resolve(in: environment)
+      let resolved = color.resolve(in: environment).components
       return SRGB(
         red: Double(resolved.red), green: Double(resolved.green), blue: Double(resolved.blue))
     }
   }
 
   static let variants: [Variant] = themes.flatMap { theme in
-    [ColorScheme.light, .dark].flatMap { scheme in
+    [InterfaceScheme.light, .dark].flatMap { scheme in
       [false, true].map { Variant(theme: theme, scheme: scheme, increased: $0) }
     }
   }
@@ -170,17 +170,23 @@ struct ThemeContrastTests {
     /// Renders `view` after swatches of `roles`, and returns each swatch's rendered color and
     /// the view's pixels.
     static func render(
-      _ view: some View, roles: [AnyShapeStyle], theme: OmnigentTheme, scheme: ColorScheme,
+      _ build: (NativeViewContext) -> NSView, roles: [ThemeColor], theme: OmnigentTheme,
+      scheme: InterfaceScheme,
       name: String
     ) throws -> (swatches: [SRGB], pixels: [SRGB]) {
-      let swatches = HStack(spacing: 0) {
-        ForEach(roles.indices, id: \.self) { index in
-          Rectangle().fill(roles[index]).frame(width: 20, height: 20)
-        }
-      }
       let swatchImage = try RenderSupport.render(
-        swatches.omnigentTheme(theme), width: CGFloat(roles.count * 20), scheme: scheme,
-        layout: .regular)
+        width: CGFloat(roles.count * 20), height: 20, scheme: scheme, layout: .regular
+      ) { context in
+        let swatches = NativeStack(.horizontal)
+        for role in roles {
+          let swatch = NSView()
+          swatch.wantsLayer = true
+          swatch.layer?.backgroundColor =
+            role.resolve(in: context.setting(\.omnigentTheme, theme)).cgColor
+          swatches.append(SizedContent(swatch, width: 20, height: 20))
+        }
+        return swatches
+      }
       let image = swatchImage.image
       let scale = image.pixelsWide / (roles.count * 20)
       let colors = roles.indices.map { index in
@@ -189,9 +195,12 @@ struct ThemeContrastTests {
           red: Double(color?.redComponent ?? 0), green: Double(color?.greenComponent ?? 0),
           blue: Double(color?.blueComponent ?? 0))
       }
-      let rendered = try RenderSupport.render(
-        view.fixedSize().padding(4).omnigentTheme(theme).themeCanvas(), width: 160,
-        scheme: scheme, layout: .regular)
+      let rendered = try RenderSupport.render(width: 160, scheme: scheme, layout: .regular) {
+        let context = $0.setting(\.omnigentTheme, theme)
+        let row = NativeStack(insets: ContentInsets(4), alignment: .center, views: [build(context)])
+        row.backdrop = ThemeBackdrop(.canvas, in: context)
+        return row
+      }
       try RenderSupport.write(rendered, name: name)
       return (colors, pixels(rendered))
     }
@@ -199,10 +208,15 @@ struct ThemeContrastTests {
     @Test("the primary button draws the accessible fill under a white label")
     func primaryButton() throws {
       for theme in OmnigentTheme.builtIn {
-        for scheme in [ColorScheme.light, .dark] {
+        for scheme in [InterfaceScheme.light, .dark] {
           let (swatches, pixels) = try Self.render(
-            Button("Approve") {}.primaryActionStyle().controlSize(.large),
-            roles: [AnyShapeStyle(ThemeColor.accent), AnyShapeStyle(ThemeColor.onAccent)],
+            { context in
+              ApproveButton(
+                title: "Approve", cardID: "request", isEnabled: true, ownsShortcut: false,
+                identifier: "approve", isProminent: true, action: {}
+              ).makeView(in: context)
+            },
+            roles: [.accent, .onAccent],
             theme: theme, scheme: scheme, name: "role-approve-\(theme.id)-\(scheme)")
           let fill = pixels.filter { Self.distance($0, swatches[0]) < 0.01 }.count
           #expect(fill > pixels.count / 4, "\(theme.id) \(scheme): the fill isn't the accent")
@@ -216,10 +230,10 @@ struct ThemeContrastTests {
     @Test("the Needs you capsule draws its text in the attention color")
     func capsule() throws {
       for theme in OmnigentTheme.builtIn {
-        for scheme in [ColorScheme.light, .dark] {
+        for scheme in [InterfaceScheme.light, .dark] {
           let (swatches, pixels) = try Self.render(
-            NeedsYouCapsule(requests: 2).scaleEffect(2).padding(12),
-            roles: [AnyShapeStyle(ThemeColor.attention)], theme: theme, scheme: scheme,
+            { NeedsYouCapsule(requests: 2).makeView(in: $0) },
+            roles: [.attention], theme: theme, scheme: scheme,
             name: "role-capsule-\(theme.id)-\(scheme)")
           #expect(
             pixels.contains { Self.distance($0, swatches[0]) < 0.03 },

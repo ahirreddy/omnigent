@@ -1,14 +1,14 @@
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
 
 /// Observes transcript changes independently of the rest of the screen until a PR reference appears.
-struct ChatPullRequestInfoReader: View {
+struct ChatPullRequestInfoReader {
   let conversation: ConversationStore
   let panel: SessionPanelStore?
 
-  private var needsInfo: Bool {
+  var needsInfo: Bool {
     guard let panel, panel.referenceInfo == nil else { return false }
     if ComposerAdapter.quickAnswer(conversation)?.answer.contains("#") == true { return true }
     return conversation.displayRows.reversed().contains {
@@ -16,12 +16,6 @@ struct ChatPullRequestInfoReader: View {
     }
   }
 
-  var body: some View {
-    let needed = needsInfo
-    Color.clear.frame(width: 0, height: 0).task(id: needed) {
-      if needed { await panel?.loadChatReferenceInfo() }
-    }
-  }
 }
 
 extension PullRequestAdapter {
@@ -33,14 +27,23 @@ extension PullRequestAdapter {
   }
 }
 
-struct ChatPullRequestEnvironment: ViewModifier {
-  let panel: SessionPanelStore?
-  var conversation: ConversationStore?
+final class ChatPullRequestEnvironment {
+  private let changes = NativeObservation()
+  private let loading = ConversationRead<ObjectIdentifier>()
 
-  func body(content: Content) -> some View {
-    content.environment(\.chatPullRequestScope, PullRequestAdapter.chatReferences(panel))
-      .background {
-        if let conversation { ChatPullRequestInfoReader(conversation: conversation, panel: panel) }
+  func update(panel: SessionPanelStore?, conversation: ConversationStore) {
+    let reader = ChatPullRequestInfoReader(conversation: conversation, panel: panel)
+    changes.bind {
+      reader.needsInfo
+    } update: { [weak self] needed in
+      self?.loading.update(needed ? panel.map(ObjectIdentifier.init) : nil) { _ in
+        await panel?.loadChatReferenceInfo()
       }
+    }
+  }
+
+  func stop() {
+    changes.cancel()
+    loading.stop()
   }
 }

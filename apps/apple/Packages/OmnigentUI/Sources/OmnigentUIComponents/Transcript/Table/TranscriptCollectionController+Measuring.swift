@@ -1,5 +1,4 @@
 #if os(iOS)
-  import SwiftUI
   import UIKit
 
   extension TranscriptCollectionController {
@@ -17,11 +16,17 @@
       case .cliText: return TranscriptCollectionCLIMessage(style: textStyle)
       case .native(.cliFooter): return TranscriptCollectionCLIFooter(style: textStyle)
       case .native(.header):
-        return TranscriptCollectionHistoryView(style: textStyle) { [weak self] in
+        let view = TranscriptCollectionHistoryView(style: textStyle) { [weak self] in
           self?.requestOlder()
         }
+        view.sizeChanged = { [weak self] in self?.scheduleRemeasure($0) }
+        return view
       case .native(.footer):
         let view = TranscriptWorkingFooterView(style: textStyle)
+        view.sizeChanged = { [weak self] in self?.scheduleRemeasure($0) }
+        return view
+      case .native(.activity):
+        let view = TranscriptCollectionNoticeView(style: textStyle, disclosures: disclosures)
         view.sizeChanged = { [weak self] in self?.scheduleRemeasure($0) }
         return view
       case .native(.worked):
@@ -33,7 +38,7 @@
         let cell = TranscriptCollectionImageCell(style: textStyle)
         cell.sizeChanged = { [weak self] in self?.scheduleRemeasure($0) }
         return cell
-      case .text: return makeTextView()
+      case .text(let row): return makeTextRow(row)
       default: return makeHost()
       }
     }
@@ -64,8 +69,7 @@
       return host
     }
 
-    /// Shows row `index` in `host` and records its height. A text row that can't draw the row
-    /// leaves it to SwiftUI, which measures it instead.
+    /// Measure the row and switch to a block view if a drawing would exceed the layer limits.
     /// - Returns: Whether the layout has another height for it.
     @discardableResult
     func measure(_ index: Int, with host: any TranscriptCollectionRowView) -> Bool {
@@ -187,8 +191,7 @@
     /// so a layout that disagrees with its own measurement does not measure it again and again.
     static let remeasureLimit = 2
 
-    /// SwiftUI laid a host's row out at `height`. A row whose content changed size by itself
-    /// (a fold opening, an image arriving) is measured again on the next pass.
+    /// Remeasure expanded folds and newly loaded images on the next pass.
     func hostLaidOut(_ host: TranscriptCollectionRowHost, height: CGFloat) {
       // Only a row measured for what the host shows; one not measured yet is measured anyway.
       guard let shown = host.shown, let index = model.index(of: shown.id),
@@ -334,7 +337,7 @@
       var noted = IndexSet()
       prewarmAroundViewport()
       // Measures row `index` if it needs it, unless the prewarm is still building or drawing
-      // it: idle measuring goes on past it, to the SwiftUI rows beyond, and comes back to it.
+      // it: idle measuring goes on past it, to the block views beyond, and comes back to it.
       // `false` once rows are out of reach.
       func visit(_ index: Int) -> Bool {
         let rect = frame(ofRow: index)

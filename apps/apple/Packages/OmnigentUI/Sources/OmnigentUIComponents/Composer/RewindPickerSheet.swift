@@ -1,4 +1,11 @@
-public import SwiftUI
+import Foundation
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// The `/rewind` picker's state (the web's `RewindPicker`).
 nonisolated public struct RewindPickerState: Hashable, Sendable {
@@ -95,87 +102,27 @@ public struct RewindPickerActions {
 
 /// The session's prompts, newest first and searchable. Choosing one continues the conversation
 /// in a new chat from just before it, with the prompt ready to edit.
-public struct RewindPickerSheet: View {
-  private let state: RewindPickerState
-  private let actions: RewindPickerActions
-  #if os(macOS)
-    @State private var query = ""
-    @State private var searchFocused = false
-  #endif
-
-  /// Creates the sheet.
-  /// - Parameters:
-  ///   - state: The state.
-  ///   - actions: The actions.
+public struct RewindPickerSheet {
+  fileprivate let state: RewindPickerState
+  fileprivate let actions: RewindPickerActions
+  /// Pairs the available prompts with selection, pagination and dismissal actions.
   public init(state: RewindPickerState, actions: RewindPickerActions) {
     self.state = state
     self.actions = actions
   }
 
   /// The sheet.
-  public var body: some View {
-    sheet
-      .accessibilityElement(children: .contain)
-      .accessibilityLabel("Rewind conversation")
-      .accessibilityHint(
-        "Choose a prompt. The conversation continues in a new chat from just before it, with the "
-          + "prompt ready to edit."
-      )
-      .accessibilityIdentifier("rewind-picker")
+  /// Hosts a native searchable list on either platform.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    RewindPickerContent(self, in: context)
   }
 
-  #if os(macOS)
-    private var shown: [RewindPickerState.Prompt] {
-      RewindPickerState.matching(state.prompts, query: query)
-    }
+  /// Keeps the search and selection while another page loads.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? RewindPickerContent)?.apply(self, in: context)
+  }
 
-    private func chooseFirst() {
-      if state.phase == .loaded, let first = shown.first { actions.choose(first.id) }
-    }
-
-    /// A Mac sheet: the search field, the list in its bordered box, and Cancel at the bottom.
-    private var sheet: some View {
-      VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
-        SearchField(
-          "Rewind to a prompt\u{2026}", text: $query, identifier: "rewind-search",
-          isFocused: $searchFocused, submit: chooseFirst,
-          escape: {
-            actions.dismiss()
-            return true
-          }
-        )
-        .accessibilityLabel("Rewind to a prompt")
-        content
-          .frame(maxWidth: .infinity, minHeight: 160, maxHeight: 360, alignment: .top)
-          // A list in a sheet sits in a bordered box, as an AppKit table in its scroll view.
-          .overlay { Rectangle().strokeBorder(.separator).allowsHitTesting(false) }
-        HStack {
-          Spacer()
-          Button("Cancel", role: .cancel, action: actions.dismiss)
-            .keyboardShortcut(.cancelAction)
-        }
-      }
-      .padding(Theme.Spacing.large)
-      .frame(minWidth: 460)
-      .onAppear { searchFocused = true }
-    }
-    @ViewBuilder private var content: some View {
-      switch state.phase {
-      case .loading, .failed: RewindPickerNotice(phase: state.phase)
-      case .loaded:
-        MacRewindList(
-          prompts: state.prompts, query: $query, older: state.older, olderTitle: olderTitle,
-          actions: actions)
-      }
-    }
-
-  #else
-    private var sheet: some View {
-      MobileRewindList(state: state, olderTitle: olderTitle, actions: actions)
-    }
-  #endif
-
-  private var olderTitle: String? {
+  fileprivate var olderTitle: String? {
     switch state.older {
     case .none: nil
     case .available: "Load older prompts"
@@ -215,23 +162,83 @@ struct RewindPickerNotice {
 
 }
 
-#if os(macOS)
-  extension RewindPickerNotice: View {
-    var body: some View {
-      Group {
-        if failure {
-          Label(text, systemImage: "exclamationmark.triangle.fill")
-            .foregroundStyle(Theme.failure)
-        } else {
-          HStack(spacing: Theme.Spacing.small) {
-            ProgressView().controlSize(.small)
-            Text(text).foregroundStyle(.secondary)
-          }
-        }
-      }
-      .font(.callout)
-      .frame(maxWidth: .infinity)
-      .padding(.vertical, Theme.Spacing.extraLarge)
-    }
+private final class RewindPickerContent: NativeSlot {
+  private let list = NativeSlot(frame: .zero)
+  #if os(macOS)
+    private let query = NativeValue.local("")
+    private let focus = NativeValue.local(true)
+    private let changes = NativeObservation()
+    private let search = NativeSlot(frame: .zero)
+    private let cancel = NativeSlot(frame: .zero)
+  #endif
+
+  init(_ input: RewindPickerSheet, in context: NativeViewContext) {
+    super.init(frame: .zero)
+    identify("rewind-picker")
+    describeContent("Rewind conversation")
+    explain(
+      "Choose a prompt. The conversation continues in a new chat from just before it, with the prompt ready to edit."
+    )
+    #if os(macOS)
+      let stack = NativeStack(spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.large))
+      stack.append(search)
+      stack.append(list, share: 1)
+      let row = NativeStack(.horizontal)
+      row.appendSpace()
+      row.append(cancel)
+      stack.append(row)
+      content = stack
+    #else
+      content = list
+    #endif
+    apply(input, in: context)
   }
-#endif
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  func apply(_ input: RewindPickerSheet, in context: NativeViewContext) {
+    let state = input.state
+    let actions = input.actions
+    #if os(macOS)
+      let field = SearchField(
+        "Rewind to a prompt…", text: query, identifier: "rewind-search",
+        isFocused: focus,
+        submit: { [query] in
+          guard state.phase == .loaded,
+            let first = RewindPickerState.matching(state.prompts, query: query.value).first
+          else { return }
+          actions.choose(first.id)
+        },
+        escape: {
+          actions.dismiss()
+          return true
+        })
+      search.mount(field, in: context)
+      let button = ContentAction("Cancel", in: context, action: actions.dismiss)
+      button.keyEquivalent = "\u{1b}"
+      cancel.content = button
+      changes.cancel()
+      if let notice = RewindPickerNotice(phase: state.phase) {
+        list.content =
+          notice.failure
+          ? contentCaption(
+            notice.text, symbol: "exclamationmark.triangle.fill", in: context,
+            color: Theme.failure.resolve(in: context)) : LoadingCaptionView(title: notice.text)
+      } else {
+        changes.bind(
+          { [query] in query.value },
+          update: { [weak self] _ in
+            guard let self else { return }
+            self.list.mount(
+              MacRewindList(
+                prompts: state.prompts, query: self.query, older: state.older,
+                olderTitle: input.olderTitle, actions: actions), in: context)
+          })
+      }
+    #else
+      list.mount(
+        MobileRewindList(state: state, olderTitle: input.olderTitle, actions: actions), in: context)
+    #endif
+  }
+}

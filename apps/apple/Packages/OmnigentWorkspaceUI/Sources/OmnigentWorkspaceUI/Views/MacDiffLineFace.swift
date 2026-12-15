@@ -1,16 +1,16 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// A patch line draws its gutter beside selectable text and an optional review target.
   final class MacPatchLineView: NSView {
-    let code = NSTextField(labelWithString: "")
+    let code: NSTextField = PatchSourceField(labelWithString: "")
     private var endMark: NSImageView?
     private var review: PatchLineReview? { reviewButton?.review }
     private var reviewButton: PatchReviewButton?
     private var line: PatchLineFace?
     private var highlight: Range<Int>?
-    private var scheme: ColorScheme?
+    private var scheme: InterfaceScheme?
     private var rightToLeft = false
     private var bodyFont: NSFont?
     private var gutterFont = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
@@ -75,7 +75,7 @@
     }
 
     func show(
-      _ line: PatchLineFace, highlight: Range<Int>?, scheme: ColorScheme, rightToLeft: Bool
+      _ line: PatchLineFace, highlight: Range<Int>?, scheme: InterfaceScheme, rightToLeft: Bool
     ) {
       let codeFont = CodeTypography.shared.nativeFont(size: 12)
       let gutter = CodeTypography.shared.nativeFont(size: 11)
@@ -89,8 +89,8 @@
       self.rightToLeft = rightToLeft
       bodyFont = codeFont
       gutterFont = gutter
-      gutterBackground = NSColor(WorkspaceTheme.gutterBackground(scheme))
-      background = NSColor(WorkspaceTheme.lineBackground(line.kind, scheme))
+      gutterBackground = WorkspaceTheme.gutterBackground(scheme)
+      background = WorkspaceTheme.lineBackground(line.kind, scheme)
       updateSource(line, highlight: highlight, font: codeFont, scheme: scheme)
       updateEndMark(visible: line.missingNewline)
       needsLayout = true
@@ -99,7 +99,7 @@
 
     private func updateSource(
       _ line: PatchLineFace, highlight: Range<Int>?, font codeFont: NSFont,
-      scheme: ColorScheme
+      scheme: InterfaceScheme
     ) {
       let attributed = line.attributedSource(highlight: highlight, font: codeFont, scheme: scheme)
       code.font = codeFont
@@ -171,6 +171,17 @@
         bounds.contains(convert(event.locationInWindow, from: nil))
       else { return }
       review.choose(extend: event.modifierFlags.contains(.shift))
+    }
+  }
+
+  /// A plain click navigates the diff. A drag or word selection keeps the field editor for copying.
+  private final class PatchSourceField: NSTextField {
+    override func mouseDown(with event: NSEvent) {
+      super.mouseDown(with: event)
+      guard let scroll = enclosingScrollView as? MacFileDiffScroll,
+        let editor = currentEditor(), editor.selectedRange.length == 0
+      else { return }
+      unsafe window?.makeFirstResponder(scroll.documentView)
     }
   }
 #endif

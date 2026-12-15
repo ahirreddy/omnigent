@@ -5,7 +5,7 @@
   #else
     import UIKit
   #endif
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
@@ -46,8 +46,7 @@
       let projection = TranscriptShellPresentation(summary: group.entries, running: false)
       #expect(projection.failureCount == "1 failed")
       #if os(macOS)
-        #expect(TranscriptTableCellStyle.native.drawsNatively(row))
-        #expect(!TranscriptTableCellStyle.hosted.drawsNatively(row))
+        #expect(row.usesNativeCell)
       #endif
     }
 
@@ -59,7 +58,7 @@
       let children = TranscriptToolGroupChildren(
         style: .init(environment: .init()), disclosures: disclosures)
       #if os(macOS)
-        let screen = OffscreenWindow(Color.clear, width: 300, height: 360)
+        let screen = OffscreenWindow(NSView(), width: 300, height: 360)
         defer { screen.close() }
         children.frame = screen.host.bounds
         screen.host.addSubview(children)
@@ -105,7 +104,7 @@
     func groupFileAction() throws {
       var opened: [WorkspaceFileTarget] = []
       let environment = TranscriptTableEnvironment()
-      var values = EnvironmentValues()
+      var values = NativeViewContext()
       values.workspaceFileLinks = WorkspaceFileLinks(
         root: { "/work/sample" }, home: { nil }, listFolder: { _ in .init(files: []) },
         open: { opened.append($0) })
@@ -114,7 +113,7 @@
       let children = TranscriptToolGroupChildren(
         style: .init(environment: environment), disclosures: disclosures)
       #if os(macOS)
-        let screen = OffscreenWindow(Color.clear, width: 300, height: 160)
+        let screen = OffscreenWindow(NSView(), width: 300, height: 160)
         defer { screen.close() }
         children.frame = screen.host.bounds
         screen.host.addSubview(children)
@@ -152,7 +151,7 @@
       let cell = TranscriptToolSummaryCell(
         style: .init(environment: .init()), disclosures: disclosures)
       #if os(macOS)
-        let screen = OffscreenWindow(Color.clear, width: 280, height: 320)
+        let screen = OffscreenWindow(NSView(), width: 280, height: 320)
         defer { screen.close() }
         cell.frame = screen.host.bounds
         screen.host.addSubview(cell)

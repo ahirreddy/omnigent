@@ -1,11 +1,14 @@
 import Foundation
+import Observation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
+
+extension InboxView: PageContent {}
 
 /// The Inbox opens request streams without taking over the user's visible conversation.
-struct InboxTriageAdapter: View {
+struct InboxTriageAdapter: PageAdapter {
   let connection: ConnectionStore
   let open: (String) -> Void
   /// Opens New session with a draft: an agent-posted item's action.
@@ -18,9 +21,16 @@ struct InboxTriageAdapter: View {
   var openFile: ((String, UInt64?, String) -> Void)?
   /// Where this device's read marks live.
   var defaults = UserDefaults.standard
-  @State private var ownedSessions: Set<String> = []
-  @State private var readRevisions: [String: Double] = [:]
-  @State private var banner: TransientBanner?
+  var local = Activity()
+  var identity: AnyHashable { ObjectIdentifier(connection) }
+
+  @Observable final class Activity {
+    var readRevisions: [String: Double] = [:]
+    var banner: TransientBanner?
+    @ObservationIgnored var readKey: String?
+    @ObservationIgnored var ownedSessions: Set<String> = []
+    @ObservationIgnored var previousReplies: [String] = []
+  }
 
   private var readKey: String {
     "omnigent.inbox.read.\(connection.connectedServer?.baseUrl ?? "").\(connection.connectedServer?.userId ?? "")"
@@ -34,12 +44,6 @@ struct InboxTriageAdapter: View {
     return [
       offered?.inboxItems == true, offered?.automationInbox == true, offered?.advisor == true,
     ]
-  }
-
-  /// Sessions with comments and their counts: a change reads their comments again.
-  private var commentSignature: [String] {
-    connection.sessionList.sessionsByID.values.filter { $0.commentsCount > 0 }
-      .map { "\($0.id):\($0.commentsCount)" }.sorted()
   }
 
   /// Unread sessions and their activity: a change reads their latest output again.
@@ -61,44 +65,58 @@ struct InboxTriageAdapter: View {
     }
   }
 
-  var body: some View {
-    InboxView(
-      state: InboxTriageMapping.state(connection: connection, readRevisions: readRevisions),
-      actions: actions
-    )
-    .transientBanner($banner)
-    .onAppear {
-      readRevisions = defaults.dictionary(forKey: readKey) as? [String: Double] ?? [:]
-      connection.pages?.bindSeenComments(key: seenCommentsKey)
-      connection.pages?.feeds.bindReadFailures(key: InboxFeedsPolling.readFailuresKey(connection))
+  func render(in page: PageAdapterContent<Self>) {
+    if page.isVisible {
+      if local.readKey != readKey {
+        local.readKey = readKey
+        local.previousReplies = replySignature
+        local.readRevisions = defaults.dictionary(forKey: readKey) as? [String: Double] ?? [:]
+        connection.pages?.bindSeenComments(key: seenCommentsKey)
+        connection.pages?.feeds.bindReadFailures(key: InboxFeedsPolling.readFailuresKey(connection))
+      }
+      refresh(in: page)
     }
-    // As the web, opening the Inbox reads its feeds again.
-    .task(id: feedsSignature) { await connection.pages?.refreshInboxFeeds() }
-    .task(id: commentSignature) {
+    page.show(
+      InboxView(
+        state: InboxTriageMapping.state(connection: connection, readRevisions: local.readRevisions),
+        actions: actions, store: defaults),
+      id: readKey)
+    page.banner(NativeValue(get: { local.banner }, set: { local.banner = $0 }))
+  }
+
+  private func refresh(in page: PageAdapterContent<Self>) {
+    page.load("feeds", key: feedsSignature) { await connection.pages?.refreshInboxFeeds() }
+    page.load("comments", key: InboxFeedsPolling.commentSignature(connection)) {
       await connection.pages?.refreshComments(Array(connection.sessionList.sessionsByID.values))
     }
-    .task(id: unreadSignature) {
+    page.load("outputs", key: unreadSignature) {
       await connection.pages?.refreshLatestOutputs(unreadSessions)
     }
-    .onChange(of: replySignature) {
+    let replies = replySignature
+    if replies != local.previousReplies {
       connection.pages?.settleReplies(connection.sessionList.sessionsByID)
     }
-    .onChange(of: connection.sessionList.needsResponse.map(\.id), initial: true) { _, ids in
-      for id in ids where connection.conversations[id] == nil {
-        if connection.conversation(id) != nil { ownedSessions.insert(id) }
+    local.previousReplies = replies
+    let pending = connection.sessionList.needsResponse.map(\.id)
+    page.load("requests", key: pending) {
+      for id in pending where connection.conversations[id] == nil {
+        if connection.conversation(id) != nil { local.ownedSessions.insert(id) }
       }
     }
-    .onDisappear {
-      for id in ownedSessions { connection.closeConversation(id) }
-      ownedSessions = []
-    }
+  }
+
+  func stop() {
+    for id in local.ownedSessions { connection.closeConversation(id) }
+    local.ownedSessions.removeAll()
+    local.previousReplies = []
+    local.readKey = nil
   }
 
   var actions: InboxActions {
     let pages = connection.pages
     var actions = InboxActions(
       open: { item in
-        ownedSessions.remove(item.sessionId)
+        local.ownedSessions.remove(item.sessionId)
         if let id = InboxTriageMapping.commentID(item) {
           pages?.markCommentSeen(id)
           if let comment = pages?.comments[item.sessionId]?.first(where: { $0.id == id }) {
@@ -115,7 +133,7 @@ struct InboxTriageAdapter: View {
         }
         Task {
           if await pages.reply(text, to: session) {
-            banner = TransientBanner(message: "Reply sent to \(session.title)")
+            local.banner = TransientBanner(message: "Reply sent to \(session.title)")
           }
         }
       },
@@ -189,8 +207,8 @@ struct InboxTriageAdapter: View {
       connection.pages?.clearReply(item.sessionId)
       Task { await connection.markSeen(item.sessionId) }
     } else {
-      readRevisions[item.id] = item.date.timeIntervalSince1970
-      defaults.set(readRevisions, forKey: readKey)
+      local.readRevisions[item.id] = item.date.timeIntervalSince1970
+      defaults.set(local.readRevisions, forKey: readKey)
     }
   }
 
@@ -215,9 +233,9 @@ struct InboxTriageAdapter: View {
       advisorID: advisorID)
     guard connection.connectedServer?.accountId == account else { return }
     if failed || outcome == .failed {
-      banner = TransientBanner(message: "Some items could not be marked as read. Try again.")
+      local.banner = TransientBanner(message: "Some items could not be marked as read. Try again.")
     } else if outcome == .partial {
-      banner = TransientBanner(
+      local.banner = TransientBanner(
         message:
           "Stopped partway through your suggestions. Click Mark All as Read again to continue.")
     }

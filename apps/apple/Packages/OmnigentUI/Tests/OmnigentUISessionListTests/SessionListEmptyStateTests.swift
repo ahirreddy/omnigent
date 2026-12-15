@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -33,9 +33,10 @@
       let spy = SidebarSpy(state(sessions: [SidebarFixture.beta]))
       spy.selection = .session(SidebarFixture.beta.id)
       UserDefaults.standard.set(project.id, forKey: SidebarNavigationOrder.expandedProjectsKey)
+      var context = NativeViewContext()
+      context.isRightToLeft = rightToLeft
       let screen = OffscreenWindow(
-        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, true)
-          .environment(\.layoutDirection, rightToLeft ? .rightToLeft : .leftToRight),
+        SidebarHarness(spy: spy, in: context),
         width: 320, height: 600)
       defer { screen.close() }
       await screen.settleTasks()
@@ -91,32 +92,33 @@
     }
 
     @Test("An empty Running filter keeps older pages reachable even with an empty harness group")
-    func olderFilterPages() throws {
+    func olderFilterPages() async throws {
       let spy = SidebarSpy(state(filter: .running))
       spy.state.display.groupBy = .harness
       spy.state.paging.hasMore = true
       spy.state.paging.loadedCount = 50
-      let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 360, height: 800)
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy), width: 360, height: 800)
       defer { screen.close() }
-      screen.settle()
+      await screen.settleTasks()
       #expect(try screen.shows("No loaded sessions are running"))
       #expect(try screen.shows("Find older running sessions"))
       #expect(spy.calls == ["load more"])
       spy.state.paging.isLoading = true
-      screen.settle()
+      await screen.settleTasks()
       spy.state.paging.isLoading = false
       spy.state.paging.loadedCount = 100
-      screen.settle()
+      await screen.settleTasks()
       #expect(spy.calls == ["load more", "load more"])
       spy.state.list.sessions = [SidebarFixture.beta]
       spy.state.paging.isLoading = true
-      screen.settle()
+      await screen.settleTasks()
       spy.state.paging.isLoading = false
       spy.state.paging.loadedCount = 150
-      screen.settle()
+      await screen.settleTasks()
       #expect(spy.calls.count == 2)
       spy.state.quickFilter = nil
-      screen.settle()
+      await screen.settleTasks()
       #expect(try !screen.shows("Find older running sessions"))
     }
 
@@ -131,10 +133,11 @@
       let presenter = PalettePresenter()
       var searches: [String] = []
       presenter.open = { searches.append($0) }
+      var context = NativeViewContext()
+      context.isRightToLeft = rightToLeft
+      context.openCommandPalette = OpenCommandPaletteAction(presenter: presenter)
       let screen = OffscreenWindow(
-        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, true)
-          .environment(\.layoutDirection, rightToLeft ? .rightToLeft : .leftToRight)
-          .environment(\.openCommandPalette, OpenCommandPaletteAction(presenter: presenter)),
+        SidebarHarness(spy: spy, in: context),
         width: 360, height: 800)
       defer { screen.close() }
       #expect(await screen.waitUntil { spy.calls == ["load more"] })
@@ -176,7 +179,7 @@
       spy.state.paging.hasMore = true
       spy.state.paging.loadedCount = sessions.count
       let screen = OffscreenWindow(
-        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, true), width: 320, height: 580
+        SidebarHarness(spy: spy), width: 320, height: 580
       )
       defer { screen.close() }
       await screen.settleTasks()
@@ -210,16 +213,18 @@
       let presenter = PalettePresenter()
       var searched: [String] = []
       presenter.open = { searched.append($0) }
+      var context = NativeViewContext()
+      context.openCommandPalette = OpenCommandPaletteAction(presenter: presenter)
       let screen = OffscreenWindow(
-        SidebarPagingControls(
-          state: spy.state, searchText: spy.search, autoLoads: SidebarAutoLoads(),
-          hasOpenSection: false, load: nil
-        )
-        .environment(\.openCommandPalette, OpenCommandPaletteAction(presenter: presenter)),
-        width: 360, height: 80)
+        SidebarHarness(spy: spy, in: context),
+        width: 360, height: 740)
       defer { screen.close() }
-      #expect(try screen.shows("Search all sessions"))
-      try screen.clickControl(at: 0)
+      let search = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "sidebar-search-all" && !$0.isHiddenOrHasHiddenAncestor
+        })
+      #expect(search.title == "Search all sessions")
+      try screen.clickListElement("sidebar-search-all")
       #expect(searched == ["old message"])
       #expect(spy.search == "old message")
       #expect(spy.selection == nil)
@@ -254,15 +259,25 @@
           == .empty("No archived sessions"))
     }
 
+  }
+
+  extension SessionListEmptyStateTests {
     @Test("every empty state draws without a list around it")
     func draws() throws {
       for (list, query) in [
         (state(), ""), (state(phase: .loading), ""), (state(), "q"), (state(show: .archived), ""),
         (state(sessions: [SidebarFixture.beta]), ""),
       ] {
-        let screen = OffscreenWindow(
-          SidebarEmptyState(state: list, searchText: query), width: 280, height: 120)
-        screen.close()
+        let content = SidebarEmptyState.content(state: list, searchText: query)
+        guard let placeholder = MacSidebarPlaceholder(content, setQuickFilter: nil) else {
+          #expect(content == .nothing)
+          continue
+        }
+        let cell = MacSidebarPlaceholderCell()
+        cell.frame = NSRect(x: 0, y: 0, width: 280, height: 120)
+        cell.show(placeholder, environment: .init())
+        cell.layoutSubtreeIfNeeded()
+        #expect(cell.subviews.contains { !$0.isHidden && !$0.frame.isEmpty })
       }
     }
   }

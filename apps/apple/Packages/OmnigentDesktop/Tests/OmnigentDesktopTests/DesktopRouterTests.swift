@@ -1,6 +1,5 @@
+import AppKit
 import Foundation
-import OmnigentViewTesting
-import SwiftUI
 import Testing
 
 @testable import OmnigentDesktop
@@ -288,27 +287,6 @@ struct DesktopRouterTests {
     #expect(harness.issues.count == 1)
   }
 
-  @Test("the logs window, opening first, can still open a server window for a queued link")
-  func logsWindowGivesTheRouterItsOpener() async throws {
-    let harness = Harness(known: [try url("http://localhost:8000")])
-    harness.router.open([try url("omnigent://localhost:8000/c/c1")])
-    let request = harness.router.windowRequest
-    let screen = OffscreenWindow(
-      Color.clear.modifier(RouterWindowOpener(router: harness.router)), width: 100, height: 100)
-    defer { screen.close() }
-    await request?.value
-    await harness.router.drainTask?.value
-    #expect(harness.windowRequests == 0, "the logs window's opener served the link")
-  }
-
-  @Test("a logs window with no router has nothing to attach")
-  func logsWindowWithoutRouter() throws {
-    let screen = OffscreenWindow(
-      Color.clear.modifier(RouterWindowOpener(router: nil)), width: 100, height: 100)
-    defer { screen.close() }
-    #expect(screen.controlFrames.isEmpty)
-  }
-
   @Test("a target that isn't there is reported, not dropped in silence")
   func missingTargetsAreReported() async throws {
     let origin = try ServerOrigin(url: try url("https://ws.example.com"))
@@ -343,5 +321,34 @@ struct DesktopRouterTests {
     await harness.router.drainTask?.value
     #expect(harness.windowRequests == 0)
     #expect(harness.opened.count == 1)
+  }
+}
+
+extension DesktopRouterTests {
+  @Test("the logs window, opening first, can still open a server window for a queued link")
+  func logsWindowGivesTheRouterItsOpener() async throws {
+    let harness = Harness(known: [try url("http://localhost:8000")])
+    harness.router.open([try url("omnigent://localhost:8000/c/c1")])
+    let request = harness.router.windowRequest
+    let fixture = try DesktopFixture()
+    defer { fixture.cleanUp() }
+    let logs = LocalServerLogsWindow(
+      manager: fixture.manager, router: harness.router,
+      openServerWindow: { [weak harness] id in harness?.opened.append(id) })
+    #expect(logs.window == nil)
+    await request?.value
+    await harness.router.drainTask?.value
+    #expect(harness.opened.count == 1)
+    #expect(harness.windowRequests == 0, "the logs window's opener served the link")
+  }
+
+  @Test("a logs window with no router has nothing to attach")
+  func logsWindowWithoutRouter() throws {
+    let fixture = try DesktopFixture()
+    defer { fixture.cleanUp() }
+    let logs = LocalServerLogsWindow(manager: fixture.manager) { _ in
+      Issue.record("Unexpected opening")
+    }
+    #expect(logs.window == nil)
   }
 }

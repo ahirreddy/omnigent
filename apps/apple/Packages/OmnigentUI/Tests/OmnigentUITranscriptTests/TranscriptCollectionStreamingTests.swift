@@ -1,6 +1,6 @@
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   import UIKit
 
@@ -8,6 +8,53 @@
   @testable import OmnigentUITestSupport
 
   extension TranscriptCollectionTextTests {
+    @Test("Files arriving as an answer settles stay below the selection and above the status")
+    func answerFileCards() throws {
+      var opened: [String] = []
+      let style = textRowStyle {
+        $0.layoutDirection = .rightToLeft
+        $0.conversationActions.openAttachment = { opened.append($0.title) }
+      }
+      let cell = TranscriptCollectionTextView(style: style)
+      var row = TranscriptFixture.answer("output", "Collected **notes**.")
+      row.isStreaming = true
+      cell.show(textRow(row), version: 0, width: textRowWidth)
+      let editor = try #require(cell.prose?.textView)
+      let selection = NSRange(location: 0, length: 4)
+      editor.selectedRange = selection
+      row.isStreaming = false
+      row.interrupted = true
+      row.attachments = [Attachment(id: "note", kind: .file, title: "Notes", reference: "note")]
+      let pinned = MessageDecoration(showsActions: true)
+      cell.show(textRow(row, decoration: pinned), version: 1, width: textRowWidth)
+      let cards = try #require(cell.fileCards)
+      let file = try #require(cards.accessibilityElements?.first as? TranscriptCollectionFileCard)
+      let status = try #require(cell.messageStatus)
+      #expect(cell.prose?.textView === editor && editor.selectedRange == selection)
+      #expect(cards.frame.minY == editor.frame.maxY + Theme.Spacing.small)
+      #expect(cards.frame.maxX == editor.frame.maxX)
+      #expect(status.frame.minY == cards.frame.maxY + Theme.Spacing.small)
+      #expect(cell.prose?.accessibilityElements?[1] as? UIView === cards)
+      #expect(cards.menu(at: file.center)?.children.first?.title == "Copy Reference")
+      file.sendActions(for: .primaryActionTriggered)
+      #expect(opened == ["Notes"])
+      editor.selectedRange = NSRange(location: 0, length: 0)
+      row.interrupted = false
+      let decoration = MessageDecoration(workedFor: 2)
+      cell.show(textRow(row, decoration: decoration), version: 2, width: textRowWidth)
+      let message = try #require(cell.message)
+      let frames = try #require(cell.frames)
+      #expect(cell.prose == nil && cell.fileCards === cards)
+      #expect(cards.frame.minY == frames.run.maxY + Theme.Spacing.small)
+      #expect(cards.frame.maxX == frames.run.maxX)
+      #expect(cell.workedLabel?.frame.minY == cards.frame.maxY + Theme.Spacing.small)
+      #expect(cell.accessibilityElements?[1] as? UIView === cards)
+      #expect(style.measuredHeight(of: message, width: textRowWidth) == frames.height)
+      row.attachments = []
+      cell.show(textRow(row), version: 3, width: textRowWidth)
+      #expect(cell.fileCards == nil && !file.isEnabled)
+    }
+
     @Test(
       "Streaming prose retains the selection, links, and TextKit view across edits and settlement",
       arguments: [393.0, 1024.0])
@@ -66,7 +113,7 @@
       let editor = try #require(cell.prose?.textView)
       let before = editor.frame.height
       var values = try #require(style.environment.values)
-      values.dynamicTypeSize = .accessibility2
+      values.dynamicTypeSize = .init(.accessibilityLarge)
       style.environment.values = values
       style.refresh()
       cell.show(textRow(row), version: 1, width: width)
@@ -86,28 +133,37 @@
     )
     func nativeResponding() async throws {
       let style = textRowStyle { $0.dynamicTypeSize = .large }
-      var row = TranscriptFixture.answer("answer", "First")
+      var row = TranscriptFixture.answer("answer", "")
       row.isStreaming = true
       let (cell, window) = try shownTextRow(row, style: style)
       defer { window.close() }
       let status = try #require(
         cell.prose?.subviews.compactMap { $0 as? TranscriptRespondingView }.first)
-      let label = try #require(status.subviews.compactMap { $0 as? UILabel }.first)
       let glyph = try #require(status.subviews.first { $0 is LoopingLayerHost })
+      #expect(glyph.frame.size == TypingIndicator.size)
+      #expect(status.accessibilityLabel == "Preparing a reply")
+      #expect(cell.document == nil && cell.prose?.textView.isHidden == true)
+      #expect(status.frame.minY == 0 && status.frame.height > 0)
+      #expect(menuTitles(cell.messageMenu()).contains("Copy Message ID"))
+      row.text = "First"
+      cell.show(textRow(row), version: 1, width: textRowWidth)
+      #expect(cell.prose?.textView.isHidden == false && cell.prose?.textView.text == "First")
+      let label = try #require(status.subviews.compactMap { $0 as? UILabel }.first)
+      #expect(glyph.frame.size == LiveIndicator.size)
       let originalHeight = status.frame.height
       let originalSize = label.font.pointSize
       #expect(status.isAccessibilityElement && status.accessibilityLabel == "Responding")
       #expect(glyph.frame.minX < label.frame.minX)
       row.text += " words"
-      cell.show(textRow(row), version: 1, width: textRowWidth)
+      cell.show(textRow(row), version: 2, width: textRowWidth)
       #expect(status.superview === cell.prose && glyph.superview === status)
 
       var values = try #require(style.environment.values)
-      values.dynamicTypeSize = .accessibility2
+      values.dynamicTypeSize = .init(.accessibilityLarge)
       values.layoutDirection = .rightToLeft
       style.environment.values = values
       style.refresh()
-      cell.show(textRow(row), version: 1, width: textRowWidth)
+      cell.show(textRow(row), version: 2, width: textRowWidth)
       await window.settle(.milliseconds(50))
       let largerTraits = UITraitCollection(preferredContentSizeCategory: .accessibilityLarge)
       let expectedSize = UIFont.preferredFont(forTextStyle: .callout, compatibleWith: largerTraits)
@@ -122,7 +178,7 @@
 
       row.isStreaming = false
       cell.show(
-        textRow(row, decoration: .init(showsActions: true)), version: 2, width: textRowWidth)
+        textRow(row, decoration: .init(showsActions: true)), version: 3, width: textRowWidth)
       #expect(status.superview == nil)
       #expect(cell.prose?.subviews.contains { $0 is TranscriptCollectionAnswerFooter } == true)
     }
@@ -187,7 +243,7 @@
     func settledFooterTargets(rtl: Bool) throws {
       let style = textRowStyle {
         $0.layoutDirection = rtl ? .rightToLeft : .leftToRight
-        $0.dynamicTypeSize = .accessibility2
+        $0.dynamicTypeSize = .init(.accessibilityLarge)
         $0.conversationActions = ConversationActions(
           forkFrom: { _ in }, messageURL: { _ in URL(string: "https://example.org") })
       }
@@ -245,19 +301,75 @@
       let (window, controller) = try await screen(conversation)
       defer { window.close() }
       let index = try #require(controller.model.index(of: id))
-      for (text, usesEditor) in [
+      let table = "A table\n\n| A | B |\n|---|---|\n| x | y |"
+      for (text, showsEditor) in [
         ("", false), ("A **live** reply", true),
-        ("A table\n\n| A | B |\n|---|---|\n| x | y |", false),
+        (table, false),
         ("A [link](https://example.org) again.", true),
       ] {
         conversation.state.rows[dataIndex].text = text
         conversation.state.revision += 1
         await window.settle(.milliseconds(200))
         let host = try #require(controller.realizedHost(at: index))
-        #expect(((host as? TranscriptCollectionTextView)?.prose != nil) == usesEditor)
+        let editor = (host as? TranscriptCollectionTextView)?.prose?.textView
+        #expect((editor?.isHidden == false) == showsEditor)
         let height = try #require(controller.model.heights.measurement(of: id)?.height)
         #expect(abs(host.idealHeight(at: controller.model.width) - height) < 1)
       }
+      conversation.state.rows[dataIndex].text = table
+      conversation.state.rows[dataIndex].isStreaming = false
+      conversation.state.revision += 1
+      await window.settle(.milliseconds(200))
+      let row = try #require(controller.realizedHost(at: index) as? TranscriptCollectionTextView)
+      let toolbar = try #require(row.runView?.chromeViews.values.first as? MessageTextTableControls)
+      #expect(toolbar.buttons[.expand] != nil)
+      let footer = try #require(row.actionFooter)
+      let items = try #require(footer.accessibilityElements as? [UIView])
+      #expect(items.contains { $0.accessibilityIdentifier == "message-copy-a-last" })
+      #expect(controller.model.height(at: index) == row.idealHeight(at: controller.model.width))
+      #expect(row.message?.usesDrawingHeight == false)
+    }
+  }
+
+  extension TranscriptCollectionTextTests {
+    @Test("A completed code reply retains its controls and selection when the next turn starts")
+    func latestCodeReply() throws {
+      var forks: [String] = []
+      let style = textRowStyle {
+        $0.conversationActions.forkFrom = { forks.append($0.id) }
+      }
+      let answer = TranscriptFixture.answer("code", "Run this.\n\n```swift\nlet value = 1\n```")
+      let decoration = MessageDecoration(timestamp: Date(), showsActions: true, workedFor: 3)
+      let (view, window) = try shownTextRow(answer, decoration: decoration, style: style)
+      defer { window.close() }
+      let run = try #require(view.runView)
+      let controls = try #require(run.chromeViews.values.first as? MessageTextCodeControls)
+      #expect(controls.code == "let value = 1")
+      let footer = try #require(view.actionFooter)
+      let height = view.idealHeight(at: textRowWidth)
+      #expect(view.accessibilityElements?.last as? UIView === footer)
+      #expect(footer.frame.minY == run.frame.maxY + Theme.Spacing.small)
+      #expect(height == ceil(footer.frame.maxY + Theme.Spacing.row))
+      #expect(view.workedLabel == nil)
+      let items = try #require(footer.accessibilityElements as? [UIView])
+      #expect(items.first?.accessibilityIdentifier == "worked-for")
+      let fork = try #require(
+        items.first { $0.accessibilityIdentifier == "message-fork-code" } as? UIButton)
+      fork.sendActions(for: .primaryActionTriggered)
+      #expect(forks == [answer.id])
+      run.beginSelecting(at: CGPoint(x: 10, y: run.raster.topInset + 8))
+      let selection = try #require(run.live)
+      selection.selectedRange = NSRange(location: 0, length: 3)
+      view.show(textRow(answer, decoration: .init(workedFor: 3)), version: 1, width: textRowWidth)
+      #expect(view.runView === run && run.live === selection)
+      #expect(selection.copiedText == "Run")
+      #expect(view.actionFooter == nil && footer.superview == nil)
+      #expect(view.workedLabel?.text == "Worked for 3s")
+      #expect(view.idealHeight(at: textRowWidth) < height)
+      let message = try #require(view.message)
+      #expect(
+        style.measuredHeight(of: message, width: textRowWidth) == view.idealHeight(at: textRowWidth)
+      )
     }
   }
 #endif

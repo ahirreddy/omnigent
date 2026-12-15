@@ -1,58 +1,13 @@
-import AppKit
-public import SwiftUI
+public import AppKit
+public import OmnigentPlatform
 
-/// The Omnigent menu bar extra: local server and host status with start and stop, sessions
-/// that need attention, and quick actions. Settings > Local Server > Show Omnigent in the menu
-/// bar inserts or removes it.
-///
-/// ```swift
-/// OmnigentMenuBarExtra(desktop: desktop, sessions: sessionSource)
-/// ```
-public struct OmnigentMenuBarExtra: Scene {
-  private let desktop: DesktopController
-  private let sessions: (any MenuBarSessionSource)?
-  private let showSettings: (() -> Void)?
-  /// The icon's state, republished after window layout rather than during it.
-  @State private var label: DeferredObservedValue<MenuBarLabelState>
+/// The status item and popover used by the app and the desktop example.
+public typealias OmnigentMenuBarExtra = OmnigentStatusItem
 
-  /// Creates the scene.
-  /// - Parameters:
-  ///   - desktop: The shell services.
-  ///   - sessions: Sessions that need attention; `nil` hides that section.
-  ///   - showSettings: The panel's Settings, for an app that shows Settings in its windows;
-  ///     `nil` opens a `Settings` scene.
-  public init(
-    desktop: DesktopController, sessions: (any MenuBarSessionSource)? = nil,
-    showSettings: (() -> Void)? = nil
-  ) {
-    self.desktop = desktop
-    self.sessions = sessions
-    self.showSettings = showSettings
-    let manager = desktop.localServer
-    _label = State(
-      initialValue: DeferredObservedValue {
-        MenuBarLabelState(
-          isServerRunning: manager.server.endpoint != nil,
-          unreadCount: sessions?.unreadCount ?? 0)
-      })
-  }
-
-  /// The extra.
-  public var body: some Scene {
-    MenuBarExtra(isInserted: Self.isInserted(desktop.localServerPreferences)) {
-      OmnigentMenuBarContent(desktop: desktop, sessions: sessions, showSettings: showSettings)
-    } label: {
-      OmnigentMenuBarLabel(state: label.value)
-    }
-    .menuBarExtraStyle(.window)
-  }
-}
-
-extension OmnigentMenuBarExtra {
-  /// SwiftUI writes the status item's visibility back on every scene update, which follows
-  /// every window's layout; only a real change may reach the preference and its observers.
-  static func isInserted(_ preferences: LocalServerPreferences) -> Binding<Bool> {
-    Binding(
+extension OmnigentStatusItem {
+  /// The system may write the same insertion state more than once.
+  static func isInserted(_ preferences: LocalServerPreferences) -> NativeValue<Bool> {
+    NativeValue(
       get: { preferences.showsMenuBarExtra },
       set: { if preferences.showsMenuBarExtra != $0 { preferences.showsMenuBarExtra = $0 } })
   }
@@ -67,30 +22,26 @@ nonisolated struct MenuBarLabelState: Equatable, Sendable {
 }
 
 /// The icon in the menu bar, with the unread count when there is one.
-struct OmnigentMenuBarLabel: View {
-  let state: MenuBarLabelState
-
-  var body: some View {
-    let image = Self.icon(isServerRunning: state.isServerRunning)
-    let unreadCount = state.unreadCount
-    if unreadCount > 0 {
-      Label {
-        Text("Omnigent, \(unreadCount) need you")
-      } icon: {
-        Image(nsImage: image).accessibilityHidden(true)
-      }
-      .labelStyle(.titleAndIcon)
-      .accessibilityLabel("Omnigent, \(unreadCount) need you")
-    } else {
-      Image(nsImage: image).accessibilityLabel("Omnigent")
-    }
+@MainActor
+enum OmnigentMenuBarLabel {
+  static func state(for desktop: DesktopController, sessions: (any MenuBarSessionSource)?)
+    -> MenuBarLabelState
+  {
+    MenuBarLabelState(
+      isServerRunning: desktop.localServer.server.endpoint != nil,
+      unreadCount: sessions?.unreadCount ?? 0)
   }
 
-  /// The icon, one object per state. SwiftUI resets the status item's image whenever the app's
-  /// scenes update, often during a window's layout; AppKit re-lays out the status bar only when
-  /// the image object changes, and throws when that happens too often in one layout pass.
-  /// - Parameter isServerRunning: Whether the local server is running.
-  /// - Returns: The template image.
+  static func update(_ button: NSButton, state: MenuBarLabelState) {
+    button.image = icon(isServerRunning: state.isServerRunning)
+    let count = state.unreadCount
+    button.title = count > 0 ? count.formatted() : ""
+    button.imagePosition = count > 0 ? .imageLeading : .imageOnly
+    button.setAccessibilityLabel(
+      count > 0 ? String(localized: "Omnigent, \(count) need you") : "Omnigent")
+  }
+
+  /// Reusing the same image avoids another layout of the system status bar.
   static func icon(isServerRunning: Bool) -> NSImage {
     isServerRunning ? running : stopped
   }
@@ -105,65 +56,30 @@ struct OmnigentMenuBarLabel: View {
   }
 }
 
-/// The menu bar extra's panel. Public so the app can preview or embed it.
-public struct OmnigentMenuBarContent: View {
-  private let desktop: DesktopController
-  private let sessions: (any MenuBarSessionSource)?
-  private let showSettings: (() -> Void)?
-  @Environment(\.openWindow) private var openWindow
-  @Environment(\.openSettings) private var openSettings
+/// A standalone host for the status panel and its controller.
+public final class OmnigentMenuBarContent: NativeLayoutView {
+  private let panel: StatusPanelController
 
-  /// Creates the panel.
-  /// - Parameters:
-  ///   - desktop: The shell services.
-  ///   - sessions: Sessions that need attention.
-  ///   - showSettings: Shows Settings in a window; `nil` opens a `Settings` scene.
+  /// Creates a status panel with optional workspace and settings actions.
   public init(
     desktop: DesktopController, sessions: (any MenuBarSessionSource)?,
-    showSettings: (() -> Void)? = nil
+    openWorkspace: ((ServerWindowID) -> Void)? = nil, showSettings: (() -> Void)? = nil
   ) {
-    self.desktop = desktop
-    self.sessions = sessions
-    self.showSettings = showSettings
-  }
-
-  /// The same native panel used by the application's status item.
-  public var body: some View {
-    Panel(
+    let router = desktop.router
+    panel = StatusPanelController(
       desktop: desktop, sessions: sessions,
-      openWorkspace: { [openWindow] in openWindow(value: $0) },
-      showSettings: showSettings ?? { [openSettings] in openSettings() }
-    )
-    .id(Source(desktop: ObjectIdentifier(desktop), sessions: sessions.map { ObjectIdentifier($0) }))
-    .fixedSize()
+      openWorkspace: openWorkspace ?? router.primaryWindowOpener ?? { [weak router] _ in
+        router?.requestWindow()
+      },
+      showSettings: showSettings ?? { [weak router] in router?.showSettings() })
+    super.init(frame: .zero)
+    addSubview(panel.view)
   }
 
-  private struct Source: Hashable {
-    let desktop: ObjectIdentifier
-    let sessions: ObjectIdentifier?
-  }
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
 
-  private struct Panel: NSViewControllerRepresentable {
-    let desktop: DesktopController
-    let sessions: (any MenuBarSessionSource)?
-    let openWorkspace: (ServerWindowID) -> Void
-    let showSettings: () -> Void
-
-    func makeNSViewController(context: Context) -> StatusPanelController {
-      StatusPanelController(
-        desktop: desktop, sessions: sessions, openWorkspace: openWorkspace,
-        showSettings: showSettings)
-    }
-
-    func updateNSViewController(_ controller: StatusPanelController, context: Context) {
-      controller.openWorkspace = openWorkspace
-      controller.showSettings = showSettings
-    }
-
-    func sizeThatFits(
-      _ proposal: ProposedViewSize, nsViewController: StatusPanelController, context: Context
-    ) -> CGSize? {
-      nsViewController.view.fittingSize
-    }
+  public override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    panel.preferredContentSize
   }
 }

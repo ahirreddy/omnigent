@@ -1,5 +1,4 @@
 #if os(iOS)
-  import SwiftUI
   import UIKit
 
   /// Two-axis document geometry. A diff supplies row edges for its taller hunk headers.
@@ -47,7 +46,7 @@
       return item
     }
 
-    private func row(at ordinate: CGFloat) -> Int {
+    func row(at ordinate: CGFloat) -> Int {
       var lower = 0
       var upper = rowEdges.count
       while lower < upper {

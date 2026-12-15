@@ -20,13 +20,11 @@ nonisolated struct CLITextStyle: Hashable, Sendable {
   var metrics: CLITextMetrics { CLITextMetrics(points: points, scale: scale) }
 }
 
-/// The CLI font's metrics, as SwiftUI sets them (``CLIFontSize``) and as TextKit has to be told
-/// to match: a line's height, the spacing under it, and the column and gap sizes the CLI views
-/// count in.
+/// Maps monospaced CLI line and column metrics to TextKit's line height and spacing.
 nonisolated struct CLITextMetrics: Equatable, Sendable {
   let points: CGFloat
   let scale: CGFloat
-  /// A line's height as SwiftUI sets the font: its ascent rounded, its descent rounded up.
+  /// A CLI line uses rounded ascent and the ceiling of the descent.
   let lineHeight: CGFloat
   /// The same line as TextKit sets it: its ascent and descent rounded.
   let textKitLineHeight: CGFloat
@@ -52,10 +50,10 @@ nonisolated struct CLITextMetrics: Equatable, Sendable {
   var blankLine: CGFloat { line + lineSpacing }
   /// From one line's top to the next's.
   var pitch: CGFloat { lineHeight + lineSpacing }
-  /// The line spacing TextKit takes to put its shorter lines SwiftUI's pitch apart.
+  /// Extra spacing to keep TextKit lines on the CLI pitch.
   var textKitSpacing: CGFloat { pitch - textKitLineHeight }
 
-  /// `value` rounded up to the pixel, as SwiftUI rounds a text's height.
+  /// `value` rounded up to a display pixel.
   func ceiled(_ value: CGFloat) -> CGFloat {
     (value * scale - 0.001).rounded(.up) / scale
   }
@@ -65,7 +63,7 @@ nonisolated struct CLITextMetrics: Equatable, Sendable {
     (value * scale).rounded() / scale
   }
 
-  /// The height SwiftUI gives one text of `lines` lines.
+  /// The height of the lines and the gaps between them.
   func textHeight(lines: Int) -> CGFloat {
     let count = CGFloat(max(1, lines))
     return ceiled(count * lineHeight + (count - 1) * lineSpacing)

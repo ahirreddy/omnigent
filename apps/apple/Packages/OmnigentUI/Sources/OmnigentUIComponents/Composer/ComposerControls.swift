@@ -1,8 +1,13 @@
-import SwiftUI
-import UniformTypeIdentifiers
+import Foundation
+import OmnigentPlatform
 
-/// The web's Add (+) menu: Add (Files and images), Session (side chat, Goal, Plan).
-struct AddMenu: View {
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+struct AddMenu {
   let canAttach: Bool
   let extras: ComposerExtraActions
   let chooseFiles: () -> Void
@@ -10,149 +15,145 @@ struct AddMenu: View {
   let paste: ([NSItemProvider]) -> Void
   var queue: (() -> Void)?
   var queueEnabled = false
-  @State private var runsWorkflow = false
+  static func makeView(in context: NativeViewContext, source: @escaping () -> Self?)
+    -> NativeView
+  {
+    let trigger = contentMenu("Add", symbol: "plus", in: context) {
+      source()?.entries(in: context) ?? []
+    }
+    trigger.explain("Add files, images and more")
+    return trigger.named("composer-add")
+  }
 
-  var body: some View {
-    Menu {
-      if let queue {
-        Button("Queue after this turn", systemImage: "text.append", action: queue)
-          .disabled(!queueEnabled)
-      }
-      Section("Add") {
-        Button("Files and images\u{2026}", systemImage: "paperclip", action: chooseFiles)
-          .disabled(!canAttach)
-        Button("Photos\u{2026}", systemImage: "photo.on.rectangle", action: choosePhotos)
-          .disabled(!canAttach)
-        PasteButton(supportedContentTypes: [.fileURL, .image], payloadAction: paste)
-      }
-      if extras.newSideChat != nil || extras.setGoal != nil || extras.togglePlan != nil
-        || extras.runWorkflow != nil
-      {
-        Section("Session") {
-          if let newSideChat = extras.newSideChat {
-            Button(
-              "Start a new side chat", systemImage: "bubble.left.and.bubble.right",
-              action: newSideChat)
-          }
-          if let setGoal = extras.setGoal {
-            Button("Goal", systemImage: "target", action: setGoal)
-          }
-          if let togglePlan = extras.togglePlan {
-            Toggle(isOn: Binding(get: { extras.isPlanOn }, set: { _ in togglePlan() })) {
-              Label("Plan", systemImage: "checklist")
+  private func entries(in context: NativeViewContext) -> [TabMenuEntry] {
+    var entries: [TabMenuEntry] = []
+    if let queue {
+      entries.append(
+        .action(
+          .init(
+            title: "Queue after this turn", symbol: "text.append",
+            enabled: queueEnabled, run: { queue() })))
+      entries.append(.divider)
+    }
+    entries.append(
+      .action(
+        .init(
+          title: "Files and images…", symbol: "paperclip",
+          enabled: canAttach, run: { chooseFiles() })))
+    entries.append(
+      .action(
+        .init(
+          title: "Photos…", symbol: "photo.on.rectangle",
+          enabled: canAttach, run: { choosePhotos() })))
+    entries.append(
+      .action(
+        .init(title: "Paste", symbol: "doc.on.clipboard", enabled: canAttach) {
+          #if os(macOS)
+            _ = PasteboardImages.handlePaste(
+              from: .general, paste: paste, pasteText: { _ in false })
+          #else
+            paste(UIPasteboard.general.itemProviders)
+          #endif
+        }))
+    let session = sessionEntries(in: context)
+    if !session.isEmpty { entries.append(.divider) }
+    return entries + session
+  }
+
+  private func sessionEntries(in context: NativeViewContext) -> [TabMenuEntry] {
+    var session: [TabMenuEntry] = []
+    if let newSideChat = extras.newSideChat {
+      session.append(
+        .action(
+          .init(
+            title: "Start a new side chat", symbol: "bubble.left.and.bubble.right",
+            run: newSideChat)))
+    }
+    if let setGoal = extras.setGoal {
+      session.append(.action(.init(title: "Goal", symbol: "target", run: setGoal)))
+    }
+    if let togglePlan = extras.togglePlan {
+      session.append(
+        .action(
+          .init(
+            title: "Plan", symbol: extras.isPlanOn ? "checkmark" : "checklist",
+            run: togglePlan)))
+    }
+    if let source = extras.runWorkflow {
+      session.append(
+        .action(
+          .init(
+            title: "Run a workflow…", symbol: "flowchart",
+            identifier: "composer-run-workflow"
+          ) {
+            context.presentSheet(
+              "Run a workflow", size: .init(width: 560, height: 520), showsDone: false
+            ) { sheet in
+              RunWorkflowSheet(source: source, close: sheet.dismiss).makeView(in: sheet)
             }
-          }
-          if extras.runWorkflow != nil {
-            Button("Run a workflow\u{2026}", systemImage: "flowchart") { runsWorkflow = true }
-              .accessibilityIdentifier("composer-run-workflow")
-          }
-        }
-      }
-    } label: {
-      Label("Add", systemImage: "plus")
+          }))
     }
-    .menuStyle(.button)
-    .buttonStyle(.borderless)
-    .menuIndicator(.hidden)
-    .labelStyle(.iconOnly)
-    .composerChip()
-    .help("Add files, images and more")
-    .accessibilityLabel("Add")
-    .accessibilityHint("Attaches files or images, or starts a side chat, goal or plan")
-    .accessibilityIdentifier("composer-add")
-    .sheet(isPresented: $runsWorkflow) {
-      if let source = extras.runWorkflow {
-        RunWorkflowSheet(source: source) { runsWorkflow = false }
-      }
-    }
+    return session
   }
 }
 
-/// The Host chip: the selected host's symbol, its name where there is room, a status dot, and
-/// the web's menu sections.
-struct HostChip: View {
-  @Environment(\.remoteHostProviderSource) private var remoteProvider
+struct HostChip {
   let hosts: ComposerHosts
   let actions: ComposerExtraActions
   var showsName = true
 
-  var body: some View {
+  func makeView(in context: NativeViewContext) -> NativeView {
     let selected = hosts.selected
-    Menu {
-      let cloud = hosts.hosts.filter { $0.kind == .cloud && $0.isOnline }
-      let machines = hosts.hosts.filter { $0.kind == .machine && $0.isOnline }
-      let offline = hosts.hosts.filter { !$0.isOnline }
-      if !cloud.isEmpty { Section("Cloud") { hostButtons(cloud) } }
-      if !machines.isEmpty { Section("My machines") { hostButtons(machines) } }
-      if !offline.isEmpty {
-        Menu("Offline hosts (\(offline.count))") { hostButtons(offline) }
-      }
-      if let connect = actions.connectHost {
-        Divider()
-        if remoteProvider != nil {
-          Button("Manage Hosts…", systemImage: "server.rack", action: connect)
-        } else {
-          Button("Connect new host\u{2026}", systemImage: "plus", action: connect)
-        }
-      }
-    } label: {
-      HStack(spacing: Theme.Spacing.extraSmall) {
-        Image(systemName: selected?.kind == .cloud ? "cloud" : "laptopcomputer")
-          .accessibilityHidden(true)
-        // A locked host is named in the context row above; a choosable one names itself.
-        if showsName, !hosts.isLocked, let name = selected?.name {
-          Text(name)
-            .font(.callout)
-            .lineLimit(1)
-            .truncationMode(.middle)
-            .frame(maxWidth: Theme.Control.serverNameWidth)
-            .fixedSize()
-        }
-        Circle()
-          .fill(selected?.isOnline == true ? Theme.success : ThemeColor.secondary.opacity(0))
-          .overlay {
-            Circle().strokeBorder(.secondary, lineWidth: selected?.isOnline == true ? 0 : 1)
-          }
-          .frame(width: 6, height: 6)
-      }
-      .foregroundStyle(.secondary)
-      .accessibilityElement(children: .combine)
+    let online = selected?.isOnline == true
+    let description = "Host, \(selected?.name ?? "none"), \(online ? "online" : "offline")"
+    let line = NativeStack(.horizontal, spacing: Theme.Spacing.extraSmall, alignment: .center)
+    line.append(contentIcon(selected?.kind == .cloud ? "cloud" : "laptopcomputer", size: 14))
+    if showsName, !hosts.isLocked, let name = selected?.name {
+      let label = contentLabel(name, font: context.font(.callout), color: .secondaryText, lines: 1)
+      line.append(
+        label, fixed: min(Theme.Control.serverNameWidth, label.contentSizeThatFits().width))
     }
-    .menuStyle(.button)
-    .buttonStyle(.borderless)
-    .menuIndicator(.hidden)
-    .composerChip()
-    .disabled(hosts.isLocked || actions.selectHost == nil)
-    .help(
-      "Host: \(selected?.name ?? "none"), \(selected?.isOnline == true ? "online" : "offline")"
-        + (hosts.isLocked ? ". The host can't change once the session starts" : "")
-    )
-    .accessibilityLabel(
-      "Host, \(selected?.name ?? "none"), \(selected?.isOnline == true ? "online" : "offline")"
-    )
-    .accessibilityHint(hosts.isLocked ? "" : "Chooses the machine the session runs on")
-    .accessibilityIdentifier("composer-host")
+    line.append(
+      contentIcon(
+        online ? "circle.fill" : "circle", size: 6,
+        color: online ? Theme.success.resolve(in: context) : .secondaryText))
+    let trigger = contentMenu(description, symbol: nil, in: context) { entries(in: context) }
+    trigger.isEnabled = context.isEnabled && !hosts.isLocked && actions.selectHost != nil
+    trigger.explain(
+      description + (hosts.isLocked ? ". The host can't change once the session starts" : ""))
+    return ComposerMenuFace(line, trigger: trigger.named("composer-host"))
   }
 
-  @ViewBuilder
-  private func hostButtons(_ list: [ComposerHost]) -> some View {
-    ForEach(list) { host in
-      Button {
-        actions.selectHost?(host)
-      } label: {
-        if host.id == hosts.selectedID {
-          Label(host.name, systemImage: "checkmark")
-        } else {
-          Text(host.name)
-        }
+  private func entries(in context: NativeViewContext) -> [TabMenuEntry] {
+    func buttons(_ list: [ComposerHost]) -> [TabMenuEntry] {
+      list.map { host in
+        .action(
+          .init(title: host.name, symbol: host.id == hosts.selectedID ? "checkmark" : nil) {
+            actions.selectHost?(host)
+          })
       }
     }
+    let cloud = buttons(hosts.hosts.filter { $0.kind == .cloud && $0.isOnline })
+    let machines = buttons(hosts.hosts.filter { $0.kind == .machine && $0.isOnline })
+    let offline = buttons(hosts.hosts.filter { !$0.isOnline })
+    var result = cloud
+    if !cloud.isEmpty && !machines.isEmpty { result.append(.divider) }
+    result += machines
+    if !offline.isEmpty { result.append(.submenu("Offline hosts (\(offline.count))", offline)) }
+    if let connect = actions.connectHost {
+      let manage = context.remoteHostProviderSource != nil
+      if !result.isEmpty { result.append(.divider) }
+      result.append(
+        .action(
+          .init(
+            title: manage ? "Manage Hosts…" : "Connect new host…",
+            symbol: manage ? "server.rack" : "plus", run: connect)))
+    }
+    return result
   }
 }
 
-/// The context tray above the card: where the session runs (agent, host, workspace), the pull
-/// request, and context use.
-struct ComposerTrayView: View {
+struct ComposerTrayView {
   let tray: ComposerTray
   let context: ExecutionContext?
   let actions: ComposerExtraActions
@@ -163,78 +164,98 @@ struct ComposerTrayView: View {
     context != nil || tray.directory != nil || tray.branch != nil || tray.pullRequest != nil
   }
 
-  var body: some View {
-    // The tray floats over the transcript, so its items sit on glass chips.
-    HStack(spacing: Theme.Spacing.medium) {
-      if hasLeadingItems {
-        leadingItems.trayChip()
-      }
-      Spacer(minLength: 0)
-      if !tray.indicators.isEmpty {
-        ComposerIndicatorsView(indicators: tray.indicators, actions: actions.indicators)
-          .trayChip()
-      }
-      if let fraction = tray.contextFraction {
-        contextUsage(fraction).trayChip()
-      }
-    }
-    .font(.caption)
-    .menuStyle(.button)
-    .buttonStyle(.borderless)
-    .menuIndicator(.visible)
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("composer-tray")
+  func makeView(in values: NativeViewContext) -> ComposerStatus {
+    let status = ComposerStatus(.tray)
+    update(status, in: values)
+    return status
   }
 
-  var leadingItems: some View {
-    HStack(spacing: Theme.Spacing.medium) {
-      if let context {
+  func update(_ status: ComposerStatus, in values: NativeViewContext) {
+    status.apply(
+      ComposerViewState(tray: tray, context: context), actions: .init(send: {}, extras: actions),
+      in: values, isEditable: values.isEnabled, details: showsContextDetails
+    ) {
+      row(status, in: values)
+    }
+  }
+
+  private func row(_ status: ComposerStatus, in values: NativeViewContext) -> NativeView {
+    let row = NativeStack(.horizontal, spacing: Theme.Spacing.medium, alignment: .center)
+    if hasLeadingItems {
+      row.append(chip(leadingItems(status, in: values), in: values), share: 1)
+    } else {
+      row.appendSpace()
+    }
+    if !tray.indicators.isEmpty {
+      row.append(chip(status.indicators, in: values))
+    }
+    if tray.contextFraction != nil {
+      row.append(chip(status.usage, in: values))
+    }
+    return row.named("composer-tray")
+  }
+
+  private func chip(_ content: NativeView, in values: NativeViewContext) -> NativeView {
+    let chip = NativeStack(
+      .horizontal,
+      insets: .init(
+        horizontal: Theme.Spacing.small,
+        vertical: Theme.Spacing.extraSmall), alignment: .center, views: [content])
+    chip.backdrop = ThemeBackdrop(.glass(), in: values, radius: 16)
+    return chip
+  }
+
+  func leadingItems(_ status: ComposerStatus, in values: NativeViewContext) -> NativeView {
+    let row = NativeStack(.horizontal, spacing: Theme.Spacing.medium, alignment: .center)
+    if let context {
+      row.append(
         ExecutionContextRow(
-          context: context, liveness: actions.liveness, isPresented: showsContextDetails)
-      }
-      // The context line names the workspace; without one the tray names the folder itself.
-      if let directory = tray.directory, context == nil {
-        Label(URL(filePath: directory).lastPathComponent, systemImage: "folder")
-          .foregroundStyle(.secondary)
-          .help(directory)
-          .accessibilityLabel("Folder, \(URL(filePath: directory).lastPathComponent)")
-          .accessibilityIdentifier("composer-directory")
-      }
-      if let branch = tray.branch, context?.branch == nil {
-        Label(branch, systemImage: "arrow.triangle.branch").foregroundStyle(.secondary)
-          .help("Branch: \(branch)")
-          .accessibilityLabel("Branch, \(branch)")
-      }
-      if let pullRequest = tray.pullRequest {
-        ComposerPullRequestChip(
-          label: pullRequest, status: tray.pullRequestStatus, preview: tray.pullRequestPreview,
-          open: actions.indicators.openPullRequests,
-          openOne: actions.indicators.openPullRequest)
-      }
+          context: context, bindings: status.menus,
+          isPresented: showsContextDetails
+        ).makeView(in: values), share: 1)
     }
+    if let directory = tray.directory, context == nil {
+      let name = URL(filePath: directory).lastPathComponent
+      let label = contentCaption(name, symbol: "folder", in: values)
+      label.explain(directory)
+      label.describeContent("Folder, \(name)")
+      row.append(label.named("composer-directory"), share: 1)
+    }
+    if let branch = tray.branch, context?.branch == nil {
+      let label = contentCaption(branch, symbol: "arrow.triangle.branch", in: values)
+      label.explain("Branch: \(branch)")
+      label.describeContent("Branch, \(branch)")
+      row.append(label, share: 1)
+    }
+    if tray.pullRequest != nil { row.append(status.requests) }
+    return row
   }
 
-  /// A gauge with its number, so it never reads as a spinner and needs no hover. The Mac's row
-  /// under the pill shows the ring alone; its tooltip and VoiceOver give the number.
-  func contextUsage(_ fraction: Double, showsPercent: Bool = true) -> some View {
-    HStack(spacing: Theme.Spacing.extraSmall) {
-      ProgressRing(fraction: fraction, size: 13, warnsNearFull: true)
-      if showsPercent {
-        Text("\(Int((fraction * 100).rounded()))% context")
-          .monospacedDigit()
-          .foregroundStyle(
-            fraction > 0.85 ? AnyShapeStyle(Theme.warning) : AnyShapeStyle(.secondary)
-          )
-          .lineLimit(1)
-          .fixedSize()
-      }
+  static func contextUsage(
+    _ fraction: Double, tokens: ContextTokens?, showsPercent: Bool,
+    in values: NativeViewContext
+  ) -> NativeView {
+    let row = NativeStack(.horizontal, spacing: Theme.Spacing.extraSmall, alignment: .center)
+    row.append(ProgressRing(fraction: fraction, size: 13, warnsNearFull: true).makeView(in: values))
+    let percent = Int((fraction * 100).rounded())
+    if showsPercent {
+      row.append(
+        contentLabel(
+          "\(percent)% context", font: values.font(.caption1),
+          color: fraction > 0.85 ? Theme.warning.resolve(in: values) : .secondaryText, lines: 1))
     }
-    .contentShape(Rectangle())
-    .help(Self.contextHelp(fraction, tokens: tray.contextTokens))
-    .accessibilityElement()
-    .accessibilityLabel("Context used")
-    .accessibilityValue("\(Int((fraction * 100).rounded())) percent")
-    .accessibilityIdentifier("composer-context-usage")
+    #if os(macOS)
+      row.setAccessibilityElement(true)
+      row.setAccessibilityRole(.progressIndicator)
+      row.setAccessibilityValue(percent)
+      row.setAccessibilityMinValue(0)
+      row.setAccessibilityMaxValue(100)
+    #else
+      row.isAccessibilityElement = true
+    #endif
+    row.explain(Self.contextHelp(fraction, tokens: tokens))
+    row.describeContent("Context used, \(percent) percent")
+    return row.named("composer-context-usage")
   }
 }
 
@@ -247,14 +268,5 @@ extension ComposerTrayView {
       .precision(.fractionLength(0...1)).locale(Locale(identifier: "en_US"))
     return "\(percent) \u{00B7} \(tokens.used.formatted(compact)) / "
       + "\(tokens.window.formatted(compact)) tokens"
-  }
-}
-
-extension View {
-  /// A tray item group on a small glass capsule.
-  fileprivate func trayChip() -> some View {
-    padding(.horizontal, Theme.Spacing.small)
-      .padding(.vertical, Theme.Spacing.extraSmall)
-      .glassSurface(in: Capsule())
   }
 }

@@ -1,21 +1,28 @@
-public import SwiftUI
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// Matches a visible tab to its pane in the workspace.
-public struct PaneNumberBadge: View {
+public struct PaneNumberBadge {
   let number: Int
 
-  /// The pane's one-based position in the layout.
+  /// Creates a badge for the given pane number.
   public init(_ number: Int) { self.number = number }
 
-  /// The position shown beside the tab title.
-  public var body: some View {
-    Text(verbatim: String(number))
-      .font(.caption2.monospacedDigit().weight(.semibold))
-      .padding(.horizontal, 3)
-      .frame(minWidth: 14, minHeight: 15)
-      .foregroundStyle(.primary)
-      .background(.quaternary, in: RoundedRectangle(cornerRadius: 3))
-      .fixedSize()
-      .accessibilityLabel("Pane \(number)")
+  /// Displays the pane number with a VoiceOver label.
+  public func makeView(in context: NativeViewContext) -> NativeView {
+    let font = NativeFont.monospacedDigitSystemFont(
+      ofSize: context.font(.caption2).pointSize, weight: .semibold)
+    let label = contentLabel(String(number), font: font, lines: 1)
+    label.describeContent("Pane \(number)")
+    let stack = NativeStack(.vertical, alignment: .center, views: [label])
+    let fit = label.contentSizeThatFits()
+    let tint = NativeColor.primaryText.applyingOpacity(0.1)
+    stack.backdrop = ThemeBackdrop(.card(tint: .system(tint)), in: context, radius: 3)
+    return SizedContent(stack, width: max(fit.width + 6, 14), height: max(fit.height, 15))
   }
 }

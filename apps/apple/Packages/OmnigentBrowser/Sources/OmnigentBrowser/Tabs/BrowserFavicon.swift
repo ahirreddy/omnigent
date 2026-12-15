@@ -1,8 +1,14 @@
 internal import CoreGraphics
 public import Foundation
 internal import ImageIO
-public import SwiftUI
+public import OmnigentPlatform
 internal import UniformTypeIdentifiers
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// A page icon, normalized to a 32-pixel PNG.
 nonisolated public struct BrowserFavicon: Hashable, Sendable {
@@ -14,14 +20,8 @@ nonisolated public struct BrowserFavicon: Hashable, Sendable {
     self.pngData = pngData
   }
 
-  /// The icon as a SwiftUI image, or nil when the data does not decode.
-  @MainActor public var image: Image? {
-    #if os(macOS)
-      NSImage(data: pngData).map { Image(nsImage: $0) }
-    #else
-      UIImage(data: pngData).map { Image(uiImage: $0) }
-    #endif
-  }
+  /// The icon as a native image, or nil when the data does not decode.
+  @MainActor public var image: NativeImage? { NativeImage(data: pngData) }
 
   /// Decodes any ImageIO format (PNG, ICO, JPEG, GIF, WebP) and scales the largest frame to
   /// `size` pixels square.

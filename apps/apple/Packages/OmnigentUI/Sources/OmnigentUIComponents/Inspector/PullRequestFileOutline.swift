@@ -1,22 +1,24 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// The changed-files tree owns its rows and scroll position while the surrounding diff updates.
-  struct PullRequestFileOutline: NSViewRepresentable {
+  struct PullRequestFileOutline: NativeControlConfiguration {
     let files: [PullRequestTreeFile]
     let activePath: String?
     let viewedPaths: Set<String>
-    @Binding var collapsed: Set<String>
+    @NativeValue var collapsed: Set<String>
     let jump: (@MainActor (String) -> Void)?
 
+    typealias Coordinator = PullRequestFileOutlineController
     func makeCoordinator() -> PullRequestFileOutlineController {
       PullRequestFileOutlineController()
     }
 
-    func makeNSView(context: Context) -> NSScrollView { context.coordinator.scrollView }
+    typealias Control = NSScrollView
+    func makeControl(context: Context) -> NSScrollView { context.coordinator.scrollView }
 
-    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+    func refresh(_ scrollView: NSScrollView, context: Context) {
       context.coordinator.update(self)
     }
   }

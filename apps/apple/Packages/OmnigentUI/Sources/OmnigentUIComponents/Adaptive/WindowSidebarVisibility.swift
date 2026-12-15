@@ -1,5 +1,5 @@
 public import Foundation
-public import SwiftUI
+public import OmnigentPlatform
 
 /// A restored window keeps its own sidebar. Fresh windows inherit the last choice on this Mac.
 @MainActor
@@ -22,7 +22,7 @@ public final class WindowSidebarVisibility {
     self.isHidden = isHidden
   }
 
-  func remember(_ visibility: NavigationSplitViewVisibility) {
+  func remember(_ visibility: SidebarVisibility) {
     guard visibility == .detailOnly || visibility == .all else { return }
     let hidden = visibility == .detailOnly
     guard hidden != isHidden else { return }
@@ -32,9 +32,16 @@ public final class WindowSidebarVisibility {
   }
 }
 
-extension EnvironmentValues {
+extension NativeViewContext {
   /// The desktop workspace's sidebar choice across content and window restoration.
-  @Entry public var windowSidebarVisibility: WindowSidebarVisibility?
+  public var windowSidebarVisibility: WindowSidebarVisibility? {
+    get { self[WindowSidebarVisibilityOption.self] }
+    set { self[WindowSidebarVisibilityOption.self] = newValue }
+  }
+
+  private enum WindowSidebarVisibilityOption: NativeContextKey {
+    static let defaultValue: WindowSidebarVisibility? = nil
+  }
 }
 
 /// How the sidebar starts, for UI tests and screenshots: `-OmnigentSidebar collapsed` or

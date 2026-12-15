@@ -54,8 +54,7 @@
     }
   }
 
-  /// What a SwiftUI row (or a table cell) holds: it shows one document's view, borrowed from
-  /// ``MessageTextViews`` and handed back when the row goes.
+  /// Borrows a document’s text view for the lifetime of a row or table cell.
   final class MessageTextHostView: NSView {
     private(set) var content: MessageTextContentView?
     private var fillsWidth = true
@@ -99,6 +98,7 @@
     /// Hands the view back for the next row that shows its document.
     func releaseContent() {
       guard let content else { return }
+      content.wrappingChanged = nil
       content.removeFromSuperview()
       // A streaming text is never shown again as it is.
       if !content.isStreaming { MessageTextViews.shared.checkIn(content) }

@@ -1,22 +1,9 @@
 #if os(macOS)
   public import AppKit
-  import SwiftUI
-
-  struct MacContentSearchPanel: NSViewRepresentable {
-    let panel: ContentSearchPanel
-    func makeNSView(context: Context) -> MacContentSearchView { MacContentSearchView() }
-    func updateNSView(_ view: MacContentSearchView, context: Context) {
-      panel.update(view, environment: context.environment)
-    }
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: MacContentSearchView, context: Context)
-      -> CGSize?
-    {
-      proposal.replacingUnspecifiedDimensions(by: .zero)
-    }
-  }
+  import OmnigentPlatform
 
   /// The content search fields, search status and file results for an AppKit inspector.
-  public final class MacContentSearchView: NSView {
+  public final class MacContentSearchView: WorkspaceSurface {
     private let form = MacContentSearchForm()
     private let divider = NSBox()
     private let symbol = NSImageView()
@@ -30,9 +17,7 @@
     private var results: MacSearchResultsTable.Coordinator?
     private var showingResults = false
     private var hasWarning = false
-    private var mode: Status?
-
-    public override var isFlipped: Bool { true }
+    private var mode: ContentSearchStatus?
 
     public override init(frame: NSRect) {
       super.init(frame: frame)
@@ -71,14 +56,14 @@
 
     func show(
       model: ContentSearchModel, source: any WorkspaceDataSource, actions: WorkspaceActions,
-      onOpen: @escaping (ContentMatch) -> Void, environment: EnvironmentValues
+      onOpen: @escaping (ContentMatch) -> Void, environment: NativeViewContext
     ) {
       form.show(
         model, enabled: environment.isEnabled,
-        rightToLeft: environment.layoutDirection == .rightToLeft)
+        rightToLeft: environment.isRightToLeft)
       warningBar.layer?.backgroundColor = NSColor.systemYellow.withAlphaComponent(0.12).cgColor
       let direction: NSUserInterfaceLayoutDirection =
-        environment.layoutDirection == .rightToLeft ? .rightToLeft : .leftToRight
+        environment.isRightToLeft ? .rightToLeft : .leftToRight
       if userInterfaceLayoutDirection != direction {
         userInterfaceLayoutDirection = direction
         count.alignment = direction == .rightToLeft ? .right : .left
@@ -106,7 +91,7 @@
         setResultsVisible(true)
       } else {
         setResultsVisible(false)
-        showStatus(Status(model))
+        showStatus(ContentSearchStatus(model))
       }
     }
 
@@ -120,39 +105,7 @@
       warningBar.isHidden = !visible || !hasWarning
     }
 
-    private struct Status: Equatable {
-      var symbol: String?
-      var title = ""
-      var message = ""
-      var busy = false
-      var selectable = false
-
-      init(_ model: ContentSearchModel) {
-        switch model.state {
-        case .idle:
-          symbol = "text.magnifyingglass"
-          title = "Search File Contents"
-          message = "Find text across the session's workspace."
-        case .loading:
-          busy = true
-          title = "Searching"
-        case .failed(let error):
-          symbol = error.symbol
-          title = error.presentationTitle
-          message = error.displayMessage
-          selectable = true
-        case .loaded(let result):
-          symbol = "magnifyingglass"
-          title = "No Matches"
-          message =
-            result.truncated
-            ? "The search stopped early, so a match may still exist."
-            : "Nothing matches \"\(model.searchedQuery?.query ?? "")\"."
-        }
-      }
-    }
-
-    private func showStatus(_ next: Status?) {
+    private func showStatus(_ next: ContentSearchStatus?) {
       if mode == next, symbol.isHidden == (next?.symbol == nil), title.isHidden == (next == nil) {
         return
       }

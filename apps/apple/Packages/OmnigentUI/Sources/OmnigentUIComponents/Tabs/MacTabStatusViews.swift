@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// Native tab activity marks shared by strip faces and overview items.
   final class MacTabStatusViews {
@@ -10,7 +10,7 @@
     private(set) var width: CGFloat = 0
     private var lastMark: TabStatus?
 
-    private func showActivity(_ mark: TabStatus, in parent: NSView, environment: EnvironmentValues)
+    private func showActivity(_ mark: TabStatus, in parent: NSView, environment: NativeViewContext)
     {
       if mark == .terminalActivity {
         let host = live ?? LoopingLayerHost()
@@ -44,14 +44,14 @@
       }
     }
 
-    func show(_ mark: TabStatus, in parent: NSView, environment: EnvironmentValues) {
+    func show(_ mark: TabStatus, in parent: NSView, environment: NativeViewContext) {
       showActivity(mark, in: parent, environment: environment)
       image.isHidden = spinner != nil || mark == .terminalActivity || mark == .none
       switch mark {
       case .needsYou, .unread:
         if lastMark != mark { image.image = Self.dot }
-        image.contentTintColor = NSColor(
-          (mark == .needsYou ? Theme.attention : Theme.unread).resolve(in: environment))
+        image.contentTintColor = (mark == .needsYou ? Theme.attention : Theme.unread).resolve(
+          in: environment)
         width = 7
       case .failed, .exited:
         if lastMark != mark {
@@ -59,7 +59,7 @@
             mark == .failed ? "exclamationmark.triangle.fill" : "stop.circle", size: 10)
         }
         image.contentTintColor =
-          mark == .failed ? NSColor(Theme.failure.resolve(in: environment)) : .secondaryLabelColor
+          mark == .failed ? Theme.failure.resolve(in: environment) : .secondaryLabelColor
         width = 12
       case .running, .loading: width = 12
       case .terminalActivity: width = 7

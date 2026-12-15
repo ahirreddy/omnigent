@@ -1,10 +1,10 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   struct MacBrowserHistoryList {
     let visits: [BrowserHistoryVisit]
-    @Binding var selection: Set<UUID>
+    @NativeValue var selection: Set<UUID>
     let open: (URL, Bool) -> Void
     let remove: (UUID) -> Void
   }
@@ -50,20 +50,20 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func update(_ next: MacBrowserHistoryList, environment: EnvironmentValues) {
+    func update(_ next: MacBrowserHistoryList, environment: NativeViewContext) {
       let previous = list
       list = next
       let changed =
-        previous?.visits != next.visits || calendar != environment.calendar
-        || locale != environment.locale || timeZone != environment.timeZone
+        previous?.visits != next.visits || calendar != Calendar.current
+        || locale != environment.locale || timeZone != TimeZone.current
       changingSelection = true
       defer { changingSelection = false }
       if changed {
-        var groupingCalendar = environment.calendar
-        groupingCalendar.timeZone = environment.timeZone
-        calendar = environment.calendar
+        var groupingCalendar = Calendar.current
+        groupingCalendar.timeZone = TimeZone.current
+        calendar = Calendar.current
         locale = environment.locale
-        timeZone = environment.timeZone
+        timeZone = TimeZone.current
         dayFormat = Date.FormatStyle(
           date: .complete, time: .omitted, locale: locale, calendar: groupingCalendar,
           timeZone: timeZone)

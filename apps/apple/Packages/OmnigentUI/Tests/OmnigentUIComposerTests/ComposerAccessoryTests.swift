@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -16,7 +16,7 @@
 
     private func open(
       draft: String = "", _ change: (inout ComposerViewState) -> Void
-    ) -> OffscreenWindow<ComposerScreen> {
+    ) -> OffscreenWindow<NSView> {
       var state = ComposerViewState()
       change(&state)
       return openComposer(ComposerScreenModel(draft: draft, state: state), log.actions)
@@ -85,7 +85,7 @@
       ]
       let screen = OffscreenWindow(
         ComposerView(draft: .constant(""), state: state, actions: log.actions)
-          .environment(\.composerLayoutStyle, .card),
+          .makeView(in: NativeViewContext().setting(\.composerLayoutStyle, .card)),
         width: 520, height: 340)
       defer { screen.close() }
       for width: CGFloat in [143, 220, 520] {
@@ -272,10 +272,11 @@
         state.isReadOnly = true
         state.availability = .unavailable(reason: reason ?? "")
         let bar = ReadOnlyComposerBar(reason: reason)
-        let screen = OffscreenWindow(bar)
+        let screen = OffscreenWindow(bar.makeView(in: .init()))
         defer { screen.close() }
         #expect(try screen.shows(expected))
-        let cli = OffscreenWindow(ReadOnlyComposerBar(reason: reason, isCLI: true))
+        let cli = OffscreenWindow(
+          ReadOnlyComposerBar(reason: reason, isCLI: true).makeView(in: .init()))
         defer { cli.close() }
         #expect(try cli.shows(expected))
       }

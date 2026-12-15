@@ -2,7 +2,6 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentBrowser
@@ -31,7 +30,8 @@
       store.recordVisit(url: url, title: "Alpha")
       let opened = OpenedPages()
       let screen = OffscreenWindow(
-        BrowserHistoryView(store: store, open: opened.open), width: 640, height: 480)
+        controller: BrowserHistoryController(store: store, open: opened.open), width: 640,
+        height: 480)
       defer { screen.close() }
       await screen.catchUp()
       let row = CGPoint(x: 60, y: try #require(screen.rowPoints.last).y)
@@ -47,7 +47,8 @@
       SystemSideEffects.install()
       let store = BrowserHistoryStore(fileURL: try damagedFile())
       let screen = OffscreenWindow(
-        BrowserHistoryView(store: store, open: { _, _ in }), width: 640, height: 480)
+        controller: BrowserHistoryController(store: store, open: { _, _ in }), width: 640,
+        height: 480)
       defer { screen.close() }
       await screen.catchUp()
       let message = try #require(store.lastError?.localizedDescription)
@@ -77,10 +78,12 @@
       defer { screen.close() }
       await screen.catchUp()
       let row = try #require(screen.rowPoints.dropFirst().first)
-      let menu = try #require(try screen.rowMenu(at: row))
+      let menu = try #require(try screen.contextMenu(at: row))
       try screen.choose("Rename…", in: menu)
       await screen.letSheetSettle()
-      #expect(SystemSideEffects.record.alertMessages == ["Rename"])
+      #expect(screen.hasSheet)
+      #expect(screen.fields.first?.stringValue == "Alpha")
+      #expect(Set(screen.buttons.map(\.title)).isSuperset(of: ["Save", "Cancel"]))
       #expect(store.bar.children?.first?.title == "Alpha")
     }
   }
@@ -105,15 +108,15 @@
       let message = try #require(environment.profiles.lastError?.localizedDescription)
       #expect(try screen.shows(message))
 
-      let edit = try #require(screen.drawnButtons.first)
-      try screen.click(CGPoint(x: edit.midX, y: edit.midY))
+      let edit = try #require(screen.buttons.first)
+      try screen.click(edit)
       await screen.letSheetSettle()
       #expect(screen.hasSheet)
       try screen.focusField()
       screen.selectFieldText()
       try screen.type("Renamed")
       await screen.catchUp()
-      try screen.clickDrawnButton(at: screen.drawnButtons.count - 1)
+      try screen.clickButton(at: screen.buttons.count - 1)
       await screen.letSheetSettle()
       #expect(try screen.shows(message))
     }
@@ -122,15 +125,15 @@
   @MainActor
   @Suite("Omnibox and tab content edges", .serialized)
   struct TabViewGapTests {
-    private func content(_ fixture: TabFixture) -> OffscreenWindow<BrowserTabContentView> {
+    private func content(_ fixture: TabFixture) -> OffscreenWindow<NSView> {
       OffscreenWindow(
-        BrowserTabContentView(
+        controller: BrowserTabController(
           model: fixture.model, environment: fixture.environment, keyboardShortcuts: true),
         width: 900, height: 600)
     }
 
     /// The menu of the last row of the table in the sheet that's up.
-    private func lastRowMenu(in screen: OffscreenWindow<BrowserTabContentView>) throws -> NSMenu? {
+    private func lastRowMenu(in screen: OffscreenWindow<NSView>) throws -> NSMenu? {
       let rows = screen.allViews.compactMap { $0 as? NSTableRowView }
       let row = try #require(rows.max { $0.frame.minY < $1.frame.minY })
       let table = try #require(screen.allViews.compactMap { $0 as? NSTableView }.first)
@@ -165,9 +168,7 @@
     func emptySubmit() async throws {
       let fixture = try TabFixture()
       let screen = OffscreenWindow(
-        BrowserOmniboxField(
-          model: fixture.model, environment: fixture.environment, style: .toolbar
-        ).frame(width: 600), width: 700, height: 400)
+        fixture.addressField(), width: 700, height: 400)
       defer { screen.close() }
       await screen.catchUp()
       try screen.focusField()
@@ -177,29 +178,6 @@
       try screen.pressReturn()
       await screen.catchUp()
       #expect(fixture.model.url?.absoluteString == "https://a.example/page")
-    }
-
-    @Test("Share is off for a page that can't be shared, and on for one that can")
-    func shareButton() async throws {
-      let fixture = try TabFixture(url: nil)
-      let screen = OffscreenWindow(BrowserShareButton(model: fixture.model), width: 80, height: 40)
-      defer { screen.close() }
-      await screen.catchUp()
-      #expect(screen.controlFrames.isEmpty)
-      let page = try TabFixture()
-      let shareable = OffscreenWindow(BrowserShareButton(model: page.model), width: 80, height: 40)
-      defer { shareable.close() }
-      await shareable.catchUp()
-      #expect(!shareable.controlFrames.isEmpty)
-    }
-
-    @Test("the touch bar's address shows a prompt until there's a page")
-    func domainLabel() async throws {
-      SystemSideEffects.install()
-      let empty = OffscreenWindow(BrowserDomainLabel(url: nil), width: 240, height: 40)
-      defer { empty.close() }
-      await empty.catchUp()
-      #expect(try empty.shows("Search or enter website"))
     }
 
     @Test("a popup the engine can't open anymore is reported on the tab that asked")

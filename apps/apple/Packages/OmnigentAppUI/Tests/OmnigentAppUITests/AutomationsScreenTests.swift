@@ -1,12 +1,12 @@
 import AppKit
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
 import OmnigentViewTextReading
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -34,7 +34,7 @@ struct AutomationsScreenTests {
     _ server: AppServer = automationsServer(),
     info: String =
       #"{"single_user":true,"automations_enabled":true,"features":{"automations_v2":true}}"#
-  ) async throws -> (OffscreenWindow<AutomationsAdapter>, Opened) {
+  ) async throws -> (OffscreenWindow<NSView>, Opened) {
     SystemSideEffects.install()
     let connection = try await signedInStore(server)
     server.route("/v1/info", .json(info))
@@ -46,8 +46,8 @@ struct AutomationsScreenTests {
     defaults.set(true, forKey: try #require(key))
     let screen = OffscreenWindow(
       AutomationsAdapter(
-        connection: connection, open: { opened.sessions.append($0) }, defaults: defaults),
-      width: 900, height: 1100)
+        connection: connection, open: { opened.sessions.append($0) }, defaults: defaults
+      ).makeView(in: .init()), width: 900, height: 1100)
     try await settle(screen, untilShowing: "Standup")
     // The page reads the agents and hosts after the list; a new draft starts from them.
     try await settle(screen, until: "the agents and hosts") {
@@ -62,13 +62,13 @@ struct AutomationsScreenTests {
   private static let editorMarker = "Advanced settings"  // Only the editor shows it.
 
   /// The editor's Create or Save changes: its last control, once the form can be saved.
-  private func sheetSave<Content: View>(_ screen: OffscreenWindow<Content>) throws -> CGPoint {
+  private func sheetSave<Content>(_ screen: OffscreenWindow<Content>) throws -> CGPoint {
     let save = try #require(screen.controlFrames.last)
     return CGPoint(x: save.midX, y: save.midY)
   }
 
   /// The row's menu button, wherever the header puts the list.
-  private func rowMenu<Content: View>(_ screen: OffscreenWindow<Content>) throws -> CGPoint {
+  private func rowMenu<Content>(_ screen: OffscreenWindow<Content>) throws -> CGPoint {
     guard let frame = screen.controlFrames.last else {
       throw OffscreenWindowError.notFound("the row's menu")
     }
@@ -76,11 +76,11 @@ struct AutomationsScreenTests {
   }
 
   /// A point on the row's card, left of its menu.
-  private func row<Content: View>(_ screen: OffscreenWindow<Content>) throws -> CGPoint {
+  private func row<Content>(_ screen: OffscreenWindow<Content>) throws -> CGPoint {
     CGPoint(x: 300, y: try rowMenu(screen).y)
   }
 
-  private func typeAFullDraft<Content: View>(_ screen: OffscreenWindow<Content>) throws {
+  private func typeAFullDraft<Content>(_ screen: OffscreenWindow<Content>) throws {
     let name = try #require(
       screen.allViews.compactMap { $0 as? NSTextField }.first {
         $0.placeholderString == "Name your automation"
@@ -357,8 +357,8 @@ extension AutomationsScreenTests {
     let connection = try await signedInStore(server)
     let defaults = try scratchDefaults()
     let screen = OffscreenWindow(
-      AutomationsAdapter(connection: connection, open: { _ in }, defaults: defaults),
-      width: 900, height: 1100)
+      AutomationsAdapter(connection: connection, open: { _ in }, defaults: defaults).makeView(
+        in: .init()), width: 900, height: 1100)
     defer { screen.close() }
     try await settle(screen, untilShowing: "Introducing Automations")
     let key = try #require(
@@ -377,8 +377,8 @@ extension AutomationsScreenTests {
     let connection = try await signedInStore(server)
     server.route("/v1/info", .json(#"{"single_user":true,"automations_enabled":true}"#))
     let screen = OffscreenWindow(
-      AutomationsAdapter(connection: connection, open: { _ in }, defaults: try scratchDefaults()),
-      width: 900, height: 1100)
+      AutomationsAdapter(connection: connection, open: { _ in }, defaults: try scratchDefaults())
+        .makeView(in: .init()), width: 900, height: 1100)
     defer { screen.close() }
     try await settle(screen, untilShowing: "Couldn\u{2019}t load automations.")
     let reads = server.requests("GET", "/v1/scheduled-tasks").count

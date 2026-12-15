@@ -1,5 +1,5 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
 import Testing
 
 @testable import OmnigentUIComponents
@@ -7,8 +7,8 @@ import Testing
 
 /// The new transcript markers: notices, a message from another session, and sub-agent, task and
 /// plan markers, with a notice and a message opened.
-struct LookMarkers: View {
-  @State private var disclosures: TranscriptDisclosures = {
+struct LookMarkers {
+  private let disclosures: TranscriptDisclosures = {
     let disclosures = TranscriptDisclosures()
     disclosures.choice("notice-n2").isExpanded = true
     disclosures.choice(SessionOrigin.disclosureKey("m2")).isExpanded = true
@@ -33,58 +33,75 @@ struct LookMarkers: View {
     return actions
   }
 
-  var body: some View {
+  private func notices(in values: NativeViewContext) -> [NativeView] {
     let timerDetails = [DetailSection(id: "body", title: "Details", text: "note: check the build")]
-    let session = [DetailSection(id: "session", title: "Session", text: "child-1", isCode: true)]
-    VStack(alignment: .leading, spacing: Theme.Spacing.large) {
+    return [
       ActivityRowView(
         row: Self.activity(
           "n1", .systemNotice, title: "Timer t1 fired", summary: "note: check the build",
-          status: "timer_fired", details: timerDetails))
+          status: "timer_fired", details: timerDetails)
+      ).makeView(in: values),
       ActivityRowView(
         row: Self.activity(
           "n2", .systemNotice, title: "Task build completed", summary: "Compiled",
           status: "task_completed",
-          details: [DetailSection(id: "body", title: "Details", text: "Compiled 214 files in 41s.")]
-        ))
+          details: [
+            DetailSection(id: "body", title: "Details", text: "Compiled 214 files in 41s.")
+          ]
+        )
+      ).makeView(in: values),
       ActivityRowView(
         row: Self.activity(
-          "n3", .systemNotice, title: "Terminal shell:s1 idle", status: "terminal_idle"))
-      MessageRowView(
-        row: Row(
-          id: "m1", role: .user, text: "Can you review PR 12?\nIt is small.",
-          originSessionId: "peer"),
-        decoration: MessageDecoration())
-      MessageRowView(
-        row: Row(
-          id: "m2", role: .user, text: "The fix is in. Can you rerun the suite?",
-          originSessionId: "peer"),
-        decoration: MessageDecoration())
-      ActivityRowView(
-        row: Self.activity(
-          "s1", .subagentMarker, title: "Started", summary: "Explore auth", status: "started",
-          details: session))
-      ActivityRowView(
-        row: Self.activity(
-          "s2", .subagentMarker, title: "Completed", summary: "Explore auth", status: "returned",
-          details: session))
-      ActivityRowView(
-        row: Self.activity(
-          "t1", .taskMarker, title: "Waiting for you on", summary: "Review the plan",
-          status: "needs_input"))
-      ActivityRowView(
-        row: Self.activity(
-          "t2", .taskMarker, title: "Made a plan: Ship it \u{00B7} 2 tasks", status: "plan"))
-    }
-    .padding(Theme.Spacing.large)
-    .environment(\.conversationActions, actions)
-    .environment(\.transcriptDisclosures, disclosures)
+          "n3", .systemNotice, title: "Terminal shell:s1 idle", status: "terminal_idle")
+      ).makeView(in: values),
+    ]
+  }
+
+  func makeView(in parent: NativeViewContext) -> NativeView {
+    var values = parent
+    values.conversationActions = actions
+    let session = [DetailSection(id: "session", title: "Session", text: "child-1", isCode: true)]
+    values.transcriptDisclosures = disclosures
+    return NativeStack(
+      spacing: Theme.Spacing.large, insets: .init(Theme.Spacing.large),
+      views: notices(in: values) + [
+        MessageRowView(
+          row: Row(
+            id: "m1", role: .user, text: "Can you review PR 12?\nIt is small.",
+            originSessionId: "peer"),
+          decoration: MessageDecoration()
+        ).makeView(in: values),
+        MessageRowView(
+          row: Row(
+            id: "m2", role: .user, text: "The fix is in. Can you rerun the suite?",
+            originSessionId: "peer"),
+          decoration: MessageDecoration()
+        ).makeView(in: values),
+        ActivityRowView(
+          row: Self.activity(
+            "s1", .subagentMarker, title: "Started", summary: "Explore auth", status: "started",
+            details: session)
+        ).makeView(in: values),
+        ActivityRowView(
+          row: Self.activity(
+            "s2", .subagentMarker, title: "Completed", summary: "Explore auth", status: "returned",
+            details: session)
+        ).makeView(in: values),
+        ActivityRowView(
+          row: Self.activity(
+            "t1", .taskMarker, title: "Waiting for you on", summary: "Review the plan",
+            status: "needs_input")
+        ).makeView(in: values),
+        ActivityRowView(
+          row: Self.activity(
+            "t2", .taskMarker, title: "Made a plan: Ship it \u{00B7} 2 tasks", status: "plan")
+        ).makeView(in: values),
+      ])
   }
 }
 
 /// A sent message with its action row shown, Edit and resend among them.
-struct LookEditResend: View {
-  @FocusState private var focused: Bool
+struct LookEditResend {
 
   private var actions: ConversationActions {
     var actions = ConversationActions()
@@ -93,17 +110,21 @@ struct LookEditResend: View {
     return actions
   }
 
-  var body: some View {
+  func makeView(in parent: NativeViewContext) -> NativeView {
+    var values = parent
+    values.conversationActions = actions
     let row = Row(
       id: "u1", role: .user, text: "Make the retry back off exponentially.",
       responseId: "r1", createdAt: LookFixtures.now)
-    VStack(alignment: .trailing, spacing: Theme.Spacing.small) {
-      MessageRowView(row: row, decoration: MessageDecoration(timestamp: LookFixtures.now))
-      MessageActionRow(row: row, actions: actions, timestamp: LookFixtures.now, focus: $focused)
-    }
-    .padding(Theme.Spacing.large)
-    .environment(\.conversationActions, actions)
-    .contextMenu { MessageContextMenu(row: row, actions: actions) }
+    return NativeStack(
+      spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.large), alignment: .end,
+      views: [
+        MessageRowView(row: row, decoration: MessageDecoration(timestamp: LookFixtures.now))
+          .makeView(in: values),
+        MessageActionRow(
+          row: row, actions: actions, timestamp: LookFixtures.now, focus: .local(false)
+        ).makeView(in: values),
+      ])
   }
 }
 

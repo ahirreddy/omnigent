@@ -1,21 +1,22 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
-  struct MacComposerSubagentList: NSViewRepresentable {
+  struct MacComposerSubagentList: NativeControlConfiguration {
     let children: [SubagentChild]
     let label: String
     let open: (@MainActor (String) -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeNSView(context: Context) -> NSScrollView { context.coordinator.scroll }
+    typealias Control = NSScrollView
+    func makeControl(context: Context) -> NSScrollView { context.coordinator.scroll }
 
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
+    func refresh(_ scroll: NSScrollView, context: Context) {
       context.coordinator.show(self, environment: context.environment)
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context)
+    func measure(_ proposal: ControlSizeLimit, control nsView: NSScrollView, context: Context)
       -> CGSize?
     {
       var height = 2 * Theme.Spacing.small
@@ -31,7 +32,7 @@
       private let table = MacSubagentTable()
       private var children: [SubagentChild] = []
       private var open: (@MainActor (String) -> Void)?
-      private var environment = EnvironmentValues()
+      private var environment = NativeViewContext()
 
       override init() {
         super.init()
@@ -61,7 +62,7 @@
         scroll.documentView = table
       }
 
-      func show(_ list: MacComposerSubagentList, environment next: EnvironmentValues) {
+      func show(_ list: MacComposerSubagentList, environment next: NativeViewContext) {
         let previous = children
         let restyle =
           environment.layoutDirection != next.layoutDirection

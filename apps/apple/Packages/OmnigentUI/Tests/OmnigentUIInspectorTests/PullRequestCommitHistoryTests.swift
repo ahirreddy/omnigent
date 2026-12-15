@@ -1,4 +1,4 @@
-import SwiftUI
+import OmnigentPlatform
 import Testing
 
 @testable import OmnigentUIComponents
@@ -52,8 +52,9 @@ struct PullRequestCommitHistoryTests {
       var calls: [String] = []
       let history = PullRequestCommitHistory(
         rows: rows, open: { calls.append($0) }, openInTab: { calls.append("tab " + $0) })
+      let host = list(history).makeView(in: .init())
       let screen = OffscreenWindow(
-        list(history), width: 360, height: 360)
+        host, width: 360, height: 360)
       defer { screen.close() }
       let table = try #require(screen.allViews.compactMap { $0 as? MacCommitHistoryTable }.first)
       let first = try #require(
@@ -68,7 +69,7 @@ struct PullRequestCommitHistoryTests {
       rows[0].title = "Updated"
       let next = PullRequestCommitHistory(
         rows: rows, open: { calls.append("new " + $0) }, openInTab: nil)
-      screen.host.rootView = list(next)
+      list(next).update(host, in: .init())
       screen.settle()
       #expect(table.view(atColumn: 0, row: 0, makeIfNecessary: false) === first)
       #expect(first.card === card && first.accessibilityLabel()?.contains("Updated") == true)
@@ -82,7 +83,7 @@ struct PullRequestCommitHistoryTests {
       table.keyDown(with: enter)
       #expect(calls.last == "new " + rows[1].sha)
       let filtered = PullRequestCommitHistory(rows: rows, open: nil, openInTab: nil)
-      screen.host.rootView = list(filtered, query: "Commit 249")
+      list(filtered, query: "Commit 249").update(host, in: .init())
       screen.settle()
       let remaining = try #require(
         table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? MacCommitHistoryCell)
@@ -98,9 +99,9 @@ struct PullRequestCommitHistoryTests {
       var calls: [String] = []
       let source = PullRequestCommitHistory(
         rows: [row], open: { calls.append($0) }, openInTab: { calls.append("tab " + $0) })
-      controller.update(source, environment: EnvironmentValues())
-      var enlarged = EnvironmentValues()
-      enlarged.dynamicTypeSize = .accessibility3
+      controller.update(source, environment: NativeViewContext())
+      var enlarged = NativeViewContext()
+      enlarged.dynamicTypeSize = CatalogTextSize.accessibility3.native
       #expect(
         PullRequestCommitCard.Style(enlarged).rowHeight
           > PullRequestCommitCard.Style(.init()).rowHeight)
@@ -115,7 +116,7 @@ struct PullRequestCommitHistoryTests {
       #expect(
         controller.tableView(table, contextMenuConfigurationForRowAt: path, point: .zero) != nil)
       let disabled = PullRequestCommitHistory(rows: [row], open: nil, openInTab: nil)
-      controller.update(disabled, environment: EnvironmentValues())
+      controller.update(disabled, environment: NativeViewContext())
       cell.show(row, style: .init(.init()), history: disabled, now: .now)
       #expect(cell.accessibilityCustomActions == nil && !cell.accessibilityActivate())
       #expect(controller.tableView(table, willSelectRowAt: path) == nil)
@@ -151,7 +152,8 @@ struct PullRequestCommitHistoryTests {
       actions.openSince = { loads += 1 }
       actions.setSince = { revisions.append($0) }
       let screen = OffscreenWindow(
-        PullRequestChangesSincePicker(state: state, actions: actions), width: 360, height: 120)
+        PullRequestChangesSincePicker(state: state, actions: actions).makeView(in: .init()),
+        width: 360, height: 120)
       defer { screen.close() }
       try screen.clickControl(at: 0)
       await screen.settleTasks()
@@ -175,8 +177,9 @@ struct PullRequestCommitHistoryTests {
       let last = state.commits[249]
       state.selected = last.sha
       var revisions: [String?] = []
+      let host = MacPullRequestSinceList(state: state, select: { revisions.append($0) }).makeView()
       let screen = OffscreenWindow(
-        MacPullRequestSinceList(state: state, select: { revisions.append($0) }), width: 360,
+        host, width: 360,
         height: 320)
       defer { screen.close() }
       let table = try #require(screen.allViews.compactMap { $0 as? MacCommitHistoryTable }.first)
@@ -195,8 +198,9 @@ struct PullRequestCommitHistoryTests {
       #expect(cell.isAccessibilitySelected())
       #expect(cell.accessibilityLabel() == "Head of #18, \(last.shortSha), Change 249")
       #expect(cell.accessibilityPerformPress())
-      screen.host.rootView = MacPullRequestSinceList(
-        state: state, select: { _ in revisions.append("updated") })
+      host.apply(
+        MacPullRequestSinceList(
+          state: state, select: { _ in revisions.append("updated") }), in: .init())
       screen.settle()
       table.activate?(251, false)
       #expect(revisions == [nil, last.sha, "updated"])

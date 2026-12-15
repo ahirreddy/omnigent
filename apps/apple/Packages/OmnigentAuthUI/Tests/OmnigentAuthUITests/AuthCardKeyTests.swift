@@ -3,7 +3,6 @@
   import Foundation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentAuthUI
@@ -23,7 +22,7 @@
   @MainActor
   @Suite("Auth card keys", .serialized)
   struct AuthCardKeyTests {
-    private func browserSignIn(_ spy: AuthSpy) -> OffscreenWindow<BrowserSignInView> {
+    private func browserSignIn(_ spy: AuthSpy) -> OffscreenWindow<NSView> {
       OffscreenWindow(
         BrowserSignInView(
           server: AuthSamples.oidcServer, option: .loopbackBrowser(path: "/cb"),
@@ -31,7 +30,7 @@
         width: 560, height: 560)
     }
 
-    private func connecting(_ spy: AuthSpy) -> OffscreenWindow<ConnectingView> {
+    private func connecting(_ spy: AuthSpy) -> OffscreenWindow<NSView> {
       OffscreenWindow(
         ConnectingView(
           title: "Connecting\u{2026}", serverUrl: "https://agents.example.com",

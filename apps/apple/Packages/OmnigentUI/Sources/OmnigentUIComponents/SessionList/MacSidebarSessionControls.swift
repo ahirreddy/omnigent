@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// Trailing actions for the session under the pointer. The menu is built only when requested.
   final class MacSidebarSessionControls: NSView {
@@ -8,7 +8,7 @@
     let archive = NSButton()
     private let more = NSButton()
     private var current: SessionRowMenu?
-    private var environment = EnvironmentValues()
+    private var environment = NativeViewContext()
 
     override init(frame: NSRect) {
       super.init(frame: frame)
@@ -32,8 +32,9 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func show(_ menu: SessionRowMenu, quickActions: Bool, in environment: EnvironmentValues) {
+    func show(_ menu: SessionRowMenu, quickActions: Bool, in environment: NativeViewContext) {
       current = menu
+      if self.environment.layoutDirection != environment.layoutDirection { needsLayout = true }
       self.environment = environment
       let session = menu.session
       let hidePin = !quickActions || !menu.offersPin
@@ -73,9 +74,10 @@
       current.actions.setArchived?(current.session, !current.session.isArchived)
     }
 
+    var actionMenu: NSMenu? { current?.nativeMenu(in: environment) }
+
     @objc private func openMenu() {
-      guard let current else { return }
-      current.nativeMenu(in: environment)
+      actionMenu?
         .popUp(positioning: nil, at: CGPoint(x: 0, y: more.bounds.maxY), in: more)
     }
 
@@ -93,18 +95,19 @@
         Self.buttonWidth,
         max(0, (bounds.width - CGFloat(shown.count - 1) * spacing) / CGFloat(shown.count)))
       for (index, button) in shown.enumerated() {
+        let slot = environment.layoutDirection == .rightToLeft ? shown.count - 1 - index : index
         button.frame = NSRect(
-          x: CGFloat(index) * (width + spacing), y: 0, width: width, height: bounds.height)
+          x: CGFloat(slot) * (width + spacing), y: 0, width: width, height: bounds.height)
       }
     }
   }
 
   struct MacSidebarRowHighlight: Equatable {
-    let selection: Color?
-    let hover: Color?
-    let border: Color?
+    let selection: NativeColor?
+    let hover: NativeColor?
+    let border: NativeColor?
 
-    init(selected: Bool, hovered: Bool, in environment: EnvironmentValues) {
+    init(selected: Bool, hovered: Bool, in environment: NativeViewContext) {
       let fill = environment.appearsActive ? Theme.selection : ThemeColor.primary.opacity(0.08)
       selection = selected ? fill.resolve(in: environment) : nil
       hover = hovered ? ThemeColor.hover.resolve(in: environment) : nil
@@ -125,15 +128,15 @@
       let shape = NSBezierPath(
         roundedRect: rect, xRadius: Theme.Radius.small, yRadius: Theme.Radius.small)
       if let selection {
-        NSColor(selection).setFill()
+        selection.setFill()
         shape.fill()
       }
       if let hover {
-        NSColor(hover).setFill()
+        hover.setFill()
         shape.fill()
       }
       if let border {
-        NSColor(border).setStroke()
+        border.setStroke()
         shape.stroke()
       }
     }

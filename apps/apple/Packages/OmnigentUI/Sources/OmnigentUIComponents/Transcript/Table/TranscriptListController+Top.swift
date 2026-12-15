@@ -1,5 +1,13 @@
+import CoreGraphics
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
 #if os(macOS) || os(iOS)
-  import SwiftUI
+  import Foundation
 
   extension TranscriptListController {
     /// The first row of the history read so far, from the source: the list shows its rows a

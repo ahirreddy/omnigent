@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 extension SessionRowMenu {
   enum Entry {

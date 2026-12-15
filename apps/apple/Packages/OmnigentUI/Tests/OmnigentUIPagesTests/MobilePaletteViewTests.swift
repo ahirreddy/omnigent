@@ -1,6 +1,5 @@
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
   import UIKit
 
@@ -21,7 +20,7 @@
         opened.append($0)
       }
       let screen = try InProcessWindow(
-        palette, width: CGFloat(width), height: 852,
+        view: palette, width: CGFloat(width), height: 852,
         horizontalSizeClass: width == 393 ? .compact : .regular)
       defer { screen.close() }
       await draw(screen)
@@ -70,7 +69,7 @@
       let state = PaletteViewState(scope: "Local", sessions: sessions())
       var opened: [PaletteTarget] = []
       let screen = try InProcessWindow(
-        CommandPalette(state: state, commands: [], findsSessions: true) { opened.append($0) })
+        view: CommandPalette(state: state, commands: [], findsSessions: true) { opened.append($0) })
       defer { screen.close() }
       await draw(screen)
       let field = try #require(screen.views(UISearchTextField.self).first)
@@ -108,7 +107,7 @@
           matches.hasMore = requests.count == 2
           return matches
         }, perform: { _ in })
-      let screen = try InProcessWindow(palette)
+      let screen = try InProcessWindow(view: palette)
       defer { screen.close() }
       func wait(for id: String) async throws {
         let deadline = ContinuousClock.now + .seconds(3)
@@ -140,8 +139,9 @@
         state: state, commands: [], findsSessions: true, initialQuery: "Release",
         sessionActions: { _ in [] }, perform: { _ in })
       let screen = try InProcessWindow(
-        palette.dynamicTypeSize(.accessibility2), width: 320, height: 852,
+        view: palette, width: 320, height: 852,
         horizontalSizeClass: .compact)
+      screen.window.traitOverrides.preferredContentSizeCategory = .accessibilityLarge
       defer { screen.close() }
       await draw(screen)
       let field = try #require(screen.views(UISearchTextField.self).first)

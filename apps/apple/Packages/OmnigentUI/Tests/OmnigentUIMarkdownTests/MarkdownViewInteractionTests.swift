@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -11,8 +11,8 @@
   @Suite("Markdown in the transcript", .serialized)
   @MainActor
   struct MarkdownViewInteractionTests {
-    private func screen(_ text: String, isStreaming: Bool = false) -> OffscreenWindow<AnyView> {
-      transcriptScreen(MarkdownView(text, isStreaming: isStreaming))
+    private func screen(_ text: String, isStreaming: Bool = false) -> OffscreenWindow<NSView> {
+      transcriptScreen { MarkdownView(text, isStreaming: isStreaming).makeView(in: $0) }
     }
 
     private func copiedLines() -> [String] {
@@ -77,11 +77,10 @@
     @Test("A long block scrolls inside its bound rather than growing without limit")
     func boundedCode() throws {
       let code = (0..<200).map { "line \($0)" }.joined(separator: "\n")
-      let log = FrameLog()
-      let view = transcriptScreen(
-        CodeBlockView(code: code, language: nil, maxLines: 5).recordingFrame("block", in: log))
+      let codeView = CodeBlockView(code: code, language: nil, maxLines: 5).makeView(in: .init())
+      let view = transcriptScreen(NativeStack(views: [codeView]))
       defer { view.close() }
-      let block = try #require(log.frames["block"])
+      let block = codeView.frame
       #expect(block.height > 40)
       #expect(block.height < 400)
     }
@@ -131,7 +130,7 @@
         header: [AttributedString("A")],
         rows: [[AttributedString("1"), AttributedString("2"), AttributedString("3")], []],
         alignments: [.center])
-      let view = transcriptScreen(MarkdownTableView(table: table))
+      let view = transcriptScreen { MarkdownTableBlock(table: table).makeView(in: $0) }
       defer { view.close() }
       for text in ["A", "1", "3"] { #expect(try view.shows(text), "\(text)") }
     }
@@ -197,7 +196,9 @@
         ]
       for source in sources {
         #expect(!source.isEmpty || MarkdownParser.parse(source).isEmpty)
-        let rendering = transcriptScreen(ScrollView { MarkdownView(source) })
+        let rendering = transcriptScreen {
+          NativeScrollPane(content: MarkdownView(source).makeView(in: $0))
+        }
         defer { rendering.close() }
         rendering.settle(0.02)
       }
@@ -207,7 +208,10 @@
     func renderings() throws {
       for rendering in [OutputRendering.plain, .styled] {
         let view = transcriptScreen(
-          MarkdownView("# Title\n\nBody").environment(\.markdownOutputRendering, rendering))
+          {
+            MarkdownView("# Title\n\nBody").makeView(
+              in: $0.setting(\.markdownOutputRendering, rendering))
+          })
         defer { view.close() }
         #expect(try view.shows("Body"), "\(rendering)")
       }
@@ -241,13 +245,16 @@
 
     @Test("An image that can't be shown is a labelled chip")
     func imageFailure() async throws {
-      let view = transcriptScreen(MarkdownImageView(source: "images/p.png", alt: "A chart"))
+      let view = transcriptScreen {
+        MarkdownImageView(source: "images/p.png", alt: "A chart").makeView(in: $0)
+      }
       defer { view.close() }
       try await letTasksRun(view)
       #expect(try view.shows("A chart"))
 
-      let unnamed = transcriptScreen(
-        MarkdownImageView(source: "data:image/png;base64,AAAA", alt: ""))
+      let unnamed = transcriptScreen {
+        MarkdownImageView(source: "data:image/png;base64,AAAA", alt: "").makeView(in: $0)
+      }
       defer { unnamed.close() }
       try await letTasksRun(unnamed)
       #expect(try unnamed.shows("Image"))
@@ -259,10 +266,13 @@
     @Test(
       "Streaming code preserves the selected source when the fence grows and gains highlighting")
     func streaming() throws {
-      let prefix = "Intro\n\n```swift\n"
       let first = "let a = \"🛠\""
-      let window = OffscreenWindow(
-        MarkdownView(prefix + first, isStreaming: true), width: 480, height: 220)
+      let context = NativeViewContext().setting(\.markdownBlockIsOpen, true)
+      func source(_ code: String) -> MarkdownBlockView {
+        MarkdownBlockView(block: .code(language: "swift", code: code))
+      }
+      let card = source(first).makeView(in: context)
+      let window = OffscreenWindow(card, width: 480, height: 220)
       defer { window.close() }
       let panel = try #require(window.allViews.compactMap { $0 as? MacCodeBlock.Panel }.first)
       let text = panel.textView
@@ -272,10 +282,10 @@
       let plainColor =
         unsafe storage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
       let full = first + "\nlet b = 2"
-      window.host.rootView = MarkdownView(prefix + full, isStreaming: true)
+      #expect(source(full).makeView(in: context, reusing: card) === card)
       window.settle()
       #expect(text.string == full && text.selectedRange() == emoji)
-      window.host.rootView = MarkdownView(prefix + full + "\n```")
+      #expect(source(full).makeView(in: .init(), reusing: card) === card)
       window.settle()
       #expect(
         window.allViews.contains(panel) && text.string == full && text.selectedRange() == emoji)
@@ -290,7 +300,9 @@
       let code =
         "let answer = 42 // " + String(repeating: "a comment wider than the block, ", count: 8)
         + "end"
-      let named = transcriptScreen(CodeBlockView(code: code, language: "swift"))
+      let named = transcriptScreen {
+        NativeStack(views: [CodeBlockView(code: code, language: "swift").makeView(in: $0)])
+      }
       defer { named.close() }
       #expect(try named.shows("Swift"))
       #expect(try named.shows("let answer = 42"))
@@ -317,14 +329,21 @@
       #expect(text.selectedRange() == selection && text.string == code)
 
       for language in [nil, ""] {
-        let bare = transcriptScreen(CodeBlockView(code: "x", language: language))
+        let bare = transcriptScreen {
+          NativeStack(views: [CodeBlockView(code: "x", language: language).makeView(in: $0)])
+        }
         defer { bare.close() }
         #expect(try bare.shows("Code"))
       }
     }
 
-    fileprivate func tableControls(in view: OffscreenWindow<AnyView>) -> [CGRect] {
-      view.controlFrames { ($0 as? NSButton)?.accessibilityIdentifier() == "markdown.table.expand" }
+    fileprivate func tableControls(in view: OffscreenWindow<NSView>) -> [CGRect] {
+      MarkdownTableControl.allCases.compactMap { control in
+        let button = view.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == control.identifier
+        }
+        return button.map { $0.convert($0.bounds, to: view.host) }
+      }
     }
 
     fileprivate func center(_ frame: CGRect) -> CGPoint {

@@ -1,22 +1,28 @@
+import AppKit
 import Foundation
 import OmnigentCoreFFI
+import OmnigentDesktop
 import OmnigentPlatform
 import OmnigentStores
-import SwiftUI
 
 /// Shows or hides the key window's core inspector.
 struct CoreDebugToggle {
   let toggle: () -> Void
 }
 
-extension FocusedValues {
-  /// The key server window's core inspector toggle.
-  @Entry var coreDebug: CoreDebugToggle?
+extension NativeViewContext {
+  private enum CoreDebug: NativeContextKey {
+    static let defaultValue: CoreDebugToggle? = nil
+  }
+  var coreDebug: CoreDebugToggle? {
+    get { self[CoreDebug.self] }
+    set { self[CoreDebug.self] = newValue }
+  }
 }
 
 /// Debug > Show Core Inspector (Option-Shift-Command-D). The menu exists in Debug builds, and in
 /// any build launched with `-OmnigentDebugMenu YES`.
-struct DebugCommands: Commands {
+struct DebugCommands {
   @WindowCommandValue(\.coreDebug) private var coreDebug
 
   static var isEnabled: Bool {
@@ -36,87 +42,282 @@ struct DebugCommands: Commands {
     isDebugBuild || defaults.bool(forKey: "OmnigentDebugMenu")
   }
 
-  var body: some Commands {
-    CommandMenu("Debug") {
-      Button("Show Core Inspector") { coreDebug?.toggle() }
-        .keyboardShortcut("d", modifiers: [.command, .option, .shift])
-        .disabled(coreDebug == nil)
+  func menu() -> NSMenu {
+    DesktopMenu("Debug") { menu in
+      menu.desktopAction(
+        "Show Core Inspector", key: "d",
+        modifiers: [.command, .option, .shift], perform: coreDebug?.toggle)
     }
   }
 }
 
 /// A plain view of what the Rust core reports: the connection phase, the session list and the
 /// rows of the selected conversation. A diagnostic, reachable only from the Debug menu.
-struct CoreDebugView: View {
-  @Environment(ConnectionStore.self) private var store
-  @State private var selection: String?
+final class CoreDebugView: NativeLayoutView {
+  private let store: ConnectionStore
+  private let status = DebugStatus()
+  private let current = DebugStatus()
+  private let sessions = DebugList("debug.sessions")
+  private let transcript = DebugList("debug.rows")
+  private let content = NativeStack()
+  private let connection = NativeObservation()
+  private let list = NativeObservation()
+  private let conversation = NativeObservation()
+  private let measure = CoreDebugRow()
+  private var selection: String?
+  private var visible: [SessionSummary] = []
+  private var rows: [Row] = []
+  private var updating = false
+  private var measuredWidth: CGFloat = 0
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      status
-      Divider()
-      sessionList.frame(height: 180)
-      Divider()
-      transcript
+  init(connection store: ConnectionStore) {
+    self.store = store
+    super.init(frame: .zero)
+    status.heading.setAccessibilityIdentifier("debug.phase")
+    current.subtitle.setAccessibilityIdentifier("debug.conversation.status")
+    content.append(status)
+    content.append(sessions, fixed: 180)
+    content.append(current)
+    content.append(transcript, share: 1)
+    addSubview(content)
+    for table in [sessions.table, transcript.table] {
+      table.delegate = self
+      table.dataSource = self
     }
-    .task {
-      // `-OmnigentCoreDebugSession <id>` preselects a session, for scripted checks.
-      if let id = UserDefaults.standard.string(forKey: "OmnigentCoreDebugSession") {
-        selection = id
-      }
+    transcript.table.selectionHighlightStyle = .none
+    connection.observe { [weak self] in
+      self?.status.show(
+        "Core: \(Self.describe(store.phase))",
+        subtitle: "Updates socket: \(Self.describe(store.updatesLink))",
+        issues: store.issues.suffix(3).map(\.error.message))
     }
-    .onChange(of: selection) { previous, current in
-      if let previous { store.closeConversation(previous) }
-      if let current { _ = store.conversation(current) }
-      store.setView(sessionID: current, focused: true)
-    }
+    list.observe { [weak self] in self?.showSessions() }
+    select(UserDefaults.standard.string(forKey: "OmnigentCoreDebugSession"))
   }
 
-  private var status: some View {
-    VStack(alignment: .leading, spacing: 4) {
-      Text("Core: \(Self.describe(store.phase))")
-        .font(.headline)
-        .accessibilityIdentifier("debug.phase")
-      Text("Updates socket: \(Self.describe(store.updatesLink))")
-        .font(.caption)
-        .foregroundStyle(.secondary)
-      ForEach(store.issues.suffix(3)) { issue in
-        Text(issue.error.message).font(.caption).foregroundStyle(.red)
-      }
-    }
-    .padding(8)
-  }
-
-  private var sessionList: some View {
-    List(store.sessionList.visible, id: \.id, selection: $selection) { session in
-      VStack(alignment: .leading, spacing: 2) {
-        Text(session.title).lineLimit(1)
-        Text(verbatim: "\(session.status) - \(session.agentName)")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-      }
-      .tag(session.id)
-      .accessibilityIdentifier("debug.session.\(session.id)")
-    }
-    .overlay {
-      if !store.sessionList.isLoaded {
-        ProgressView("Loading sessions")
-      } else if store.sessionList.visible.isEmpty {
-        Text("No sessions").foregroundStyle(.secondary)
-      }
-    }
-    .accessibilityIdentifier("debug.sessions")
-  }
-
-  @ViewBuilder private var transcript: some View {
-    if let selection, let conversation = store.conversations[selection] {
-      ConversationDebugView(conversation: conversation)
+  private func showSessions() {
+    updating = true
+    defer { updating = false }
+    visible = store.sessionList.visible
+    sessions.table.reloadData()
+    sessions.show(
+      store.sessionList.isLoaded
+        ? (visible.isEmpty ? "No sessions" : nil)
+        : "Loading sessions", progress: !store.sessionList.isLoaded)
+    if let index = visible.firstIndex(where: { $0.id == selection }) {
+      sessions.table.selectRowIndexes([index], byExtendingSelection: false)
     } else {
-      Text("Select a session").foregroundStyle(.secondary)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+      sessions.table.deselectAll(nil)
     }
   }
 
+  private func select(_ id: String?) {
+    if let selection, selection != id { store.closeConversation(selection) }
+    if selection != id {
+      if let id { _ = store.conversation(id) }
+      store.setView(sessionID: id, focused: true)
+    }
+    selection = id
+    showSessions()
+    conversation.observe { [weak self] in
+      guard let self else { return }
+      showConversation(id.flatMap { self.store.conversations[$0] })
+    }
+  }
+
+  private func showConversation(_ conversation: ConversationStore?) {
+    current.isHidden = conversation == nil
+    transcript.show(conversation == nil ? "Select a session" : nil)
+    if let conversation {
+      current.show(
+        conversation.header?.title ?? conversation.sessionID,
+        subtitle: "stream \(Self.describe(conversation.link)), "
+          + "status \(conversation.header.map { "\($0.status)" } ?? "unknown"), "
+          + "\(conversation.rows.count) rows, revision \(conversation.revision)",
+        issues: conversation.errors.suffix(3).map(\.message))
+    }
+    rows = conversation?.rows ?? []
+    transcript.table.reloadData()
+    invalidateMeasurement()
+  }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    content.preferredSize(in: limit)
+  }
+
+  override func arrange(in rect: CGRect) {
+    super.arrange(in: rect)
+    guard rect.width != measuredWidth else { return }
+    measuredWidth = rect.width
+    transcript.table.noteHeightOfRows(withIndexesChanged: IndexSet(rows.indices))
+  }
+}
+
+extension CoreDebugView: NSTableViewDataSource, NSTableViewDelegate {
+  func numberOfRows(in tableView: NSTableView) -> Int {
+    tableView === sessions.table ? visible.count : rows.count
+  }
+
+  func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+    if tableView === sessions.table { return 40 }
+    measure.update(rows[row])
+    return measure.contentSizeThatFits(width: max(1, tableView.bounds.width - 8)).height
+  }
+
+  func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView?
+  {
+    let cell =
+      tableView.makeView(withIdentifier: CoreDebugRow.reuse, owner: self) as? CoreDebugRow
+      ?? CoreDebugRow()
+    if tableView === sessions.table {
+      cell.update(visible[row])
+    } else {
+      cell.update(rows[row])
+    }
+    return cell
+  }
+
+  func tableViewSelectionDidChange(_ notification: Notification) {
+    guard !updating, let table = notification.object as? NSTableView, table === sessions.table
+    else { return }
+    let row = table.selectedRow
+    let next = visible.indices.contains(row) ? visible[row].id : nil
+    if next != selection { select(next) }
+  }
+}
+
+private final class DebugStatus: NativeLayoutView {
+  let heading = NSTextField(wrappingLabelWithString: "")
+  let subtitle = NSTextField(wrappingLabelWithString: "")
+  let issues = NSTextField(wrappingLabelWithString: "")
+  let content = NativeStack(spacing: 3, insets: ContentInsets(8))
+
+  override init(frame: NSRect) {
+    super.init(frame: frame)
+    heading.font = .preferredFont(forTextStyle: .headline)
+    subtitle.font = .preferredFont(forTextStyle: .caption1)
+    subtitle.textColor = .secondaryLabelColor
+    issues.font = subtitle.font
+    issues.textColor = .systemRed
+    for label in [heading, subtitle, issues] { content.append(label) }
+    addSubview(content)
+  }
+
+  func show(_ title: String, subtitle: String, issues: [String]) {
+    heading.stringValue = title
+    self.subtitle.stringValue = subtitle
+    self.issues.stringValue = issues.joined(separator: "\n")
+    self.issues.isHidden = issues.isEmpty
+    content.needsLayout = true
+    invalidateMeasurement()
+  }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    content.preferredSize(in: limit)
+  }
+}
+
+private final class DebugList: NativeLayoutView {
+  let table = NSTableView()
+  private let scroll = NSScrollView()
+  private let info = NSTextField(labelWithString: "")
+  private let progress = NSProgressIndicator()
+  private let overlay = NativeStack(.horizontal, spacing: 8)
+
+  init(_ identifier: String) {
+    super.init(frame: .zero)
+    table.headerView = nil
+    table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+    table.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier(identifier)))
+    table.setAccessibilityIdentifier(identifier)
+    scroll.hasVerticalScroller = true
+    scroll.autohidesScrollers = true
+    scroll.documentView = table
+    scroll.borderType = .lineBorder
+    addSubview(scroll)
+    progress.style = .spinning
+    progress.controlSize = .small
+    info.textColor = .secondaryLabelColor
+    overlay.append(progress, fixed: 16)
+    overlay.append(info)
+    addSubview(overlay)
+  }
+
+  func show(_ title: String?, progress loading: Bool = false) {
+    overlay.isHidden = title == nil
+    info.stringValue = title ?? ""
+    progress.isHidden = !loading
+    if loading { progress.startAnimation(nil) } else { progress.stopAnimation(nil) }
+    needsLayout = true
+  }
+
+  override func arrange(in rect: CGRect) {
+    scroll.place(in: rect)
+    let size = overlay.contentSizeThatFits(width: rect.width)
+    overlay.place(
+      in: CGRect(
+        x: rect.midX - size.width / 2, y: rect.midY - size.height / 2,
+        width: size.width, height: size.height))
+  }
+}
+
+/// The upper and lower tables use separate pools of reusable cells.
+final class CoreDebugRow: NativeLayoutView {
+  static let reuse = NSUserInterfaceItemIdentifier("CoreDebugRow")
+  private let heading = NSTextField(labelWithString: "")
+  private let detail = NSTextField(wrappingLabelWithString: "")
+  private let content = NativeStack(spacing: 2, insets: ContentInsets(3))
+
+  override init(frame: NSRect) {
+    super.init(frame: frame)
+    identifier = Self.reuse
+    heading.lineBreakMode = .byTruncatingTail
+    content.append(heading)
+    content.append(detail)
+    addSubview(content)
+  }
+
+  func update(_ session: SessionSummary) {
+    setAccessibilityIdentifier("debug.session.\(session.id)")
+    heading.stringValue = session.title
+    detail.maximumNumberOfLines = 1
+    detail.font = .preferredFont(forTextStyle: .caption1)
+    detail.textColor = .secondaryLabelColor
+    detail.stringValue = "\(session.status) - \(session.agentName)"
+    content.needsLayout = true
+  }
+
+  func update(_ row: Row) {
+    setAccessibilityIdentifier("debug.row.\(row.id)")
+    let font = NSFont.preferredFont(forTextStyle: .caption1)
+    let title = NSMutableAttributedString(
+      string: "\(row.role)",
+      attributes: [.font: NSFont.boldSystemFont(ofSize: font.pointSize)])
+    if let activity = row.activity {
+      title.append(
+        NSAttributedString(
+          string: "  \(activity.kind): \(activity.title)",
+          attributes: [.font: font]))
+    }
+    if row.isStreaming {
+      title.append(
+        NSAttributedString(
+          string: "  streaming",
+          attributes: [.font: font, .foregroundColor: NSColor.systemOrange]))
+    }
+    heading.attributedStringValue = title
+    detail.stringValue = row.text
+    detail.maximumNumberOfLines = 8
+    detail.isSelectable = true
+    content.needsLayout = true
+  }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    content.preferredSize(in: limit)
+  }
+}
+
+extension CoreDebugView {
   static func describe(_ phase: ConnectionPhase) -> String {
     switch phase {
     case .disconnected: "disconnected"
@@ -141,56 +342,5 @@ struct CoreDebugView: View {
     case .stopped: "stopped"
     case .failed(let error): "failed: \(error.message)"
     }
-  }
-}
-
-/// The rows of one conversation, as the core published them.
-private struct ConversationDebugView: View {
-  let conversation: ConversationStore
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      VStack(alignment: .leading, spacing: 2) {
-        Text(conversation.header?.title ?? conversation.sessionID).font(.headline)
-        Text(
-          "stream \(CoreDebugView.describe(conversation.link)), "
-            + "status \(conversation.header.map { "\($0.status)" } ?? "unknown"), "
-            + "\(conversation.rows.count) rows, revision \(conversation.revision)"
-        )
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .accessibilityIdentifier("debug.conversation.status")
-        ForEach(Array(conversation.errors.suffix(3).enumerated()), id: \.offset) { _, error in
-          Text(error.message).font(.caption).foregroundStyle(.red)
-        }
-      }
-      .padding(8)
-      Divider()
-      List(conversation.rows, id: \.id) { row in
-        CoreDebugRow(row: row)
-      }
-      .accessibilityIdentifier("debug.rows")
-    }
-  }
-}
-
-/// One row of a conversation, as the core published it.
-struct CoreDebugRow: View {
-  let row: Row
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 2) {
-      HStack(spacing: 6) {
-        Text(verbatim: "\(row.role)").font(.caption.bold())
-        if let activity = row.activity {
-          Text(verbatim: "\(activity.kind): \(activity.title)").font(.caption)
-        }
-        if row.isStreaming {
-          Text("streaming").font(.caption).foregroundStyle(.orange)
-        }
-      }
-      Text(row.text).textSelection(.enabled).lineLimit(8)
-    }
-    .accessibilityIdentifier("debug.row.\(row.id)")
   }
 }

@@ -1,21 +1,16 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
   import Testing
 
   @testable import OmnigentViewTesting
 
   /// A button whose click shows a label, after a layout pass that changes the window's views.
-  private struct Reveal: View {
-    @State private var isShown = false
-
-    var body: some View {
-      VStack {
-        Button("Show") { isShown = true }
-        if isShown { Button("Shown") {} }
-      }
-      .frame(width: 200, height: 200)
-    }
+  @MainActor
+  private func revealButton() -> NSView {
+    let show = EventButton("Show")
+    let column = EventColumn([show])
+    show.performAction = { [weak column] _ in column?.append(EventButton("Shown")) }
+    return column
   }
 
   @MainActor
@@ -34,7 +29,7 @@
 
     @Test("a click's result is there when it returns, long before the settle's limit")
     func clickSettlesEarly() async throws {
-      let screen = OffscreenWindow(Reveal(), width: 200, height: 200)
+      let screen = OffscreenWindow(revealButton(), width: 200, height: 200)
       defer { screen.close() }
       // A long limit and half of it as the bound: a loaded machine can take a second to click.
       let seconds = try await elapsed {

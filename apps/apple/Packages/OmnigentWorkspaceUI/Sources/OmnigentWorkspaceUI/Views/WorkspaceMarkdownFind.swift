@@ -1,9 +1,16 @@
-public import SwiftUI
+public import Foundation
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Non-document highlights for the workspace editor and its supplied Markdown renderer.
 public enum WorkspaceMarkdownFind {
-  static let passive = Color.yellow.opacity(0.38)
-  static let active = Color.orange.opacity(0.68)
+  static let passive = NativeColor.systemYellow.withAlphaComponent(0.38)
+  static let active = NativeColor.systemOrange.withAlphaComponent(0.68)
 
   /// Marks visible text while keeping fonts, links and all other inline attributes intact.
   public static func highlighting(_ text: AttributedString, query: String) -> AttributedString {

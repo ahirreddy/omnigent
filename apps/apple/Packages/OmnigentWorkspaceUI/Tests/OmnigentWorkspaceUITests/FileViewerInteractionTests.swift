@@ -1,9 +1,9 @@
 #if os(macOS)
   import AppKit
   import Foundation
+  import OmnigentPlatform
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentWorkspaceUI
@@ -33,7 +33,15 @@
       return actions
     }
 
-    func editorShown<Content: View>(_ screen: OffscreenWindow<Content>) -> NSTextView? {
+    func markdownContext(_ renderer: WorkspaceMarkdownRenderer? = nil) -> NativeViewContext {
+      var context = NativeViewContext()
+      context.workspaceMarkdownRenderer =
+        renderer
+        ?? WorkspaceMarkdownRenderer(id: "test") { text, _ in WorkspaceLabel(text) }
+      return context
+    }
+
+    func editorShown<Content>(_ screen: OffscreenWindow<Content>) -> NSTextView? {
       screen.allViews.compactMap { $0 as? NSTextView }.first {
         $0.accessibilityIdentifier() == "workspace.editor"
       }
@@ -45,7 +53,8 @@
       let screen = OffscreenWindow(
         FileViewerView(
           file: Self.textFile(), source: SampleWorkspaceDataSource(), actions: canEdit(),
-          editor: editor, review: ReviewFixtures.context()),
+          editor: editor, review: ReviewFixtures.context()
+        ).makeView(),
         width: 900, height: 400)
       defer { screen.close() }
       let picker = try #require(screen.segmentedPickers.first)
@@ -63,7 +72,7 @@
     func readOnlyHasNoEdit() throws {
       UserDefaults.standard.set("edit", forKey: "workspace.fileViewMode")
       let screen = OffscreenWindow(
-        FileViewerView(file: Self.textFile(), source: SampleWorkspaceDataSource()),
+        FileViewerView(file: Self.textFile(), source: SampleWorkspaceDataSource()).makeView(),
         width: 900, height: 300)
       defer { screen.close() }
       #expect(screen.segmentedPickers.isEmpty, "one mode needs no picker")
@@ -76,7 +85,8 @@
       let screen = OffscreenWindow(
         FileViewerView(
           file: file, source: SampleWorkspaceDataSource(), actions: canEdit(),
-          editor: ReviewFixtures.editor(path: file.path, text: "# Plan\n")),
+          editor: ReviewFixtures.editor(path: file.path, text: "# Plan\n")
+        ).makeView(),
         width: 900, height: 400)
       defer { screen.close() }
       let picker = try #require(screen.segmentedPickers.first)
@@ -86,28 +96,26 @@
     }
 
     @Test("Edit renders Markdown blocks and updates a diagram while its source is being edited")
-    func liveDiagram() throws {
+    func liveDiagram() async throws {
       let markdown = "# Plan\n\n~~~mermaid\n\n~~~\n"
       let file = Self.textFile("notes/plan.md", markdown)
       let editor = ReviewFixtures.editor(path: file.path, text: markdown)
       var rendered: [String] = []
-      let renderer = WorkspaceMarkdownRenderer(id: "test") { block in
+      let renderer = WorkspaceMarkdownRenderer(id: "test") { block, _ in
         rendered.append(block)
-        return AnyView(Text(verbatim: block))
+        return WorkspaceLabel(block)
       }
       let screen = OffscreenWindow(
         FileViewerView(
           file: file, source: SampleWorkspaceDataSource(), actions: canEdit(), editor: editor
-        )
-        .environment(\.workspaceMarkdownRenderer, renderer), width: 900, height: 600)
+        ).makeView(in: markdownContext(renderer)), width: 900, height: 600)
       defer { screen.close() }
       try screen.clickSegment(2, of: try #require(screen.segmentedPickers.first))
       let view = try #require(editorShown(screen))
       #expect(rendered.contains("# Plan"))
       #expect(view.string == "~~~mermaid\n\n~~~")
       view.insertText("flowchart LR", replacementRange: NSRange(location: 11, length: 0))
-      screen.settle()
-      #expect(rendered.contains("~~~mermaid\nflowchart LR\n~~~"))
+      #expect(await settle(screen) { rendered.contains("~~~mermaid\nflowchart LR\n~~~") })
       #expect(editor.text == "# Plan\n\n~~~mermaid\nflowchart LR\n~~~\n")
       #expect(try screen.shows("Diagram"))
       // The diagram is the last block and its action follows the preview.
@@ -123,16 +131,24 @@
       let screen = OffscreenWindow(
         FileViewerView(
           file: Self.textFile(), source: SampleWorkspaceDataSource(), actions: canEdit(),
-          editor: ReviewFixtures.editor(), review: review),
+          editor: ReviewFixtures.editor(), review: review
+        ).makeView(),
         width: 900, height: 400)
       defer { screen.close() }
-      let before = screen.controls.count
+      let before = screen.appKitButtons.count
       // The header's only plain button is the Comments toggle.
       try screen.click(try #require(screen.appKitButtons.first))
       #expect(UserDefaults.standard.bool(forKey: "workspace.showsComments"))
-      #expect(screen.controls.count > before, "the panel brought its controls")
+      #expect(screen.appKitButtons.count > before, "the panel brought its controls")
       let text = try shownString(screen)
       #expect(text.contains("Check this"), "read: \(text)")
+      let close = try #require(
+        screen.appKitButtons.first {
+          $0.accessibilityIdentifier() == "workspace.comments.close"
+        })
+      try screen.click(close)
+      #expect(screen.appKitButtons.count == before)
+      #expect(!UserDefaults.standard.bool(forKey: FileViewerView.showsCommentsKey))
     }
 
     @Test("clipped and truncated files say so")
@@ -143,7 +159,8 @@
       ] {
         let file = WorkspaceFile(path: "big.log", byteCount: 2_000, preview: .text(preview))
         let screen = OffscreenWindow(
-          FileViewerView(file: file, source: SampleWorkspaceDataSource()), width: 700, height: 240)
+          FileViewerView(file: file, source: SampleWorkspaceDataSource()).makeView(), width: 700,
+          height: 240)
         defer { screen.close() }
         let text = try shownString(screen)
         #expect(text.contains(expected), "read: \(text)")
@@ -153,18 +170,21 @@
     @Test("an image shows its size, an undecodable one says so, and a binary file explains itself")
     func nonText() throws {
       let logo = OffscreenWindow(
-        FileViewerView(file: WorkspaceSamples.logoFile, source: SampleWorkspaceDataSource()),
+        FileViewerView(file: WorkspaceSamples.logoFile, source: SampleWorkspaceDataSource())
+          .makeView(),
         width: 500, height: 400)
       defer { logo.close() }
       #expect(logo.segmentedPickers.isEmpty)
       let broken = WorkspaceFile(
         path: "x.png", byteCount: 3, preview: .image(format: .png, data: Data([1, 2, 3])))
       let badImage = OffscreenWindow(
-        FileViewerView(file: broken, source: SampleWorkspaceDataSource()), width: 500, height: 300)
+        FileViewerView(file: broken, source: SampleWorkspaceDataSource()).makeView(), width: 500,
+        height: 300)
       defer { badImage.close() }
       #expect(try shownString(badImage).contains("Cannot Display Image"))
       let binary = OffscreenWindow(
-        FileViewerView(file: WorkspaceSamples.binaryFile, source: SampleWorkspaceDataSource()),
+        FileViewerView(file: WorkspaceSamples.binaryFile, source: SampleWorkspaceDataSource())
+          .makeView(),
         width: 500, height: 300)
       defer { binary.close() }
       #expect(try shownString(binary).contains("No Preview"))
@@ -184,7 +204,8 @@
       let screen = OffscreenWindow(
         FileViewerView(
           file: Self.textFile("src/main.rs"), source: SampleWorkspaceDataSource(),
-          actions: actions),
+          actions: actions
+        ).makeView(),
         width: 900, height: 300)
       defer { screen.close() }
       let menu = try screen.menu(ofPopUp: 0)
@@ -215,7 +236,7 @@
     func actionsMenuBare() throws {
       let source = ListedSource([:])
       let screen = OffscreenWindow(
-        FileViewerView(file: Self.textFile(), source: source), width: 900, height: 300)
+        FileViewerView(file: Self.textFile(), source: source).makeView(), width: 900, height: 300)
       defer { screen.close() }
       let titles = try screen.menu(ofPopUp: 0).items.map(\.title).filter { !$0.isEmpty }
       #expect(titles == ["Copy Path"])
@@ -229,7 +250,8 @@
         preview: .text(TextPreview(text: text, lineCount: 2)))
       let screen = OffscreenWindow(
         FileViewerView(
-          file: file, source: SampleWorkspaceDataSource(), review: ReviewFixtures.context()),
+          file: file, source: SampleWorkspaceDataSource(), review: ReviewFixtures.context()
+        ).makeView(),
         width: 900, height: 400)
       defer { screen.close() }
       // The first point down the page whose menu is a line's is in line 1.
@@ -255,7 +277,8 @@
       let screen = OffscreenWindow(
         FileViewerView(
           file: Self.textFile("doc.md", markdown), line: 3, source: SampleWorkspaceDataSource(),
-          actions: canEdit(), editor: ReviewFixtures.editor(path: "doc.md", text: markdown)),
+          actions: canEdit(), editor: ReviewFixtures.editor(path: "doc.md", text: markdown)
+        ).makeView(),
         width: 700, height: 400)
       defer { screen.close() }
       let picker = try #require(screen.segmentedPickers.first)
@@ -288,7 +311,8 @@
       let screen = OffscreenWindow(
         FileViewerView(
           file: Self.textFile("doc.md", editor.text), source: SampleWorkspaceDataSource(),
-          actions: canEdit(), editor: editor), width: 700, height: 400)
+          actions: canEdit(), editor: editor
+        ).makeView(), width: 700, height: 400)
       defer { screen.close() }
       let picker = try #require(screen.segmentedPickers.first)
       try screen.clickSegment(2, of: picker)
@@ -320,9 +344,7 @@
           editor: editor, language: .markdown, isMarkdown: true, review: nil,
           focusedComment: .init(id: "comment", line: 1, body: "Heading", anchor: "Heading"),
           comment: { _ in }
-        )
-        .environment(
-          \.workspaceMarkdownRenderer, .init(id: "test") { AnyView(Text(verbatim: $0)) }),
+        ).makeView(in: markdownContext()),
         width: 950, height: 800)
       defer { screen.close() }
       let formatted = try #require(editorShown(screen))
@@ -334,9 +356,11 @@
       func clickMode(_ title: String) throws {
         let visible = try screen.shows(title)
         try #require(visible)
-        // The save bar leads with the source toggle, then Revert and Save.
-        let toggle = try #require(screen.controlFrames.first)
-        try screen.click(CGPoint(x: toggle.midX, y: toggle.midY))
+        let toggle = try #require(
+          screen.appKitButtons.first {
+            $0.accessibilityIdentifier() == "workspace.editor.sourceMode"
+          })
+        try screen.click(toggle)
       }
       try clickMode("Edit Markdown Source")
       let source = try #require(editorShown(screen))

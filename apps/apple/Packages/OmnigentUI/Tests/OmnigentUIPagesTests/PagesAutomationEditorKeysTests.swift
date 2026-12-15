@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -13,7 +13,7 @@
   struct PagesAutomationEditorKeysTests {
     private let log = ActionLog()
 
-    private func sheet(_ draft: AutomationDraftState) -> OffscreenWindow<AutomationEditorSheet> {
+    private func sheet(_ draft: AutomationDraftState) -> OffscreenWindow<NSView> {
       SystemSideEffects.reset()
       let context = AutomationEditorContext(
         agents: [AutomationOption(id: "a1", name: "Claude Code")], supportsSessionModes: true,
@@ -23,7 +23,8 @@
       return OffscreenWindow(
         AutomationEditorSheet(
           draft: edited.binding, context: context, save: { log.record("save") },
-          cancel: { log.record("cancel") }), width: 700, height: 1_500)
+          cancel: { log.record("cancel") }
+        ).makeView(in: .init()), width: 700, height: 1_500)
     }
 
     // Each key is pressed with no field focused: off screen, Return in a focused field doesn't

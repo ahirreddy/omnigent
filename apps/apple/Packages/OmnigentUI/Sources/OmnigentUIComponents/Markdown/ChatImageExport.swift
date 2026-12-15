@@ -1,10 +1,9 @@
 import Foundation
 import ImageIO
-import SwiftUI
 import UniformTypeIdentifiers
 
 /// The image the reader already sees, retaining its original format and animated frames.
-nonisolated struct ChatImageExport: FileDocument {
+nonisolated struct ChatImageExport {
   static var readableContentTypes: [UTType] { [.image] }
   let data: Data
   let type: UTType
@@ -28,42 +27,14 @@ nonisolated struct ChatImageExport: FileDocument {
       !existing.isEmpty && UTType(filenameExtension: existing) == type ? stem : "\(stem).\(ext)"
   }
 
-  init(configuration: ReadConfiguration) throws {
-    guard let contents = configuration.file.regularFileContents,
-      let image = Self(data: contents, suggestedName: configuration.file.preferredFilename)
+  init(file: FileWrapper) throws {
+    guard let contents = file.regularFileContents,
+      let image = Self(data: contents, suggestedName: file.preferredFilename)
     else { throw CocoaError(.fileReadCorruptFile) }
     self = image
   }
 
-  func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+  func fileWrapper() -> FileWrapper {
     FileWrapper(regularFileWithContents: data)
-  }
-}
-
-struct SaveChatImageButton: View {
-  let document: ChatImageExport
-  @State private var saving = false
-  @State private var failure: String?
-
-  var body: some View {
-    Button("Save Image…", systemImage: "square.and.arrow.down") { saving = true }
-      .help("Save the original image")
-      .accessibilityIdentifier("chat-image-save")
-      .fileExporter(
-        isPresented: $saving, document: document, contentType: document.type,
-        defaultFilename: document.filename
-      ) { result in
-        if case .failure(let error) = result, (error as NSError).code != NSUserCancelledError {
-          failure = error.localizedDescription
-        }
-      }
-      .alert(
-        "Could Not Save Image",
-        isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })
-      ) {
-        Button("OK", role: .cancel) { failure = nil }
-      } message: {
-        Text(failure ?? "")
-      }
   }
 }

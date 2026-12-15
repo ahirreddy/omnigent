@@ -2,7 +2,6 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentUIComponents
@@ -39,7 +38,7 @@
 
     private func screen(
       _ state: CustomAgentsSettingsState, actions: CustomAgentsSettingsActions? = nil
-    ) -> OffscreenWindow<some View> {
+    ) -> OffscreenWindow<NSView> {
       let actions = actions ?? self.actions
       return settingsForm(store: store, height: 1_000) {
         CustomAgentsSettingsSection(state: state, actions: actions)
@@ -121,11 +120,11 @@
       defer { screen.close() }
       let edit = try #require(screen.buttonFrames.last)
       let menu = try #require(try screen.contextMenu(at: CGPoint(x: 60, y: edit.midY - 6)))
-      SystemSideEffects.answer(alert: .alertSecondButtonReturn)
+      SystemSideEffects.answer(alert: .alertFirstButtonReturn)
       try screen.choose("Delete\u{2026}", in: menu)
       #expect(SystemSideEffects.record.alertMessages == ["Delete Agent mine?"])
       #expect(log.entries.isEmpty)
-      SystemSideEffects.answer(alert: .alertFirstButtonReturn)
+      SystemSideEffects.answer(alert: .alertSecondButtonReturn)
       try screen.choose("Delete\u{2026}", in: menu)
       #expect(log.entries == ["remove mine false"])
     }
@@ -265,11 +264,11 @@
       defer { screen.close() }
       #expect(try !screen.shows("2 sessions use it"), "nothing was deleted yet")
       // Back, Add, docs' Edit and Remove, Delete Agent.
-      SystemSideEffects.answer(alert: .alertSecondButtonReturn)
+      SystemSideEffects.answer(alert: .alertFirstButtonReturn)
       try screen.clickButton(at: 4)
       #expect(SystemSideEffects.record.alertMessages == ["Delete Mine?"])
       #expect(log.entries.isEmpty, "declined")
-      SystemSideEffects.answer(alert: .alertFirstButtonReturn)
+      SystemSideEffects.answer(alert: .alertSecondButtonReturn)
       try screen.clickButton(at: 4)
       #expect(log.entries == ["remove mine false"])
       #expect(try screen.shows("2 sessions use it"))
@@ -286,7 +285,7 @@
 
     private func screen(
       _ server: MCPServerEdit, taken: Set<String> = []
-    ) -> OffscreenWindow<some View> {
+    ) -> OffscreenWindow<NSView> {
       let log = log
       return sheetScreen {
         MCPServerEditorSheet(
@@ -369,9 +368,8 @@
       try screen.clickSheetButton(at: screen.sheetButtons.count - 3)
       #expect(try screen.shows("Name each header."))
       #expect(screen.secureFields.count == 1)
-      // A menu's blank first item is its own title; Keep is only for what's stored.
       let change = try #require(screen.popUps.first { $0.title == "Change" })
-      #expect(try screen.titles(inPopUp: change) == ["", "Replace", "Remove"])
+      #expect(try screen.titles(inPopUp: change) == ["Change", "Replace", "Remove"])
       try screen.choose("Remove", inPopUp: change)
       #expect(try !screen.shows("Name each header."))
       #expect(screen.secureFields.isEmpty)

@@ -1,15 +1,17 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
-  struct MacAgentGraph: NSViewRepresentable {
+  struct MacAgentGraph: NativeControlConfiguration {
     let state: AgentTreeState
     let zoom: CGFloat
     let open: (@MainActor (String) -> Void)?
 
-    func makeNSView(context: Context) -> AgentGraphScrollView { AgentGraphScrollView() }
+    typealias Coordinator = Void
+    typealias Control = AgentGraphScrollView
+    func makeControl(context: Context) -> AgentGraphScrollView { AgentGraphScrollView() }
 
-    func updateNSView(_ view: AgentGraphScrollView, context: Context) {
+    func refresh(_ view: AgentGraphScrollView, context: Context) {
       view.graph.show(state, zoom: zoom, open: open, environment: context.environment)
     }
   }
@@ -49,7 +51,7 @@
 
     func show(
       _ state: AgentTreeState, zoom: CGFloat, open: (@MainActor (String) -> Void)?,
-      environment: EnvironmentValues
+      environment: NativeViewContext
     ) {
       let nextStyle = AgentGraphCardStyle(environment)
       let canOpen = self.open != nil

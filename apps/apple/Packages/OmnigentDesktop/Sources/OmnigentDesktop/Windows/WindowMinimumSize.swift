@@ -1,27 +1,21 @@
-import OmnigentPlatform
-public import SwiftUI
+public import AppKit
+public import OmnigentPlatform
 
-/// Gives a window a fixed minimum size without measuring its content.
-///
-/// With `.windowResizability(.contentMinSize)` the hosting view asks the root for its size at a
-/// zero proposal after every layout change. Through a `.frame(minWidth:minHeight:)` that measures
-/// the whole window (sidebar, toolbar, transcript) on every streamed delta. This layout answers
-/// that question from `minimum` alone and only measures the content to place it.
-public struct WindowMinimumSize<Content: View>: View {
+/// Reports the window minimum without measuring its entire content on each streamed update.
+public final class WindowMinimumSize: NativeLayoutView {
   private let minimum: CGSize
-  private let content: Content
 
-  /// Wraps `content`.
-  /// - Parameters:
-  ///   - minimum: The window's minimum content size.
-  ///   - content: The window's content.
-  public init(_ minimum: CGSize, @ViewBuilder content: () -> Content) {
+  /// Places the supplied content in the available window area.
+  public init(_ minimum: CGSize, content: () -> NSView) {
     self.minimum = minimum
-    self.content = content()
+    super.init(frame: CGRect(origin: .zero, size: minimum))
+    addSubview(content())
   }
 
-  /// The content in a layout that reports `minimum` for small proposals.
-  public var body: some View {
-    MinimumSizeLayout(minimum: minimum) { content }
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  public override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    MinimumSizeLayout.size(for: limit, minimum: minimum)
   }
 }

@@ -147,11 +147,11 @@ final class MarkdownWarmup {
   nonisolated static func prepare(_ text: String) {
     tokenize(MarkdownCache.shared.blocks(for: text))
     #if os(macOS)
-      if MessageTextRenderer.launchValue == .textKit, MessageTextPrewarm.isEnabled {
+      if MessageTextPrewarm.isEnabled {
         MessageTextPrewarm.shared.offer(text)
       }
     #elseif os(iOS)
-      if MessageTextRenderer.launchValue == .textKit { MessageTextRunPrewarm.answers.offer(text) }
+      MessageTextRunPrewarm.answers.offer(text)
     #endif
   }
 

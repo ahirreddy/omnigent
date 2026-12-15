@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -18,7 +18,8 @@
     func codeHeader() throws {
       let markdown = "```swift\nlet a = 1\n```"
       let standalone = transcriptScreen(
-        MarkdownView(markdown).frame(maxHeight: .infinity, alignment: .top), width: 600, height: 300
+        CodeBlockView(code: "let a = 1", language: "swift").makeView(in: .init()), width: 600,
+        height: 300
       )
       defer { standalone.close() }
       let reference = try #require(
@@ -31,10 +32,7 @@
         $0.convert($0.bounds, to: standalone.host)
       }
       let textKit = OffscreenWindow(
-        AnyView(
-          MessageMarkdown(text: markdown).environment(\.messageTextRenderer, .textKit)
-            .frame(width: 600, alignment: .topLeading)
-            .frame(maxHeight: .infinity, alignment: .top)),
+        MessageMarkdown(text: markdown).makeView(in: .init()),
         width: 600, height: 300)
       defer { textKit.close() }
       let header = try #require(textKit.allViews.compactMap { $0 as? MessageCodeHeaderView }.first)
@@ -82,15 +80,14 @@
 
     /// A long code block in a screen, its text view and its header.
     private struct CodeScreen {
-      let screen: OffscreenWindow<AnyView>
+      let screen: OffscreenWindow<NSView>
       let content: MessageTextContentView
       let header: MessageCodeHeaderView
     }
 
     private func codeScreen(width: CGFloat = 500) throws -> CodeScreen {
       let screen = transcriptScreen(
-        MessageMarkdown(text: Self.longCode).environment(\.messageTextRenderer, .textKit)
-          .frame(maxHeight: .infinity, alignment: .top),
+        { MessageMarkdown(text: Self.longCode).makeView(in: $0) },
         width: width, height: 600)
       let content = try #require(MessageTextFixture.contentViews(in: screen).first)
       let header = try #require(content.subviews.compactMap { $0 as? MessageCodeHeaderView }.first)

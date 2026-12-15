@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -14,9 +14,9 @@
   struct DecisionPayloadTests {
     private let log = DecisionResponseLog()
 
-    private func open(_ card: DecisionCard) -> OffscreenWindow<DecisionCardScreen> {
+    private func open(_ card: DecisionCard) -> OffscreenWindow<NSView> {
       let screen = OffscreenWindow(
-        DecisionCardScreen(card: card, model: DecisionCardModel(), log: log))
+        DecisionCardScreen(card: card, model: DecisionCardModel(), log: log).makeView())
       screen.settle()
       return screen
     }
@@ -197,7 +197,7 @@
 
     @Test("Text that isn't valid Markdown shows as written")
     func markdownFallback() throws {
-      let screen = OffscreenWindow(InlineMarkdownText("a **bold** `code`"))
+      let screen = OffscreenWindow(InlineMarkdownText("a **bold** `code`").makeView(in: .init()))
       defer { screen.close() }
       screen.settle()
       #expect(try screen.shows("a bold code"))
@@ -287,7 +287,7 @@
       let view = DecisionFilesView(frame: .zero)
       let created = DecisionFileChange(path: "Sources/New.swift", added: 111, kind: .create)
       let renamed = DecisionFileChange(path: "Sources/Old.swift", removed: 33, kind: .write)
-      var environment = EnvironmentValues()
+      var environment = NativeViewContext()
       let code = MessageCodeFont()
       let style = DecisionFileStyle(environment, code: code)
       view.update([created, renamed], style: style)
@@ -329,7 +329,7 @@
         card.requesterName = name
         let receipt = OffscreenWindow(
           DecisionCardView(card: card, phase: .answered(summary: "Approved"), respond: nil)
-            .environment(\.conversationActions, actions))
+            .makeView(in: NativeViewContext().setting(\.conversationActions, actions)))
         defer { receipt.close() }
         receipt.settle()
         let label = name.map { "Requested by sub-agent \($0)" } ?? "Requested by a sub-agent"
@@ -339,7 +339,7 @@
 
         let compact = OffscreenWindow(
           DecisionCardView(card: card, style: .compact, respond: nil)
-            .environment(\.conversationActions, actions))
+            .makeView(in: NativeViewContext().setting(\.conversationActions, actions)))
         defer { compact.close() }
         compact.settle()
         #expect(try compact.shows(label))

@@ -1,12 +1,14 @@
 import Foundation
+import OmnigentPlatform
 import Testing
 
 @testable import OmnigentUIComponents
 
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
   import UIKit
+#else
+  import AppKit
 #endif
 
 struct MobilePullRequestSummaryTests {
@@ -45,9 +47,11 @@ struct MobilePullRequestSummaryTests {
       func summary() -> PullRequestSummaryView {
         PullRequestSummaryView(state: state, extras: .init(), open: { opened.append($0) })
       }
-      let host = UIHostingController(rootView: summary())
+      var context = NativeViewContext()
+      context.layoutWidth = regular ? .regular : .compact
+      let host = summary().makeView(in: context)
       let window = try InProcessWindow(
-        controller: host, width: regular ? 800 : 320, height: 320,
+        view: host, width: regular ? 800 : 320, height: 320,
         horizontalSizeClass: regular ? .regular : .compact)
       defer { window.close() }
       await window.settle()
@@ -66,7 +70,7 @@ struct MobilePullRequestSummaryTests {
       await window.settle()
       table.selectRow(at: path(1), animated: false, scrollPosition: .none)
       state.checks = [.init(bucket: .passed, count: jobs.count + 1, runs: jobs + [target])]
-      host.rootView = summary()
+      summary().update(host, in: context)
       await window.settle()
       let selected = try #require(table.indexPathForSelectedRow)
       #expect(selected == path(201))
@@ -112,23 +116,29 @@ struct MobilePullRequestSummaryTests {
       var extras = PullRequestPanelExtras()
       extras.actions.editDetails = { _, _, completed in completed(true) }
       var draft: PullRequestDescriptionDraft? = .init(original: "Original", body: "In progress")
-      let source = EditorSource(state)
-      let host = UIHostingController(
-        rootView: EditingSummary(
-          source: source, extras: extras, draft: Binding(get: { draft }, set: { draft = $0 })))
-      let window = try InProcessWindow(controller: host, width: 500, height: 650)
+      func summary() -> PullRequestSummaryView {
+        PullRequestSummaryView(
+          state: state, extras: extras, open: nil,
+          draft: NativeValue(get: { draft }, set: { draft = $0 }))
+      }
+      let host = summary().makeView(in: .init())
+      let window = try InProcessWindow(view: host, width: 500, height: 650)
       defer { window.close() }
       await window.settle()
       let editor = try #require(window.views(UITextView.self).first { $0.isEditable })
       #expect(editor.becomeFirstResponder())
       await window.settle()
       #expect(editor.isFirstResponder)
-      source.state.checksNote = "Reading"
+      let intro = try #require(window.views(MobilePullRequestIntroCell.self).first)
+      state.checksNote = "Reading"
+      summary().update(host, in: .init())
       await window.settle()
       #expect(editor.isFirstResponder)
+      #expect(window.views(MobilePullRequestIntroCell.self).first === intro)
+      #expect(intro.face.subviews.last?.accessibilityLabel == "Reading")
       state.checksNote = "Finished"
       state.checks = [.init(bucket: .passed, count: 1, runs: [.init(name: "Build", url: nil)])]
-      source.state = state
+      summary().update(host, in: .init())
       await window.settle()
       #expect(window.views(UITextView.self).contains { $0 === editor })
       #expect(editor.isFirstResponder)
@@ -137,19 +147,53 @@ struct MobilePullRequestSummaryTests {
   #endif
 }
 
-#if os(iOS)
-  @MainActor @Observable private final class EditorSource {
-    var state: PullRequestDetailViewState
-    init(_ state: PullRequestDetailViewState) { self.state = state }
-  }
-
-  private struct EditingSummary: View {
-    let source: EditorSource
-    let extras: PullRequestPanelExtras
-    @Binding var draft: PullRequestDescriptionDraft?
-
-    var body: some View {
-      PullRequestSummaryView(state: source.state, extras: extras, open: nil, draft: $draft)
+extension MobilePullRequestSummaryTests {
+  @MainActor
+  @Test("Read-only sections reuse their labels, stack when narrow and mirror their order")
+  func nativeIntroduction() throws {
+    var state = PullRequestDetailViewState(
+      url: "https://example.com/p/1", title: "Checks", numberLabel: "#1", status: .ready,
+      context: "", providerName: "Provider")
+    state.showsReviewers = true
+    state.reviewers = [.init(id: "one", title: "Reviewer", detail: "Approved")]
+    state.showsLabels = true
+    state.labels = [.init(id: "fix", title: "Fix", color: 0xD7_3A_4A)]
+    state.canEditLabels = true
+    var extras = PullRequestPanelExtras()
+    let summary = PullRequestSummaryView(state: state, extras: extras, open: nil)
+    #expect(!summary.editsPeople)
+    extras.actions.setLabel = { _, _ in }
+    #expect(PullRequestSummaryView(state: state, extras: extras, open: nil).editsPeople)
+    let view = PullRequestIntroView()
+    var values = NativeViewContext()
+    func layout(width: CGFloat) {
+      view.show(summary.readOnlyPeople, in: values)
+      view.frame = CGRect(x: 0, y: 0, width: width, height: view.height(for: width))
+      #if os(macOS)
+        view.layoutSubtreeIfNeeded()
+      #else
+        view.layoutIfNeeded()
+      #endif
     }
+    layout(width: 720)
+    let rows = try #require(view.subviews as? [PullRequestIntroLine])
+    try #require(rows.count == 4)
+    #expect(rows[0].frame.maxX < rows[2].frame.minX && rows[3].isTag)
+    #if os(macOS)
+      #expect(rows[0].accessibilityRole()?.rawValue == "AXHeading")
+      #expect(rows[1].accessibilityLabel() == "Reviewer, Approved")
+    #else
+      #expect(rows[0].accessibilityTraits.contains(.header))
+      #expect(rows[1].accessibilityLabel == "Reviewer, Approved")
+    #endif
+    values.layoutDirection = .rightToLeft
+    layout(width: 720)
+    #expect(rows[0].frame.minX > rows[2].frame.maxX)
+    layout(width: 130)
+    #expect(rows[2].frame.minY > rows[1].frame.maxY)
+    #expect(rows[3].frame.maxY == view.bounds.height)
+    view.show(.checks(note: String(repeating: "Checking status. ", count: 5)), in: values)
+    #expect(view.subviews.count == 2 && view.subviews.first === rows[0])
+    #expect(view.height(for: 130) > view.height(for: 720))
   }
-#endif
+}

@@ -1,5 +1,10 @@
-import OmnigentPlatform
-public import SwiftUI
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// One step of the harness setup checklist.
 public struct HarnessSetupStepState: Identifiable, Equatable, Sendable {
@@ -130,10 +135,9 @@ public struct HarnessSetupActions {
 /// The web's harness setup dialog: the server's steps as a checklist, each with Install, the
 /// credential form (adopt a credential found on the host, sign in with a subscription, an API
 /// key, or a gateway) or a command to copy. With nothing to do here it points at `omni setup`.
-public struct HarnessSetupSheet: View {
+public struct HarnessSetupSheet: SettingsContent {
   private let state: HarnessSetupSheetState
   private let actions: HarnessSetupActions
-  @State private var credentialStep: String?
 
   /// Creates the sheet.
   /// - Parameters:
@@ -144,151 +148,190 @@ public struct HarnessSetupSheet: View {
     self.actions = actions
   }
 
-  /// The sheet.
-  public var body: some View {
-    NavigationStack {
-      Form {
-        if state.isLoading {
-          ProgressView()
-        } else if state.needsOmniSetup {
-          Section {
-            Text(
-              "Run \(Text("omni setup").font(Theme.codeFont)) on \(state.hostName) to finish setting up \(state.name)."
-            )
-            .accessibilityIdentifier("harness-setup-omni")
-          } footer: {
-            Text("\(state.name) needs a bit more setup on \(state.hostName).")
-          }
-        } else {
-          Section {
-            ForEach(state.steps) { step in
-              stepRow(step)
+  /// Builds the setup form and credential selection for this harness.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    ContentFormHost(self) { input in
+      let credential = NativeValue<String?>.local(nil)
+      let page = NativeStack(spacing: 12, insets: ContentInsets(16))
+      page.identify("harness-setup-sheet")
+      page.append(
+        ObservedContent {
+          context.formHeading("Set Up \(input.value.state.name) on \(input.value.state.hostName)")
+        })
+      let steps = ObservedContent(
+        reading: { Checklist(input.value.state) },
+        render: { checklist in
+          checklist.view(input, credential: credential, in: context)
+        })
+      let messages = ObservedContent { input.value.messages(in: context) }
+      let form = NativeStack(spacing: 12, views: [steps, messages])
+      page.append(NativeScrollPane(content: form), share: 1)
+      page.append(
+        ObservedContent(
+          reading: { input.value.state.allDone },
+          render: { ready in
+            let close = ContentAction(ready ? "Done" : "Close", in: context) {
+              input.value.actions.close()
             }
-          } footer: {
-            if state.allDone { Text("\(state.name) is ready on \(state.hostName).") }
-          }
-        }
-        messages
-      }
-      .formStyle(.grouped)
-      .navigationTitle("Set Up \(state.name) on \(state.hostName)")
-      .toolbar {
-        ToolbarItem(placement: .confirmationAction) {
-          Button(state.allDone ? "Done" : "Close", action: actions.close)
-            .accessibilityIdentifier("harness-setup-close")
-        }
-      }
+            close.identify("harness-setup-close")
+            #if os(macOS)
+              close.keyEquivalent = "\u{1B}"
+            #endif
+            return context.settingsActions([close])
+          }))
+      return page
     }
-    #if os(macOS)
-      .frame(width: 520)
-      .frame(minHeight: 260, idealHeight: 380)
-    #endif
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("harness-setup-sheet")
   }
 
-  @ViewBuilder private var messages: some View {
+  /// Refreshes the form while keeping its current credential selection.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? ContentFormHost<Self>)?.input.value = self
+  }
+
+  /// A status notice or a credential check must not replace an active secure field.
+  private enum Checklist: Equatable {
+    case loading
+    case manual(String, String)
+    case steps([HarnessSetupStepState])
+
+    init(_ state: HarnessSetupSheetState) {
+      if state.isLoading {
+        self = .loading
+      } else if state.needsOmniSetup {
+        self = .manual(state.name, state.hostName)
+      } else {
+        self = .steps(state.steps)
+      }
+    }
+
+    func view(
+      _ input: NativeValue<HarnessSetupSheet>, credential: NativeValue<String?>,
+      in context: NativeViewContext
+    ) -> NativeView {
+      switch self {
+      case .loading: return LoadingCaptionView(title: "Loading…")
+      case .manual(let name, let host):
+        let label = context.settingsCaption(
+          "Run omni setup on \(host) to finish setting up \(name).")
+        label.identify("harness-setup-omni")
+        return settingsGroup(
+          footer: "\(name) needs a bit more setup on \(host).", in: context, rows: [label])
+      case .steps(let steps):
+        let rows = steps.map {
+          HarnessSetupSheet.row($0, input: input, credential: credential, in: context)
+        }
+        return settingsGroup(in: context, rows: rows)
+      }
+    }
+  }
+
+  private func messages(in context: NativeViewContext) -> NativeView {
+    let messages = NativeStack(spacing: 8)
+    if state.allDone && !state.isLoading && !state.needsOmniSetup {
+      messages.append(context.formDetail("\(state.name) is ready on \(state.hostName)."))
+    }
     if let notice = state.notice {
-      Label(notice, systemImage: "checkmark.circle.fill")
-        .foregroundStyle(Theme.success)
-        .accessibilityIdentifier("harness-setup-notice")
+      let label = contentCaption(
+        notice, symbol: "checkmark.circle.fill", in: context, color: .systemGreen)
+      label.identify("harness-setup-notice")
+      messages.append(label)
     }
     if let error = state.errorMessage {
-      Label(error, systemImage: "exclamationmark.triangle.fill")
-        .foregroundStyle(Theme.failure)
-        .textSelection(.enabled)
-        .accessibilityIdentifier("harness-setup-error")
+      let label = context.settingsError(error)
+      label.identify("harness-setup-error")
+      messages.append(label)
     }
+    return messages
   }
 
-  @ViewBuilder private func stepRow(_ step: HarnessSetupStepState) -> some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.medium) {
-        statusIcon(step.status)
-        VStack(alignment: .leading, spacing: 2) {
-          Text(step.title)
-          if step.control == .install && state.isInstalling {
-            Text("Installing on \(state.hostName). This can take a few minutes.")
-              .font(.caption).foregroundStyle(.secondary)
-          } else if !step.detail.isEmpty {
-            Text(step.detail).font(.caption).foregroundStyle(.secondary)
-          }
-        }
-        Spacer(minLength: Theme.Spacing.medium)
-        control(step)
+  private static func row(
+    _ step: HarnessSetupStepState, input: NativeValue<Self>,
+    credential: NativeValue<String?>, in context: NativeViewContext
+  ) -> NativeView {
+    let stack = NativeStack(spacing: 10)
+    stack.identify("harness-setup-step-\(step.id)")
+    let item = ObservedContent {
+      let source = input.value
+      let line = NativeStack(.horizontal, spacing: 10)
+      line.append(icon(step.status))
+      let installing = step.control == .install && source.state.isInstalling
+      let detail =
+        installing
+        ? "Installing on \(source.state.hostName). This can take a few minutes."
+        : step.detail
+      line.append(
+        context.settingsCaption(step.title, detail: detail.isEmpty ? nil : detail), share: 1)
+      if let action = source.action(step, credential: credential, in: context) {
+        line.append(action)
       }
-      if credentialStep == step.id, case .credential(true) = step.control {
-        HarnessCredentialForm(
-          hostName: state.hostName, loginCommand: step.loginCommand,
-          adoptableSource: state.adoptableSource, isSaving: state.isSavingCredential,
-          save: actions.saveCredential)
-      }
+      return line
     }
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("harness-setup-step-\(step.id)")
+    stack.append(item)
+    if step.control == .credential(enabled: true) {
+      stack.append(
+        ObservedContent(
+          reading: { credential.value == step.id },
+          render: { expanded in
+            guard expanded else { return nil }
+            let source = NativeValue(
+              get: {
+                let sheet = input.value
+                return HarnessCredentialForm(
+                  hostName: sheet.state.hostName, loginCommand: step.loginCommand,
+                  adoptableSource: sheet.state.adoptableSource,
+                  isSaving: sheet.state.isSavingCredential,
+                  save: sheet.actions.saveCredential)
+              }, set: { _ in })
+            return HarnessCredentialForm.controls(source, in: context)
+          }))
+    }
+    return stack
   }
 
-  @ViewBuilder private func control(_ step: HarnessSetupStepState) -> some View {
+  private func action(
+    _ step: HarnessSetupStepState, credential: NativeValue<String?>,
+    in context: NativeViewContext
+  ) -> NativeView? {
     switch step.control {
-    case .none:
-      EmptyView()
+    case .none: return nil
+    case .command(let command): return CopyCommandButton(command: command).makeView(in: context)
     case .install:
-      Button("Install", action: actions.install)
-        .primaryActionStyle()
-        .disabled(state.isInstalling)
-        .overlay { if state.isInstalling { ProgressView().controlSize(.small) } }
-        .accessibilityIdentifier("harness-setup-install")
+      let install = ContentAction("Install", in: context, action: actions.install)
+      install.identify("harness-setup-install")
+      install.isEnabled = context.isEnabled && !state.isInstalling
+      if state.isInstalling {
+        return NativeStack(
+          .horizontal, spacing: 5, views: [context.settingsProgress(.constant(true)), install])
+      }
+      return install
     case .credential(let enabled):
-      Button(credentialStep == step.id ? "Cancel" : "Set Up Sign-In") {
+      let button = ContentAction(
+        credential.value == step.id ? "Cancel" : "Set Up Sign-In", in: context
+      ) {
         if let authenticate = actions.authenticate {
           authenticate()
-        } else if credentialStep == step.id {
-          credentialStep = nil
+        } else if credential.value == step.id {
+          credential.value = nil
         } else {
-          credentialStep = step.id
+          credential.value = step.id
           actions.credentialFormOpened()
         }
       }
-      .disabled(!enabled)
-      .help(enabled ? "" : "Install first, then set up sign-in.")
-      .accessibilityIdentifier("harness-setup-add-credential")
-    case .command(let command):
-      CopyCommandButton(command: command)
+      button.isEnabled = enabled && context.isEnabled
+      button.explain(enabled ? nil : "Install first, then set up sign-in.")
+      button.identify("harness-setup-add-credential")
+      return button
     }
   }
 
-  private func statusIcon(_ status: HarnessSetupStepState.Status) -> some View {
-    Group {
-      switch status {
-      case .done:
-        Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.success)
-      case .todo:
-        Image(systemName: "circle.dashed").foregroundStyle(Theme.warning)
-      case .unknown:
-        Image(systemName: "info.circle").foregroundStyle(.secondary)
-      }
+  private static func icon(_ status: HarnessSetupStepState.Status) -> NativeView {
+    let icon: NativeView
+    switch status {
+    case .done: icon = contentIcon("checkmark.circle.fill", color: .systemGreen)
+    case .todo: icon = contentIcon("circle.dashed", color: .systemOrange)
+    case .unknown: icon = contentIcon("info.circle")
     }
-    .accessibilityLabel(
-      status == .done ? "Done" : status == .todo ? "To do" : "Instruction")
-  }
-}
-
-/// A command to run on the host; click to copy it.
-struct CopyCommandButton: View {
-  let command: String
-  @State private var copied = false
-
-  var body: some View {
-    Button {
-      Pasteboard.copy(command)
-      copied = true
-    } label: {
-      Label(command, systemImage: copied ? "checkmark" : "doc.on.doc")
-        .font(Theme.codeFont)
-        .labelStyle(.titleAndIcon)
-    }
-    .buttonStyle(.bordered)
-    .help(copied ? "Copied" : "Copy command")
-    .accessibilityIdentifier("harness-setup-command")
+    icon.describeContent(status == .done ? "Done" : status == .todo ? "To do" : "Instruction")
+    return icon
   }
 }

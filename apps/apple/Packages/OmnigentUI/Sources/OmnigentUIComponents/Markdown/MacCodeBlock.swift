@@ -1,26 +1,27 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// A selectable code document. Tool output can cap its height and scroll vertically.
-  struct MacCodeBlock: NSViewRepresentable {
+  struct MacCodeBlock: NativeControlConfiguration {
     let code: String
     let language: String?
     let maxLines: Int?
-    @Binding var wraps: Bool
+    @NativeValue var wraps: Bool
     let isOpen: Bool
     let codeFont: MessageCodeFont
 
-    func makeNSView(context: Context) -> Panel { Panel() }
+    typealias Coordinator = Void
+    typealias Control = Panel
+    func makeControl(context: Context) -> Panel { Panel() }
 
-    func updateNSView(_ view: Panel, context: Context) {
+    func refresh(_ view: Panel, context: Context) {
       view.show(
         self, style: MessageTextStyle(environment: context.environment, code: codeFont),
         isEnabled: context.environment.isEnabled, direction: context.environment.layoutDirection)
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView view: Panel, context: Context) -> CGSize?
-    {
+    func measure(_ proposal: ControlSizeLimit, control view: Panel, context: Context) -> CGSize? {
       if let width = proposal.width, width.isFinite {
         return CGSize(width: width, height: view.height(for: width))
       }
@@ -83,7 +84,7 @@
 
       func show(
         _ block: MacCodeBlock, style: MessageTextStyle, isEnabled: Bool,
-        direction: LayoutDirection
+        direction: InterfaceDirection
       ) {
         let restyle = palette?.style != style
         if restyle { apply(style, to: block) }
@@ -225,7 +226,7 @@
       func height(for width: CGFloat) -> CGFloat {
         if fillsViewport, let maxHeight { return Self.headerHeight + 1 + maxHeight }
         let size = documentSize(wrappingAt: wraps ? width : nil)
-        // SwiftUI also proposes widths it doesn't adopt. Keep selection and drawing laid out at the visible width.
+        // A width proposal may be temporary. Keep the visible width for selection and drawing.
         let visibleWidth = scroll.contentSize.width
         if wraps, scroll.frame.width > 0, abs(visibleWidth - width) > 0.5 {
           _ = documentSize(wrappingAt: visibleWidth)

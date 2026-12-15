@@ -9,7 +9,7 @@ nonisolated public enum BrowserEngineKind: String, CaseIterable, Codable, Hashab
   /// The web view the OS provides. Currently WKWebView on macOS and iOS.
   case system
 
-  /// Stable identifier for SwiftUI lists and pickers.
+  /// Stable identifier for lists and pickers.
   public var id: String { rawValue }
 
   /// User-facing engine name.

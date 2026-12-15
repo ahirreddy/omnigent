@@ -1,11 +1,14 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// A gamma-encoded sRGB (or Display P3) color with WCAG luminance and contrast, for deriving
 /// CLI colors that keep their contrast on every theme.
-///
-/// Only `Double`s are stored, so the palettes built from it have no padding bytes: SwiftUI
-/// compares plain-data environment values bytewise, and garbage in padding made two equal
-/// palettes differ, which re-rendered every view reading them in a loop.
 nonisolated struct SRGB: Hashable, Sendable, CustomStringConvertible {
   var red: Double
   var green: Double
@@ -36,15 +39,18 @@ nonisolated struct SRGB: Hashable, Sendable, CustomStringConvertible {
       blue: Double(hex & 0xFF) / 255, isDisplayP3: isDisplayP3)
   }
 
-  /// A SwiftUI color, resolved without an environment (theme palettes are plain sRGB).
-  init(_ color: Color) {
-    let resolved = color.resolve(in: EnvironmentValues())
+  /// Components of a fixed palette color.
+  init(_ color: NativeColor) {
+    let resolved = color.components
     self.init(
       red: Double(resolved.red), green: Double(resolved.green), blue: Double(resolved.blue))
   }
 
-  var color: Color {
-    Color(isDisplayP3 ? .displayP3 : .sRGB, red: red, green: green, blue: blue)
+  var color: NativeColor {
+    if isDisplayP3 {
+      return NativeColor(displayP3Red: red, green: green, blue: blue, alpha: 1)
+    }
+    return NativeColor(red: red, green: green, blue: blue, alpha: 1)
   }
 
   /// `#rrggbb`.
@@ -109,7 +115,6 @@ nonisolated struct SRGB: Hashable, Sendable, CustomStringConvertible {
 }
 
 extension CLIPalette {
-  /// The environment's default, computed once: a default rebuilt on every read is a new value
-  /// to SwiftUI each time.
+  /// Reuse the default palette when a context has no override.
   static let fallback = Self(theme: .omni, dark: true, increasedContrast: false)
 }

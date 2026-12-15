@@ -1,30 +1,21 @@
 #if os(macOS) || os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
+  #if os(macOS)
+    import AppKit
+  #else
+    import UIKit
+  #endif
 
   /// A native thought disclosure follows its current stream until the reader chooses.
   struct TranscriptReasoningState {
     let disclosures: TranscriptDisclosures
     private(set) var row: Row?
-    private var startedAt: Date?
     private(set) var duration: TimeInterval?
 
     init(disclosures: TranscriptDisclosures) { self.disclosures = disclosures }
 
     mutating func show(_ next: Row) {
-      let previous = row?.id == next.id ? row : nil
-      if previous == nil {
-        startedAt = nil
-        duration = nil
-      }
-      if next.isStreaming, previous?.isStreaming != true {
-        if previous?.isStreaming == false {
-          disclosures.choice("reasoning-\(next.id)").isExpanded = nil
-        }
-        startedAt = Date()
-        duration = nil
-      } else if !next.isStreaming, let startedAt, duration == nil {
-        duration = Date().timeIntervalSince(startedAt)
-      }
+      duration = disclosures.reasoningDuration(next)
       row = next
     }
 
@@ -39,18 +30,17 @@
     }
   }
 
-  struct TranscriptReasoningDetail: View {
+  struct TranscriptReasoningDetail: TranscriptTablePieceContent {
     let source: String
     let streaming: Bool
     let environment: TranscriptTableEnvironment
+    let width: CGFloat
 
-    var body: some View {
-      let values = environment.values
-      MarkdownView(source, isStreaming: streaming)
-        .font(.callout)
-        .foregroundStyle(.secondary)
-        .fixedSize(horizontal: false, vertical: true)
-        .transformEnvironment(\.self) { own in if let values { own = values } }
+    func makeView(reusing previous: NativeView?) -> NativeView {
+      let context = environment.values ?? NativeViewContext()
+      var markdown = MarkdownView(source, isStreaming: streaming)
+      markdown.sharesCodeWrapPreference = true
+      return markdown.reusing(previous, in: context)
     }
   }
 #endif

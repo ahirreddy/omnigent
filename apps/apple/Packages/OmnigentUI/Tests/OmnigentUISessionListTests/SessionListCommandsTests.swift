@@ -1,26 +1,44 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
-  /// What the menu bar reads from the window.
+  /// Opens the same View menu that follows the active window's sidebar.
   @MainActor
-  private final class PublishedDisplay {
-    var actions: SessionListCommandActions?
+  func sessionListMenuWindow(_ display: SessionListCommandActions?) -> OffscreenWindow<NSView> {
+    var context = NativeViewContext()
+    context.sessionListCommands = display
+    let host = NSView()
+    host.menu = OmnigentCommands(context: { context }).menu("View", groups: [.sessionList])
+    return OffscreenWindow(host, width: 200, height: 40)
   }
 
-  /// Reads the published display options as the app's menu bar does.
-  private struct DisplayProbe: View {
-    let published: PublishedDisplay
-    @FocusedValue(\.sessionListCommands) private var actions
+  extension OffscreenWindow {
+    func sessionListItem() throws -> NSMenuItem {
+      let menu = try #require(try contextMenu(at: CGPoint(x: 60, y: 20)))
+      menu.delegate?.menuNeedsUpdate?(menu)
+      menu.update()
+      return try #require(menu.item(named: "Session List"))
+    }
+  }
 
-    var body: some View {
-      published.actions = actions
-      return Color.clear.frame(width: 1, height: 1)
+  /// What the menu bar reads from the window.
+  @MainActor
+  final class PublishedDisplay {
+    var actions: SessionListCommandActions?
+
+    func window(_ state: SidebarViewState, actions: SidebarActions) -> OffscreenWindow<NSView> {
+      let shell = AppShell(
+        sidebar: state, selection: .constant(nil), searchText: .constant(""), actions: actions
+      ) { _, context in
+        self.actions = context.sessionListCommands
+        return NSView()
+      }
+      return OffscreenWindow(shell.makeView(in: .init()), width: 900, height: 600)
     }
   }
 
@@ -29,21 +47,14 @@
   @Suite("Commands: the session list's display options in the View menu", .serialized)
   @MainActor
   struct SessionListCommandsTests {
-    private func window(_ display: SessionListCommandActions?) -> OffscreenWindow<AnyView> {
-      OffscreenWindow(
-        AnyView(
-          Menu("Items") { SessionListMenuItems(display: display) }.frame(width: 200, height: 40)),
-        width: 200, height: 40)
-    }
-
     @Test("Session List holds the sidebar's display menu, and a choice writes its option")
     func choosesAScope() throws {
       var written: [SessionDisplayOptions] = []
       let options = SessionDisplayOptions()
-      let screen = window(
+      let screen = sessionListMenuWindow(
         SessionListCommandActions(options: options, showsShared: false) { written.append($0) })
       defer { screen.close() }
-      let list = try #require(try screen.openMenu(control: 0).item(named: "Session List"))
+      let list = try screen.sessionListItem()
       #expect(list.isEnabled)
       let menu = try #require(list.submenu)
       #expect(menu.item(named: "Grouping") != nil)
@@ -56,9 +67,9 @@
 
     @Test("Session List is disabled in a window with no session list")
     func disabledWithoutAList() throws {
-      let screen = window(nil)
+      let screen = sessionListMenuWindow(nil)
       defer { screen.close() }
-      let list = try #require(try screen.openMenu(control: 0).item(named: "Session List"))
+      let list = try screen.sessionListItem()
       #expect(!list.isEnabled)
     }
 
@@ -89,25 +100,13 @@
       #expect(archived.options.show == .archived)
     }
 
-    private func shell(_ actions: SidebarActions, _ published: PublishedDisplay) -> some View {
-      ZStack {
-        AppShell(
-          sidebar: SidebarFixture.state, selection: .constant(nil), searchText: .constant(""),
-          actions: actions
-        ) { _ in
-          Color.clear
-        }
-        DisplayProbe(published: published)
-      }
-    }
-
     @Test("The window publishes its sidebar's options, and a write reaches the sidebar's action")
     func shellPublishes() async throws {
       var written: [SessionDisplayOptions] = []
       let published = PublishedDisplay()
       let actions = SidebarActions(
         sessions: SessionListActions(), setDisplay: { written.append($0) })
-      let screen = OffscreenWindow(AnyView(shell(actions, published)), width: 900, height: 600)
+      let screen = published.window(SidebarFixture.state, actions: actions)
       defer { screen.close() }
       let arrived = await screen.waitUntil { published.actions != nil }
       #expect(arrived)
@@ -122,7 +121,7 @@
     func nothingWithoutAnAction() async throws {
       let published = PublishedDisplay()
       let actions = SidebarActions(sessions: SessionListActions())
-      let screen = OffscreenWindow(AnyView(shell(actions, published)), width: 900, height: 600)
+      let screen = published.window(SidebarFixture.state, actions: actions)
       defer { screen.close() }
       try await letTasksRun(screen)
       #expect(published.actions == nil)

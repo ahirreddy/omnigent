@@ -1,10 +1,10 @@
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
 import OmnigentViewTesting
 import OmnigentViewTextReading
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -47,7 +47,8 @@ struct ImportReviewTests {
       ])
     let phase = ImportReviewStore.Phase.loaded(review).view
     let screen = OffscreenWindow(
-      ImportReviewView(phase: phase, seeMore: {}, confirm: {}), width: 520, height: 480)
+      ImportReviewView(phase: phase, seeMore: {}, confirm: {}).makeView(in: .init()), width: 520,
+      height: 480)
     defer { screen.close() }
     for text in [
       "Found in your harnesses on Work Mac. These carry over automatically.", "Claude Code",
@@ -56,13 +57,13 @@ struct ImportReviewTests {
       #expect(try screen.shows(text), "\(text)")
     }
     let empty = OffscreenWindow(
-      ImportReviewView(phase: .loaded(hostName: "Work Mac", harnesses: []), seeMore: nil) {},
-      width: 520, height: 400)
+      ImportReviewView(phase: .loaded(hostName: "Work Mac", harnesses: []), seeMore: nil) {}
+        .makeView(in: .init()), width: 520, height: 400)
     defer { empty.close() }
     #expect(try empty.shows("Nothing to import from your harnesses"))
     let connecting = OffscreenWindow(
-      ImportReviewView(phase: ImportReviewStore.Phase.connecting.view, seeMore: nil) {},
-      width: 520, height: 400)
+      ImportReviewView(phase: ImportReviewStore.Phase.connecting.view, seeMore: nil) {}.makeView(
+        in: .init()), width: 520, height: 400)
     defer { connecting.close() }
     #expect(try connecting.shows("Connecting this Mac\u{2026}"))
   }

@@ -1,4 +1,4 @@
-import SwiftUI
+import OmnigentPlatform
 
 /// The visible entries of one completed host directory read.
 final class FolderBrowserPage {
@@ -26,10 +26,12 @@ struct HostFolderList {
 #if os(macOS)
   import AppKit
 
-  extension HostFolderList: NSViewRepresentable {
+  extension HostFolderList: NativeControlConfiguration {
+    typealias Coordinator = MacFolderTable
     func makeCoordinator() -> MacFolderTable { MacFolderTable() }
-    func makeNSView(context: Context) -> NSScrollView { context.coordinator.scroll }
-    func updateNSView(_ view: NSScrollView, context: Context) { context.coordinator.update(self) }
+    typealias Control = NSScrollView
+    func makeControl(context: Context) -> NSScrollView { context.coordinator.scroll }
+    func refresh(_ view: NSScrollView, context: Context) { context.coordinator.update(self) }
   }
 
   final class MacFolderTable: NSObject, NSTableViewDataSource, NSTableViewDelegate {
@@ -126,11 +128,13 @@ struct HostFolderList {
 #elseif os(iOS)
   import UIKit
 
-  extension HostFolderList: UIViewControllerRepresentable {
-    func makeUIViewController(context: Context) -> MobileFolderTable {
+  extension HostFolderList: NativeControlConfiguration {
+    typealias Control = MobileFolderTable
+    typealias Coordinator = Void
+    func makeControl(context: Context) -> MobileFolderTable {
       MobileFolderTable(style: .plain)
     }
-    func updateUIViewController(_ controller: MobileFolderTable, context: Context) {
+    func refresh(_ controller: MobileFolderTable, context: Context) {
       controller.update(self)
     }
   }

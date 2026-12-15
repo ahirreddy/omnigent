@@ -1,5 +1,5 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
 import Testing
 
 @testable import OmnigentUIComponents
@@ -246,7 +246,7 @@ struct SidebarInlineEditTests {
   @MainActor @Test func delayedFieldEventsLeaveTheNextEditAlone() {
     var edit = SidebarInlineEdit()
     edit.begin(SessionSummary(id: "first", title: "First"))
-    let first = SidebarInlineEdit.field(Binding(get: { edit }, set: { edit = $0 }), rename: nil)
+    let first = SidebarInlineEdit.field(NativeValue(get: { edit }, set: { edit = $0 }), rename: nil)
     edit.begin(SessionSummary(id: "second", title: "Second"))
     first.text.wrappedValue = "Late"
     first.commit()

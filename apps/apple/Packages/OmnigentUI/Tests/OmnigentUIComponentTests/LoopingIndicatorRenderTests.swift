@@ -1,13 +1,11 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
-  /// Looping indicators draw with Core Animation; still, they must look like the SwiftUI marks
-  /// they replace.
   @Suite("Looping indicators draw like their still marks")
   @MainActor
   struct LoopingIndicatorRenderTests {
@@ -39,11 +37,11 @@
       var line = CLILineText()
       line.append("Working", bold: true)
       func render(isLive: Bool) throws -> RenderSupport.Rendered {
-        let view = CLIBulletLine(line: line, isLive: isLive)
-          .transcriptColumn()
-          .cliPalette()
-        let rendered = try RenderSupport.render(
-          view, width: 320, scheme: .dark, layout: .regular)
+        let rendered = try RenderSupport.render(width: 320, scheme: .dark, layout: .regular) {
+          var context = $0
+          context.applyCLIPalette()
+          return CLIBulletLine(line: line, isLive: isLive).makeView(in: context)
+        }
         try RenderSupport.write(rendered, name: "cli-bullet-\(isLive ? "live" : "still")")
         return rendered
       }

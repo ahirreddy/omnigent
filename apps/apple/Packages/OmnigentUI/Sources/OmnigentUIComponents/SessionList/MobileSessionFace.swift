@@ -1,32 +1,6 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
-
-  extension SessionRow {
-    var usesMobileSessionFace: Bool {
-      inlineRename == nil && !isSelecting
-    }
-  }
-
-  struct MobileSessionFace: UIViewRepresentable {
-    let row: SessionRow
-    let labels: SessionRowLabels
-
-    func makeUIView(context: Context) -> MobileSessionFaceView { MobileSessionFaceView() }
-
-    func updateUIView(_ view: MobileSessionFaceView, context: Context) {
-      view.show(row, labels: labels, now: row.now ?? Date(), environment: context.environment)
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: MobileSessionFaceView, context: Context)
-      -> CGSize?
-    {
-      uiView.show(row, labels: labels, now: row.now ?? Date(), environment: context.environment)
-      let ideal = uiView.idealSize
-      let width = proposal.width.flatMap { $0.isFinite ? max(0, $0) : nil } ?? ideal.width
-      return CGSize(width: width, height: ideal.height)
-    }
-  }
 
   /// A single-line title with optional goal, project and status. Its enclosing list row handles input.
   final class MobileSessionFaceView: UIView {
@@ -35,30 +9,41 @@
       var indicator: MobileSessionIndicator
       let shared: Bool
       let harness: AgentHarnessImageKey?
-      let size: DynamicTypeSize
+      let size: InterfaceTextSize
       let bold: Bool
       let phoneSidebar: Bool
       let trailingHarness: Bool
-      let direction: LayoutDirection
+      let direction: InterfaceDirection
       let branch: Branch?
     }
 
     private struct Branch: Equatable {
       let continues: Bool
       let rowHeight: CGFloat
-      let color: Color
+      let color: NativeColor
 
-      init?(_ family: SessionRowFamily, in environment: EnvironmentValues) {
+      init?(_ family: SessionRowFamily, in environment: NativeViewContext) {
         guard case .nested(let continues) = family else { return nil }
         self.continues = continues
-        rowHeight = environment.defaultMinListRowHeight
-        color = Theme.mutedText.resolve(in: environment).opacity(0.4)
+        rowHeight = max(44, environment.font(.body).lineHeight + 18)
+        color = Theme.mutedText.resolve(in: environment).applyingOpacity(0.4)
       }
     }
 
     private var connector: CAShapeLayer?
     private let harness = UIImageView()
     let title = UILabel()
+    var titleEditor: UITextField? {
+      didSet {
+        oldValue?.removeFromSuperview()
+        isUserInteractionEnabled = titleEditor != nil
+        title.isHidden = titleEditor != nil
+        if let titleEditor {
+          addSubview(titleEditor)
+          titleEditor.frame = title.frame
+        }
+      }
+    }
     private var goal: MobileSessionCaption?
     private var metadata: MobileSessionCaption?
     private let shared = UIImageView()
@@ -88,7 +73,7 @@
     required init?(coder: NSCoder) { nil }
 
     func show(
-      _ row: SessionRow, labels: SessionRowLabels, now: Date, environment: EnvironmentValues
+      _ row: SessionRow, labels: SessionRowLabels, now: Date, environment: NativeViewContext
     ) {
       let icon = row.harnessIcon.resolved(
         isActive: SessionRow.isActive(row.session, info: row.info))
@@ -105,14 +90,14 @@
         trailingHarness: environment.isPhoneRecentSession,
         direction: environment.layoutDirection, branch: Branch(row.family, in: environment))
       accessibilityDescription = row.accessibilityDescription(for: row.visibleDetails)
-      configureAge(for: row, indicator: next.indicator, phase: environment.scenePhase)
+      configureAge(for: row, indicator: next.indicator, active: environment.windowIsActive)
       indicator.symbol.accessibilityIdentifier =
         row.activityMarker == nil && row.quietIndicator == .muted
         ? "session-row-muted-\(row.session.id)" : nil
       guard display != next else { return }
       display = next
       let traits = UITraitCollection {
-        $0.preferredContentSizeCategory = UIContentSizeCategory(next.size)
+        $0.preferredContentSizeCategory = next.size.category
         $0.legibilityWeight = next.bold ? .bold : .regular
       }
       let body = UIFont.preferredFont(
@@ -153,10 +138,10 @@
     }
 
     private func configureAge(
-      for row: SessionRow, indicator: MobileSessionIndicator, phase: ScenePhase
+      for row: SessionRow, indicator: MobileSessionIndicator, active: Bool
     ) {
       fixedDate = row.now
-      if case .age = indicator, fixedDate == nil, phase == .active {
+      if case .age = indicator, fixedDate == nil, active {
         liveAge = row.session.updatedDate
       } else {
         liveAge = nil
@@ -220,7 +205,7 @@
           layer.insertSublayer(shape, at: 0)
           connector = shape
         }
-        connector?.strokeColor = UIColor(branch.color).cgColor
+        connector?.strokeColor = branch.color.cgColor
         size.width += SessionFamilyMetrics.step + SessionFamilyMetrics.lead
       }
       connector?.isHidden = branch == nil
@@ -228,6 +213,10 @@
         idealSize = size
         invalidateIntrinsicContentSize()
       }
+    }
+
+    override var intrinsicContentSize: CGSize {
+      CGSize(width: UIView.noIntrinsicMetric, height: idealSize.height)
     }
 
     override func layoutSubviews() {
@@ -261,6 +250,7 @@
         place(view, at: leading, top: top, size: CGSize(width: width, height: size.height))
         top += size.height + 1
       }
+      titleEditor?.frame = title.frame
       guard let branch = display.branch else { return }
       let mark: UIView = harness.image == nil ? title : harness
       let beyond = max(0, (branch.rowHeight - bounds.height) / 2)
@@ -268,19 +258,29 @@
         x: SessionFamilyMetrics.connectorX, y: bounds.minY - beyond,
         width: SessionFamilyMetrics.connectorEnd - SessionFamilyMetrics.connectorX,
         height: bounds.height + 2 * beyond)
-      let path = SessionFamilyConnector(
-        turn: mark.convert(mark.bounds, to: self).midY - rect.minY, continues: branch.continues,
-        cornerRadius: SessionFamilyMetrics.connectorRadius
-      ).path(in: rect)
       let transform =
         rtl
         ? CGAffineTransform(translationX: bounds.maxX, y: 0).scaledBy(x: -1, y: 1)
         : CGAffineTransform(translationX: bounds.minX, y: 0)
-      connector?.path = path.applying(transform).cgPath
+      connector?.path = SessionFamilyConnector(
+        turn: mark.convert(mark.bounds, to: self).midY - rect.minY, continues: branch.continues,
+        cornerRadius: SessionFamilyMetrics.connectorRadius
+      ).path(in: rect, transform: transform)
     }
   }
 
   extension MobileSessionFaceView {
+    func installTitleEditor(delegate: any UITextFieldDelegate) -> UITextField {
+      let editor = UITextField()
+      editor.delegate = delegate
+      editor.font = title.font
+      editor.returnKeyType = .done
+      editor.placeholder = String(localized: "Title")
+      editor.accessibilityIdentifier = "session-row-rename-field"
+      titleEditor = editor
+      return editor
+    }
+
     fileprivate struct Sizes {
       var title = CGSize.zero
       var goal = CGSize.zero

@@ -1,206 +1,184 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
 
-extension EnvironmentValues {
-  /// How ``MarkdownView`` renders agent output; rich everywhere except where a transcript row
-  /// opts in with ``SwiftUICore/View/agentOutputRendering()``.
-  @Entry var markdownOutputRendering = OutputRendering.rich
-}
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
-extension View {
-  /// Renders the ``MarkdownView``s below with the transcript's Output rendering setting. Only
-  /// agent output opts in; plans, decisions and other rich content stay rich.
-  func agentOutputRendering() -> some View { modifier(AgentOutputRendering()) }
-}
+extension NativeViewContext {
+  var markdownOutputRendering: OutputRendering {
+    get { self[MarkdownOutputRenderingOption.self] }
+    set { self[MarkdownOutputRenderingOption.self] = newValue }
+  }
 
-private struct AgentOutputRendering: ViewModifier {
-  @Environment(\.transcriptAppearance) private var appearance
-
-  func body(content: Content) -> some View {
-    content.environment(\.markdownOutputRendering, appearance.outputRendering)
+  private enum MarkdownOutputRenderingOption: NativeContextKey {
+    static let defaultValue = OutputRendering.rich
   }
 }
 
-/// Agent output in the configured rendering: Plain source, Styled terminal markdown, or the
-/// chat's rich markdown. Streaming text ends with a block cursor.
-struct CLIOutputText: View {
+struct CLIOutputText {
   let text: String
   let isStreaming: Bool
   var linkedText: LinkedChatText?
-  @Environment(\.transcriptAppearance) private var appearance
-  @Environment(\.cliPalette) private var palette
 
-  var body: some View {
-    switch appearance.outputRendering {
+  func makeView(in context: NativeViewContext) -> NativeView {
+    switch context.transcriptAppearance.outputRendering {
     case .plain:
-      CLISourceText(text: text, isStreaming: isStreaming, referenceSpans: linkedText?.spans ?? [])
-    case .styled: CLIStyledMarkdown(text: linkedText?.markdown ?? text, isStreaming: isStreaming)
+      return CLISourceText(
+        text: text, isStreaming: isStreaming, referenceSpans: linkedText?.spans ?? []
+      ).makeView(in: context)
+    case .styled:
+      return CLIStyledMarkdown(text: linkedText?.markdown ?? text, isStreaming: isStreaming)
+        .makeView(in: context)
     case .rich:
-      VStack(alignment: .leading, spacing: 0) {
-        MarkdownView(text, isStreaming: isStreaming, linkedText: linkedText).foregroundStyle(
-          palette.body.color)
-        if isStreaming {
-          Text(CLICursor.attributed(palette)).cliFont().accessibilityHidden(true)
-        }
-      }
+      let body = MarkdownView(text, isStreaming: isStreaming, linkedText: linkedText).makeView(
+        in: context)
+      guard isStreaming else { return body }
+      return NativeStack(.vertical, views: [body, Self.cursor(in: context)])
     }
+  }
+
+  static func cursor(in context: NativeViewContext) -> NativeView {
+    contentLabel(
+      CLICursor.glyph, font: context.cliFont(),
+      color: context.cliPalette.body.color.applyingOpacity(0.75))
   }
 }
 
-/// A user message in CLI style: a full-width band with a dim `›` prompt and the text as typed.
-struct CLIUserBand: View, Equatable {
+struct CLIUserBand: Equatable {
   let row: Row
   let decoration: MessageDecoration
-  @Environment(\.conversationActions) private var actions
-  @Environment(\.cliPalette) private var palette
-  @FocusState private var actionsFocused: Bool
-  @RowDisclosure private var disclosure
 
-  static func == (lhs: Self, rhs: Self) -> Bool {
-    lhs.row == rhs.row && lhs.decoration == rhs.decoration
-  }
-
-  /// A message from another session starts collapsed to its sender and first line, as in chat.
-  private var isCollapsedOrigin: Bool {
-    row.originSessionId != nil
-      && !(disclosure.choice(SessionOrigin.disclosureKey(row.id)) ?? false)
-  }
-
-  var body: some View {
-    Group {
-      if row.awaitingAgentSince != nil {
-        VStack(alignment: .trailing, spacing: Theme.Spacing.extraSmall) {
-          band.opacity(0.7)
-          actionRow.transcriptColumn()
-        }
-      } else {
-        band
-      }
-    }
-    .messageActionsHost(
-      row: row, actions: actions, pinned: false,
-      showsOnTouch: decoration.showsActions || row.awaitingAgentSince != nil, focus: $actionsFocused
-    )
-    .accessibilityElement(children: .contain)
-    .accessibilityLabel(speaker)
-    .accessibilityIdentifier("message-\(row.id)")
-  }
-
-  private var actionRow: some View {
-    MessageActionRow(
-      row: row, actions: actions, timestamp: decoration.timestamp, focus: $actionsFocused)
-  }
-
-  private var band: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let awaiting = row.awaitingAgentSince != nil
+    let host = MessageActionsHost(
+      row: row, pinned: awaiting, showsOnTouch: decoration.showsActions || awaiting, in: context
+    ) { values, focus in
+      let band = NativeStack(
+        .vertical, insets: .init(horizontal: 0, vertical: CLIMetrics.bandPadding))
+      band.backdrop = ThemeBackdrop(
+        .card(tint: .system(values.cliPalette.band.color)), in: values, radius: 0)
+      let stack = NativeStack(.vertical, spacing: Theme.Spacing.small)
       if let origin = row.originSessionId {
-        if isCollapsedOrigin {
-          CollapsedSessionMessage(sessionID: origin, preview: SessionOrigin.preview(row.text)) {
-            disclosure.choose(true, for: SessionOrigin.disclosureKey(row.id))
-          }
-        } else {
-          SessionOriginHeader(sessionID: origin) {
-            disclosure.choose(false, for: SessionOrigin.disclosureKey(row.id))
-          }
-        }
+        stack.append(originContent(origin, in: values))
+      } else if !row.text.isEmpty {
+        stack.append(prompt(in: values))
       }
-      if !row.text.isEmpty, !isCollapsedOrigin {
-        CLIUserText(
-          text: UserPrompt.source(row), references: decoration.promptReferences,
-          tintsCommand: row.originSessionId == nil && row.attachments.isEmpty
-            && QuestionReplyMarkdown.text(row.questionReplies) == nil)
+      appendMessageDetails(row, to: stack, in: values)
+      if let outcome = row.startupDelivery {
+        stack.append(StartupDeliveryLabel(outcome: outcome, rowID: row.id).makeView(in: values))
       }
-      AttachmentStrip(attachments: row.attachments)
-      if let activity = row.activity {
-        UnsupportedContentView(activity: activity, rowID: row.id)
+      band.append(
+        CLIMarkedContent(
+          stack, marker: values.cliMarker("›", color: values.cliPalette.prompt), in: values))
+      let actions = MessageActionRow(
+        row: row, actions: values.conversationActions, timestamp: decoration.timestamp, focus: focus
+      ).makeView(in: values)
+      if awaiting {
+        band.fade(0.7)
+        return NativeStack(.vertical, spacing: Theme.Spacing.extraSmall, views: [band, actions])
       }
-      if let outcome = row.startupDelivery { StartupDeliveryLabel(outcome: outcome, rowID: row.id) }
-      if row.interrupted { CLIInterruptedLine(rowID: row.id) }
+      #if os(macOS)
+        return CLIActionOverlay(band, buttons: actions)
+      #else
+        return values.messageActionsRevealed
+          ? NativeStack(.vertical, views: [band, actions]) : band
+      #endif
     }
-    .cliMarker(Text(verbatim: "\u{203A}").foregroundStyle(palette.prompt.color))
-    .overlay(alignment: .topTrailing) {
-      if row.awaitingAgentSince == nil {
-        CLIActionCluster { actionRow }.offset(y: -CLIMetrics.bandPadding)
-      }
-    }
-    .transcriptColumn()
-    .padding(.vertical, CLIMetrics.bandPadding)
-    .background(palette.band.color)
+    host.describeContent(speaker)
+    return host.named("message-\(row.id)")
   }
 
-  /// Who VoiceOver says sent the message.
+  private func originContent(_ session: String, in context: NativeViewContext) -> NativeView {
+    let expanded = RowDisclosure(context).binding(SessionOrigin.disclosureKey(row.id))
+    return ObservedContent(
+      reading: { expanded.value },
+      render: { shown in
+        guard shown else {
+          return CollapsedSessionMessage(
+            sessionID: session, preview: SessionOrigin.preview(row.text)
+          ) {
+            expanded.value = true
+          }.makeView(in: context)
+        }
+        let header = SessionOriginHeader(sessionID: session) { expanded.value = false }.makeView(
+          in: context)
+        if row.text.isEmpty { return header }
+        return NativeStack(
+          .vertical, spacing: Theme.Spacing.small, views: [header, prompt(in: context)])
+      })
+  }
+
+  private func prompt(in context: NativeViewContext) -> NativeView {
+    CLIUserText(
+      text: UserPrompt.source(row), references: decoration.promptReferences,
+      tintsCommand: row.originSessionId == nil && row.attachments.isEmpty
+        && QuestionReplyMarkdown.text(row.questionReplies) == nil
+    ).makeView(in: context)
+  }
+
   private var speaker: String {
     if row.originSessionId != nil { return "Another session said" }
     return decoration.showsAvatar ? "\(row.author ?? "Someone") said" : "You said"
   }
 }
 
-/// An assistant message in CLI style: a `•` bullet in the gutter, then the output.
-struct CLIAssistantBlock: View, Equatable {
+struct CLIAssistantBlock: Equatable {
   let row: Row
   let decoration: MessageDecoration
-  @Environment(\.conversationActions) private var actions
-  @Environment(\.cliPalette) private var palette
-  @FocusState private var actionsFocused: Bool
-  private(set) var size = CLIFontSize()
 
-  static func == (lhs: Self, rhs: Self) -> Bool {
-    lhs.row == rhs.row && lhs.decoration == rhs.decoration
-  }
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: size.line) {
+  func makeView(in context: NativeViewContext) -> NativeView {
+    MessageActionsHost(row: row, pinned: false, showsOnTouch: decoration.showsActions, in: context)
+    { values, focus in
+      let stack = NativeStack(.vertical, spacing: CLIFontSize(values).line)
       if row.text.isEmpty, row.isStreaming {
-        Text(CLICursor.attributed(palette))
-          .cliFont()
-          .accessibilityLabel("Preparing a reply")
+        let cursor = CLIOutputText.cursor(in: values)
+        cursor.describeContent("Preparing a reply")
+        stack.append(cursor)
       } else {
-        CLIOutputText(
-          text: row.text, isStreaming: row.isStreaming, linkedText: decoration.linkedText
-        )
-        .accessibilityIdentifier("message-text-\(row.id)")
+        stack.append(
+          CLIOutputText(
+            text: row.text, isStreaming: row.isStreaming, linkedText: decoration.linkedText
+          )
+          .makeView(in: values).named("message-text-\(row.id)"))
       }
-      AttachmentStrip(attachments: row.attachments)
-      if let activity = row.activity { UnsupportedContentView(activity: activity, rowID: row.id) }
-      if row.interrupted { CLIInterruptedLine(rowID: row.id) }
-      #if !os(macOS)
-        // Touch shows the latest answer's actions under it, as chat does; the turn's footer
-        // line already gives the time.
-        if !row.isStreaming {
-          MessageActionRow(row: row, actions: actions, focus: $actionsFocused)
-        }
+      appendMessageDetails(row, to: stack, in: values)
+      let body = CLIMarkedContent(
+        stack, marker: values.cliMarker("•", color: values.cliPalette.bullet), in: values)
+      guard !row.isStreaming else { return body }
+      let actions = MessageActionRow(
+        row: row, actions: values.conversationActions, timestamp: decoration.timestamp, focus: focus
+      ).makeView(in: values)
+      #if os(macOS)
+        return CLIActionOverlay(body, buttons: actions)
+      #else
+        if values.messageActionsRevealed { stack.append(actions) }
+        return body
       #endif
-    }
-    .cliMarker(Text(verbatim: "\u{2022}").foregroundStyle(palette.bullet.color))
-    #if os(macOS)
-      .overlay(alignment: .topTrailing) {
-        if !row.isStreaming {
-          CLIActionCluster {
-            MessageActionRow(
-              row: row, actions: actions, timestamp: decoration.timestamp, focus: $actionsFocused)
-          }
-        }
-      }
-    #endif
-    .transcriptColumn()
-    .messageActionsHost(
-      row: row, actions: actions, pinned: false, showsOnTouch: decoration.showsActions,
-      focus: $actionsFocused
-    )
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("message-\(row.id)")
+    }.named("message-\(row.id)")
   }
 }
 
-/// "Interrupted", as a dim terminal line.
-struct CLIInterruptedLine: View {
-  let rowID: String
-  @Environment(\.cliPalette) private var palette
+private func appendMessageDetails(_ row: Row, to stack: NativeStack, in context: NativeViewContext)
+{
+  if !row.attachments.isEmpty {
+    stack.append(AttachmentStrip(attachments: row.attachments).makeView(in: context))
+  }
+  if let activity = row.activity {
+    stack.append(UnsupportedContentView(activity: activity, rowID: row.id).makeView(in: context))
+  }
+  if row.interrupted { stack.append(CLIInterruptedLine(rowID: row.id).makeView(in: context)) }
+}
 
-  var body: some View {
-    Text(verbatim: "\u{23BF} Interrupted")
-      .foregroundStyle(palette.dim.color)
-      .cliFont()
-      .accessibilityLabel("Interrupted")
-      .accessibilityIdentifier("message-interrupted-\(rowID)")
+struct CLIInterruptedLine {
+  let rowID: String
+
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let label = contentLabel(
+      "⎿ Interrupted", font: context.cliFont(), color: context.cliPalette.dim.color)
+    label.describeContent("Interrupted")
+    return label.named("message-interrupted-\(rowID)")
   }
 }

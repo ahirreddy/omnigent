@@ -21,6 +21,8 @@ public import OmnigentCoreFFI
 public final class SessionListStore {
   /// Every known session, by id, with any expected status applied.
   public private(set) var sessionsByID: [String: SessionSummary] = [:]
+  /// Window restoration needs only membership and archive changes, independent of row activity.
+  public private(set) var archivedByID: [String: Bool] = [:]
   /// Each known session's attention (Needs you > Failed > Working > Unread > Idle), by id.
   public private(set) var attentionByID: [String: SessionAttention] = [:]
   /// Totals across every known session. `sessionsNeedingYou` is the badge number (sidebar Inbox
@@ -270,8 +272,7 @@ extension SessionListStore {
       let row = shownRow(id)
       let previous = sessionsByID[id]
       guard row != previous else { continue }
-      changed.summaries.append(id)
-      if row?.withoutActivity != previous?.withoutActivity { changed.withoutActivity.append(id) }
+      changed.record(id, from: previous, to: row)
       if row?.placement != previous?.placement { moves = true }
       if let row { rows.append(row) } else { removed.append(id) }
     }
@@ -285,6 +286,9 @@ extension SessionListStore {
       withMutation(keyPath: \.sessionsByID) {
         for row in rows { _sessionsByID[row.id] = row }
         for id in removed { _sessionsByID[id] = nil }
+      }
+      if !changed.membership.isEmpty {
+        changed.updateMembership(&archivedByID, from: _sessionsByID)
       }
       setAttention(change.attention)
     }

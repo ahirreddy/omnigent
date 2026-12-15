@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -121,9 +121,16 @@
         "Couldn\u{2019}t load suggestions.", "Retry suggestions",
         "Couldn\u{2019}t load automation failures.", "Retry automations",
         "Couldn\u{2019}t save your response to this suggestion. Try again.",
-        "Load more suggestions", "Check more automations",
       ] {
         #expect(shown.contains(text), "\(text) in \(shown)")
+      }
+      let buttons = screen.allViews.compactMap { $0 as? NSButton }
+      for (identifier, title) in [
+        ("inbox-load-more-suggestions", "Load more suggestions"),
+        ("inbox-check-more-automations", "Check more automations"),
+      ] {
+        let button = try #require(buttons.first { $0.accessibilityIdentifier() == identifier })
+        #expect(!button.isHiddenOrHasHiddenAncestor && button.title == title)
       }
     }
 

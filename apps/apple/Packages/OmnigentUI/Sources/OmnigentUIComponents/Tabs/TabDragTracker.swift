@@ -1,5 +1,19 @@
+import CoreGraphics
+import Foundation
 public import Observation
-import SwiftUI
+public import OmnigentPlatform
+
+extension NativeViewContext {
+  /// The window’s shared tracker for strip drags and workspace drop targets.
+  public var tabDragTracker: TabDragTracker? {
+    get { self[TrackerKey.self] }
+    set { self[TrackerKey.self] = newValue }
+  }
+
+  private enum TrackerKey: NativeContextKey {
+    static let defaultValue: TabDragTracker? = nil
+  }
+}
 
 /// Tracks a tab dragged out of the strip so the content can preview and take the drop. The
 /// shell puts one in the environment; the strip reports the pointer, the split view its frame.
@@ -108,15 +122,4 @@ nonisolated enum TabDropPayload {
     }
   }
 
-  extension View {
-    func tabReorder(
-      _ tab: String, in scope: UUID, move: @escaping (String, String) -> Bool
-    ) -> some View {
-      draggable(TabReorderDrag(scope: scope, tab: tab))
-        .dropDestination(for: TabReorderDrag.self) { items, _ in
-          guard let source = TabReorderDrag.source(in: items, scope: scope) else { return false }
-          return move(source, tab)
-        }
-    }
-  }
 #endif

@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -51,16 +51,16 @@
 
     func screen(
       _ state: InboxViewState, actions: InboxActions? = nil, height: CGFloat = 900
-    ) -> OffscreenWindow<some View> {
+    ) -> OffscreenWindow<NSView> {
       SystemSideEffects.reset()
       var state = state
       state.now = now
       return OffscreenWindow(
-        InboxView(state: state, actions: actions ?? self.actions).defaultAppStorage(store),
+        InboxView(state: state, actions: actions ?? self.actions, store: store).makeView(),
         width: 900, height: height)
     }
 
-    func screen(items: [InboxItem]) -> OffscreenWindow<some View> {
+    func screen(items: [InboxItem]) -> OffscreenWindow<NSView> {
       screen(InboxViewState(items: items))
     }
   }
@@ -310,16 +310,19 @@
       let screen = bed.screen(state)
       defer { screen.close() }
       #expect(try screen.shows("Checking remaining sessions"))
-      // The list itself is a control too, so the button is the last one of a button's height.
-      let button = try #require(screen.buttonFrames.last { $0.height < 40 })
-      try screen.click(CGPoint(x: button.midX, y: button.midY))
+      let button = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }
+          .first { $0.accessibilityIdentifier() == "inbox-load-more" })
+      try screen.click(button)
       #expect(log.entries == ["more"])
       state.isLoadingMoreSessions = true
       let loading = bed.screen(state)
       defer { loading.close() }
-      // A busy machine can take more than one settle to draw the spinner's label.
-      _ = try MainLoop.settle(until: { try loading.shows("Loading\u{2026}") })
-      #expect(try loading.shows("Loading\u{2026}"))
+      let busy = try #require(
+        loading.allViews.compactMap { $0 as? NSButton }
+          .first { $0.accessibilityIdentifier() == "inbox-load-more" })
+      #expect(!busy.isEnabled && busy.title == "Loading\u{2026}")
+      #expect(!busy.accessibilityPerformPress())
       #expect(log.entries == ["more"])
     }
   }

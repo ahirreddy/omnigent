@@ -1,11 +1,13 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
-  extension DraftAttachmentStrip: UIViewRepresentable {
+  extension DraftAttachmentStrip: NativeControlConfiguration {
+    typealias Coordinator = MobileDraftAttachmentSource
     func makeCoordinator() -> MobileDraftAttachmentSource { MobileDraftAttachmentSource() }
 
-    func makeUIView(context: Context) -> UICollectionView {
+    typealias Control = UICollectionView
+    func makeControl(context: Context) -> UICollectionView {
       let layout = DraftAttachmentFlowLayout()
       layout.scrollDirection = .horizontal
       layout.minimumLineSpacing = Theme.Spacing.small
@@ -20,10 +22,10 @@
       context.coordinator.attach(view)
       return view
     }
-    func updateUIView(_ view: UICollectionView, context: Context) {
+    func refresh(_ view: UICollectionView, context: Context) {
       context.coordinator.update(self, environment: context.environment, in: view)
     }
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UICollectionView, context: Context)
+    func measure(_ proposal: ControlSizeLimit, control uiView: UICollectionView, context: Context)
       -> CGSize?
     {
       CGSize(
@@ -68,7 +70,7 @@
       }
     }
     func update(
-      _ next: DraftAttachmentStrip, environment: EnvironmentValues, in collection: UICollectionView
+      _ next: DraftAttachmentStrip, environment: NativeViewContext, in collection: UICollectionView
     ) {
       let model = items ?? DraftAttachmentItems(next, environment: environment)
       items = model

@@ -2,10 +2,9 @@ internal import AppKit
 internal import Foundation
 internal import Observation
 internal import OmnigentBrowser
-internal import SwiftUI
 
 /// A window hosting `BrowserTabModel`s the way the app's tab strip will: one
-/// `BrowserTabContentView` for the selected tab, plus a plain row of tab chips so screenshots
+/// `BrowserTabController` for the selected tab, plus a plain row of tab chips so screenshots
 /// show each tab's favicon, title, profile and audio state. Proof scaffolding, not app UI.
 @Observable
 final class BrowserTabHarness {
@@ -42,7 +41,7 @@ final class BrowserTabHarness {
     environment.onOpenTab = { [weak self] model, _ in self?.add(model) }
     environment.onSwitchToTab = { [weak self] id in self?.selectedID = id }
     environment.onCloseTab = { [weak self] model in self?.close(model) }
-    window.contentView = NSHostingView(rootView: BrowserTabHarnessRoot(harness: self))
+    window.contentViewController = BrowserTabHarnessRoot(harness: self)
     window.level = .floating
     window.makeKeyAndOrderFront(nil)
   }
@@ -81,50 +80,98 @@ final class BrowserTabHarness {
   }
 }
 
-struct BrowserTabHarnessRoot: View {
-  let harness: BrowserTabHarness
+private final class BrowserTabHarnessRoot: NSViewController {
+  private weak var harness: BrowserTabHarness?
+  private let tabs = NSStackView()
+  private var selected: BrowserTabController?
+  private var models: [BrowserTabModel] = []
 
-  var body: some View {
-    VStack(spacing: 0) {
-      HStack(spacing: 6) {
-        ForEach(harness.tabs) { tab in
-          Button {
-            harness.selectedID = tab.id
-          } label: {
-            HStack(spacing: 6) {
-              if let image = tab.favicon?.image {
-                image.resizable().frame(width: 14, height: 14).accessibilityHidden(true)
-              } else {
-                Image(systemName: "globe").frame(width: 14, height: 14).accessibilityHidden(true)
-              }
-              Text(tab.displayTitle).lineLimit(1).frame(maxWidth: 140)
-              if tab.isAudible || tab.isMuted {
-                Image(systemName: tab.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                  .accessibilityLabel(tab.isMuted ? "Muted" : "Playing audio")
-              }
-              if tab.isPinned {
-                Image(systemName: "pin.fill").font(.caption2).accessibilityLabel("Pinned")
-              }
-              BrowserProfileAvatarView(profile: tab.profile, size: 14)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(
-              tab.id == harness.selectedID ? Color.primary.opacity(0.1) : Color.clear,
-              in: RoundedRectangle(cornerRadius: 7))
+  init(harness: BrowserTabHarness) {
+    self.harness = harness
+    super.init(nibName: nil, bundle: nil)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+  override func loadView() {
+    view = NSView(frame: CGRect(x: 0, y: 0, width: 1100, height: 760))
+    tabs.spacing = 6
+    tabs.distribution = .fillProportionally
+    view.addSubview(tabs)
+    refresh()
+  }
+
+  private func refresh() {
+    guard let harness else { return }
+    withObservationTracking {
+      models = harness.tabs
+      for button in tabs.arrangedSubviews { button.removeFromSuperview() }
+      for (index, tab) in models.enumerated() {
+        let button = NSButton(title: "", target: self, action: #selector(selectTab(_:)))
+        let title = NSMutableAttributedString()
+        let image =
+          tab.favicon?.image ?? NSImage(systemSymbolName: "globe", accessibilityDescription: nil)
+        if let image { append(image, to: title) }
+        title.append(NSAttributedString(string: " \(tab.displayTitle) "))
+        if tab.isAudible || tab.isMuted {
+          let icon = tab.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill"
+          if let symbol = NSImage(
+            systemSymbolName: icon,
+            accessibilityDescription: tab.isMuted ? "Muted" : "Playing audio")
+          {
+            append(symbol, to: title)
           }
-          .buttonStyle(.plain)
         }
-        Spacer()
+        if tab.isPinned,
+          let pin = NSImage(systemSymbolName: "pin.fill", accessibilityDescription: "Pinned")
+        {
+          append(pin, to: title)
+        }
+        append(BrowserProfileAvatar.image(for: tab.profile, size: 14), to: title)
+        button.attributedTitle = title
+        button.tag = index
+        button.bezelStyle = .rounded
+        button.bezelColor = tab.id == harness.selectedID ? .controlAccentColor : nil
+        button.setAccessibilityLabel(tab.displayTitle)
+        tabs.addArrangedSubview(button)
       }
-      .padding(6)
-      Divider()
-      if let selected = harness.selected {
-        BrowserTabContentView(model: selected, environment: harness.environment)
-          .id(selected.id)
-      } else {
-        Color.clear
+      if selected?.model !== harness.selected {
+        selected?.view.removeFromSuperview()
+        selected?.removeFromParent()
+        selected = harness.selected.map {
+          BrowserTabController(model: $0, environment: harness.environment)
+        }
+        if let selected {
+          addChild(selected)
+          view.addSubview(selected.view)
+        }
       }
+      view.needsLayout = true
+    } onChange: { [weak self] in
+      Task { @MainActor in self?.refresh() }
     }
+  }
+
+  private func append(_ image: NSImage, to title: NSMutableAttributedString) {
+    let icon = NSTextAttachment()
+    icon.image = image
+    icon.bounds = CGRect(x: 0, y: -2, width: 14, height: 14)
+    title.append(NSAttributedString(attachment: icon))
+  }
+
+  @objc private func selectTab(_ button: NSButton) {
+    guard models.indices.contains(button.tag) else { return }
+    harness?.selectedID = models[button.tag].id
+  }
+
+  override func viewDidLayout() {
+    super.viewDidLayout()
+    let bounds = view.bounds
+    tabs.frame = CGRect(
+      x: 6, y: bounds.height - 34,
+      width: max(0, min(bounds.width - 12, CGFloat(models.count) * 206)), height: 28)
+    selected?.view.frame = CGRect(
+      x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - 40))
   }
 }

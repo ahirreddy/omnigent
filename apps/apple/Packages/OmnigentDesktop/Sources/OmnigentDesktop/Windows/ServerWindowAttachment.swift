@@ -1,31 +1,29 @@
 import AppKit
-import SwiftUI
 
-/// Associates the scene's stable identity with the AppKit window that actually hosts it.
-struct ServerWindowAttachment: NSViewRepresentable {
-  let onWindow: (NSWindow) -> Void
-
-  func makeNSView(context: Context) -> Attachment { Attachment(frame: .zero) }
-
-  func updateNSView(_ view: Attachment, context: Context) {
-    view.onWindow = onWindow
+/// Associates loading content with a window before that content can receive routes.
+final class ServerWindowAttachment: NSView {
+  var onWindow: ((NSWindow) -> Void)? {
+    didSet { attach() }
   }
 
-  final class Attachment: NSView {
-    var onWindow: ((NSWindow) -> Void)? {
-      didSet { attach() }
-    }
+  override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    attach()
+  }
 
-    override func viewDidMoveToWindow() {
-      super.viewDidMoveToWindow()
-      attach()
-    }
+  private func attach() {
+    guard let window = unsafe self.window else { return }
+    onWindow?(window)
+  }
 
-    private func attach() {
-      guard let window = unsafe self.window else { return }
-      onWindow?(window)
+  static func autosave(_ name: String) -> ServerWindowAttachment {
+    let view = ServerWindowAttachment(frame: .zero)
+    view.onWindow = { window in
+      guard window.frameAutosaveName != name, window.setFrameAutosaveName(name) else { return }
+      _ = window.setFrameUsingName(name)
     }
+    return view
   }
 }

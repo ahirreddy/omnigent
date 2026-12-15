@@ -1,4 +1,4 @@
-import SwiftUI
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
@@ -16,24 +16,32 @@ struct PlanChecklist {
 }
 
 #if os(macOS)
-  extension PlanChecklist: NSViewRepresentable {
-    func makeNSView(context: Context) -> PlanChecklistScroll { PlanChecklistScroll(frame: .zero) }
-    func updateNSView(_ view: PlanChecklistScroll, context: Context) {
+  extension PlanChecklist: NativeControlConfiguration {
+    typealias Coordinator = Void
+    typealias Control = PlanChecklistScroll
+    func makeControl(context: Context) -> PlanChecklistScroll { PlanChecklistScroll(frame: .zero) }
+    func refresh(_ view: PlanChecklistScroll, context: Context) {
       view.update(self, style: PlanChecklistStyle(context.environment))
     }
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: PlanChecklistScroll, context: Context)
+    func measure(
+      _ proposal: ControlSizeLimit, control nsView: PlanChecklistScroll, context: Context
+    )
       -> CGSize?
     {
       nsView.size(at: proposal.width)
     }
   }
 #else
-  extension PlanChecklist: UIViewRepresentable {
-    func makeUIView(context: Context) -> PlanChecklistScroll { PlanChecklistScroll(frame: .zero) }
-    func updateUIView(_ view: PlanChecklistScroll, context: Context) {
+  extension PlanChecklist: NativeControlConfiguration {
+    typealias Coordinator = Void
+    typealias Control = PlanChecklistScroll
+    func makeControl(context: Context) -> PlanChecklistScroll { PlanChecklistScroll(frame: .zero) }
+    func refresh(_ view: PlanChecklistScroll, context: Context) {
       view.update(self, style: PlanChecklistStyle(context.environment))
     }
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: PlanChecklistScroll, context: Context)
+    func measure(
+      _ proposal: ControlSizeLimit, control uiView: PlanChecklistScroll, context: Context
+    )
       -> CGSize?
     {
       uiView.size(at: proposal.width)

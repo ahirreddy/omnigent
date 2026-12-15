@@ -1,8 +1,13 @@
-import OmnigentPlatform
-public import SwiftUI
+public import OmnigentPlatform
 import Synchronization
 
-extension View {
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
+
+extension NativeView {
   /// Counts a body evaluation under `name` for the Debug frame monitor; does nothing in Release.
   /// - Parameter name: The scope's name in the render counts.
   /// - Returns: The view, unchanged.
@@ -26,6 +31,17 @@ extension View {
     /// Counts one render of `name` while recording.
     static func count(_ name: String) {
       if isRecording { counts[name, default: 0] += 1 }
+    }
+
+    /// Includes native updates deferred to the next turn of the main actor.
+    static func recordingAsync(_ update: @MainActor () async throws -> Void) async rethrows
+      -> [String: Int]
+    {
+      counts = [:]
+      isRecording = true
+      defer { isRecording = false }
+      try await update()
+      return counts
     }
 
     /// Runs `update` and says what rendered during it.

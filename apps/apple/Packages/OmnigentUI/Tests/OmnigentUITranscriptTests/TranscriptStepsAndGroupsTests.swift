@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -12,22 +12,6 @@
   @MainActor @Observable
   private final class FoldTurn {
     var isLive = true
-  }
-
-  /// The sizes two reveals took.
-  @MainActor
-  private final class RevealedSizes {
-    var half: CGSize?
-    var empty: CGSize?
-  }
-
-  private struct FoldHost: View {
-    let turn: FoldTurn
-    let item: TranscriptItem
-
-    var body: some View {
-      WorkedFold(items: [item], isLive: turn.isLive, duration: nil, decorations: [:])
-    }
   }
 
   @Suite("Worked folds, diffs and sub-agents", .serialized)
@@ -42,23 +26,34 @@
     // MARK: Worked folds
 
     @Test("Clicking a settled turn's Worked header opens its steps, and again folds them")
-    func workedFold() throws {
+    func workedFold() async throws {
       let item = TranscriptItem.activity(TranscriptFixture.activityRow(.error, title: "A step"))
       let screen = transcriptScreen(
-        WorkedFold(items: [item], isLive: false, duration: 12, decorations: [:]))
+        { context in
+          WorkedFold(items: [item], isLive: false, duration: 12, decorations: [:]).makeView(
+            in: context)
+        })
       defer { screen.close() }
       #expect(try !screen.shows("A step"))
       try screen.clickControl(at: 0)
-      #expect(try screen.shows("A step"))
+      #expect(try await screen.waitUntil { try screen.shows("A step") })
       try screen.clickControl(at: 0)
-      #expect(try !screen.shows("A step"))
+      #expect(try await screen.waitUntil { try !screen.shows("A step") })
     }
 
     @Test("Steps the turn has finished close by themselves; ones the reader opened stay open")
     func foldFollowsTheTurnUnlessTheReaderChose() async throws {
       let item = TranscriptItem.activity(TranscriptFixture.activityRow(.error, title: "A step"))
       let turn = FoldTurn()
-      let screen = transcriptScreen(FoldHost(turn: turn, item: item))
+      let screen = transcriptScreen { context in
+        let values = context.setting(\.transcriptDisclosures, TranscriptDisclosures())
+        return ObservedContent(
+          reading: { turn.isLive },
+          render: { live in
+            WorkedFold(items: [item], isLive: live, duration: nil, decorations: [:]).makeView(
+              in: values)
+          })
+      }
       defer { screen.close() }
       #expect(try screen.shows("A step"), "open while the turn is on these steps")
 
@@ -68,6 +63,7 @@
       try screen.clickControl(at: 0)
       #expect(try await screen.waitUntil { try screen.shows("A step") })
       turn.isLive = true
+      await screen.settleTasks()
       turn.isLive = false
       try await letTasksRun(screen, milliseconds: 400)
       #expect(try screen.shows("A step"), "the reader's choice outlasts the turn's")
@@ -75,33 +71,24 @@
 
     @Test("A reveal shows its content by height, a part at a time")
     func revealLayout() {
-      var layout = RevealLayout(progress: 0.25)
-      #expect(layout.animatableData == 0.25)
-      layout.animatableData = 0.5
-      let sizes = RevealedSizes()
-      let screen = OffscreenWindow(
-        VStack {
-          layout { Color.clear.frame(width: 100, height: 80) }
-            .onGeometryChange(for: CGSize.self) {
-              $0.size
-            } action: {
-              sizes.half = $0
-            }
-          RevealLayout(progress: 1) {}
-            .onGeometryChange(for: CGSize.self) {
-              $0.size
-            } action: {
-              sizes.empty = $0
-            }
-        }, width: 200, height: 200)
+      let layout = RevealLayout(progress: 0.25)
+      #expect(layout.contentSizeThatFits() == .zero)
+      let child = SizedContent(NSView(), width: 100, height: 80)
+      layout.content = child
+      #expect(layout.contentSizeThatFits() == CGSize(width: 100, height: 20))
+      layout.progress = 0.5
+      #expect(layout.contentSizeThatFits() == CGSize(width: 100, height: 40))
+      let screen = OffscreenWindow(layout, width: 100, height: 40)
       defer { screen.close() }
-      screen.settle()
-      #expect(sizes.half == CGSize(width: 100, height: 40))
-      #expect(sizes.empty == .zero)
+      #expect(layout.clipsToBounds)
+      #expect(child.frame == CGRect(x: 0, y: 0, width: 100, height: 80))
     }
 
-    // MARK: Diffs
+  }
 
+  // MARK: Diffs
+
+  extension TranscriptStepsAndGroupsTests {
     private func longDiff(_ count: Int) -> DiffSummary {
       DiffSummary(
         files: ["a.swift"], added: count, removed: 0,
@@ -110,14 +97,19 @@
 
     @Test("A long diff stops at the limit and says how much is left, or offers the rest")
     func longDiffFolds() throws {
-      let named = transcriptScreen(DiffView(diff: longDiff(5), maxLines: 2))
+      let named = transcriptScreen({ context in
+        DiffView(diff: longDiff(5), maxLines: 2).makeView(in: context)
+      })
       defer { named.close() }
       #expect(try named.shows("3 more lines"))
       #expect(try !named.shows("+line 2"))
 
       let log = self.log
       let offered = transcriptScreen(
-        DiffView(diff: longDiff(5), maxLines: 2, showAll: { log.add("show all") }))
+        { context in
+          DiffView(diff: longDiff(5), maxLines: 2, showAll: { log.add("show all") }).makeView(
+            in: context)
+        })
       defer { offered.close() }
       try offered.clickElement("preview-show-all")
       #expect(log.entries == ["show all"])
@@ -128,11 +120,34 @@
       }
       #expect(log.entries == ["show all", "show all"])
 
-      let wrapped = transcriptScreen(DiffView(diff: longDiff(1), wrapsLines: true).fixedSize())
+      let content = DiffView(diff: longDiff(1), wrapsLines: true).makeView(in: .init())
+      let ideal = content.contentSizeThatFits()
+      let wrapped = transcriptScreen(content, width: ideal.width, height: ideal.height)
       defer { wrapped.close() }
       let lines = try #require(wrapped.allViews.compactMap { $0 as? InnerScrollView }.first)
       #expect(lines.bounds.width > 0 && lines.bounds.height > 0)
       #expect(try wrapped.shows("+line 0"))
+    }
+
+    @Test("Showing the rest of a compact decision diff keeps the selected text in its editor")
+    func compactDecisionDiff() throws {
+      let source = (["--- a/sample", "+++ b/sample"] + (1...10).map { "+line \($0)" }).joined(
+        separator: "\n")
+      let view = PreviewBlock(text: source).makeView(in: .init().setting(\.layoutWidth, .compact))
+      let screen = OffscreenWindow(NativeStack(views: [view]), width: 360, height: 660)
+      defer { screen.close() }
+      let text = try #require(
+        screen.allViews.compactMap { $0 as? NSTextView }.first {
+          $0.accessibilityIdentifier() == "transcript-diff-lines"
+        })
+      #expect(!text.string.contains("+line 10"))
+      let selected = NSRange(try #require(text.string.range(of: "+line 1")), in: text.string)
+      text.setSelectedRange(selected)
+      let height = view.bounds.height
+      try screen.clickElement("preview-show-all")
+      #expect(screen.allViews.contains(text))
+      #expect(text.string == source && text.selectedRange() == selected)
+      #expect(view.bounds.height > height)
     }
 
     @Test("A diff keeps an exact multiline selection across wrapping and copies its entire patch")
@@ -143,9 +158,10 @@
         .init(kind: .context, text: " omitted context"),
       ]
       let diff = DiffSummary(files: ["sample.swift"], added: 1, removed: 1, lines: lines)
-      let screen = OffscreenWindow(
-        DiffView(diff: diff, maxLines: 4, codeFont: .system(size: 19, design: .monospaced)),
-        width: 370, height: 220)
+      let panel = DiffView(
+        diff: diff, maxLines: 4, codeFont: .monospacedSystemFont(ofSize: 19, weight: .regular)
+      ).makeView(in: .init())
+      let screen = OffscreenWindow(panel, width: 370, height: 220)
       defer { screen.close() }
       let text = try #require(
         screen.allViews.compactMap { $0 as? NSTextView }.first {
@@ -165,8 +181,9 @@
       let pasteboard = SystemSideEffects.pasteboard
       #expect(text.writeSelection(to: pasteboard, types: text.writablePasteboardTypes))
       #expect(pasteboard.string(forType: .string) == selected)
-      screen.host.rootView = DiffView(
-        diff: diff, maxLines: 4, codeFont: .system(size: 21), wrapsLines: true)
+      panel.apply(
+        DiffView(diff: diff, maxLines: 4, codeFont: .systemFont(ofSize: 21), wrapsLines: true),
+        in: .init())
       screen.settle()
       #expect(text.selectedRange() == range)
       #expect(screen.window.firstResponder === text)
@@ -183,7 +200,9 @@
       let text = "+" + String(repeating: "identifier ", count: 28)
       let diff = DiffSummary(
         files: [], added: 1, removed: 0, lines: [.init(kind: .added, text: text)])
-      let screen = OffscreenWindow(DiffView(diff: diff), width: 300, height: 180)
+      let panel = DiffView(diff: diff).makeView(in: .init())
+      let stack = NativeStack(views: [panel])
+      let screen = OffscreenWindow(stack, width: 300, height: 720)
       defer { screen.close() }
       let view = try #require(
         screen.allViews.compactMap { $0 as? NSTextView }.first {
@@ -202,7 +221,8 @@
       #expect(view.bounds.width > inner.contentView.bounds.width + 50)
       #expect(inner.accepts(try wheel(-40, 0)))
       #expect(try !inner.accepts(wheel(0, -40)))
-      screen.host.rootView = DiffView(diff: diff, wrapsLines: true)
+      panel.apply(DiffView(diff: diff, wrapsLines: true), in: .init())
+      stack.invalidateMeasurement()
       screen.settle()
       #expect(!inner.hasHorizontalScroller)
       #expect(view.bounds.width <= inner.contentView.bounds.width + 0.5)
@@ -217,7 +237,9 @@
         .init(kind: .context, text: " context"),
       ]
       let diff = DiffSummary(files: [], added: 1, removed: 1, lines: lines)
-      let screen = OffscreenWindow(DiffView(diff: diff, wrapsLines: true), width: 300, height: 160)
+      let screen = OffscreenWindow(
+        DiffView(diff: diff, wrapsLines: true).makeView(in: NativeViewContext()), width: 300,
+        height: 160)
       defer { screen.close() }
       let text = try #require(
         screen.allViews.compactMap { $0 as? NSTextView }.first {
@@ -253,6 +275,9 @@
       }
     }
 
+  }
+
+  extension TranscriptStepsAndGroupsTests {
     @Test("A write's arguments show as the file's diff instead of raw arguments")
     func editDiffStandsIn() throws {
       let arguments = #"{"file_path":"a.txt","content":"hello"}"#
@@ -262,7 +287,9 @@
       )
       let result = TranscriptFixture.toolResult(
         "result", callID: "call", output: #"{"created": true}"#)
-      let screen = transcriptScreen(ToolRowView(entry: ToolEntry(call: call, result: result)))
+      let screen = transcriptScreen({ context in
+        ToolRowView(entry: ToolEntry(call: call, result: result)).makeView(in: context)
+      })
       defer { screen.close() }
       try screen.clickControl(at: 0)
       #expect(try screen.shows("+hello"))
@@ -274,7 +301,7 @@
       let entry = ToolEntry(
         call: TranscriptFixture.toolCall("call", summary: "ls -la"),
         result: TranscriptFixture.toolResult("result", callID: "call", output: "total 0"))
-      let screen = transcriptScreen(ToolRowView(entry: entry))
+      let screen = transcriptScreen({ context in ToolRowView(entry: entry).makeView(in: context) })
       defer { screen.close() }
       let menu = try #require(try screen.firstContextMenu())
       try screen.choose("Copy Input", in: menu)
@@ -287,7 +314,10 @@
     @Test("A cancelled step isn't drawn as finished")
     func cancelledStep() throws {
       let screen = transcriptScreen(
-        ActivityStatusView(isRunning: false, isFailure: false, status: "Cancelled"))
+        { context in
+          ActivityStatusView(isRunning: false, isFailure: false, status: "Cancelled").makeView(
+            in: context)
+        })
       defer { screen.close() }
       #expect(screen.controlFrames.isEmpty)
     }
@@ -298,7 +328,10 @@
     func subagentRequestInline() throws {
       let state = PreviewData.subagentConversation
       let screen = transcriptScreen(
-        TranscriptView(state: state, actions: ConversationActions(respond: { _, _ in })),
+        { context in
+          TranscriptView(state: state, actions: ConversationActions(respond: { _, _ in })).makeView(
+            in: context)
+        },
         height: 900)
       defer { screen.close() }
       screen.settle(0.3)

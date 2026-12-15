@@ -1,222 +1,98 @@
-public import SwiftUI
+import OmnigentPlatform
 
 #if os(macOS)
-  internal import AppKit
-  internal import UniformTypeIdentifiers
+  import AppKit
+  import UniformTypeIdentifiers
+#else
+  import UIKit
 #endif
 
-/// One profile's history, grouped by day, with search and removal. `open` loads a page (in the
-/// current tab, or a new one when `newTab` is true).
-public struct BrowserHistoryView: View {
-  private let store: BrowserHistoryStore
-  private let open: (URL, _ newTab: Bool) -> Void
-  private let clearData: (() -> Void)?
-  #if os(macOS)
-    @State private var query = ""
-    @State private var selection: Set<UUID> = []
-  #endif
-  @Environment(\.dismiss) private var dismiss
-
-  /// Creates the view.
-  public init(
-    store: BrowserHistoryStore, open: @escaping (URL, Bool) -> Void,
-    clearData: (() -> Void)? = nil
-  ) {
-    self.store = store
-    self.open = open
-    self.clearData = clearData
-  }
-
-  /// The view body.
-  public var body: some View {
-    #if os(macOS)
-      MacBrowserHistorySheet(
-        list: MacBrowserHistoryList(
-          visits: store.visits(matching: query), selection: $selection,
-          open: { url, newTab in
-            open(url, newTab)
-            if !newTab { dismiss() }
-          }, remove: { store.remove(visitIDs: [$0]) }),
-        query: $query, error: store.lastError?.localizedDescription,
-        removeSelected: { ids in
-          store.remove(visitIDs: ids)
-          selection = []
-        }, clearData: clearData, done: { dismiss() }
-      )
-      .browserSheetFrame(minWidth: 560, minHeight: 440)
-    #else
-      MobileBrowserHistorySheet(
-        store: store, open: open, clearData: clearData, dismiss: { dismiss() })
-    #endif
-  }
-}
-
-/// The bookmarks bar: one button per bookmark, menus for folders.
-struct BrowserBookmarksBar: View {
-  let store: BrowserBookmarkStore
-  let open: (URL, Bool) -> Void
-  let report: (BrowserError) -> Void
-
-  var body: some View {
-    ScrollView(.horizontal, showsIndicators: false) {
-      HStack(spacing: 2) {
-        ForEach(store.bar.children ?? []) { item in
-          BrowserBookmarkBarItem(item: item, store: store, open: open, report: report)
-        }
-      }
-      .padding(.horizontal, 8)
-    }
-    .frame(height: 26)
-    .buttonStyle(.borderless)
-    .font(.callout)
-    .accessibilityIdentifier("browser.bookmarksBar")
-  }
-}
-
-struct BrowserBookmarkBarItem: View {
-  let item: BrowserBookmark
-  let store: BrowserBookmarkStore
-  let open: (URL, Bool) -> Void
-  let report: (BrowserError) -> Void
-
-  var body: some View {
-    if item.isFolder {
-      Menu {
-        BrowserBookmarkMenuItems(items: item.children ?? [], open: open)
-      } label: {
-        Label(item.title, systemImage: "folder")
-      }
-      .menuStyle(.borderlessButton)
-      .fixedSize()
-    } else if let url = item.url {
-      Button {
-        open(url, false)
-      } label: {
-        Text(item.title).lineLimit(1).frame(maxWidth: 160)
-      }
-      .help(url.absoluteString)
-      .contextMenu {
-        Button("Open in New Tab") { open(url, true) }
-        Button("Delete") {
-          do throws(BrowserError) {
-            try store.remove(id: item.id)
-          } catch {
-            report(error)
-          }
-        }
-      }
-      .padding(.horizontal, 4)
-    }
-  }
-}
-
-/// Nested menu items for bookmark folders.
-struct BrowserBookmarkMenuItems: View {
-  let items: [BrowserBookmark]
-  let open: (URL, Bool) -> Void
-
-  var body: some View {
-    ForEach(items) { item in
-      if item.isFolder {
-        Menu(item.title) {
-          Self(items: item.children ?? [], open: open)
-        }
-      } else if let url = item.url {
-        Button(item.title) { open(url, false) }
-      }
-    }
-  }
-}
-
-/// Bookmarks of one profile: the bar and Other Bookmarks, with rename, delete and HTML import.
-public struct BrowserBookmarksManagerView: View {
+/// The bar and Other Bookmarks share one table. Only expanded branches get visible rows.
+final class BrowserBookmarksManagerView: BrowserSheetPanel {
   private let store: BrowserBookmarkStore
   private let open: (URL, Bool) -> Void
-  @State private var renaming: BrowserBookmark?
-  @State private var newTitle = ""
-  @State private var message: String?
-  @State private var error: BrowserError?
-  @Environment(\.dismiss) private var dismiss
+  private let list = BrowserRowList(rowHeight: 46)
+  private let observation = NativeObservation()
+  private var expanded: Set<UUID> = []
+  private var message: String?
+  private var error: BrowserError?
+  #if os(macOS)
+    private let load = BrowserButton("Import from HTML…", identifier: "browser.bookmarks.import")
+  #endif
 
-  /// Creates the manager.
-  public init(store: BrowserBookmarkStore, open: @escaping (URL, Bool) -> Void) {
+  init(store: BrowserBookmarkStore, open: @escaping (URL, Bool) -> Void) {
     self.store = store
     self.open = open
+    super.init(title: "Bookmarks")
+    identify("browser.bookmarks")
+    addSubview(list)
+    #if os(macOS)
+      load.image = NSImage(systemSymbolName: "square.and.arrow.down", accessibilityDescription: nil)
+      load.imagePosition = .imageLeading
+      load.pressed = { [weak self] in self?.importHTML() }
+      addSubview(load)
+    #endif
+    observation.observe { [weak self] in self?.refresh() }
   }
 
-  /// The view body.
-  public var body: some View {
-    VStack(spacing: 0) {
-      HStack {
-        Text("Bookmarks").font(.title2.bold())
-        Spacer()
-        #if os(macOS)
-          Button("Import from HTML…", systemImage: "square.and.arrow.down") { importHTML() }
-            .accessibilityIdentifier("browser.bookmarks.import")
-        #endif
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  private func refresh() {
+    var rows: [(BrowserBookmark, Int)] = []
+    func append(_ item: BrowserBookmark, level: Int) {
+      rows.append((item, level))
+      if level == 0 || expanded.contains(item.id) {
+        for child in item.children ?? [] { append(child, level: level + 1) }
       }
-      .padding(14)
-      List {
-        ForEach([store.bar, store.other]) { root in
-          Section(root.title) {
-            OutlineGroup(root.children ?? [], children: \.children) { item in
-              row(item)
-            }
-          }
-        }
-      }
-      Divider()
-      HStack {
-        if let message { Text(message).font(.caption).foregroundStyle(.secondary) }
-        if let error = error ?? store.lastError {
-          Text(error.localizedDescription).font(.caption).foregroundStyle(.red)
-        }
-        Spacer()
-        Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
-      }
-      .padding(12)
     }
-    .browserSheetFrame(minWidth: 520, minHeight: 420)
-    .alert("Rename", isPresented: .constant(renaming != nil)) {
-      TextField("Title", text: $newTitle)
-      Button("Save") {
-        if let item = renaming {
-          run { () throws(BrowserError) in try store.update(id: item.id, title: newTitle) }
-        }
-        renaming = nil
-      }
-      Button("Cancel", role: .cancel) { renaming = nil }
+    append(store.bar, level: 0)
+    append(store.other, level: 0)
+    list.show(rows) {
+      BrowserBookmarkRow()
+    } update: { [weak self] row, entry in
+      guard let self else { return }
+      let (item, level) = entry
+      row.apply(
+        item, level: level, expanded: expanded.contains(item.id),
+        actions: { level == 0 ? [] : self.actions(for: item) },
+        activate: { [weak self] in self?.activate(item) })
     }
-    .accessibilityIdentifier("browser.bookmarks")
+    updateMessage()
   }
 
-  private func row(_ item: BrowserBookmark) -> some View {
-    HStack {
-      Image(systemName: item.isFolder ? "folder" : "bookmark")
-        .foregroundStyle(.secondary)
-        .accessibilityHidden(true)
-      VStack(alignment: .leading, spacing: 1) {
-        Text(item.title).lineLimit(1)
-        if let url = item.url {
-          Text(BrowserHistoryStore.displayAddress(url)).font(.caption).foregroundStyle(.secondary)
-            .lineLimit(1)
-        }
-      }
+  private func activate(_ item: BrowserBookmark) {
+    if item.isFolder {
+      if !expanded.insert(item.id).inserted { expanded.remove(item.id) }
+      refresh()
+    } else if let url = item.url {
+      open(url, false)
+      dismissSheet()
     }
-    .contextMenu {
-      if let url = item.url {
-        Button("Open") {
-          open(url, false)
-          dismiss()
-        }
-        Button("Open in New Tab") { open(url, true) }
-      }
-      Button("Rename…") {
-        newTitle = item.title
-        renaming = item
-      }
-      Button("Delete") { run { () throws(BrowserError) in try store.remove(id: item.id) } }
+  }
+
+  private func actions(for item: BrowserBookmark) -> [BrowserMenuElement] {
+    var actions: [BrowserMenuElement] = []
+    if let url = item.url {
+      actions.append(BrowserMenus.action("Open") { [weak self] in self?.activate(item) })
+      actions.append(BrowserMenus.action("Open in New Tab") { [open] in open(url, true) })
     }
+    actions.append(BrowserMenus.action("Rename…") { [weak self] in self?.rename(item) })
+    actions.append(
+      BrowserMenus.action("Delete", destructive: true) { [weak self, store] in
+        self?.run { () throws(BrowserError) in try store.remove(id: item.id) }
+      })
+    return actions
+  }
+
+  private func updateMessage() {
+    let problem = error ?? store.lastError
+    showIssue(problem?.localizedDescription ?? message)
+    #if os(macOS)
+      issue.textColor = problem == nil ? .secondaryLabelColor : .systemRed
+    #else
+      issue.textColor = problem == nil ? .secondaryLabel : .systemRed
+    #endif
   }
 
   private func run(_ change: () throws(BrowserError) -> Void) {
@@ -226,17 +102,31 @@ public struct BrowserBookmarksManagerView: View {
     } catch let failure {
       error = failure
     }
+    updateMessage()
+  }
+
+  private func rename(_ item: BrowserBookmark) {
+    let panel = BrowserBookmarkRename(title: item.title) { [weak self, store] title in
+      self?.run { () throws(BrowserError) in try store.update(id: item.id, title: title) }
+    }
+    BrowserSheets.present(panel, from: self, width: 360, height: 186, initialFocus: panel.field)
   }
 
   #if os(macOS)
     private func importHTML() {
+      guard let window else { return }
       let panel = NSOpenPanel()
       panel.allowedContentTypes = [.html]
       panel.message = "Choose a bookmarks file exported from Chrome, Safari or Firefox."
-      guard panel.runModal() == .OK, let url = panel.url else { return }
+      panel.beginSheetModal(for: window) { [weak self] result in
+        guard result == .OK, let url = panel.url else { return }
+        self?.loadHTML(url)
+      }
+    }
+
+    private func loadHTML(_ url: URL) {
       do {
-        let data = try Data(contentsOf: url)
-        let count = try store.importHTML(data)
+        let count = try store.importHTML(Data(contentsOf: url))
         message = "Imported \(count) \(count == 1 ? "bookmark" : "bookmarks")."
         error = nil
       } catch let failure as BrowserError {
@@ -245,6 +135,122 @@ public struct BrowserBookmarksManagerView: View {
         error = .storageFailed(
           "Could not read \(url.lastPathComponent): \(failure.localizedDescription)")
       }
+      updateMessage()
     }
   #endif
+
+  override func arrange(in rect: CGRect) {
+    let frame = placeSheet(in: rect)
+    #if os(macOS)
+      let width = min(frame.width / 2, ceil(load.intrinsicContentSize.width) + 4)
+      load.frame = CGRect(
+        x: isLayoutRightToLeft ? frame.minX : frame.maxX - width,
+        y: heading.frame.midY - 14, width: width, height: 28)
+      heading.frame.size.width = max(1, frame.width - width - 8)
+      if isLayoutRightToLeft { heading.frame.origin.x = load.frame.maxX + 8 }
+    #endif
+    list.place(in: frame)
+  }
+}
+
+private final class BrowserBookmarkRename: BrowserSheetPanel {
+  let field = BrowserTextField("Title", identifier: "browser.bookmarks.title")
+  init(title: String, save: @escaping (String) -> Void) {
+    super.init(title: "Rename", action: "Save", cancelable: true)
+    field.value = title
+    addSubview(field)
+    done.pressed = { [weak self] in
+      guard let self else { return }
+      save(field.value)
+      dismissSheet()
+    }
+    field.submit = done.pressed
+    field.cancel = cancel.pressed
+  }
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  override func arrange(in rect: CGRect) {
+    let frame = placeSheet(in: rect)
+    field.frame = CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: controlHeight)
+  }
+}
+
+private final class BrowserBookmarkRow: NativeLayoutView {
+  private let title = BrowserLabel.browserLabel("")
+  private let address = BrowserLabel.browserLabel("", secondary: true)
+  private let image = BrowserImageView()
+  private let button = BrowserButton("", style: .plain)
+  private let more = BrowserPopupButton("More", symbol: "ellipsis.circle")
+  private let labels = NativeStack(spacing: 1)
+  private var level = 0
+
+  init() {
+    super.init(frame: .zero)
+    address.font = .preferredFont(forTextStyle: .caption1)
+    labels.append(title)
+    labels.append(address)
+    #if os(macOS)
+      image.contentTintColor = .secondaryLabelColor
+    #else
+      image.contentMode = .scaleAspectFit
+      image.tintColor = .secondaryLabel
+      labels.isUserInteractionEnabled = false
+    #endif
+    for child in [image, labels, button, more] as [BrowserPlatformView] { addSubview(child) }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  func apply(
+    _ item: BrowserBookmark, level: Int, expanded: Bool,
+    actions makeActions: () -> [BrowserMenuElement],
+    activate: @escaping () -> Void
+  ) {
+    let actions = makeActions()
+    self.level = level
+    title.browserText = item.title
+    title.font = .preferredFont(forTextStyle: level == 0 ? .headline : .body)
+    address.isHidden = item.url == nil
+    address.browserText = item.url.map(BrowserHistoryStore.displayAddress) ?? ""
+    image.isHidden = level == 0
+    button.isHidden = level == 0
+    more.isHidden = level == 0
+    button.pressed = activate
+    let symbol = item.isFolder ? (expanded ? "folder.fill" : "folder") : "bookmark"
+    let value = item.isFolder ? (expanded ? "Expanded" : "Collapsed") : address.browserText
+    #if os(macOS)
+      image.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+      button.setAccessibilityLabel(item.title)
+      button.setAccessibilityValue(value)
+      let menu = NSMenu()
+      for action in actions { menu.addItem(action) }
+      button.menu = actions.isEmpty ? nil : menu
+      self.menu = button.menu
+      more.setGroups([makeActions()])
+    #else
+      image.image = UIImage(systemName: symbol)
+      button.accessibilityLabel = item.title
+      button.accessibilityValue = value
+      button.menu = actions.isEmpty ? nil : UIMenu(children: actions)
+      more.setGroups([actions])
+    #endif
+    requestLayout()
+  }
+
+  override func arrange(in rect: CGRect) {
+    let offset = min(rect.width / 3, CGFloat(max(0, level - 1)) * 18) + 8
+    let rtl = isLayoutRightToLeft
+    let inset = image.isHidden ? offset : offset + 26
+    let end: CGFloat = more.isHidden ? 0 : 44
+    let width = max(0, rect.width - inset - end)
+    let height = labels.contentSizeThatFits(width: width).height
+    image.frame = CGRect(
+      x: rtl ? rect.width - offset - 18 : offset, y: rect.midY - 9, width: 18, height: 18)
+    labels.frame = CGRect(
+      x: rtl ? end : inset, y: floor(rect.midY - height / 2), width: width, height: height)
+    button.frame = CGRect(x: rtl ? end : 0, y: 0, width: rect.width - end, height: rect.height)
+    more.frame = CGRect(x: rtl ? 0 : rect.width - end, y: 0, width: end, height: rect.height)
+  }
 }

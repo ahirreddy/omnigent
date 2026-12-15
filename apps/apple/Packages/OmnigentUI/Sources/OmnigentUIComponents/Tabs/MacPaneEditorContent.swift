@@ -1,12 +1,12 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// The native sheet's fixed controls and existing interactive pane map.
   final class MacPaneEditorContent: NSView {
     var dismiss: (((() -> Void)?) -> Void)?
     private var source: PaneArrangerButton?
-    private var environment = EnvironmentValues()
+    private var environment = NativeViewContext()
     private var moveSource: String?
     private var placement: TabPaneEdge?
     private var partner: String?
@@ -128,7 +128,7 @@
       return String(localized: resource)
     }
 
-    func show(_ source: PaneArrangerButton, in environment: EnvironmentValues) {
+    func show(_ source: PaneArrangerButton, in environment: NativeViewContext) {
       self.source = source
       self.environment = environment
       if let moveSource, !source.layout.keys.contains(moveSource) { self.moveSource = nil }

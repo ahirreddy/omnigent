@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -33,7 +33,7 @@
       search: (@MainActor (String) async -> Result<[SandboxProfileOption], FolderBrowseError>)? =
         nil,
       retry: Bool = false
-    ) -> OffscreenWindow<some View> {
+    ) -> OffscreenWindow<NSView> {
       let log = log
       var retryAction: (@MainActor () -> Void)?
       if retry { retryAction = { log.retries += 1 } }
@@ -43,7 +43,7 @@
           actions: SandboxProfilesActions(
             select: { log.selected.append($0.name) }, search: search, retry: retryAction),
           close: { log.closes += 1 }
-        ).frame(width: 320, height: 320))
+        ).makeView(in: .init()), width: 320, height: 320)
       screen.settle()
       return screen
     }
@@ -63,7 +63,7 @@
         SandboxProfilePicker(
           state: SandboxProfilesState(selected: profile("Team")),
           actions: SandboxProfilesActions(select: { _ in })
-        ).frame(width: 400, height: 200))
+        ).makeView(in: .init()), width: 400, height: 200)
       defer { screen.close() }
       screen.settle()
       #expect(try screen.shows("Team"))
@@ -188,26 +188,14 @@
 
     // MARK: Naming a branch
 
-    private struct BranchHost: View {
-      @State private var branch = ""
-      @State private var base = ""
-      let isValid: (@MainActor (String) -> Bool)?
-      let use: @MainActor (NewSessionWorktreeChoice) -> Void
-      let cancel: @MainActor () -> Void
-
-      var body: some View {
-        NewWorktreeBranchForm(
-          branch: $branch, base: $base, isValidBranch: isValid, use: use, cancel: cancel)
-      }
-    }
-
     @Test("A new branch needs a valid name, and is sent trimmed from its base")
     func branchForm() throws {
       let log = log
       let screen = OffscreenWindow(
-        BranchHost(
-          isValid: { $0.hasPrefix("f") }, use: { log.used.append($0) }, cancel: {}
-        ).frame(width: 400, height: 200))
+        NewWorktreeBranchForm(
+          branch: .local(""), base: .local(""), isValidBranch: { $0.hasPrefix("f") },
+          use: { log.used.append($0) }, cancel: {}
+        ).makeView(in: .init()), width: 400, height: 200)
       defer { screen.close() }
       screen.settle()
       try screen.type("nope", intoField: 0)
@@ -226,9 +214,10 @@
     func branchFormDefaults() throws {
       let log = log
       let screen = OffscreenWindow(
-        BranchHost(
-          isValid: nil, use: { log.used.append($0) }, cancel: { log.closes += 1 }
-        ).frame(width: 400, height: 200))
+        NewWorktreeBranchForm(
+          branch: .local(""), base: .local(""), isValidBranch: nil, use: { log.used.append($0) },
+          cancel: { log.closes += 1 }
+        ).makeView(in: .init()), width: 400, height: 200)
       defer { screen.close() }
       screen.settle()
       // No name yet, so Use Branch isn't listed and Cancel is last.
@@ -248,7 +237,7 @@
       actions.selectWorktree = { _ in }
       let fresh = OffscreenWindow(
         NewSessionOptionsBar(options: options, actions: actions)
-          .frame(width: 800, height: 200, alignment: .top))
+          .makeView(in: .init()), width: 800, height: 200)
       defer { fresh.close() }
       fresh.settle()
       try fresh.choose("New Worktree\u{2026}", in: try fresh.menu(at: 1))
@@ -258,7 +247,7 @@
       options.worktree = .new(branch: "fix", base: "dev")
       let current = OffscreenWindow(
         NewSessionOptionsBar(options: options, actions: actions)
-          .frame(width: 800, height: 200, alignment: .top))
+          .makeView(in: .init()), width: 800, height: 200)
       defer { current.close() }
       current.settle()
       try current.choose("New Worktree\u{2026}", in: try current.menu(at: 1))
@@ -277,7 +266,7 @@
         NewSessionOptionsBar(
           options: NewSessionOptions(folder: "/a", offersWorktrees: true), actions: actions
         )
-        .frame(width: 800, height: 200, alignment: .top))
+        .makeView(in: .init()), width: 800, height: 200)
       defer { screen.close() }
       screen.settle()
       try screen.choose("New Worktree\u{2026}", in: try screen.menu(at: 1))

@@ -32,7 +32,7 @@ public enum BrowserPrompt: Identifiable {
     }
   }
 
-  /// Stable identity for SwiftUI.
+  /// Identity across prompt updates.
   public var id: UUID { base.id }
 
   /// A short name for logs and agent results.

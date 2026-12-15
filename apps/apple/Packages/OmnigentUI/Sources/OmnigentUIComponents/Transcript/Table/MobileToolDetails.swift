@@ -1,20 +1,18 @@
 #if os(iOS)
   import OmnigentPlatform
-  import SwiftUI
   import UIKit
 
   /// The expanded Fields and Raw pages of ordinary calls in the connected transcript.
   final class MobileToolDetails: UIView {
     private enum Key: Hashable {
       case patch, input, result
-      case part(result: Bool, id: String, occurrence: Int)
-      case remainder(result: Bool)
+      case raw(result: Bool, id: MobileToolDetailSection.ID)
       case missing
     }
     private let picker = UISegmentedControl(items: [
       String(localized: "Fields"), String(localized: "Raw"),
     ])
-    private var sections: [Key: Section] = [:]
+    private var sections: [Key: MobileToolDetailSection] = [:]
     private var order: [Key] = []
     private enum Page { case fields, raw }
     private var pageKeys: [Page: [Key]] = [:]
@@ -104,19 +102,22 @@
     }
 
     private func add(
-      _ key: Key, _ title: String?, _ value: MobileToolDetailValue.Content, copy: String? = nil,
-      id: String? = nil
+      _ key: Key, _ title: String?, _ value: MobileToolDetailValue.Content
     ) {
-      let section: Section
+      section(for: key).show(title: title, value: value, copy: nil, id: nil, style: style)
+    }
+
+    private func section(for key: Key) -> MobileToolDetailSection {
+      let section: MobileToolDetailSection
       if let existing = sections[key] {
         section = existing
       } else {
-        section = Section()
+        section = MobileToolDetailSection()
         sections[key] = section
       }
       if section.superview == nil { addSubview(section) }
       order.append(key)
-      section.show(title: title, value: value, copy: copy, id: id, style: style)
+      return section
     }
 
     private func renderFields() {
@@ -145,29 +146,8 @@
     }
 
     private func append(_ parts: [DetailSection], row: String, isResult: Bool) {
-      var counts: [String: Int] = [:]
-      for part in parts.prefix(DetailSectionsView.defaultLimit) {
-        let index = counts[part.id, default: 0]
-        counts[part.id] = index + 1
-        let content: MobileToolDetailValue.Content
-        if !part.isCode {
-          content = .text(part.text)
-        } else if let diff = DiffSummary.parse(part.text) {
-          content = .diff(diff)
-        } else {
-          content = .code(part.text, language: nil, lines: 30)
-        }
-        add(
-          .part(result: isResult, id: part.id, occurrence: index), part.title, content,
-          copy: part.isCode ? nil : part.text, id: "activity-detail-\(row)-\(part.id)")
-      }
-      let more = parts.count - DetailSectionsView.defaultLimit
-      if more > 0 {
-        add(
-          .remainder(result: isResult), nil,
-          .notice(
-            String(localized: "\(more) more sections are available in the web app."),
-            caption: true))
+      MobileToolDetailSection.Item.forEach(parts, row: row) { id, item in
+        section(for: .raw(result: isResult, id: id)).show(item, style: style)
       }
     }
 
@@ -213,6 +193,11 @@
         fileCards = nil
       } else if fileCards == nil {
         let cards = TranscriptCollectionFileCards()
+        cards.sizeChanged = { [weak self] in
+          guard let self else { return }
+          place(width: lastWidth)
+          sizeChanged?()
+        }
         cards.addInteraction(UIContextMenuInteraction(delegate: self))
         addSubview(cards)
         fileCards = cards
@@ -236,7 +221,29 @@
     }
   }
 
-  private final class Section: UIView {
+  /// One raw tool or inspector detail with a selectable value and a heading.
+  final class MobileToolDetailSection: UIView {
+    nonisolated enum ID: Hashable {
+      case part(String, occurrence: Int)
+      case remainder
+    }
+
+    enum Item: Equatable {
+      case detail(row: String, part: DetailSection)
+      case remainder(Int)
+
+      static func forEach(_ parts: [DetailSection], row: String, visit: (ID, Self) -> Void) {
+        var counts: [String: Int] = [:]
+        for part in parts.prefix(DetailSectionsView.defaultLimit) {
+          let index = counts[part.id, default: 0]
+          counts[part.id] = index + 1
+          visit(.part(part.id, occurrence: index), .detail(row: row, part: part))
+        }
+        let more = parts.count - DetailSectionsView.defaultLimit
+        if more > 0 { visit(.remainder, .remainder(more)) }
+      }
+    }
+
     private let titleLabel = UILabel()
     private let value = MobileToolDetailValue()
     private var copyButton: MobileToolCopyButton?
@@ -254,7 +261,27 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-    func show(
+    func show(_ item: Item, style: TranscriptCollectionTextStyle) {
+      switch item {
+      case .detail(let row, let part):
+        let content: MobileToolDetailValue.Content
+        if !part.isCode {
+          content = .text(part.text)
+        } else if let diff = DiffSummary.parse(part.text) {
+          content = .diff(diff)
+        } else {
+          content = .code(part.text, language: nil, lines: 30)
+        }
+        show(
+          title: part.title, value: content, copy: part.isCode ? nil : part.text,
+          id: "activity-detail-\(row)-\(part.id)", style: style)
+      case .remainder(let more):
+        let notice = String(localized: "\(more) more sections are available in the web app.")
+        show(title: nil, value: .notice(notice, caption: true), copy: nil, id: nil, style: style)
+      }
+    }
+
+    fileprivate func show(
       title: String?, value content: MobileToolDetailValue.Content, copy: String?, id: String?,
       style: TranscriptCollectionTextStyle
     ) {

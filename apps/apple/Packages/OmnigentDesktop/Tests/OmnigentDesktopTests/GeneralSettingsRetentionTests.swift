@@ -1,62 +1,77 @@
 #if os(macOS)
+  import Observation
   import AppKit
   import OmnigentPlatform
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
 
   @testable import OmnigentDesktop
 
   @MainActor
   struct GeneralSettingsRetentionTests {
-    @Observable final class WindowState {
+    @MainActor @Observable final class WindowState {
       var scope = ServerWindowID(serverURL: URL(string: "https://first.example"))
       var shown = true
+      var advanced = false
       var value = "First"
       let owner = MacGeneralSettingsRetention()
     }
 
-    private struct Page: View {
-      let state: WindowState
+    @MainActor private final class Page: NativeLayoutView {
+      private let observation = NativeObservation()
 
-      var body: some View {
-        Group {
+      init(state: WindowState) {
+        super.init(frame: .zero)
+        observation.observe { [weak self] in
+          guard let self else { return }
+          var context = NativeViewContext()
+          state.owner.bind(to: state.scope, in: &context)
+          subviews = []
           if state.shown {
-            MacGeneralSettingsForm {
-              Section("Service") {
-                AppKitSettingsContent(
-                  reuseID: "settings.service",
-                  makeView: { NSButton() },
-                  update: { button, _ in
-                    button.title = state.value
-                    button.setAccessibilityIdentifier("settings.service")
-                  },
-                  height: { _, _ in 24 }
-                ).formRow
-                TextField("Other setting", text: .constant("Hosted"))
-              }
-            }
+            addSubview(
+              MacGeneralSettingsForm(in: context, retainsControls: true) { _ in
+                [
+                  DesktopSettingsSection(
+                    "Service",
+                    rows: [
+                      NativeSettingsContent(
+                        reuseID: "settings.service",
+                        makeView: { NSButton() },
+                        update: { button, _ in
+                          button.title = state.value
+                          button.setAccessibilityIdentifier("settings.service")
+                        },
+                        height: { _, _ in 24 }),
+                      NativeSettingsContent(
+                        makeView: { NSTextField(string: "Ephemeral") },
+                        update: { _, _ in }, height: { _, _ in 24 }),
+                    ])
+                ]
+              })
+          } else if state.advanced {
+            addSubview(
+              AdvancedSettingsTab(managed: ManagedPreferences(domains: [])).makeView(in: context))
           } else {
-            Text("Conversation")
+            addSubview(NSTextField(labelWithString: "Conversation"))
           }
+          needsLayout = true
         }
-        .retainsGeneralSettings(in: state.owner, for: state.scope)
       }
     }
 
-    private final class Snapshot {
+    @MainActor private final class Snapshot {
       weak var control: NSButton?
       weak var document: NSView?
-      weak var hostedField: NSTextField?
+      weak var transientField: NSTextField?
 
-      init(_ screen: OffscreenWindow<Page>) throws {
+      init(_ screen: OffscreenWindow<NSView>) throws {
         let button = try #require(
           screen.allViews.compactMap { $0 as? NSButton }.first {
             $0.accessibilityIdentifier() == "settings.service"
           })
         control = button
         document = try #require(button.enclosingScrollView?.documentView)
-        hostedField = try #require(
+        transientField = try #require(
           screen.allViews.compactMap { $0 as? NSTextField }.first {
             $0.isEditable
           })
@@ -72,9 +87,13 @@
       state.shown = false
       #expect(
         await screen.waitUntil(timeout: .seconds(2)) {
-          previous.hostedField == nil && (unsafe previous.document?.window) == nil
+          previous.transientField == nil && (unsafe previous.document?.window) == nil
         })
       #expect(previous.document != nil)
+      state.advanced = true
+      await screen.settleTasks()
+      #expect(screen.allViews.contains { ($0 as? NSButton)?.title == "Reset Window Position" })
+      #expect(state.owner.document === previous.document)
       state.value = "Changed while away"
       state.shown = true
       #expect(

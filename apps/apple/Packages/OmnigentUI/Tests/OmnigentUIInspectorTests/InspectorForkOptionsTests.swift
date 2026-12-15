@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -12,12 +12,13 @@
   @MainActor
   struct InspectorForkOptionsTests {
     @Test("Picking a sandbox hides the directory and starts on Clone")
-    func sandbox() throws {
+    func sandbox() async throws {
       let log = SheetLog()
       let options = ForkOptions(hosts: [ForkHostOption(id: "h", name: "Box")], offersSandbox: true)
       let screen = forkSheet(forkState(options: options), forkActions(log))
       defer { screen.close() }
-      try screen.pick("New sandbox", in: screen.pickers[1])
+      try screen.pick("New sandbox", in: try screen.tabButton("fork-host"))
+      await screen.settleTasks()
       #expect(log.calls.contains("sandbox -"))
       #expect(try !screen.shows("Directory"))
       try screen.clickBar()
@@ -27,7 +28,7 @@
     }
 
     @Test("A sandbox with profiles offers the picker; repositories edit until branches are read")
-    func sandboxChoices() throws {
+    func sandboxChoices() async throws {
       let log = SheetLog()
       var options = ForkOptions(
         hosts: [ForkHostOption(id: "h", name: "Box")], offersSandbox: true)
@@ -40,7 +41,8 @@
         branchProblem: { _, _ in nil }, repoName: { $0 }, isSameRepo: { $0 == $1 })
       let screen = forkSheet(forkState(options: options), actions)
       defer { screen.close() }
-      try screen.pick("New sandbox", in: screen.pickers[1])
+      try screen.pick("New sandbox", in: try screen.tabButton("fork-host"))
+      await screen.settleTasks()
       #expect(try screen.shows("Profile"))
       #expect(try !screen.shows("Checking current branches\u{2026}"))
       #expect(screen.firstTextField != nil)
@@ -48,12 +50,13 @@
       options.isCheckingBranches = true
       let checking = forkSheet(forkState(options: options), actions)
       defer { checking.close() }
-      try checking.pick("New sandbox", in: checking.pickers[1])
+      try checking.pick("New sandbox", in: try checking.tabButton("fork-host"))
+      await checking.settleTasks()
       #expect(try checking.shows("Checking current branches\u{2026}"))
     }
 
     @Test("A repository URL typed for a new sandbox is added to its repositories")
-    func sandboxRepository() throws {
+    func sandboxRepository() async throws {
       let log = SheetLog()
       let options = ForkOptions(hosts: [ForkHostOption(id: "h", name: "Box")], offersSandbox: true)
       var actions = forkActions(log)
@@ -62,10 +65,11 @@
         branchProblem: { _, _ in nil }, repoName: { $0 }, isSameRepo: { $0 == $1 })
       let screen = forkSheet(forkState(options: options), actions)
       defer { screen.close() }
-      try screen.pick("New sandbox", in: screen.pickers[1])
+      try screen.pick("New sandbox", in: try screen.tabButton("fork-host"))
+      await screen.settleTasks()
       let fields = screen.allViews.compactMap { $0 as? NSTextField }
       let url = try #require(
-        fields.first { $0.placeholderString == "https://github.com/org/repo" })
+        fields.first { $0.accessibilityIdentifier() == "sandbox-repository-url" })
       try screen.click(url)
       try screen.type(" https://example.test/acme/app ")
       try screen.press(keyCode: 36, characters: "\r")
@@ -76,12 +80,14 @@
     }
 
     @Test("A title and branch typed under Advanced go into what Clone & start sends")
-    func titleAndBranch() throws {
+    func titleAndBranch() async throws {
       let log = SheetLog()
       let screen = forkSheet(forkState(), forkActions(log))
       defer { screen.close() }
-      try screen.clickControl(at: screen.controlFrames.count - 4)
-      screen.settle(0.1)
+      try screen.click(
+        try #require(
+          screen.allViews.compactMap { $0 as? NSButton }.first { $0.title == "Advanced" }))
+      await screen.settleTasks()
       let fields = screen.allViews.compactMap { $0 as? NSTextField }
       let title = try #require(fields.first { $0.placeholderString == "Fork of the original" })
       let branch = try #require(fields.first { $0.placeholderString == "feature/my-branch" })
@@ -97,33 +103,36 @@
     }
 
     @Test("Named sandboxes report their provider")
-    func namedSandbox() throws {
+    func namedSandbox() async throws {
       let log = SheetLog()
       let options = ForkOptions(
         offersSandbox: true, sandboxes: [ForkSandboxOption(provider: "e2b", label: "E2B")])
       let screen = forkSheet(forkState(options: options), forkActions(log))
       defer { screen.close() }
-      try screen.pick("E2B", in: screen.pickers[1])
+      try screen.pick("E2B", in: try screen.tabButton("fork-host"))
+      await screen.settleTasks()
       #expect(log.calls.last == "sandbox e2b")
     }
 
     @Test("A sandbox problem blocks Clone; checking branches says so")
-    func sandboxProblem() throws {
+    func sandboxProblem() async throws {
       let log = SheetLog()
       var options = ForkOptions(offersSandbox: true)
       options.sandboxProblem = "Not a git repo"
       let screen = forkSheet(forkState(options: options), forkActions(log))
       defer { screen.close() }
-      try screen.pick("New sandbox", in: screen.pickers[1])
-      // Cancel is the last that still takes a click.
-      try screen.clickBar()
+      try screen.pick("New sandbox", in: try screen.tabButton("fork-host"))
+      await screen.settleTasks()
+      #expect(try !screen.tabButton("fork-clone").isEnabled)
+      try screen.clickElement("fork-cancel")
       #expect(log.choices == nil)
       #expect(log.calls.last == "cancel")
       var checking = ForkOptions(offersSandbox: true)
       checking.isCheckingBranches = true
       let waiting = forkSheet(forkState(options: checking), forkActions(log))
       defer { waiting.close() }
-      try waiting.pick("New sandbox", in: waiting.pickers[1])
+      try waiting.pick("New sandbox", in: try waiting.tabButton("fork-host"))
+      await waiting.settleTasks()
       #expect(try waiting.shows("Checking current branches\u{2026}"))
     }
 
@@ -137,7 +146,7 @@
 
     @Test(
       "Model, effort and permissions go into the choices, with a danger warning for full access")
-    func runConfiguration() throws {
+    func runConfiguration() async throws {
       let log = SheetLog()
       let options = ForkOptions(
         models: [
@@ -155,14 +164,17 @@
       defer { screen.close() }
       #expect(try screen.shows("Asks first"))
       // Agent, Model, Permissions.
-      let modelMenu = try screen.openMenu(screen.pickers[1])
+      let modelMenu = try screen.openMenu(try screen.tabButton("fork-model"))
       #expect(modelMenu.item(named: "hidden") == nil)
       #expect(modelMenu.item(named: "plain") != nil)
       try screen.choose("Opus", in: modelMenu)
+      await screen.settleTasks()
       // Agent, Model, Effort, Permissions.
       #expect(screen.pickers.count == 4)
-      try screen.pick("High", in: screen.pickers[2])
-      try screen.pick("Yolo", in: screen.pickers[3])
+      try screen.pick("High", in: try screen.tabButton("fork-effort"))
+      await screen.settleTasks()
+      try screen.pick("Yolo", in: try screen.tabButton("fork-permissions"))
+      await screen.settleTasks()
       #expect(try screen.shows(containing: "Danger: this fork runs the agent with Yolo"))
       try screen.clickBar(fromLast: 1)
       #expect(log.choices?.model == "opus")
@@ -171,14 +183,15 @@
     }
 
     @Test("Advanced has title and, when it starts on a host, branch")
-    func advanced() throws {
+    func advanced() async throws {
       let log = SheetLog()
       let screen = forkSheet(forkState(), forkActions(log))
       defer { screen.close() }
       #expect(try !screen.shows("Title"))
-      let controls = screen.controlFrames
-      try screen.clickControl(at: controls.count - 4)
-      screen.settle(0.1)
+      try screen.click(
+        try #require(
+          screen.allViews.compactMap { $0 as? NSButton }.first { $0.title == "Advanced" }))
+      await screen.settleTasks()
       let branchHint = "Creates a git worktree for a new branch so the copy does not share files"
       #expect(try screen.shows(containing: branchHint))
     }

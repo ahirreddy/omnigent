@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -17,7 +17,7 @@
     private func open(
       _ state: ConversationViewState, startsExpanded: Bool = false,
       surfaces: DecisionSurfaces? = nil, owner: CommandReturnOwner? = nil
-    ) -> (OffscreenWindow<DecisionDockScreen>, DecisionDockModelHost) {
+    ) -> (OffscreenWindow<NSView>, DecisionDockModelHost) {
       openDock(
         state, log: log, startsExpanded: startsExpanded, surfaces: surfaces, owner: owner)
     }
@@ -68,8 +68,7 @@
       let cards = (1...12).map { request(String($0)) } + [child]
       let host = DecisionDockModelHost(.requests(cards, readOnly: true))
       let screen = OffscreenWindow(
-        DecisionDockScreen(host: host, actions: actions, startsExpanded: true)
-          .environment(\.conversationActions, actions))
+        DecisionDockScreen(host: host, actions: actions, startsExpanded: true).makeView())
       defer { screen.close() }
       screen.settle()
       let requester = try #require(
@@ -135,21 +134,21 @@
     }
 
     @Test("A card scrolled into view reports itself, and the dock leaves it to the transcript")
-    func reporterDrivesDock() throws {
+    func reporterDrivesDock() async throws {
       let surfaces = DecisionSurfaces()
       let file = DecisionFileChange(path: "Sources/Reviewed.swift", added: 2, kind: .modify)
       let card = DecisionCard.sample(id: "one", permissions: PermissionOptions(files: [file]))
       let state = ConversationViewState.requests([card])
-      let root = VStack(spacing: 0) {
-        ScrollView { TranscriptTableFooterView(footer: TranscriptTableFooter(decisions: state)) }
-        DecisionDock(state: state, actions: log.actions)
-      }
-      .environment(\.conversationActions, log.actions)
-      .environment(surfaces)
-      .frame(width: 800, height: 600)
+      var values = NativeViewContext()
+      values.conversationActions = log.actions
+      values.decisionSurfaces = surfaces
+      let footer = TranscriptTableFooterView(footer: TranscriptTableFooter(decisions: state))
+      let root = NativeStack()
+      root.append(NativeScrollPane(content: footer.makeView(in: values)), share: 1)
+      root.append(DecisionDock(state: state, actions: log.actions).makeView(in: values))
       let screen = OffscreenWindow(root)
       defer { screen.close() }
-      screen.settle()
+      await screen.settleTasks()
       #expect(surfaces.visibility.onScreen == ["one"])
       #expect(surfaces.visibility.approvable == ["one"])
       #expect(try screen.shows("Answer it above"))
@@ -159,31 +158,38 @@
     }
 
     @Test("Without a tracker a card just draws, and leaving the screen clears its report")
-    func reporterEdges() throws {
-      let bare = OffscreenWindow(Text("Bare").reportsInlineDecision("one", showsApprove: true))
+    func reporterEdges() async throws {
+      let bare = OffscreenWindow(
+        InlineDecisionReporter(
+          contentLabel("Bare", font: .systemFont(ofSize: 14)), id: "one", showsApprove: true,
+          in: .init()))
       defer { bare.close() }
       bare.settle()
       #expect(try bare.shows("Bare"))
 
       let surfaces = DecisionSurfaces()
       let toggle = DecisionDockModelHost(.requests([request("one")]))
-      let root = ScrollView {
-        DecisionDockReporter(host: toggle)
-      }
-      .environment(surfaces)
-      .frame(width: 800, height: 600)
+      let values = NativeViewContext().setting(\.decisionSurfaces, surfaces)
+      let card = ObservedContent(
+        reading: { toggle.state.decisions.isEmpty },
+        render: { empty in
+          if empty { return nil }
+          return InlineDecisionReporter(
+            SizedContent(NSView(), height: 200), id: "one", showsApprove: false, in: values)
+        })
+      let root = NativeScrollPane(content: card)
       let screen = OffscreenWindow(root)
       defer { screen.close() }
       screen.settle()
       #expect(surfaces.visibility.onScreen == ["one"])
       toggle.state = .requests([])
-      screen.settle()
+      await screen.settleTasks()
       #expect(surfaces.visibility.onScreen.isEmpty)
     }
 
     // MARK: Command-Return
 
-    private func pressCommandReturn(_ screen: OffscreenWindow<DecisionDockScreen>) throws {
+    private func pressCommandReturn(_ screen: OffscreenWindow<NSView>) throws {
       _ = try screen.pressShortcut(
         keyCode: ComposerKey.returnKey, characters: "\r", modifiers: .command)
     }
@@ -211,16 +217,6 @@
       defer { screen.close() }
       try pressCommandReturn(screen)
       #expect(log.responses.isEmpty)
-    }
-  }
-  /// A card row that leaves the transcript when its request does.
-  private struct DecisionDockReporter: View {
-    @Bindable var host: DecisionDockModelHost
-
-    var body: some View {
-      if !host.state.decisions.isEmpty {
-        Color.clear.frame(height: 200).reportsInlineDecision("one", showsApprove: false)
-      }
     }
   }
 #endif

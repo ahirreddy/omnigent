@@ -1,13 +1,23 @@
+import Foundation
 public import OmnigentPlatform
-public import SwiftUI
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// What Settings search needs from the page's owner: the index for what this build, server and
 /// account show, and how to reach what the page itself can't (a server's pane).
 public struct SettingsSearchConfiguration {
   /// Every result the page can land on.
-  public var entries: [SettingsSearchEntry]
+  public var entries: [SettingsSearchEntry] {
+    get { readEntries() }
+    set { readEntries = { newValue } }
+  }
+  private var readEntries: @MainActor () -> [SettingsSearchEntry]
   /// Set to focus the search field (the palette's Search Settings…); the field clears it.
-  public var focusRequest: Binding<Bool>
+  public var focusRequest: NativeValue<Bool>
   /// Reads the selected server's settings permissions when a search starts.
   public var loadServerPanes: @MainActor () async -> Void
   /// Shows a pane of the server's settings.
@@ -20,11 +30,12 @@ public struct SettingsSearchConfiguration {
   ///   - loadServerPanes: Refreshes the selected server's results.
   ///   - openServerPane: Shows a server pane.
   public init(
-    entries: [SettingsSearchEntry], focusRequest: Binding<Bool>,
+    entries: @autoclosure @escaping @MainActor () -> [SettingsSearchEntry],
+    focusRequest: NativeValue<Bool>,
     loadServerPanes: @escaping @MainActor () async -> Void = {},
     openServerPane: @escaping @MainActor (ServerSettingsPane) -> Void
   ) {
-    self.entries = entries
+    readEntries = entries
     self.focusRequest = focusRequest
     self.loadServerPanes = loadServerPanes
     self.openServerPane = openServerPane
@@ -34,45 +45,21 @@ public struct SettingsSearchConfiguration {
 /// A row Settings search scrolls to, once per pick.
 public typealias SettingsReveal = SettingsRowRequest
 
-extension EnvironmentValues {
+extension NativeViewContext {
   /// Where a search result's row waits to be revealed, for panes pushed below the search
   /// (a server's panes on iPhone and iPad); `nil` where the page reveals rows itself.
-  @Entry public var settingsRevealRequest: Binding<SettingsReveal?>?
-}
-
-extension View {
-  /// Scrolls to this Settings control, gives it focus when supported, and briefly marks its row.
-  /// - Parameter anchor: The row's identifier in ``SettingsSearchIndex``.
-  /// - Returns: The row.
-  public func settingsSearchAnchor(_ anchor: String) -> some View {
-    modifier(SearchableSettingsRow(anchor))
+  public var settingsRevealRequest: NativeValue<SettingsReveal?>? {
+    get { self[SettingsRevealRequestOption.self] }
+    set { self[SettingsRevealRequestOption.self] = newValue }
   }
 
-  /// Scrolls to and marks a revealed row inside this content, then clears the request so the
-  /// pane's next appearance stays where the user left it.
-  /// - Parameter reveal: The row to reveal.
-  /// - Returns: The content.
-  public func revealsSettingsRows(_ reveal: Binding<SettingsReveal?>) -> some View {
-    modifier(
-      SettingsRowScroller(request: reveal, markColor: Theme.accent.opacity(0.18)))
-  }
-}
-
-/// Reveals a search result's row in a pane pushed below the search, where one asks for it.
-struct PushedPaneReveal: ViewModifier {
-  @Environment(\.settingsRevealRequest) private var request
-
-  func body(content: Content) -> some View {
-    if let request {
-      content.revealsSettingsRows(request)
-    } else {
-      content
-    }
+  private enum SettingsRevealRequestOption: NativeContextKey {
+    static let defaultValue: NativeValue<SettingsReveal?>? = nil
   }
 }
 
 /// A result's two lines: the setting, then where it is (or a shortcut's keys).
-public struct SettingsSearchResultRow: View {
+public struct SettingsSearchResultRow {
   private let entry: SettingsSearchEntry
 
   /// Creates the row.
@@ -80,20 +67,134 @@ public struct SettingsSearchResultRow: View {
   public init(entry: SettingsSearchEntry) { self.entry = entry }
 
   /// The row.
-  public var body: some View {
-    VStack(alignment: .leading, spacing: 1) {
-      HStack(spacing: Theme.Spacing.small) {
-        Text(entry.title).lineLimit(1)
-        if let keys = entry.keys {
-          Spacer(minLength: 0)
-          Text(keys).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
-        }
-      }
-      Text(entry.location)
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .lineLimit(1)
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let line = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+    line.append(contentLabel(entry.title, font: context.font(.body), lines: 1), share: 1)
+    if let keys = entry.keys {
+      let size = context.font(.caption1).pointSize
+      line.append(
+        contentLabel(
+          keys, font: .monospacedSystemFont(ofSize: size, weight: .regular),
+          color: .secondaryText, lines: 1))
     }
-    .accessibilityElement(children: .combine)
+    let detail = contentLabel(
+      entry.location, font: context.font(.caption1), color: .secondaryText,
+      lines: 1)
+    let row = NativeStack(spacing: 1, views: [line, detail])
+    let label = [entry.title, entry.location, entry.keys].compactMap { $0 }.joined(separator: ", ")
+    #if os(macOS)
+      row.setAccessibilityElement(true)
+      row.setAccessibilityLabel(label)
+    #else
+      row.isAccessibilityElement = true
+      row.accessibilityLabel = label
+    #endif
+    return row
+  }
+}
+
+/// Owns one search pick, including a pick that waits for its pane to load.
+public final class NativeSettingsReveal {
+  private let request: NativeValue<SettingsReveal?>
+  private let observer = NativeObservation()
+  private var pending: SettingsReveal?
+  private var marked: SettingsReveal?
+  private var clear: Task<Void, Never>?
+  private var lookup: Task<Void, Never>?
+  /// Reapply the context when a highlight begins or ends.
+  public var changed: (@MainActor () -> Void)?
+
+  /// Tracks this pane's search request.
+  public init(request: NativeValue<SettingsReveal?>) {
+    self.request = request
+    observer.bind {
+      request.value
+    } update: { [weak self] next in
+      guard let self, pending != next else { return }
+      changed?()
+    }
+  }
+
+  /// Pass the updated context to the mounted rows, including newly loaded controls.
+  public func update(_ context: inout NativeViewContext) {
+    let next = request.value
+    if pending != next {
+      pending = next
+      lookup?.cancel()
+      if next != nil {
+        marked = nil
+        clear?.cancel()
+      }
+    }
+    context.requestedSettingsRow = next
+    context.markedSettingsRow = marked
+    context.settingsRevealRequest = request
+    context.foundSettingsRow = NativeValue(
+      get: { [weak self] in self?.marked },
+      set: { [weak self] pick in
+        guard let pick else { return }
+        self?.found(pick)
+      })
+  }
+
+  private func found(_ pick: SettingsReveal) {
+    guard request.value == pick else { return }
+    marked = pick
+    request.value = nil
+    changed?()
+    clear?.cancel()
+    clear = Task { [weak self] in
+      try? await Task.sleep(for: .seconds(1.3))
+      guard !Task.isCancelled, let self, marked == pick else { return }
+      marked = nil
+      changed?()
+    }
+  }
+
+  /// Finds plain controls after layout. AppKit form rows can also report matches directly.
+  public func reveal(in root: NativeView) {
+    guard let pick = request.value else { return }
+    lookup?.cancel()
+    lookup = Task { [weak self, weak root] in
+      guard let self, !Task.isCancelled, request.value == pick, let root,
+        let row = find(pick.anchor, in: root)
+      else { return }
+      #if os(macOS)
+        guard let window = unsafe row.window else { return }
+        root.layoutSubtreeIfNeeded()
+        row.scrollToVisible(row.bounds)
+        if let control = row as? NSControl, control.isEnabled {
+          window.makeFirstResponder(control)
+        }
+      #else
+        guard row.window != nil else { return }
+        root.layoutIfNeeded()
+        var ancestor = row.superview
+        while let view = ancestor {
+          if let scroll = view as? UIScrollView {
+            unsafe scroll.scrollRectToVisible(
+              row.convert(row.bounds, to: scroll).insetBy(dx: 0, dy: -12),
+              animated: !UIAccessibility.isReduceMotionEnabled)
+          }
+          ancestor = view.superview
+        }
+        if row is UITextField || row is UITextView { row.becomeFirstResponder() }
+        unsafe UIAccessibility.post(notification: .layoutChanged, argument: row)
+      #endif
+      found(pick)
+    }
+  }
+
+  private func find(_ anchor: String, in view: NativeView) -> NativeView? {
+    guard !view.isHidden else { return nil }
+    #if os(macOS)
+      if view.accessibilityIdentifier() == anchor { return view }
+    #else
+      if view.accessibilityIdentifier == anchor { return view }
+    #endif
+    for child in view.subviews {
+      if let row = find(anchor, in: child) { return row }
+    }
+    return nil
   }
 }

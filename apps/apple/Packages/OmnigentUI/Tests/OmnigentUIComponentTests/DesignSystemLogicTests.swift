@@ -1,5 +1,6 @@
+import CoreGraphics
 import Foundation
-import SwiftUI
+import OmnigentPlatform
 import Testing
 
 @testable import OmnigentUIComponents
@@ -184,9 +185,11 @@ struct DesignSystemLogicTests {
     }
     #expect(!SVGPath.parse("M0 0L10 0L10 10Z").isEmpty)
     #expect(SVGPath.parse("").isEmpty)
-    #expect(SVGPath.parse("M0 0L10 10").boundingRect == CGRect(x: 0, y: 0, width: 10, height: 10))
     #expect(
-      SVGPath.parse("M-1e1 0L10-10").boundingRect == CGRect(x: -10, y: -10, width: 20, height: 10))
+      SVGPath.parse("M0 0L10 10").boundingBoxOfPath == CGRect(x: 0, y: 0, width: 10, height: 10))
+    #expect(
+      SVGPath.parse("M-1e1 0L10-10").boundingBoxOfPath
+        == CGRect(x: -10, y: -10, width: 20, height: 10))
   }
 
   @Test("a banner's id tells repeats of the same message apart")

@@ -1,5 +1,5 @@
+import Foundation
 import OmnigentPlatform
-import SwiftUI
 
 extension PullRequestList {
   func activation(for request: PullRequestSummary) -> @MainActor () -> Void {

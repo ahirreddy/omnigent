@@ -1,12 +1,14 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
-  struct MacTaskProgressStrip: NSViewRepresentable {
+  struct MacTaskProgressStrip: NativeControlConfiguration {
     let source: TaskProgressStrip
 
-    func makeNSView(context: Context) -> MacTaskProgressView { MacTaskProgressView() }
-    func updateNSView(_ view: MacTaskProgressView, context: Context) {
+    typealias Coordinator = Void
+    typealias Control = MacTaskProgressView
+    func makeControl(context: Context) -> MacTaskProgressView { MacTaskProgressView() }
+    func refresh(_ view: MacTaskProgressView, context: Context) {
       view.show(source, environment: context.environment)
     }
   }
@@ -16,7 +18,7 @@
     private var source: TaskProgressStrip?
     private var rtl = false
 
-    func show(_ next: TaskProgressStrip, environment: EnvironmentValues) {
+    func show(_ next: TaskProgressStrip, environment: NativeViewContext) {
       source = next
       let direction = environment.layoutDirection == .rightToLeft
       if direction != rtl {
@@ -46,7 +48,7 @@
       for (index, segment) in segments.enumerated() {
         let color =
           colors[segment.state]
-          ?? NSColor(TaskStyle.segment(segment.state).resolve(in: environment))
+          ?? TaskStyle.segment(segment.state).resolve(in: environment)
         colors[segment.state] = color
         let button = buttons[index]
         button.show(segment, prefix: next.prefix, count: segments.count, color: color)
@@ -126,15 +128,8 @@
       guard isEnabled, strip?.canPerform == true, let segment, let action = segment.action else {
         return nil
       }
-      let menu = NSMenu()
-      let item = NSMenuItem(title: action.title, action: #selector(choose(_:)), keyEquivalent: "")
-      item.image = NSImage(
-        systemSymbolName: TaskStyle.symbol(action.kind), accessibilityDescription: nil)
-      item.identifier = .init(action.kind.rawValue)
-      item.representedObject = accessibilityIdentifier()
-      item.target = self
-      menu.addItem(item)
-      return menu
+      return action.menu(
+        for: accessibilityIdentifier(), target: self, selector: #selector(choose(_:)))
     }
 
     @objc private func choose(_ sender: NSMenuItem) {

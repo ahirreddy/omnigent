@@ -1,10 +1,10 @@
 import AppKit
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentTestSupport
 import OmnigentViewTesting
 import OmnigentViewTextReading
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -36,8 +36,7 @@ extension SessionChromeWindowTests {
     let handled = try pressShortcut(
       window.screen, keyCode: 30, characters: "]", modifiers: [.command, .option])
     #expect(handled, "the toggle's shortcut answers from a browser tab")
-    // Offscreen, SwiftUI's split view reports the column expanded again once it closes over a
-    // tab with no chat on screen; MacWorkspaceFlowUITests sees it close in the app.
+    try await window.settleUntilPanelClosed()
     #expect(!window.chrome.panel.isShown)
 
     // Toggle Right Panel in the Conversation menu, which no conversation answers here.
@@ -62,13 +61,10 @@ extension SessionChromeWindowTests {
     #expect(try window.panelFrame().maxX == window.screen.host.bounds.maxX)
 
     try window.click(control: ChromeWindow.panelToggle)
-    // Offscreen, SwiftUI's split view reports the column expanded again once it closes over a
-    // tab with no chat on screen; MacWorkspaceFlowUITests sees it close in the app.
+    try await window.settleUntilPanelClosed()
     #expect(!window.chrome.panel.isShown)
   }
 
-  // Where each pane sits beside the panel is read from the real app's accessibility frames in
-  // MacWorkspaceFlowUITests; SwiftUI keeps the panes' markers from an offscreen window.
   @Test("In a split, the panel is one column at the trailing edge whichever pane has the focus")
   func panelBesideBothPanes() async throws {
     let window = try await ChromeWindow.open(width: 1_600)
@@ -216,11 +212,11 @@ extension SessionChromeWindowTests {
     try await window.settleUntilPanelOpen()
     window.session.tabs.show(.usage)
     try await settle(window.screen, until: "the page without session chrome") {
-      window.sessionControls.isEmpty && !window.session.tabs.shownPanel.wrappedValue
+      window.sessionControls.isEmpty && !window.session.tabs.shownPanel.value
         && window.probe.commands == nil
     }
     #expect(window.sessionControls.isEmpty, "\(window.toolbarLabels)")
-    #expect(!window.session.tabs.shownPanel.wrappedValue, "a page has no panel to show")
+    #expect(!window.session.tabs.shownPanel.value, "a page has no panel to show")
     #expect(window.probe.commands == nil, "no session answers the Conversation menu")
     window.session.tabs.show(.session(ChromeWindow.shown))
     try await settle(window.screen, until: "the session's chrome") {
@@ -232,24 +228,21 @@ extension SessionChromeWindowTests {
   }
 }
 
-/// SwiftUI's controller of the right panel's column, told as AppKit tells it that the column
-/// finished collapsing or expanding once its animation ends.
+/// Repeats the native collapse notification, as when layout completes after a session switch.
 @MainActor
 private struct PanelColumnReports {
-  private static let report = NSSelectorFromString("splitViewItem:didChangeCollapsed:animated:")
-  let controller: NSSplitViewController
   let item: NSSplitViewItem
 
   init(_ window: ChromeWindow) throws {
     let split = try #require(window.panelSplit, "the right panel's split view")
-    controller = try #require(split.delegate as? NSSplitViewController, "its controller")
+    let controller = try #require(split.delegate as? InspectorSplitController)
     item = try #require(controller.splitViewItems.last, "the panel's item")
-    try #require(controller.responds(to: Self.report), "SwiftUI's controller takes the report")
   }
 
   func send(collapsed: Bool) {
-    typealias Report = @convention(c) (NSObject, Selector, NSSplitViewItem, Bool, Bool) -> Void
-    let send = unsafe unsafeBitCast(controller.method(for: Self.report), to: Report.self)
-    send(controller, Self.report, item, collapsed, true)
+    #expect(item.isCollapsed == collapsed)
+    let key = #keyPath(NSSplitViewItem.isCollapsed)
+    item.willChangeValue(forKey: key)
+    item.didChangeValue(forKey: key)
   }
 }

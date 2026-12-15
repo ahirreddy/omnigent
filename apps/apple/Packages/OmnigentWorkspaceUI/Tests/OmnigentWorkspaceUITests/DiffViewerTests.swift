@@ -3,7 +3,6 @@
   import Foundation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentWorkspaceUI
@@ -15,16 +14,17 @@
     private func hosted(
       _ diff: FileDiff = WorkspaceSamples.libDiff, mode: DiffLayoutMode = .unified,
       width: CGFloat = 900, actions: WorkspaceActions = .none
-    ) -> OffscreenWindow<DiffViewerView> {
+    ) -> OffscreenWindow<NSView> {
       OffscreenWindow(
         DiffViewerView(
-          diff: diff, mode: mode, source: SampleWorkspaceDataSource(), actions: actions),
+          diff: diff, mode: mode, source: SampleWorkspaceDataSource(), actions: actions
+        ).makeView(),
         width: width, height: 420)
     }
 
     /// Previous and next change sit together, left of the layout picker, in the header's row.
     private func navigationButton(
-      _ screen: OffscreenWindow<DiffViewerView>, next: Bool
+      _ screen: OffscreenWindow<NSView>, next: Bool
     ) throws -> CGPoint {
       let group = try #require(screen.segmentedPickers.first)
       let frame = group.convert(group.bounds, to: screen.host)
@@ -83,7 +83,7 @@
       #expect(try drawing(screen) != drawing(plain))
     }
 
-    private func drawing(_ screen: OffscreenWindow<DiffViewerView>) throws -> Data? {
+    private func drawing(_ screen: OffscreenWindow<NSView>) throws -> Data? {
       let bitmap = try #require(screen.host.bitmapImageRepForCachingDisplay(in: screen.host.bounds))
       screen.host.cacheDisplay(in: screen.host.bounds, to: bitmap)
       return bitmap.tiffRepresentation
@@ -228,18 +228,21 @@
       WorkspaceSamples.mainDiff, WorkspaceSamples.addedDiff, WorkspaceSamples.tooLargeDiff,
     ]
 
-    private func hosted(_ files: [FileDiff]) -> OffscreenWindow<StackedDiffView> {
-      OffscreenWindow(StackedDiffView(files: files), width: 620, height: 520)
+    private func hosted(_ files: [FileDiff]) -> OffscreenWindow<NSView> {
+      OffscreenWindow(StackedDiffView(files: files).makeView(), width: 620, height: 520)
     }
 
     /// The Collapse All button, at the toolbar's trailing end.
-    private func collapseAll(_ screen: OffscreenWindow<StackedDiffView>) throws -> CGRect {
-      let button = try #require(screen.appKitButtons.last)
+    private func collapseAll(_ screen: OffscreenWindow<NSView>) throws -> CGRect {
+      let button = try #require(
+        screen.appKitButtons.first {
+          $0.accessibilityIdentifier() == "workspace.diff.collapseAll"
+        })
       return button.convert(button.bounds, to: screen.host)
     }
 
     /// The file headers, full width bars under the toolbar: a collapsed file's next one moves up.
-    private func headers(_ screen: OffscreenWindow<StackedDiffView>) -> [CGRect] {
+    private func headers(_ screen: OffscreenWindow<NSView>) -> [CGRect] {
       screen.controlFrames.filter { $0.minY > 20 && $0.height < 60 && $0.width > 400 }
     }
 
@@ -330,7 +333,7 @@
       await flush(screen)
       let collapsed = headers(screen)
       let menu = try screen.menu(ofPopUp: 0)
-      let titles = menu.items.map(\.title).filter { !$0.isEmpty }
+      let titles = menu.items.dropFirst().map(\.title)
       #expect(titles == files.map(\.path))
       try screen.choose(WorkspaceSamples.mainDiff.path, in: menu)
       await flush(screen)

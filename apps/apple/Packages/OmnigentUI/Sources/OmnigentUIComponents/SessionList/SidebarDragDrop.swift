@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 /// What a sidebar drag carries: a session or a project, as tagged text so a drop from outside
 /// the sidebar is ignored.
@@ -184,36 +184,5 @@ struct SidebarDropHandler {
       dropSession(session, action)
       return true
     }
-  }
-}
-
-extension View {
-  /// Accepts sidebar drags that `accept` handles, outlining the row while one is over it.
-  func sidebarDropTarget(_ accept: @escaping @MainActor (SidebarDragItem) -> Bool) -> some View {
-    modifier(SidebarDropModifier(accept: accept))
-  }
-}
-
-private struct SidebarDropModifier: ViewModifier {
-  let accept: @MainActor (SidebarDragItem) -> Bool
-  @State private var isTargeted = false
-
-  func body(content: Content) -> some View {
-    content
-      .dropDestination(for: String.self) { payloads, _ in
-        guard let item = payloads.first.flatMap(SidebarDragItem.init(payload:)) else {
-          return false
-        }
-        return accept(item)
-      } isTargeted: {
-        isTargeted = $0
-      }
-      .overlay {
-        if isTargeted {
-          RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous)
-            .strokeBorder(ThemeColor.border, lineWidth: 1.5)
-            .allowsHitTesting(false)
-        }
-      }
   }
 }

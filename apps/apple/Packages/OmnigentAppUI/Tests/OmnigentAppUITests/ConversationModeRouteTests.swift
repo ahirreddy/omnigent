@@ -1,5 +1,5 @@
+import OmnigentPlatform
 import OmnigentUIComponents
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -37,29 +37,29 @@ struct ConversationModeRouteTests {
     let groups = SessionTabGroups()
     let route = ConversationModeRoute()
     let binding = route.mode(groups.viewChoice("s"), .constant(route))
-    binding.wrappedValue = .terminal
-    #expect(binding.wrappedValue == .terminal)
+    binding.value = .terminal
+    #expect(binding.value == .terminal)
     #expect(groups.viewMode("s") == .terminal)
 
     // Without tabs the route keeps the mode itself.
     let alone = ConversationModeRoute()
     let own = alone.mode(nil, .constant(alone))
-    own.wrappedValue = .terminal
-    #expect(own.wrappedValue == .terminal)
+    own.value = .terminal
+    #expect(own.value == .terminal)
   }
 
   @Test func panelFollowsTheDefaultUntilTheChatChooses() {
     let route = ConversationPanelRoute()
     let shown = route.isShown(default: .open, isSheet: false, .constant(route))
-    #expect(shown.wrappedValue)
+    #expect(shown.value)
     // A sheet (compact width) starts closed.
-    #expect(!route.isShown(default: .open, isSheet: true, .constant(route)).wrappedValue)
+    #expect(!route.isShown(default: .open, isSheet: true, .constant(route)).value)
     route.isShown = true
     #expect(route.choice == .open)
-    #expect(route.isShown(default: .collapsed, isSheet: true, .constant(route)).wrappedValue)
+    #expect(route.isShown(default: .collapsed, isSheet: true, .constant(route)).value)
     route.isShown = false
     #expect(route.choice == .collapsed)
-    #expect(!route.isShown(default: .open, isSheet: false, .constant(route)).wrappedValue)
+    #expect(!route.isShown(default: .open, isSheet: false, .constant(route)).value)
 
     // A presentation syncing its binding writes what shows already: no choice is made.
     let untouched = ConversationPanelRoute()

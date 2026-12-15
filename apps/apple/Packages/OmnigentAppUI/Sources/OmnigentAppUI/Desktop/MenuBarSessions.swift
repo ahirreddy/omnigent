@@ -4,7 +4,7 @@
   import OmnigentCoreFFI
   public import OmnigentDesktop
   public import OmnigentStores
-  public import SwiftUI
+  import OmnigentPlatform
 
   /// The menu bar extra's sessions, across every open server window, from the shared attention
   /// model (`SessionListStore.attention(of:)`): sessions that need the user, failed turns, and
@@ -95,25 +95,39 @@
     }
   }
 
-  extension View {
-    /// Lists this window's sessions in the menu bar extra while the window is open and bound.
-    /// - Parameters:
-    ///   - connection: The window's connection.
-    ///   - serverURL: Its server, when bound.
-    ///   - instance: The window.
-    ///   - menuBar: The shared source.
-    /// - Returns: The view.
-    public func menuBarSessions(
-      _ connection: ConnectionStore, serverURL: URL?, instance: UUID, in menuBar: MenuBarSessions
-    ) -> some View {
-      onChange(of: serverURL, initial: true) {
-        if let serverURL {
-          menuBar.register(connection, serverURL: serverURL, instance: instance)
+  /// Keeps one window registered for the duration of its current server binding.
+  @MainActor public final class MenuBarSessionRegistration {
+    private let menuBar: MenuBarSessions
+    private let instance: UUID
+    private let observation = NativeObservation()
+    private var registered = false
+
+    /// Registers the connection while the window is bound and signed in.
+    public init(
+      _ connection: ConnectionStore, serverURL: @escaping @MainActor () -> URL?,
+      instance: UUID, in menuBar: MenuBarSessions
+    ) {
+      self.menuBar = menuBar
+      self.instance = instance
+      observation.bind(serverURL) { [weak self] server in
+        self?.registered = server != nil
+        if let server {
+          menuBar.register(connection, serverURL: server, instance: instance)
         } else {
           menuBar.unregister(instance)
         }
       }
-      .onDisappear { menuBar.unregister(instance) }
     }
+
+    /// Stops listing sessions immediately when the window closes.
+    public func stop() {
+      observation.cancel()
+      if registered {
+        menuBar.unregister(instance)
+        registered = false
+      }
+    }
+
+    isolated deinit { stop() }
   }
 #endif

@@ -1,30 +1,34 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// The new-session page's project chip (the web's "Work in a project"): the session is filed in
 /// the chosen project from its creation.
-struct NewSessionProjectMenu: View {
+struct NewSessionProjectMenu {
   /// The chosen project's name; `nil` for none.
   let project: String?
   /// The caller's projects, by name.
   let projects: [String]
   let select: @MainActor (String?) -> Void
 
-  var body: some View {
-    Menu {
-      Button("No Project") { select(nil) }
-      if !projects.isEmpty {
-        Section("Projects") {
-          ForEach(projects, id: \.self) { name in
-            Button(name) { select(name) }
-          }
-        }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let menu = contentMenu(
+      project ?? "No project", symbol: "rectangle.stack", iconOnly: false, in: context
+    ) {
+      var items: [TabMenuEntry] = [.action(.init(title: "No Project") { select(nil) })]
+      if !projects.isEmpty { items.append(.divider) }
+      items += projects.map { name in
+        .action(.init(title: name, symbol: project == name ? "checkmark" : nil) { select(name) })
       }
-    } label: {
-      Label(project ?? "No project", systemImage: "rectangle.stack")
+      return items
     }
-    .fixedSize()
-    .help("Work in a project: the session is filed there from the start")
-    .accessibilityLabel("Project, \(project ?? "none")")
-    .accessibilityIdentifier("new-session-project")
+    menu.explain("Work in a project: the session is filed there from the start")
+    menu.describeContent("Project, \(project ?? "none")")
+    return menu.named("new-session-project")
   }
 }

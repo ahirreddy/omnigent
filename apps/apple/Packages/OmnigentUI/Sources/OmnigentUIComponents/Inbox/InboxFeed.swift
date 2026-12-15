@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 enum InboxNavigationKey { case next, previous, search, primary, open }
 
@@ -8,12 +8,9 @@ struct InboxFeed {
   let expanded: Set<String>
   let now: Date?
   let actions: InboxActions
-  let offersPaging: Bool
+  let paging: InboxFeedPaging
   let row: (InboxItem) -> InboxRow
-  let paging: AnyView
   var focusRequest = 0
-  #if os(iOS)
-    @AppStorage(ComposerPreferences.submitWithCommandReturnKey) var commandReturnSends = false
-  #endif
+  let commandReturnSends: Bool
   var navigate: ((InboxNavigationKey) -> Void)?
 }

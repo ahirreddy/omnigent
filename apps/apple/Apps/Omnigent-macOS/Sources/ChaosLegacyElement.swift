@@ -1,8 +1,8 @@
 #if DEBUG
   import AppKit
 
-  /// An element that answers accessibility messages without declaring the protocol (SwiftUI's
-  /// nodes, the proxy for a list cell), seen through the protocol ``ChaosTargets`` walks. It sends
+  /// An element that answers accessibility messages without declaring the protocol (for
+  /// example, the proxy for a list cell), seen through the protocol ``ChaosTargets`` walks. It sends
   /// the protocol's messages by name when the element has them, else the older attribute
   /// messages, which are deprecated and so also sent by name.
   nonisolated final class ChaosLegacyElement: NSAccessibilityElement {

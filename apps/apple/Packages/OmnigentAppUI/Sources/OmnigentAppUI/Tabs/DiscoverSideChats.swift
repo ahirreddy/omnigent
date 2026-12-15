@@ -1,26 +1,68 @@
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
 import os
 
-extension ConnectedServerView {
-  func sessionChat(_ chat: ConversationContainer, ownerID: String, sideChatOf source: String?)
-    -> some View
-  {
-    let id = chat.conversation.sessionID
-    return normalGridDrop(chat.id(id), for: id)
-      .background {
-        if source == nil {
-          DiscoverSideChats(session: session, conversation: chat.conversation, ownerID: ownerID)
-        }
-      }
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+/// Watches discovery without making live chat rendering depend on tab changes.
+struct SessionChatPage: PageContent {
+  let chat: ConversationContainer
+  let session: ServerSession
+  let ownerID: String
+  let source: String?
+
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let drop = SessionGridDropView(content: ChatSurface(frame: .zero))
+    update(drop, in: context)
+    return drop
+  }
+
+  func update(_ view: NativeView, in context: NativeViewContext) {
+    guard let drop = view as? SessionGridDropView, let view = drop.content as? ChatSurface else {
+      return
+    }
+    let target = chat.conversation.sessionID
+    drop.configure(account: session.tabs.gridAccount) { [tabs = session.tabs] added, edge in
+      tabs.gridSplit(added, beside: target, edge: edge)
+    }
+    if let existing = view.content, view.conversation === chat.conversation {
+      chat.update(existing, in: context)
+    } else {
+      view.conversation = chat.conversation
+      view.content = chat.makeView(in: context)
+    }
+    let discovery = DiscoverSideChats(
+      session: session, conversation: chat.conversation, ownerID: ownerID)
+    var background = context
+    if source != nil { background.isTabContentHidden = true }
+    if let host = view.discovery {
+      discovery.update(host, in: background)
+    } else if source == nil {
+      let host = discovery.makeView(in: background)
+      view.addSubview(host)
+      view.discovery = host
+    }
+  }
+
+  private final class ChatSurface: NativeSlot {
+    weak var conversation: ConversationStore?
+    weak var discovery: NativeView?
+
+    override func arrange(in rect: CGRect) {
+      content?.place(in: rect)
+    }
   }
 }
 
 /// Loads an eligible parent’s side chats without subscribing its entire conversation view to
 /// changes in permissions or tab state.
-struct DiscoverSideChats: View {
+struct DiscoverSideChats: PageAdapter {
   let session: ServerSession
   let conversation: ConversationStore
   let ownerID: String
@@ -38,9 +80,12 @@ struct DiscoverSideChats: View {
     return Scope(server: server, parentID: conversation.sessionID, ownerID: ownerID)
   }
 
-  var body: some View {
+  var local: Void = ()
+  var identity: AnyHashable { TabPageOwner(session, conversation.sessionID, ownerID) }
+
+  func render(in page: PageAdapterContent<Self>) {
     let scope = scope
-    Color.clear.frame(width: 0, height: 0).task(id: scope) {
+    page.load("side chats", key: scope) {
       guard let scope, let group = session.tabs.groups[scope.ownerID],
         let core = session.connection.core
       else { return }

@@ -2,7 +2,6 @@ import AppKit
 import OmnigentAppUI
 import OmnigentDesktop
 import OmnigentWorkspaceUI
-import SwiftUI
 
 /// Asks before unsaved file edits would be lost, as a Mac document app does: Save, Don't Save
 /// or Cancel, when a window closes or the app quits.
@@ -50,11 +49,10 @@ enum UnsavedEditsAlert {
   }
 }
 
-/// Asks before the window closes while its workspaces hold unsaved file edits. SwiftUI owns the
-/// window's delegate, so this one stands in front of it and forwards everything else.
+/// Primary controllers call this guard directly. Embedded workspaces forward delegate events.
 @MainActor
 final class UnsavedEditsWindowGuard: NSObject, NSWindowDelegate {
-  /// SwiftUI's delegate, set on the main actor; also read by the nonisolated forwarding methods.
+  /// The previous delegate, set on the main actor; also read by the nonisolated forwarding methods.
   /// Held strongly: the window subscribes this guard to every delegate notification the original
   /// answers, and one forwarded to a released original is an unrecognized selector.
   nonisolated(unsafe) private var original: (any NSWindowDelegate)?
@@ -62,6 +60,13 @@ final class UnsavedEditsWindowGuard: NSObject, NSWindowDelegate {
   private let unsaved: () -> [String]
   private let save: () async -> [String]
   private let discard: () -> Void
+
+  convenience init(session: @escaping () -> ServerSession?) {
+    self.init(
+      unsaved: { session()?.unsavedFilePaths ?? [] },
+      save: { await session()?.saveUnsavedFiles() ?? [] },
+      discard: { session()?.discardUnsavedFiles() })
+  }
 
   init(
     unsaved: @escaping () -> [String], save: @escaping () async -> [String],
@@ -72,7 +77,7 @@ final class UnsavedEditsWindowGuard: NSObject, NSWindowDelegate {
     self.discard = discard
   }
 
-  /// Stands in front of `window`'s delegate, again whenever SwiftUI replaced it. A guard left by
+  /// Stands in front of `window`'s delegate, including during content replacement. A guard left by
   /// an earlier view of the window is replaced, not wrapped, so guards never chain.
   func install(on window: NSWindow) {
     if let installed = self.window, installed !== window { uninstall() }
@@ -125,41 +130,6 @@ final class UnsavedEditsWindowGuard: NSObject, NSWindowDelegate {
     let original = unsafe original
     return original?.responds(to: selector) == true
       ? original : super.forwardingTarget(for: selector)
-  }
-}
-
-/// Installs an ``UnsavedEditsWindowGuard`` on the window showing this view.
-struct UnsavedEditsWindowAccessor: NSViewRepresentable {
-  let session: ServerSession
-
-  func makeCoordinator() -> UnsavedEditsWindowGuard {
-    UnsavedEditsWindowGuard(
-      unsaved: { [weak session] in session?.unsavedFilePaths ?? [] },
-      save: { [weak session] in await session?.saveUnsavedFiles() ?? [] },
-      discard: { [weak session] in session?.discardUnsavedFiles() })
-  }
-
-  func makeNSView(context: Context) -> NSView {
-    let view = WindowWatcher()
-    view.onWindow = { [guardian = context.coordinator] window in guardian.install(on: window) }
-    return view
-  }
-
-  func updateNSView(_ view: NSView, context: Context) {
-    if let window = unsafe view.window { context.coordinator.install(on: window) }
-  }
-
-  static func dismantleNSView(_ view: NSView, coordinator: UnsavedEditsWindowGuard) {
-    coordinator.uninstall()
-  }
-
-  private final class WindowWatcher: NSView {
-    var onWindow: ((NSWindow) -> Void)?
-
-    override func viewDidMoveToWindow() {
-      super.viewDidMoveToWindow()
-      if let window = unsafe window { onWindow?(window) }
-    }
   }
 }
 

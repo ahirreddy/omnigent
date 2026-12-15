@@ -1,5 +1,5 @@
+import Foundation
 import OmnigentPlatform
-import SwiftUI
 
 /// The ordered facts in the inspector's Session group, including facts arriving after connection.
 struct SessionInspectorFact: Identifiable, Equatable {

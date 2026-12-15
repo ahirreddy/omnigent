@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 /// The visible and spoken strings of an Inbox summary, independent of the expanded detail.
 struct InboxSummary: Equatable {

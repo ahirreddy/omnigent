@@ -16,6 +16,7 @@ public struct PendingMessages: Equatable, Sendable {
     var itemID: String?
     /// The queued input, when the server identified it before startup.
     var pendingID: String?
+    var isAcknowledged = false
     var submittedToQueue = false
   }
 
@@ -73,6 +74,26 @@ public struct PendingMessages: Equatable, Sendable {
     Set(entries.compactMap { $0.submittedToQueue ? $0.pendingID : nil })
   }
 
+  /// Relates a local prompt to its receipt. Native journals can assign independent IDs.
+  public func input(for rowID: String, in queue: HarnessQueue) -> HarnessQueueItem? {
+    guard let entry = entries.first(where: { $0.rowID == rowID }),
+      entry.isAcknowledged, entry.awaitingAgentSince != nil
+    else { return nil }
+    if let receipt = entry.pendingID {
+      if let match = queue.items.first(where: { $0.id == receipt }) { return match }
+      if queue.scope == "pending" { return nil }
+    }
+    // With no shared ID, only an unambiguous text-only prompt can identify a journal entry.
+    guard !entry.text.isEmpty, entry.attachments.isEmpty,
+      !entries.contains(where: { $0.rowID != rowID && $0.text == entry.text })
+    else { return nil }
+    let matches = queue.items.filter { Self.comparable($0.text) == entry.text }
+    guard matches.count == 1, let input = matches.first,
+      !entries.contains(where: { $0.pendingID == input.id })
+    else { return nil }
+    return input
+  }
+
   /// Records the persisted item the server acknowledged for a message.
   /// - Parameters:
   ///   - rowID: The message's row.
@@ -83,6 +104,7 @@ public struct PendingMessages: Equatable, Sendable {
     _ rowID: String, itemID: String?, pendingID: String? = nil, queued: Bool = false
   ) {
     guard let index = entries.firstIndex(where: { $0.rowID == rowID }) else { return }
+    entries[index].isAcknowledged = true
     entries[index].itemID = itemID
     entries[index].pendingID = pendingID
     entries[index].submittedToQueue = queued

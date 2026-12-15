@@ -1,25 +1,10 @@
-public import SwiftUI
+public import OmnigentPlatform
 
-#if os(iOS)
-  import UIKit
-#elseif os(macOS)
-  import AppKit
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
 #endif
-
-extension View {
-  /// Presents the tab overview while `isPresented`: on iPhone and iPad the shown tab zooms out
-  /// into Safari's grid of cards (``TabGridOverview``); on the Mac, the list sheet.
-  /// - Parameters:
-  ///   - isPresented: Whether the overview shows.
-  ///   - state: The shown session's tabs.
-  ///   - actions: What the tabs do.
-  /// - Returns: The view, presenting the overview.
-  public func tabOverview(
-    isPresented: Binding<Bool>, state: TabsState, actions: TabActions
-  ) -> some View {
-    modifier(TabOverviewPresentation(isPresented: isPresented, state: state, actions: actions))
-  }
-}
 
 /// Opens a window's tab overview from any tab-count button in it. The window presents the
 /// overview above its tabs, so closing the tab whose button opened it keeps the overview open.
@@ -32,49 +17,86 @@ public final class TabOverviewPresenter {
   public init() {}
 }
 
-extension EnvironmentValues {
+extension NativeViewContext {
   /// The window's tab overview; `nil` lets ``TabSwitcherButton`` present its own.
-  @Entry public var tabOverviewPresenter: TabOverviewPresenter?
+  public var tabOverviewPresenter: TabOverviewPresenter? {
+    get { self[TabOverviewPresenterOption.self] }
+    set { self[TabOverviewPresenterOption.self] = newValue }
+  }
+
+  private enum TabOverviewPresenterOption: NativeContextKey {
+    static let defaultValue: TabOverviewPresenter? = nil
+  }
 }
 
-struct TabOverviewPresentation: ViewModifier {
-  @Binding var isPresented: Bool
+/// A window-owned anchor keeps the overview open when the tab that opened it closes.
+public struct TabOverviewPresentation {
+  let isPresented: NativeValue<Bool>
   let state: TabsState
   let actions: TabActions
 
-  #if os(iOS)
-    @State private var fallback = TabPreviewCapture()
+  /// Binds presentation to the window’s state and current tab commands.
+  public init(isPresented: NativeValue<Bool>, state: TabsState, actions: TabActions) {
+    self.isPresented = isPresented
+    self.state = state
+    self.actions = actions
+  }
 
-    func body(content: Content) -> some View {
-      content.background {
-        if isPresented {
-          MobileTabOverviewPresentation(
-            overview: TabGridOverview(state: state, actions: actions) { isPresented = false },
-            fallback: fallback
-          )
-          .frame(width: 0, height: 0)
-        }
-      }
-    }
-  #else
-    func body(content: Content) -> some View {
-      content.background {
-        if isPresented {
-          let overview = MacTabOverviewCollection(state: state, actions: actions) {
-            isPresented = false
-          }
-          MacAttachedPanel { _ in
-            MacTabOverviewPanel(overview)
-          } update: { panel, environment in
-            overview.show(panel.overview, coordinator: panel.coordinator, environment: environment)
-          } dismissed: {
-            isPresented = false
-          }
-          .frame(width: 0, height: 0)
-        }
-      }
-    }
+  /// Creates a zero-size anchor for the presentation window.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let anchor = TabOverviewAnchor()
+    anchor.show(self, in: context)
+    return anchor
+  }
+
+  /// Refreshes an open overview and follows the presentation binding.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? TabOverviewAnchor)?.show(self, in: context)
+  }
+}
+
+final class TabOverviewAnchor: NativeSlot {
+  private let observation = NativeObservation()
+  private let local = NativeValue<Bool>.local(false)
+  private var presenter: TabOverviewPresenter?
+  #if os(iOS)
+    private let fallback = TabPreviewCapture()
   #endif
+
+  func show(state: TabsState, actions: TabActions, in context: NativeViewContext) {
+    presenter = context.tabOverviewPresenter
+    show(.init(isPresented: local, state: state, actions: actions), in: context)
+  }
+
+  func open() {
+    if let open = presenter?.open { open() } else { local.value = true }
+  }
+
+  func show(_ model: TabOverviewPresentation, in context: NativeViewContext) {
+    observation.bind {
+      model.isPresented.value
+    } update: { [weak self] presented in
+      guard let self else { return }
+      guard presented else {
+        content = nil
+        return
+      }
+      let dismiss: @MainActor () -> Void = { model.isPresented.value = false }
+      #if os(iOS)
+        let overview = TabGridOverview(state: model.state, actions: model.actions, dismiss: dismiss)
+        mount(MobileTabOverviewPresentation(overview: overview, fallback: fallback), in: context)
+      #else
+        let overview = MacTabOverviewCollection(
+          state: model.state, actions: model.actions, dismiss: dismiss)
+        let panel = MacAttachedPanel(
+          make: { _ in MacTabOverviewPanel(overview) },
+          update: { panel, environment in
+            overview.show(panel.overview, coordinator: panel.coordinator, environment: environment)
+          }, dismissed: dismiss)
+        mount(panel, in: context)
+      #endif
+    }
+  }
 }
 
 #if os(macOS)

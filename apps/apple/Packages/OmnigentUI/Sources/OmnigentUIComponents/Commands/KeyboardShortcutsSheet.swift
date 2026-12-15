@@ -1,90 +1,112 @@
-public import SwiftUI
+public import Foundation
+public import OmnigentPlatform
+import OmnigentWorkspaceUI
 
-/// Grouped keyboard help for the native client, built from ``AppShortcuts`` so it lists what the
-/// keys do; send keys follow the composer's send preference.
-public struct KeyboardShortcutsSheet: View {
-  @Environment(\.dismiss) private var dismiss
-  @State private var submitWithCommandReturn = ComposerPreferences.commandReturnSends
-  private let nestedAgents: Bool
-  private let terminalSplit: Bool
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+/// Grouped keyboard help for the active server and the composer's current send preference.
+public final class KeyboardShortcutsSheet: NativeLayoutView {
+  private var nestedAgents: Bool
+  private var terminalSplit: Bool
   private let quickPick: Bool
+  private let defaults: UserDefaults
+  private var context: NativeViewContext
   #if os(macOS)
-    private var panelDismissed: (() -> Void)?
+    private var changes: NativeDefaultsObservation?
+    let guide = MacShortcutReference()
   #else
-    @Environment(\.horizontalSizeClass) private var sizeClass
+    private var guide: BoundControl<MobileShortcutGuide>?
+    private var standalone = true
   #endif
 
-  /// Creates shortcut help.
-  /// - Parameters:
-  ///   - nestedAgents: The server can add nested agents, so their shortcut is listed.
-  ///   - terminalSplit: The server splits Terminal views, so their shortcuts are listed where
-  ///     the split shows (not at compact width).
-  ///   - quickPick: The window supports the recent-session bracket shortcuts.
-  public init(nestedAgents: Bool = false, terminalSplit: Bool = false, quickPick: Bool = false) {
-    self.quickPick = quickPick
+  /// Creates shortcut help for the server features available in this window.
+  public init(
+    nestedAgents: Bool = false, terminalSplit: Bool = false, quickPick: Bool = false,
+    defaults: UserDefaults = .standard, context: NativeViewContext = .init()
+  ) {
     self.nestedAgents = nestedAgents
     self.terminalSplit = terminalSplit
+    self.quickPick = quickPick
+    self.defaults = defaults
+    self.context = context
+    super.init(frame: .zero)
+    #if os(macOS)
+      addSubview(guide)
+      changes = NativeDefaultsObservation(defaults) { [weak self] in self?.refresh() }
+    #else
+      registerForTraitChanges([UITraitHorizontalSizeClass.self]) { (view: Self, _) in
+        view.refresh()
+      }
+      attachmentDidChange = { [weak self] attached in
+        if attached { self?.refresh() }
+      }
+    #endif
+    refresh()
   }
 
-  private var groups: [ShortcutGroup] {
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  /// Keeps the guide and its scroll position when the window changes servers.
+  public func update(nestedAgents: Bool, terminalSplit: Bool) {
+    self.nestedAgents = nestedAgents
+    self.terminalSplit = terminalSplit
+    refresh()
+  }
+
+  /// Shows shortcut help as a sheet of the requesting window.
+  public func present(
+    in context: NativeViewContext, onDismiss: @escaping @MainActor () -> Void = {}
+  ) {
+    self.context = context
     #if os(macOS)
-      ShortcutGuide.groups(
-        submitWithCommandReturn: submitWithCommandReturn, isMac: true, nestedAgents: nestedAgents,
-        terminalSplit: terminalSplit, quickPick: quickPick)
+      guard let parent = unsafe context.presentationAnchor?.window, parent.attachedSheet == nil
+      else { return }
+      let panel = MacShortcutPanel(self)
+      self.context.dismiss = { [weak parent, weak panel] in
+        if let panel, panel.sheetParent === parent { parent?.endSheet(panel) }
+      }
+      refresh()
+      parent.beginSheet(panel) { _ in onDismiss() }
     #else
-      ShortcutGuide.groups(
-        submitWithCommandReturn: submitWithCommandReturn, isMac: false, nestedAgents: nestedAgents,
-        terminalSplit: terminalSplit && sizeClass == .regular)
+      context.presentSheet(
+        String(localized: "Keyboard shortcuts", locale: context.locale),
+        size: CGSize(width: 540, height: 620), onDismiss: onDismiss
+      ) { sheet in
+        self.context = sheet
+        self.standalone = false
+        self.refresh()
+        return self
+      }
     #endif
   }
 
-  /// The shortcut reference.
-  public var body: some View {
-    Group {
-      #if os(macOS)
-        if let panelDismissed {
-          MacAttachedPanel { close in
-            MacShortcutPanel { close(nil) }
-          } update: { [groups] panel, environment in
-            panel.guide.show(groups, locale: environment.locale)
-          } dismissed: {
-            panelDismissed()
-          }
-          .frame(width: 0, height: 0)
-        } else {
-          MacShortcutGuide(groups: groups) { dismiss() }
-            .frame(idealWidth: 540, idealHeight: 620)
-        }
-      #else
-        MobileShortcutGuide(groups: groups) { dismiss() }
-          .frame(idealWidth: 540, idealHeight: 620)
-      #endif
-    }
-    .commandReturnPreference($submitWithCommandReturn)
-  }
-
-  #if os(macOS)
-    fileprivate func attached(dismissed: @escaping () -> Void) -> Self {
-      var sheet = self
-      sheet.panelDismissed = dismissed
-      return sheet
-    }
-  #endif
-}
-
-extension View {
-  /// Evaluates the window's available shortcuts when its reference sheet opens.
-  func keyboardShortcutSheet(
-    isPresented: Binding<Bool>, guide: @escaping () -> KeyboardShortcutsSheet
-  ) -> some View {
+  private func refresh() {
+    let sends = defaults.bool(forKey: ComposerPreferences.submitWithCommandReturnKey)
     #if os(macOS)
-      background {
-        if isPresented.wrappedValue {
-          guide().attached { isPresented.wrappedValue = false }
-        }
-      }
+      guide.dismiss = context.dismiss
+      let groups = ShortcutGuide.groups(
+        submitWithCommandReturn: sends, isMac: true, nestedAgents: nestedAgents,
+        terminalSplit: terminalSplit, quickPick: quickPick)
+      guide.show(groups, locale: context.locale)
     #else
-      sheet(isPresented: isPresented, content: guide)
+      let groups = ShortcutGuide.groups(
+        submitWithCommandReturn: sends, isMac: false, nestedAgents: nestedAgents,
+        terminalSplit: terminalSplit && traitCollection.horizontalSizeClass == .regular)
+      let content = MobileShortcutGuide(
+        groups: groups, dismiss: context.dismiss, standalone: standalone)
+      if let guide, guide.configuration.standalone == standalone {
+        guide.apply(content, in: context)
+      } else {
+        guide?.removeFromSuperview()
+        let view = content.makeView(in: context)
+        guide = view
+        addSubview(view)
+      }
     #endif
   }
 }

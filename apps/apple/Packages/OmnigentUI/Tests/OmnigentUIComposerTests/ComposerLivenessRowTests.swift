@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -50,18 +50,20 @@
     @Test("a waking agent and a sleeping one each get a quiet line")
     func lines() throws {
       let waking = OffscreenWindow(
-        SessionLivenessRow(notice: notice(.starting), actions: actions()))
+        SessionLivenessRow(notice: notice(.starting), actions: actions()).makeView(in: .init()))
       defer { waking.close() }
       #expect(try waking.shows("Connecting\u{2026}"))
       #expect(waking.allViews.contains { $0 is NSProgressIndicator })
-      let asleep = OffscreenWindow(SessionLivenessRow(notice: notice(.asleep), actions: actions()))
+      let asleep = OffscreenWindow(
+        SessionLivenessRow(notice: notice(.asleep), actions: actions()).makeView(in: .init()))
       defer { asleep.close() }
       #expect(try asleep.shows("Agent is asleep"))
     }
 
     @Test("a live agent shows nothing to press")
     func online() throws {
-      let screen = OffscreenWindow(SessionLivenessRow(notice: notice(.online), actions: actions()))
+      let screen = OffscreenWindow(
+        SessionLivenessRow(notice: notice(.online), actions: actions()).makeView(in: .init()))
       defer { screen.close() }
       #expect(screen.buttons.isEmpty)
     }
@@ -72,7 +74,8 @@
       let screen = OffscreenWindow(
         SessionLivenessRow(
           notice: notice(.hostOffline(isOwner: true)),
-          actions: actions(switchHost: true, sheets: sheets)))
+          actions: actions(switchHost: true, sheets: sheets)
+        ).makeView(in: .init()))
       defer { screen.close() }
       #expect(try screen.shows("Host is offline \u{2014} reconnect\u{2026}"))
       try screen.tapButton(0)
@@ -88,7 +91,8 @@
     @Test("with no store of its own the row keeps its sheet itself")
     func localSheet() throws {
       let screen = OffscreenWindow(
-        SessionLivenessRow(notice: notice(.stranded), actions: actions(resume: true)))
+        SessionLivenessRow(notice: notice(.stranded), actions: actions(resume: true)).makeView(
+          in: .init()))
       defer { screen.close() }
       #expect(try screen.shows("Agent disconnected"))
       try screen.tapButton(0)
@@ -101,7 +105,7 @@
       let owner = OffscreenWindow(
         ReconnectSessionSheet(
           notice: notice(.hostOffline(isOwner: true)), actions: actions(switchHost: true)
-        ) { shown.append($0) })
+        ) { shown.append($0) }.makeView(in: .init()))
       defer { owner.close() }
       #expect(try owner.shows("Copy Command"))
       #expect(try owner.shows("Switch Host\u{2026}"))
@@ -110,7 +114,8 @@
 
       let viewer = OffscreenWindow(
         ReconnectSessionSheet(
-          notice: notice(.hostOffline(isOwner: false)), actions: actions(), show: { _ in }))
+          notice: notice(.hostOffline(isOwner: false)), actions: actions(), show: { _ in }
+        ).makeView(in: .init()))
       defer { viewer.close() }
       #expect(try viewer.shows("Fork Session\u{2026}"))
       #expect(try !viewer.shows("Copy Command"))
@@ -118,7 +123,8 @@
 
       let stranded = OffscreenWindow(
         ReconnectSessionSheet(
-          notice: notice(.stranded), actions: actions(resume: true), show: { _ in }))
+          notice: notice(.stranded), actions: actions(resume: true), show: { _ in }
+        ).makeView(in: .init()))
       defer { stranded.close() }
       #expect(try stranded.shows("Resume on a Machine\u{2026}"))
     }
@@ -127,10 +133,11 @@
     func sheetButtons() throws {
       var shown: [SessionLivenessSheet?] = []
       let screen = OffscreenWindow(
-        ComposerSheetHost(
-          sheet: ReconnectSessionSheet(
+        ComposerSheetHost { context in
+          ReconnectSessionSheet(
             notice: notice(.hostOffline(isOwner: true)), actions: actions(switchHost: true)
-          ) { shown.append($0) }))
+          ) { shown.append($0) }.makeView(in: context)
+        })
       defer { screen.close() }
       #expect(MainLoop.settle(until: { screen.window.attachedSheet != nil }))
       // The title bar's control, Copy Command, Switch Host, Check Again, Fork, then Done.
@@ -156,7 +163,8 @@
       let sheets = SessionLivenessSheets()
       let screen = OffscreenWindow(
         SessionLivenessRow(
-          notice: notice(.stranded), actions: actions(resume: true, sheets: sheets)))
+          notice: notice(.stranded), actions: actions(resume: true, sheets: sheets)
+        ).makeView(in: .init()))
       defer { screen.close() }
       try screen.tapButton(0)
       #expect(try MainLoop.settle(until: { try screen.shows("Resume on a Machine\u{2026}") }))

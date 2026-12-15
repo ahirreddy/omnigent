@@ -2,7 +2,7 @@
   import AppKit
   import Observation
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -18,22 +18,47 @@
       var hidden = false
     }
 
-    private struct EvictedChat: View {
-      let mount: ViewportMount
-      let conversation: LiveConversation
-      let place: TranscriptReadingPlace
-      let focus: TranscriptFocus
+    private final class EvictedChat: NativeSlot {
+      private let watch = NativeObservation()
 
-      var body: some View {
-        if mount.shown {
-          TableTranscriptHost(conversation: conversation, actions: ConversationActions())
-            .environment(\.isTabContentHidden, mount.hidden)
-            .environment(\.transcriptReadingPlace, place)
-            .environment(\.transcriptFocus, focus)
-        } else {
-          Color.clear
+      func show(
+        _ conversation: LiveConversation, mount: ViewportMount, in context: NativeViewContext
+      ) {
+        let input = TableTranscriptHost(conversation: conversation, actions: ConversationActions())
+        watch.start {
+          (mount.shown, mount.hidden)
+        } deliver: { [weak self] visibility in
+          guard let self else { return }
+          if !visibility.0 {
+            content = nil
+            return
+          }
+          let values = context.setting(\.isTabContentHidden, visibility.1)
+          if let content {
+            input.update(content, in: values)
+          } else {
+            content = input.makeView(in: values)
+          }
+          isHidden = visibility.1
         }
       }
+    }
+
+    private func mountedChat(
+      _ conversation: LiveConversation, mount: ViewportMount, focus: TranscriptFocus
+    ) -> OffscreenWindow<NSView> {
+      let place = TranscriptReadingPlace()
+      return transcriptScreen(
+        { context in
+          let chat = EvictedChat(frame: .zero)
+          chat.show(
+            conversation, mount: mount,
+            in:
+              context
+              .setting(\.transcriptReadingPlace, place).setting(\.transcriptFocus, focus))
+          return chat
+        },
+        width: Self.width, height: Self.height)
     }
 
     @Test(
@@ -41,12 +66,9 @@
       arguments: ReturningDestination.allCases)
     func reopenViewport(_ destination: ReturningDestination) async throws {
       let mount = ViewportMount()
-      let place = TranscriptReadingPlace()
       let focus = TranscriptFocus()
       let conversation = session(turns: 32)
-      let window = transcriptScreen(
-        EvictedChat(mount: mount, conversation: conversation, place: place, focus: focus),
-        width: Self.width, height: Self.height)
+      let window = mountedChat(conversation, mount: mount, focus: focus)
       defer { window.close() }
       try await letOpeningEnd(window)
       let original = try tableController(of: window)
@@ -64,6 +86,7 @@
       mount.hidden = false
       mount.shown = true
       // Sample the first laid-out viewport, before the delayed link highlight can move it.
+      await Task.yield()
       window.settle(0.01)
       let reopened = try tableController(of: window)
       #expect(!reopened.needsFraming)

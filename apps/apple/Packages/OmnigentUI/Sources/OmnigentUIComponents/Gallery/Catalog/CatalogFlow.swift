@@ -1,4 +1,4 @@
-import SwiftUI
+import OmnigentPlatform
 
 /// A flow as a script: an initial model and steps that change it through the same view-state
 /// types and actions the app uses. A step's model is the initial one with every step on its path
@@ -26,7 +26,7 @@ struct CatalogFlowScript<Model> {
 
   let initial: @MainActor (CatalogContext) -> Model
   let steps: [Step]
-  let render: @MainActor (Binding<Model>, CatalogContext) -> AnyView
+  let render: @MainActor (NativeValue<Model>, CatalogContext) -> NativeView
 
   /// The indices of the steps applied to reach `index`, in order: its branch ancestors, then the
   /// step itself.
@@ -58,30 +58,11 @@ struct CatalogFlowScript<Model> {
       return CatalogState(
         step.id, step.title, note: step.note, branchesFrom: step.branchesFrom
       ) { context in
-        AnyView(
-          CatalogFlowStepHost(
-            model: model(at: index, context: context), context: context, render: render))
+        let value = NativeValue.local(model(at: index, context: context))
+        return render(value, context)
       }
     }
   }
-}
-
-/// Holds one step's model, so interacting with a step keeps its changes while it is shown.
-private struct CatalogFlowStepHost<Model>: View {
-  @State private var model: Model
-  let context: CatalogContext
-  let render: @MainActor (Binding<Model>, CatalogContext) -> AnyView
-
-  init(
-    model: Model, context: CatalogContext,
-    render: @escaping @MainActor (Binding<Model>, CatalogContext) -> AnyView
-  ) {
-    _model = State(initialValue: model)
-    self.context = context
-    self.render = render
-  }
-
-  var body: some View { render($model, context) }
 }
 
 /// Back and Next through a flow's steps in list order.
@@ -109,5 +90,33 @@ struct CatalogFlowNavigator: Hashable {
 
   mutating func jump(to id: String) {
     if let target = stepIDs.firstIndex(of: id) { index = target }
+  }
+}
+
+enum FlowSamples {
+  static let partialReply = "I'll add a retry budget to the reconnect loop. First, the current"
+  static let fullReply = """
+    Added a retry budget to the SSE reconnect: five attempts with jittered backoff, then the \
+    connection reports failure instead of retrying forever.
+
+    - `client-core/src/sse/reconnect.rs`: the budget and backoff
+    - `tests/reconnect_budget.rs`: three new tests, all passing
+    """
+
+  /// The sample session mid-turn, with no request waiting.
+  static var working: ConversationViewState {
+    var state = PreviewData.shellConversation
+    state.decisions = []
+    state.header.status = .running
+    return state
+  }
+
+  /// Puts `text` in the session's live assistant row.
+  static func stream(_ model: PlaygroundModel, text: String) {
+    guard let index = model.conversation.rows.lastIndex(where: { $0.role == .assistant }) else {
+      return
+    }
+    model.conversation.rows[index].text = text
+    model.conversation.revision += 1
   }
 }

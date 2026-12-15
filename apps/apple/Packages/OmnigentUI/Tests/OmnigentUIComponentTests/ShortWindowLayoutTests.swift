@@ -1,13 +1,16 @@
-import SwiftUI
 import Testing
 
 @testable import OmnigentUIComponents
 
+#if os(iOS)
+  import UIKit
+#endif
+
 @Suite("Short windows stay compact")
 struct ShortWindowLayoutTests {
   private func layout(
-    _ horizontal: UserInterfaceSizeClass?, _ vertical: UserInterfaceSizeClass?
-  ) -> UserInterfaceSizeClass? {
+    _ horizontal: WindowSizeClass?, _ vertical: WindowSizeClass?
+  ) -> WindowSizeClass? {
     ShortWindowLayout.horizontalClass(horizontal: horizontal, vertical: vertical)
   }
 

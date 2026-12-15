@@ -3,7 +3,7 @@
   import Observation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -21,36 +21,49 @@
       }
     }
 
-    @Test("A long list's first frame builds the rows on screen, and no row's menu")
-    func firstFrameBuildsTheRowsOnScreen() throws {
-      let spy = SidebarSpy(SidebarViewState(list: SessionListViewState(sessions: sessions(200))))
-      var screen: OffscreenWindow<AnyView>?
-      let renders = RenderTally.recording {
-        screen = OffscreenWindow(AnyView(SidebarHarness(spy: spy)), width: 320, height: 800)
+    private func checkFirstFrame(_ spy: SidebarSpy) async throws {
+      var reads: [String] = []
+      var menus = 0
+      var actions = spy.actions
+      actions.live = SidebarLive(
+        row: { id, _ in
+          reads.append(id)
+          return nil
+        }, counts: { .init() })
+      actions.sessions.gridTargetsForMenu = {
+        menus += 1
+        return []
       }
-      defer { screen?.close() }
-      let rows = renders["session row"] ?? 0
-      // About a window's worth: the list counts a row without building it while its type says
-      // it is one row.
-      #expect(rows > 0)
-      #expect(rows < 60, "\(renders)")
-      #expect(renders["session row menu"] == nil, "\(renders)")
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy, actions: actions), width: 320, height: 800)
+      defer { screen.close() }
+      await screen.settleTasks()
+      let rows = screen.allViews.compactMap { $0 as? MacSidebarSessionCell }
+      let first = try #require(rows.first)
+      #expect(rows.count < 60)
+      #expect(rows.allSatisfy { $0.subviews.first === $0.face && $0.face.controls == nil })
+      #expect(!reads.isEmpty && reads.count < 60)
+      #expect(reads.count == Set(reads).count)
+      #expect(menus == 0)
+      #expect(first.menu(for: NSEvent()) != nil)
+      #expect(menus == 1)
+    }
+
+    @Test("A long list's first frame builds the rows on screen, and no row's menu")
+    func firstFrameBuildsTheRowsOnScreen() async throws {
+      let spy = SidebarSpy(SidebarViewState(list: SessionListViewState(sessions: sessions(200))))
+      try await checkFirstFrame(spy)
     }
 
     @Test("A nested row and a folder's rows still count as one row each")
-    func familyAndFolderRowsStayLazy() throws {
+    func familyAndFolderRowsStayLazy() async throws {
       var state = SidebarProjectsFixture.state
       state.list.sessions += sessions(150)
       let spy = SidebarSpy(state)
       UserDefaults.standard.set(
         SidebarProjectsFixture.expanded.joined(separator: "\n"),
         forKey: SidebarNavigationOrder.expandedProjectsKey)
-      var screen: OffscreenWindow<AnyView>?
-      let renders = RenderTally.recording {
-        screen = OffscreenWindow(AnyView(SidebarHarness(spy: spy)), width: 320, height: 800)
-      }
-      defer { screen?.close() }
-      #expect((renders["session row"] ?? 0) < 60, "\(renders)")
+      try await checkFirstFrame(spy)
     }
   }
 
@@ -86,7 +99,7 @@
     }
 
     private func updateVisibleSession(
-      _ screen: OffscreenWindow<AnyView>, table: NSTableView, feeds: [String: LiveSession]
+      _ screen: OffscreenWindow<NSView>, table: NSTableView, feeds: [String: LiveSession]
     ) async throws -> String {
       let index = table.rows(in: table.visibleRect).location + 3
       let cell = try sessionCell(at: index, in: table)
@@ -116,7 +129,7 @@
           return nil
         }, counts: { .init() })
       let screen = OffscreenWindow(
-        SidebarHarness(spy: spy, actions: actions).environment(\.usesAppKitSidebarRows, true),
+        SidebarHarness(spy: spy, actions: actions),
         width: 320, height: 640)
       defer { screen.close() }
       let table = try #require(screen.list as? MacSidebarListView)
@@ -159,7 +172,7 @@
           return feeds[id]?.row
         }, counts: { .init() })
       let screen = OffscreenWindow(
-        SidebarHarness(spy: spy, actions: actions).environment(\.usesAppKitSidebarRows, true),
+        SidebarHarness(spy: spy, actions: actions),
         width: 340, height: 850)
       defer { screen.close() }
       let header = try #require(screen.allViews.compactMap { $0 as? MacSidebarProjectCell }.first)
@@ -188,7 +201,7 @@
     }
 
     private func pageHiddenSessions(
-      in screen: OffscreenWindow<some View>, header: MacSidebarProjectCell
+      in screen: OffscreenWindow<NSView>, header: MacSidebarProjectCell
     ) async throws {
       let toggle = try #require(
         screen.allViews.compactMap { $0 as? NSButton }.first {
@@ -224,8 +237,7 @@
           return feeds[id]?.row
         }, counts: { .init() })
       let screen = OffscreenWindow(
-        AnyView(
-          SidebarHarness(spy: spy, actions: actions).environment(\.usesAppKitSidebarRows, true)),
+        SidebarHarness(spy: spy, actions: actions),
         width: 320, height: 640)
       defer { screen.close() }
       let table = try #require(screen.list as? MacSidebarListView)
@@ -272,7 +284,7 @@
       var state = SidebarViewState(list: SessionListViewState(sessions: sessions))
       state.nestedDrafts[sessions[1].id] = sessions[0].id
       var outline = MacSidebarOutline([
-        .init(id: .heading("Sessions"), content: { AnyView(EmptyView()) })
+        .init(id: .heading("Sessions"))
       ])
       outline.append(
         sessions, id: { .session($0.id) }, destination: state.destination(of:),
@@ -280,8 +292,7 @@
           requested.append(session.id)
           return .init(
             id: .session(session.id), destination: state.destination(of: session),
-            title: session.title,
-            content: { AnyView(EmptyView()) })
+            title: session.title)
         })
       #expect(
         outline.ids == [.heading("Sessions"), .session("s0"), .session("s1"), .session("s2")])
@@ -294,15 +305,15 @@
       #expect(requested == ["s1"])
     }
 
-    @Test("A right-to-left accessibility layout reaches the hosted session with the same selection")
+    @Test("A right-to-left accessibility layout uses the native session and preserves selection")
     func accessibleSessionLayout() async throws {
       let spy = SidebarSpy(SidebarFixture.state)
       let session = SidebarFixture.beta
+      var context = NativeViewContext()
+      context.isRightToLeft = true
+      context.colorSchemeContrast = .increased
       let screen = OffscreenWindow(
-        SidebarHarness(spy: spy)
-          .environment(\.usesAppKitSidebarRows, true)
-          .environment(\.layoutDirection, .rightToLeft)
-          .dynamicTypeSize(.accessibility2), width: 350, height: 700)
+        SidebarHarness(spy: spy, in: context), width: 350, height: 700)
       defer { screen.close() }
       await screen.settleTasks()
       let table = try #require(screen.list)
@@ -312,15 +323,19 @@
       await screen.settleTasks()
       let cell = try #require(
         table.view(atColumn: 0, row: index, makeIfNecessary: false) as? MacSidebarSessionCell)
-      #expect(cell.hosted != nil)
+      #expect(cell.subviews.first === cell.face)
+      #expect(cell.face.labels.userInterfaceLayoutDirection == .rightToLeft)
+      #expect(cell.face.labels.drawnText.contains(session.title))
+      #expect(cell.face.accessibilityLabel()?.contains(session.title) == true)
+      #expect(cell.face.labels.frame.maxX < cell.face.bounds.maxX - SidebarBoxMetrics.contentInset)
       #expect(try screen.shows(session.title))
-      table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
+      #expect(cell.face.accessibilityPerformPress())
       #expect(await screen.waitUntil { spy.selection == .session(session.id) })
     }
 
     @Test("A retained family section uses the current collapse action and follows a changed group")
     func retainedFamilyActions() throws {
-      let cache = MacSidebarSectionLayouts()
+      let cache = SidebarSectionLayouts()
       let head = FamilyFixture.coordinator
       let section = SidebarSections.Section(
         title: "Sessions", sessions: [head, FamilyFixture.review])

@@ -4,11 +4,14 @@ import Foundation
 /// dim line under a settled turn, or a turn's tool work.
 nonisolated enum CLITextSpec: Hashable, Sendable {
   case styled(String)
+  case blocks([MarkdownBlock])
+  case source(String, [SourceTinting.Span], SRGB, Range<Int>?)
   case plain(String)
   case linkedPlain(String, [SourceTinting.Span])
   case prompt(String)
   case footer(String)
   case work(CLIWorkSpec)
+  case detail(CLIWorkDetail)
 
   /// The spec as one string, for the prewarm's queue; tool work goes by its hash, which the
   /// prewarm looks up (``CLITextPrewarm``).
@@ -18,7 +21,7 @@ nonisolated enum CLITextSpec: Hashable, Sendable {
     case .plain(let text): "p\u{1}" + text
     case .prompt(let text): "u\u{1}" + text
     case .footer(let text): "f\u{1}" + text
-    case .linkedPlain: "r\u{1}\(hashValue)"
+    case .blocks, .source, .linkedPlain, .detail: "r\u{1}\(hashValue)"
     case .work(let work): "w\u{1}\(work.hashValue)"
     }
   }
@@ -36,22 +39,19 @@ nonisolated enum CLITextSpec: Hashable, Sendable {
   }
 }
 
-/// One leaf text of a CLI block, as SwiftUI lays it out (one `Text`): its characters in the
-/// built text, and the space its frame keeps above and below its lines (a table row's padding).
+/// One CLI text's character range and the space kept above and below it, such as table padding.
 nonisolated struct CLITextUnit: Sendable {
   var range: NSRange
   var padTop: CGFloat = 0
   var padBottom: CGFloat = 0
 }
 
-/// How SwiftUI stacks a CLI block's texts (``CLIBlocks``, ``CLIListLayout``, ``CLIQuoteView``,
-/// a table's grid, a prompt's runs): the layout reads each text's top from it, once TextKit has
-/// counted the text's lines.
+/// How a CLI block stacks its texts once TextKit has counted the lines.
 nonisolated indirect enum CLITextNode: Sendable {
   /// One text, by its unit's index.
   case text(Int)
-  /// A stack of nodes, each with the gap above it.
-  case stack([CLITextStackItem])
+  /// Native stacks round each child's height to whole points before adding the gaps.
+  case stack([CLITextStackItem], roundsChildren: Bool = false)
   /// A list's items: a line spacing apart, or a blank line once one is taller than `threshold`.
   case list(items: [Self], compact: CGFloat, loose: CGFloat, threshold: CGFloat)
   /// A quote, with its column of `>` markers at `markerX`.
@@ -73,7 +73,7 @@ extension CLITextNode {
   nonisolated var followsTextWidth: Bool {
     switch self {
     case .text: true
-    case .stack(let items): items.allSatisfy { $0.node.followsTextWidth }
+    case .stack(let items, _): items.allSatisfy { $0.node.followsTextWidth }
     default: false
     }
   }

@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -28,16 +28,15 @@
     }
 
     @Test(
-      "a folder's row opens its board and only its button shows or hides its sessions",
-      arguments: [false, true])
-    func rowOpensBoard(native: Bool) throws {
+      "a folder's row opens its board and only its button shows or hides its sessions")
+    func rowOpensBoard() throws {
       let spy = spy(boards: true)
       let screen = OffscreenWindow(
-        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, native), width: 300,
+        SidebarHarness(spy: spy), width: 300,
         height: 800)
       defer { screen.close() }
-      #expect((screen.list is MacSidebarListView) == native)
-      if native {
+      #expect(screen.list is MacSidebarListView)
+      do {
         let table = try #require(screen.list)
         let folder = try #require(
           table.view(atColumn: 0, row: workRow, makeIfNecessary: true) as? MacSidebarProjectCell)
@@ -65,7 +64,7 @@
       defer { ProjectShowAll.set(project.id, false) }
       UserDefaults.standard.set(project.id, forKey: SidebarNavigationOrder.expandedProjectsKey)
       let screen = OffscreenWindow(
-        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, true), width: 300, height: 800
+        SidebarHarness(spy: spy), width: 300, height: 800
       )
       defer { screen.close() }
       let table = try #require(screen.list)
@@ -123,7 +122,7 @@
     func retainedBoardSelection() async throws {
       let spy = spy(boards: true)
       let screen = OffscreenWindow(
-        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, true), width: 300, height: 800
+        SidebarHarness(spy: spy), width: 300, height: 800
       )
       defer { screen.close() }
       let table = try #require(screen.list)
@@ -161,7 +160,7 @@
         let menu = ProjectMenu(
           project: project, projects: spy.state.projects, sort: .recent, actions: spy.actions,
           rename: {}, confirmDelete: {})
-        let source = MacSidebarProjectSource(
+        let source = SidebarProjectSource(
           project: project, expanded: false, composing: false, opensBoard: opensBoard,
           memberCount: 0, pages: pages, marker: nil, menu: menu,
           toggle: { spy.calls.append("\(toggle) \(project.id)") }, drop: { _ in false })
@@ -237,7 +236,7 @@
       let spy = spy(boards: true)
       spy.state.projects[0].isPlaceholder = true
       let screen = OffscreenWindow(
-        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, true), width: 300, height: 800
+        SidebarHarness(spy: spy), width: 300, height: 800
       )
       defer { screen.close() }
       let row = try #require(
@@ -253,16 +252,15 @@
     }
 
     @Test(
-      "without boards, or with them off in Settings, the row shows or hides the sessions",
-      arguments: [false, true])
-    func rowTogglesWithoutBoards(native: Bool) throws {
+      "without boards, or with them off in Settings, the row shows or hides the sessions")
+    func rowTogglesWithoutBoards() throws {
       let key = InterfacePreferences.projectBoardKey
       for (boards, preference) in [(false, true), (true, false)] {
         UserDefaults.standard.set(preference, forKey: key)
         defer { UserDefaults.standard.removeObject(forKey: key) }
         let spy = spy(boards: boards)
         let screen = OffscreenWindow(
-          SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, native), width: 300,
+          SidebarHarness(spy: spy), width: 300,
           height: 800)
         defer { screen.close() }
         try screen.clickRow(workRow)
@@ -277,7 +275,7 @@
     func retainedHoverControls() async throws {
       let spy = spy(boards: true)
       let screen = OffscreenWindow(
-        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, true), width: 300, height: 800
+        SidebarHarness(spy: spy), width: 300, height: 800
       )
       defer { screen.close() }
       let table = try #require(screen.list)

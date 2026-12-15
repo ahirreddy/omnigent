@@ -1,7 +1,7 @@
 #if os(macOS)
-  import Observation
+  import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -12,104 +12,78 @@
     final class Watches {
       var started: [Bool] = []
       var stopped = 0
-    }
 
-    /// The scene phase and tab visibility a test moves by hand.
-    @Observable final class Place {
-      var phase: ScenePhase = .active
-      var hidden = false
-      var allowsFiles = false
-    }
-
-    private struct Host<Content: View>: View {
-      let place: Place
-      @ViewBuilder let content: Content
-
-      var body: some View {
-        content
-          .environment(\.scenePhase, place.phase)
-          .environment(\.isTabContentHidden, place.hidden)
+      func watch(resumed: Bool) async {
+        started.append(resumed)
+        try? await Task.sleep(for: .seconds(30))
+        stopped += 1
       }
     }
 
-    private func settle(_ screen: OffscreenWindow<AnyView>) async throws {
-      try await Task.sleep(for: .milliseconds(30))
-      screen.settle(0.05)
-    }
-
-    @Test("A view on screen watches; the background and a hidden tab stop it; back, it resumes")
-    func watchesOnlyOnScreen() async throws {
-      let (watches, place) = (Watches(), Place())
-      let screen = OffscreenWindow(
-        AnyView(
-          Host(place: place) {
-            Text("Pull requests").whileVisible { resumed in watches.started.append(resumed) }
-          }),
-        width: 300, height: 100)
-      defer { screen.close() }
-      try await settle(screen)
+    @Test(
+      "A view on screen watches. Background, a hidden tab or detaching stop it, and it resumes on return."
+    )
+    func watchesOnlyOnScreen() async {
+      let watches = Watches()
+      let center = NotificationCenter()
+      let activity = VisibleActivity(notifications: center)
+      var context = NativeViewContext()
+      activity.update(watches.watch, attached: true, in: context)
+      await MainLoop.settleTasks()
       #expect(watches.started == [false])
-
-      place.phase = .background
-      try await settle(screen)
-      #expect(watches.started == [false])
-      place.phase = .active
-      try await settle(screen)
-      #expect(watches.started == [false, true], "it shows again after the background")
-
-      place.hidden = true
-      try await settle(screen)
+      center.post(name: NSApplication.didHideNotification, object: nil)
+      await MainLoop.settleTasks()
+      #expect(watches.stopped == 1)
+      center.post(name: NSApplication.didUnhideNotification, object: nil)
+      await MainLoop.settleTasks()
       #expect(watches.started == [false, true])
+
+      context.isTabContentHidden = true
+      activity.update(watches.watch, attached: true, in: context)
+      await MainLoop.settleTasks()
+      #expect(watches.stopped == 2)
+      context.isTabContentHidden = false
+      activity.update(watches.watch, attached: true, in: context)
+      activity.update(watches.watch, attached: true, in: context)
+      await MainLoop.settleTasks()
+      #expect(watches.started == [false, true, true])
+      activity.update(watches.watch, attached: false, in: context)
+      await MainLoop.settleTasks()
+      #expect(watches.stopped == 3)
     }
 
     @Test("Granting and revoking access on screen starts and cancels its PR watcher")
-    func accessChanges() async throws {
-      let (watches, place) = (Watches(), Place())
-      let screen = OffscreenWindow(
-        AnyView(PermissionWatch(place: place, watches: watches)), width: 300, height: 100)
-      defer { screen.close() }
-      try await settle(screen)
+    func accessChanges() async {
+      let watches = Watches()
+      let activity = VisibleActivity()
+      activity.update(nil, attached: true, in: .init())
+      await MainLoop.settleTasks()
       #expect(watches.started.isEmpty)
-      place.allowsFiles = true
-      try await settle(screen)
+      activity.update(watches.watch, attached: true, in: .init())
+      await MainLoop.settleTasks()
       #expect(watches.started == [false])
-      place.allowsFiles = false
-      try await settle(screen)
+      activity.update(nil, attached: true, in: .init())
+      await MainLoop.settleTasks()
       #expect(watches.stopped == 1)
     }
 
-    private struct PermissionWatch: View {
-      let place: Place
-      let watches: Watches
-
-      var body: some View {
-        var watch: (@MainActor (Bool) async -> Void)?
-        if place.allowsFiles {
-          watch = { resumed in
-            watches.started.append(resumed)
-            try? await Task.sleep(for: .seconds(30))
-            watches.stopped += 1
-          }
-        }
-        return Text("Pull requests").whileVisible(watch).environment(\.scenePhase, .active)
-      }
-    }
-
     @Test("The Pull Requests tab watches through its action")
-    func panelWatches() async throws {
-      let (watches, place) = (Watches(), Place())
+    func panelWatches() async {
+      let watches = Watches()
       var extras = PullRequestPanelExtras()
-      extras.actions.watch = { resumed in watches.started.append(resumed) }
-      let screen = OffscreenWindow(
-        AnyView(
-          Host(place: place) {
-            PullRequestsPanel(
-              state: .loaded([], synced: true), extras: extras, open: nil, refresh: nil)
-          }),
-        width: 400, height: 300)
+      extras.actions.watch = watches.watch
+      let panel = PullRequestsPanel(
+        state: .loaded([], synced: true), extras: extras, open: nil, refresh: nil)
+      let root = panel.makeView()
+      let screen = OffscreenWindow(root, width: 400, height: 300)
       defer { screen.close() }
-      try await settle(screen)
+      await screen.settleTasks()
       #expect(watches.started == [false])
+      var context = NativeViewContext()
+      context.isTabContentHidden = true
+      panel.update(root, in: context)
+      await screen.settleTasks()
+      #expect(watches.stopped == 1)
     }
   }
 #endif

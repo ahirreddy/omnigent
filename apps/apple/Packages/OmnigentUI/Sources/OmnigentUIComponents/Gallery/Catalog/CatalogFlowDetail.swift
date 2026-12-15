@@ -1,138 +1,116 @@
-import SwiftUI
+import OmnigentPlatform
 
-/// A flow: the step list beside the current step's canvas, with Back and Next.
-struct CatalogFlowDetail: View {
-  let entry: CatalogEntry
-  @Bindable var settings: CatalogSettings
-  @Binding var stepID: String?
-  @Environment(\.horizontalSizeClass) private var sizeClass
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
-  private var navigator: CatalogFlowNavigator {
-    CatalogFlowNavigator(stepIDs: entry.states.map(\.id), current: stepID)
-  }
+/// Jump within a scripted flow, or step through it in order.
+final class CatalogFlowDetail: NativeLayoutView {
+  private let list: NativeScrollPane
+  private let main = NativeStack()
+  private let session: CatalogSession
+  private let navigator: CatalogFlowNavigator
+  private let entry: CatalogEntry
 
-  private var step: CatalogState? { entry.state(navigator.currentID) }
-
-  var body: some View {
-    HStack(spacing: 0) {
-      if sizeClass != .compact {
-        steps.frame(width: 260)
-        Divider()
+  init(
+    entry: CatalogEntry, session: CatalogSession, canvas: NativeView, in context: NativeViewContext
+  ) {
+    self.session = session
+    self.entry = entry
+    navigator = CatalogFlowNavigator(stepIDs: entry.states.map(\.id), current: session.step)
+    let steps = NativeStack(spacing: 10, insets: .init(12))
+    list = NativeScrollPane(content: steps)
+    super.init(frame: .zero)
+    for (index, step) in entry.states.enumerated() {
+      let inset: CGFloat = step.branchesFrom == nil ? 0 : Theme.Spacing.large
+      let row = NativeStack(
+        spacing: 4, insets: .init(top: 6, leading: inset + 6, bottom: 6, trailing: 6))
+      let button = ContentAction("\(index+1)  \(step.title)", in: context) {
+        session.step = step.id
       }
-      VStack(spacing: 0) {
-        if let step {
-          CatalogStepCanvas(entry: entry, step: step, settings: settings)
-            .id(step.id)
-        }
-        Divider()
-        controls
+      button.identify("gallery-step-\(step.id)")
+      row.append(button)
+      if let note = step.note { row.append(context.formDetail(note)) }
+      if index == navigator.index {
+        row.backdrop = ThemeBackdrop(.card(tint: .hover), in: context, radius: 6)
       }
+      steps.append(row)
     }
+    main.append(canvas, share: 1)
+    main.append(contentDivider())
+    main.append(controls(in: context))
+    addSubview(list)
+    addSubview(main)
   }
 
-  private var steps: some View {
-    List(selection: $stepID) {
-      ForEach(Array(entry.states.enumerated()), id: \.element.id) { index, step in
-        HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.small) {
-          Text("\(index + 1)")
-            .font(.callout.monospacedDigit().weight(.semibold))
-            .foregroundStyle(.secondary)
-            .frame(width: 20, alignment: .trailing)
-          VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
-            Text(step.title).font(.callout.weight(.medium))
-            if let note = step.note {
-              Text(note).font(.caption).foregroundStyle(.secondary)
-            }
-          }
-        }
-        .padding(.leading, step.branchesFrom == nil ? 0 : Theme.Spacing.large)
-        .tag(step.id)
-        .accessibilityIdentifier("gallery-step-\(step.id)")
-      }
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  private func controls(in context: NativeViewContext) -> NativeView {
+    let row = NativeStack(
+      .horizontal, spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.medium))
+    let back = ContentAction("Back", symbol: "chevron.backward", in: context) { [weak self] in
+      self?.back()
     }
-  }
-
-  private var controls: some View {
-    HStack(spacing: Theme.Spacing.medium) {
-      Button {
-        move { $0.back() }
-      } label: {
-        Label("Back", systemImage: "chevron.backward")
-      }
-      .keyboardShortcut("[", modifiers: .command)
-      .disabled(!navigator.canGoBack)
-      .accessibilityIdentifier("gallery-flow-back")
-      Spacer()
-      VStack(spacing: Theme.Spacing.tiny) {
-        Text(navigator.position).font(.callout.weight(.medium))
-        if let step {
-          Text(step.title).font(.caption).foregroundStyle(.secondary)
-        }
-      }
-      .accessibilityElement(children: .combine)
-      .accessibilityIdentifier("gallery-flow-position")
-      Spacer()
-      Button {
-        move { $0.next() }
-      } label: {
-        Label("Next", systemImage: "chevron.forward")
-      }
-      .keyboardShortcut("]", modifiers: .command)
-      .disabled(!navigator.canGoNext)
-      .primaryActionStyle()
-      .accessibilityIdentifier("gallery-flow-next")
+    back.identify("gallery-flow-back")
+    back.isEnabled = navigator.canGoBack
+    let next = ContentAction("Next", symbol: "chevron.forward", in: context) { [weak self] in
+      self?.advance()
     }
-    .padding(Theme.Spacing.medium)
-  }
-
-  private func move(_ change: (inout CatalogFlowNavigator) -> Void) {
-    var navigator = navigator
-    change(&navigator)
-    stepID = navigator.currentID
-  }
-}
-
-/// One step's canvases, in device frames scaled to fit.
-private struct CatalogStepCanvas: View {
-  let entry: CatalogEntry
-  let step: CatalogState
-  @Bindable var settings: CatalogSettings
-
-  private var screen: CatalogScreen { settings.screen(for: entry.canvas) }
-  private var layout: CatalogLayout {
-    CatalogLayout(canvas: entry.canvas, screen: screen, framed: settings.showsFrame)
-  }
-
-  var body: some View {
-    GeometryReader { proxy in
-      let scale = scale(for: proxy.size)
-      ScrollView([.vertical, .horizontal]) {
-        HStack(alignment: .top, spacing: Theme.Spacing.extraLarge) {
-          ForEach(settings.appearance.schemes, id: \.self) { scheme in
-            CatalogPageFrame(
-              layout: layout,
-              label: "\(screen.title) \u{00B7} \(scheme == .dark ? "Dark" : "Light")"
-            ) {
-              CatalogCanvasView(
-                state: step, context: settings.context(screen),
-                traits: settings.traits(scheme, screen: screen), layout: layout
-              )
-              .id(CatalogCanvasID(state: step.id, scheme: scheme, layout: layout))
-              .scaleEffect(scale, anchor: .topLeading)
-              .frame(
-                width: layout.width * scale, height: (layout.height ?? 0) * scale,
-                alignment: .topLeading)
-            }
-          }
-        }
-        .padding(Theme.Spacing.extraLarge)
-        .frame(minWidth: proxy.size.width, minHeight: proxy.size.height, alignment: .topLeading)
-      }
+    next.identify("gallery-flow-next")
+    next.isEnabled = navigator.canGoNext
+    #if os(macOS)
+      back.keyEquivalent = "["
+      next.keyEquivalent = "]"
+    #endif
+    let position = NativeStack(spacing: 2, alignment: .center)
+    position.append(contentLabel(navigator.position, font: context.font(.callout, weight: .medium)))
+    if let step = entry.state(navigator.currentID) {
+      position.append(context.formDetail(step.title))
     }
+    position.identify("gallery-flow-position")
+    row.append(back)
+    row.append(position, share: 1)
+    row.append(next)
+    return row
   }
 
-  private func scale(for available: CGSize) -> CGFloat {
-    settings.fitsPages
-      ? layout.fitScale(in: available, columns: settings.appearance.schemes.count) : 1
+  override func arrange(in rect: CGRect) {
+    let width: CGFloat = rect.width >= 650 ? 260 : 0
+    list.isHidden = width == 0
+    list.place(
+      in: CGRect(
+        x: isLayoutRightToLeft ? rect.maxX - width : 0, y: 0, width: width, height: rect.height))
+    main.place(
+      in: CGRect(
+        x: isLayoutRightToLeft ? 0 : width, y: 0, width: rect.width - width, height: rect.height))
   }
+
+  @objc private func back() {
+    var current = navigator
+    current.back()
+    session.step = current.currentID
+  }
+
+  @objc private func advance() {
+    var current = navigator
+    current.next()
+    session.step = current.currentID
+  }
+
+  #if os(iOS)
+    override var keyCommands: [UIKeyCommand] {
+      var commands: [UIKeyCommand] = []
+      if navigator.canGoBack {
+        commands.append(UIKeyCommand(input: "[", modifierFlags: .command, action: #selector(back)))
+      }
+      if navigator.canGoNext {
+        commands.append(
+          UIKeyCommand(input: "]", modifierFlags: .command, action: #selector(advance)))
+      }
+      return commands
+    }
+  #endif
 }

@@ -1,72 +1,93 @@
 import Foundation
+import OmnigentPlatform
+import OmnigentUIComponents
 import OmnigentWorkspaceUI
-import SwiftUI
-import UniformTypeIdentifiers
 
-/// Keeps the Files picker in the window and workspace that requested the download.
-struct WorkspaceDownloadDestination<Content: View>: View {
-  let workspace: WorkspaceBrowserModel
-  let actions: WorkspaceActions
-  let report: @MainActor (String) -> Void
-  @ViewBuilder let content: (WorkspaceActions) -> Content
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
-  static func panel(
-    _ workspace: WorkspaceBrowserModel, actions: WorkspaceActions,
-    report: @escaping @MainActor (String) -> Void,
-    @ViewBuilder content: @escaping (WorkspaceActions) -> Content
-  ) -> AnyView {
+/// The current inspector owns its views. These references don't keep a closed panel alive.
+final class WorkspacePanelViews {
+  weak var files: WorkspaceDownloadDestination?
+  weak var changes: WorkspaceDownloadDestination?
+  weak var search: WorkspaceDownloadDestination?
+  weak var documents: WorkspaceDownloadDestination?
+  weak var agents: NativeView?
+}
+
+/// Delay building a native tree or viewer until the user opens that tab.
+final class WorkspaceDownloadDestination: NativeSlot {
+  private var show: (() -> Void)?
+  private weak var source: WorkspaceBrowserModel?
+  #if os(iOS)
+    private var download: Task<Void, Never>?
+    deinit { download?.cancel() }
+  #endif
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    attachmentDidChange = { [weak self] attached in
+      if attached { self?.show?() }
+    }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  struct Source {
+    let workspace: WorkspaceBrowserModel
+    let actions: WorkspaceActions
+    let report: @MainActor (String) -> Void
+  }
+
+  static func panel<Screen: WorkspaceScreen>(
+    _ source: Source, in context: NativeViewContext,
+    reusing existing: WorkspaceDownloadDestination?,
+    content: (WorkspaceActions) -> Screen
+  ) -> WorkspaceDownloadDestination {
+    let workspace = source.workspace
+    let host = existing?.source === workspace ? existing ?? Self(frame: .zero) : Self(frame: .zero)
+    host.source = workspace
+    var local = source.actions
     #if os(iOS)
-      AnyView(
-        Self(workspace: workspace, actions: actions, report: report, content: content).id(
-          ObjectIdentifier(workspace)))
-    #else
-      AnyView(content(actions))
+      local.download = { [weak host, report = source.report] path in
+        host?.prepare(workspace, path: path, report: report)
+      }
     #endif
+    let screen = content(local)
+    host.show = { [weak host] in
+      guard let host else { return }
+      var context = context
+      context.presentationAnchor = host
+      if let current = host.content {
+        screen.update(current, in: context)
+      } else {
+        host.content = screen.makeView(in: context)
+      }
+    }
+    if host.contentIsAttached { host.show?() }
+    return host
   }
 
   #if os(iOS)
-    @State private var requestedPath: String?
-    @State private var bytes: Data?
-    @State private var filename = ""
-    @State private var saving = false
-
-    var body: some View {
-      var local = actions
-      local.download = { requestedPath = $0 }
-      return content(local)
-        .task(id: requestedPath) { await prepare() }
-        .fileExporter(
-          isPresented: $saving, item: bytes, contentTypes: [.data], defaultFilename: filename
-        ) { result in
-          if case .failure(let error) = result, (error as NSError).code != NSUserCancelledError {
-            report(error.localizedDescription)
-          }
-          clear()
-        } onCancellation: {
-          clear()
+    private func prepare(
+      _ workspace: WorkspaceBrowserModel, path: String,
+      report: @escaping @MainActor (String) -> Void
+    ) {
+      download?.cancel()
+      download = Task { [weak self] in
+        do {
+          let file = try await workspace.source.download(path)
+          guard !Task.isCancelled, let self, self.window != nil else { return }
+          try self.exportDocument(file.data, filename: WorkspaceFileExport.completeName(for: file))
+        } catch {
+          guard !Task.isCancelled else { return }
+          report((error as? WorkspaceFailure)?.message ?? String(describing: error))
         }
-    }
-
-    private func prepare() async {
-      guard let path = requestedPath else { return }
-      do {
-        let file = try await workspace.source.download(path)
-        guard !Task.isCancelled else { return }
-        filename = try WorkspaceFileExport.completeName(for: file)
-        bytes = file.data
-        saving = true
-      } catch {
-        guard !Task.isCancelled else { return }
-        report((error as? WorkspaceFailure)?.message ?? String(describing: error))
-        clear()
       }
     }
-
-    private func clear() {
-      requestedPath = nil
-      bytes = nil
-    }
-  #else
-    var body: some View { content(actions) }
   #endif
 }

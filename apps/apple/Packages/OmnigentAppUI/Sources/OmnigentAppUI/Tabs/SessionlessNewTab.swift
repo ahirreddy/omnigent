@@ -1,37 +1,41 @@
+import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Inbox, grids and other session-less pages have no tab strip. Let the user choose the
 /// session whose host should run the browser.
-struct SessionlessNewTab: ViewModifier {
+struct SessionlessNewTab: PageAdapter {
   let tabs: WindowTabs
-  @Binding var isPresented: Bool
+  let isPresented: NativeValue<Bool>
+  var local: Void = ()
+  var identity: AnyHashable { ObjectIdentifier(tabs.session) }
 
-  func body(content: Content) -> some View {
-    content
-      .toolbar {
-        if tabs.groups.currentSessionID == nil || tabs.groups.currentGrid != nil {
-          ToolbarItem(placement: .primaryAction) {
-            Button("New Tab", systemImage: "plus") { isPresented = true }
-              .help("New tab (Command-T)")
-              .accessibilityIdentifier("tab-new-without-session")
-          }
-        }
+  func render(in page: PageAdapterContent<Self>) {
+    let dismiss: @MainActor () -> Void = { isPresented.value = false }
+    #if os(macOS)
+      if isPresented.value {
+        page.show(SessionlessNewTabPanel(tabs: tabs, close: dismiss))
+      } else {
+        page.show(NativeView(frame: .zero))
       }
-      #if os(macOS)
-        .background {
-          if isPresented {
-            SessionlessNewTabPanel(tabs: tabs, close: { isPresented = false })
-            .frame(width: 0, height: 0)
-          }
-        }
-      #else
-        .sheet(isPresented: $isPresented) {
-          SessionlessNewTabPage(tabs: tabs, close: { isPresented = false })
-        }
-      #endif
+    #else
+      guard isPresented.value else {
+        page.dismissSheet()
+        return
+      }
+      let picker = SessionlessNewTabPage(tabs: tabs, close: dismiss)
+      page.present(
+        picker, id: identity, title: "New Tab", size: CGSize(width: 460, height: 520),
+        onDismiss: dismiss)
+    #endif
   }
 }
 
@@ -63,71 +67,138 @@ extension WindowTabs {
   }
 }
 
-#if !os(macOS)
-  struct SessionlessNewTabPage: View {
+#if os(iOS)
+  struct SessionlessNewTabPage: PageContent {
     let tabs: WindowTabs
-    let close: () -> Void
-    @State private var search = ""
+    let close: @MainActor () -> Void
 
-    var body: some View {
-      let sessions = tabs.sessionlessTabOptions(matching: search)
-      VStack(alignment: .leading, spacing: 12) {
-        HStack {
-          Text("New Tab").font(.title2).accessibilityAddTraits(.isHeader)
-          Spacer()
-          Button("Done", action: close).keyboardShortcut(.cancelAction)
-        }
-        Button("New Session", systemImage: "square.and.pencil") {
-          close()
-          tabs.groups.show(.newSession)
-        }
-        Divider()
-        Label("Remote Browser", systemImage: TabKind.remoteBrowser.systemImage)
-          .font(.headline)
-        Text(
-          tabs.session.remoteBrowserLaunchIssue?.detail
-            ?? "Choose the session whose host will stream the browser."
-        )
-        .font(.callout).foregroundStyle(.secondary)
-        TextField("Find a session", text: $search)
-          .textFieldStyle(.roundedBorder)
-        ScrollView {
-          LazyVStack(alignment: .leading, spacing: 2) {
-            ForEach(sessions, id: \.id) { row in
-              Button {
-                close()
-                tabs.openRemoteBrowserFromPicker(in: row.id)
-              } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                  Text(row.title.isEmpty ? "Untitled session" : row.title)
-                  Text(row.workspace.isEmpty ? row.id : row.workspace)
-                    .font(.caption).foregroundStyle(.secondary)
-                }
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(6)
-                .contentShape(Rectangle())
-              }
-              .buttonStyle(.plain)
-              .disabled(tabs.session.remoteBrowserLaunchIssue == .missingConnector)
-              .accessibilityIdentifier("newtab-remote-session/" + row.id)
-            }
-          }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .overlay {
-          if sessions.isEmpty {
-            Text(
-              search.isEmpty
-                ? "Open or create a session to use its remote browser." : "No matching sessions."
-            )
-            .foregroundStyle(.secondary)
-          }
-        }
+    func makeView(in context: NativeViewContext) -> NativeView {
+      let picker = SessionlessPicker(in: context)
+      update(picker, in: context)
+      return picker
+    }
+
+    func update(_ view: NativeView, in context: NativeViewContext) {
+      (view as? SessionlessPicker)?.show(self)
+    }
+  }
+
+  private final class SessionlessPicker: NativeLayoutView, UISearchBarDelegate,
+    UITableViewDataSource, UITableViewDelegate
+  {
+    private let field = UISearchBar(frame: .zero)
+    private let table = UITableView(frame: .zero, style: .plain)
+    private let instruction = UILabel()
+    private let empty = UILabel()
+    private var options: [SessionlessTabOption] = []
+    private var filtered: [SessionlessTabOption] = []
+    private var enabled = true
+    private var screen: SessionlessNewTabPage?
+
+    init(in context: NativeViewContext) {
+      super.init(frame: .zero)
+      identify("newtab-session-picker")
+      let column = NativeStack(spacing: 12, insets: .init(16))
+      let header = NativeStack(.horizontal, spacing: 8)
+      let label = contentLabel("New Tab", font: context.font(.title2))
+      label.accessibilityTraits.insert(.header)
+      header.append(label, share: 1)
+      header.append(ContentAction("Done", in: context) { [weak self] in self?.screen?.close() })
+      column.append(header)
+      column.append(
+        ContentAction("New Session", symbol: "square.and.pencil", in: context) { [weak self] in
+          guard let screen = self?.screen else { return }
+          screen.close()
+          screen.tabs.groups.show(.newSession)
+        })
+      column.append(
+        NativeStack(
+          .horizontal, spacing: 6,
+          views: [
+            contentIcon(TabKind.remoteBrowser.systemImage, size: 16),
+            contentLabel("Remote Browser", font: context.font(.headline)),
+          ]))
+      for text in [instruction, empty] {
+        text.font = context.font(.callout)
+        text.numberOfLines = 0
+        text.adjustsFontForContentSizeCategory = true
+        text.textColor = .secondaryLabel
       }
-      .padding()
-      .accessibilityElement(children: .contain)
-      .accessibilityIdentifier("newtab-session-picker")
+      column.append(instruction)
+      field.placeholder = "Find a session"
+      field.searchBarStyle = .minimal
+      field.accessibilityIdentifier = "newtab-session-search"
+      field.delegate = self
+      column.append(field, fixed: 48)
+      table.dataSource = self
+      table.delegate = self
+      table.register(UITableViewCell.self, forCellReuseIdentifier: "session")
+      table.keyboardDismissMode = .onDrag
+      table.separatorStyle = .none
+      empty.textAlignment = .center
+      table.backgroundView = empty
+      column.append(table, share: 1)
+      addSubview(column)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    func show(_ source: SessionlessNewTabPage) {
+      screen = source
+      let issue = source.tabs.session.remoteBrowserLaunchIssue
+      let message = issue?.detail ?? "Choose the session whose host will stream the browser."
+      if instruction.text != message {
+        instruction.text = message
+        invalidateMeasurement()
+      }
+      let rows = source.tabs.sessionlessTabOptions()
+      let canOpen = issue != .missingConnector
+      guard rows != options || enabled != canOpen || empty.text == nil else { return }
+      options = rows
+      enabled = canOpen
+      filter(field.text ?? "")
+    }
+
+    func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
+      filter(searchText)
+    }
+
+    private func filter(_ query: String) {
+      filtered = options.filter { $0.matches(query) }
+      empty.text =
+        query.isEmpty
+        ? "Open or create a session to use its remote browser." : "No matching sessions."
+      empty.isHidden = !filtered.isEmpty
+      table.reloadData()
+    }
+
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+      filtered.count
+    }
+
+    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+      let cell = tableView.dequeueReusableCell(withIdentifier: "session", for: indexPath)
+      let option = filtered[indexPath.row]
+      var text = UIListContentConfiguration.subtitleCell()
+      text.text = option.title.isEmpty ? "Untitled session" : option.title
+      text.secondaryText = option.workspace.isEmpty ? option.id : option.workspace
+      text.textProperties.numberOfLines = 1
+      text.secondaryTextProperties.numberOfLines = 1
+      text.secondaryTextProperties.color = .secondaryLabel
+      cell.contentConfiguration = text
+      cell.accessibilityIdentifier = "newtab-remote-session/" + option.id
+      cell.accessibilityTraits = enabled ? .button : [.button, .notEnabled]
+      cell.isUserInteractionEnabled = enabled
+      return cell
+    }
+
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+      tableView.deselectRow(at: indexPath, animated: false)
+      guard enabled, let screen, filtered.indices.contains(indexPath.row) else { return }
+      let id = filtered[indexPath.row].id
+      screen.close()
+      screen.tabs.openRemoteBrowserFromPicker(in: id)
     }
   }
 #endif

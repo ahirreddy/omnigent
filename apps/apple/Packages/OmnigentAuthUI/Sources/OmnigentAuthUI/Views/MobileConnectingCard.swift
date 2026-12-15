@@ -1,25 +1,10 @@
 #if os(iOS)
-  import SwiftUI
   import UIKit
 
-  struct MobileConnectingCard: UIViewRepresentable {
+  struct MobileConnectingCard {
     let title: String
     let host: String
     let cancel: @MainActor () -> Void
-
-    func makeUIView(context: Context) -> Card { Card(frame: .zero) }
-
-    func updateUIView(_ card: Card, context: Context) {
-      card.update(self, environment: context.environment)
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: Card, context: Context) -> CGSize? {
-      let width = max(0, min(proposal.width ?? AuthMetrics.cardWidth, AuthMetrics.cardWidth))
-      let target = CGSize(width: width, height: UIView.layoutFittingCompressedSize.height)
-      return uiView.systemLayoutSizeFitting(
-        target, withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel
-      )
-    }
 
     final class Card: UIStackView {
       private let progress = UIActivityIndicatorView(style: .large)
@@ -64,25 +49,24 @@
         if window == nil { progress.stopAnimating() } else { progress.startAnimating() }
       }
 
-      func update(_ card: MobileConnectingCard, environment: EnvironmentValues) {
+      func update(_ card: MobileConnectingCard, environment: AuthLayout) {
         cancel = card.cancel
         if heading.text != card.title {
           heading.text = card.title
           progress.accessibilityLabel = card.title
         }
         if hostname.text != card.host { hostname.text = card.host }
-        let titleFont =
-          Font.title2.weight(.semibold)
-          .resolve(in: environment.fontResolutionContext).ctFont as UIFont
-        let hostFont = Font.callout.resolve(in: environment.fontResolutionContext).ctFont as UIFont
+        let size = UIFont.preferredFont(forTextStyle: .title2, compatibleWith: traitCollection)
+        let titleFont = UIFont.systemFont(ofSize: size.pointSize, weight: .semibold)
+        let hostFont = UIFont.preferredFont(forTextStyle: .callout, compatibleWith: traitCollection)
         if heading.font != titleFont { heading.font = titleFont }
         if hostname.font != hostFont { hostname.font = hostFont }
         semanticContentAttribute =
-          environment.layoutDirection == .rightToLeft
+          environment.rtl
           ? .forceRightToLeft : .forceLeftToRight
-        heading.textAlignment = environment.layoutDirection == .rightToLeft ? .right : .left
+        heading.textAlignment = environment.rtl ? .right : .left
         hostname.textAlignment = heading.textAlignment
-        let compact = environment.horizontalSizeClass == .compact
+        let compact = environment.compact
         if spacer.isHidden != compact { spacer.isHidden = compact }
         cancelButton.isEnabled = environment.isEnabled
         let label = String(localized: "Cancel", locale: environment.locale)

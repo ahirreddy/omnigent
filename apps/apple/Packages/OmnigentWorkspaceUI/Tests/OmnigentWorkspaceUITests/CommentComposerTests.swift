@@ -3,44 +3,44 @@
   import Foundation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentWorkspaceUI
 
   /// Presents the composer as the viewer does, so Cancel has a sheet to close.
-  private struct ComposerSheetHost: View {
-    let span: FileTextSpan
-    let add: (String, FileTextSpan) async throws(WorkspaceFailure) -> Void
-    @State private var isOpen = false
-
-    var body: some View {
-      Button("Comment") { isOpen = true }
-        .sheet(isPresented: $isOpen) { CommentComposer(span: span, add: add) }
-    }
-  }
-
-  /// Writing a comment on a span.
   @MainActor
   @Suite("Comment composer", .serialized)
   struct CommentComposerTests {
     private static let span = FileTextSpan(
       path: "a.txt", start: 0, end: 3, firstLine: 2, lastLine: 4, text: "one\ntwo")
 
-    private func hosted(_ spy: ReviewSpy) -> OffscreenWindow<CommentComposer> {
+    private func hosted(_ spy: ReviewSpy) -> OffscreenWindow<NSView> {
       let review = ReviewFixtures.context(spy: spy)
       return OffscreenWindow(
-        CommentComposer(span: Self.span, add: review.add), width: 420, height: 260)
+        CommentComposer(span: Self.span, add: review.add).makeView(), width: 420, height: 260)
     }
 
-    private func field<Content: View>(_ screen: OffscreenWindow<Content>) throws -> NSTextField {
+    private func sheet(_ review: FileReviewContext) -> OffscreenWindow<NSView> {
+      let button = WorkspaceButton("Comment")
+      button.invoke = { [weak button] in
+        var context = NativeViewContext()
+        context.presentationAnchor = button
+        CommentComposer(span: Self.span, add: review.add).present(in: context)
+      }
+      return OffscreenWindow(button as NSView, width: 420, height: 300)
+    }
+
+    private func field(_ screen: OffscreenWindow<NSView>) throws -> NSTextField {
       try #require(screen.allViews.compactMap { $0 as? NSTextField }.first { $0.isEditable })
     }
 
-    /// Add Comment, the last control once it's on.
-    private func clickAdd<Content: View>(_ screen: OffscreenWindow<Content>) throws {
-      let add = try #require(screen.controlFrames.last)
-      try screen.click(CGPoint(x: add.midX, y: add.midY))
+    private func clickAdd(_ screen: OffscreenWindow<NSView>) throws {
+      let add = try #require(
+        screen.appKitButtons.first {
+          $0.accessibilityIdentifier() == "workspace.review.commentSend"
+        })
+      try screen.click(add)
     }
 
     @Test("Add Comment waits for text and then adds it")
@@ -49,8 +49,9 @@
       let screen = hosted(spy)
       defer { screen.close() }
       // While off, the button isn't listed: a click right of Cancel lands on it.
-      let cancel = try #require(screen.controlFrames.last)
-      try screen.click(CGPoint(x: cancel.maxX + 50, y: cancel.midY))
+      let add = try #require(screen.appKitButtons.first { $0.title == "Add Comment" })
+      #expect(!add.isEnabled)
+      try screen.click(add)
       await flush(screen)
       #expect(spy.added.isEmpty, "nothing to add yet")
       try screen.click(try field(screen))
@@ -86,13 +87,12 @@
     func cancels() async throws {
       let spy = ReviewSpy()
       let review = ReviewFixtures.context(spy: spy)
-      let screen = OffscreenWindow(
-        ComposerSheetHost(span: Self.span, add: review.add), width: 420, height: 300)
+      let screen = sheet(review)
       defer { screen.close() }
       try screen.clickControl(at: 0)
       #expect(await settle(screen) { screen.window.attachedSheet != nil })
-      let cancel = try #require(screen.controlFrames.last)
-      try screen.click(CGPoint(x: cancel.midX, y: cancel.midY))
+      let cancel = try #require(screen.appKitButtons.first { $0.title == "Cancel" })
+      try screen.click(cancel)
       #expect(await settle(screen) { screen.window.attachedSheet == nil })
       #expect(spy.added.isEmpty)
     }
@@ -101,8 +101,7 @@
     func returnAdds() async throws {
       let spy = ReviewSpy()
       let review = ReviewFixtures.context(spy: spy)
-      let screen = OffscreenWindow(
-        ComposerSheetHost(span: Self.span, add: review.add), width: 420, height: 300)
+      let screen = sheet(review)
       defer { screen.close() }
       try screen.clickControl(at: 0)
       #expect(await settle(screen) { screen.window.attachedSheet != nil })
@@ -125,8 +124,7 @@
     func escapeCancels() async throws {
       let spy = ReviewSpy()
       let review = ReviewFixtures.context(spy: spy)
-      let screen = OffscreenWindow(
-        ComposerSheetHost(span: Self.span, add: review.add), width: 420, height: 300)
+      let screen = sheet(review)
       defer { screen.close() }
       try screen.clickControl(at: 0)
       #expect(await settle(screen) { screen.window.attachedSheet != nil })
@@ -142,8 +140,7 @@
     func addCloses() async throws {
       let spy = ReviewSpy()
       let review = ReviewFixtures.context(spy: spy)
-      let screen = OffscreenWindow(
-        ComposerSheetHost(span: Self.span, add: review.add), width: 420, height: 300)
+      let screen = sheet(review)
       defer { screen.close() }
       try screen.clickControl(at: 0)
       #expect(await settle(screen) { screen.window.attachedSheet != nil })

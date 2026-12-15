@@ -1,7 +1,6 @@
 #if os(macOS)
   import AppKit
   import QuartzCore
-  import SwiftUI
 
   /// A jump the table transcript animates, as the stack's `withAnimation` jumps are: the
   /// viewport's origin eases out to a target read again each frame, as rows measured on the way

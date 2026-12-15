@@ -1,5 +1,5 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
   @Observable final class MobileChatPhoto {
@@ -58,28 +58,30 @@
     }
   }
 
-  struct MobileMarkdownImagePreview: UIViewRepresentable {
+  struct MobileMarkdownImagePreview: NativeControlConfiguration {
     let photo: MobileChatPhoto?
     let title: String
     let image: UIImage?
 
-    func makeUIView(context: Context) -> Row { Row(frame: .zero) }
+    typealias Coordinator = Void
+    typealias Control = Row
+    func makeControl(context: Context) -> Row { Row(frame: .zero) }
 
-    func updateUIView(_ view: Row, context: Context) {
+    func refresh(_ view: Row, context: Context) {
       let environment = context.environment
       view.semanticContentAttribute =
         environment.layoutDirection == .rightToLeft ? .forceRightToLeft : .forceLeftToRight
       view.overrideUserInterfaceStyle = environment.colorScheme == .dark ? .dark : .light
       view.backgroundColor =
-        photo == nil ? UIColor(ThemeColor.hover.resolve(in: environment)) : .clear
+        photo == nil ? ThemeColor.hover.resolve(in: environment) : .clear
       view.show(photo, image: image, title: title, enabled: environment.isEnabled)
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: Row, context: Context) -> CGSize? {
+    func measure(_ proposal: ControlSizeLimit, control uiView: Row, context: Context) -> CGSize? {
       uiView.size(in: proposal)
     }
 
-    static func dismantleUIView(_ view: Row, coordinator: Void) {
+    static func releaseControl(_ view: Row, coordinator: Void) {
       view.show(nil, image: nil, title: "", enabled: false)
     }
 
@@ -87,7 +89,7 @@
       let natural: CGSize
       let save: CGSize?
 
-      static func size(_ geometry: Self?, in proposal: ProposedViewSize) -> CGSize {
+      static func size(_ geometry: Self?, in proposal: ControlSizeLimit) -> CGSize {
         let width = max(0, proposal.width ?? 640)
         guard let geometry else { return CGSize(width: min(width, 160), height: 120) }
         let reserved = geometry.save.map { min(width, $0.width + Theme.Spacing.extraSmall) } ?? 0
@@ -170,7 +172,7 @@
         photo.map { Geometry(natural: $0.natural, save: save.isHidden ? nil : saveSize) }
       }
 
-      func size(in proposal: ProposedViewSize) -> CGSize { Geometry.size(geometry, in: proposal) }
+      func size(in proposal: ControlSizeLimit) -> CGSize { Geometry.size(geometry, in: proposal) }
 
       override func layoutSubviews() {
         super.layoutSubviews()

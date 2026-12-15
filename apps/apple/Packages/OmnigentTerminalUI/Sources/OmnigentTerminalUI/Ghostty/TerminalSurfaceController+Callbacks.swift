@@ -133,11 +133,28 @@ extension TerminalSurfaceController {
     }
   }
 
+  /// Reads the live screen for the queue even when Chat opens before Terminal.
+  /// - Returns: The styled screen tail of an attached terminal, or `nil` if unavailable.
+  public func styledScreenTailForQueue() -> String? {
+    guard case .attached = connection?.state else { return nil }
+    if gridSize == nil && queueGrid == nil {
+      // The attach seed carries no dimensions. Mirror the runner's initial pane locally
+      // and leave the first remote resize to the view's layout.
+      var size = ghostty_surface_size_s()
+      guard let surface = unsafe surface,
+        unsafe ghostty_surface_set_grid_size(surface, 80, 24, &size)
+      else { return nil }
+      queueGrid = TerminalGridSize(columns: Int(size.columns), rows: Int(size.rows))
+      showHeldOutput()
+    }
+    return styledScreenTail()
+  }
+
   // MARK: Testing and diagnostics
 
   /// Rendered text and cell styles from the live screen, even when the viewport is in history.
   public func styledScreenTail() -> String? {
-    guard let surface = unsafe surface, let gridSize else { return nil }
+    guard let surface = unsafe surface, let gridSize = gridSize ?? queueGrid else { return nil }
     var text = unsafe ghostty_text_s()
     guard unsafe ghostty_surface_read_screen_tail_vt(surface, UInt(gridSize.rows), 65_536, &text)
     else { return nil }

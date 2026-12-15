@@ -1,7 +1,7 @@
 #if os(iOS)
   import Observation
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   import UIKit
 
@@ -17,14 +17,22 @@
         alignments: [.leading, .center, .trailing])
     }
 
-    private struct Screen: View {
-      let report: Report
-      var body: some View { MarkdownTableBlock(table: report.table).readingProseStyle() }
+    private final class Screen: NativeSlot {
+      private let observation = NativeObservation()
+      init(report: Report, context: NativeViewContext = .init()) {
+        super.init(frame: .zero)
+        observation.start {
+          report.table
+        } deliver: { [weak self] table in
+          guard let self else { return }
+          content = MarkdownTableBlock(table: table).makeView(in: context, reusing: content)
+        }
+      }
+      @available(*, unavailable) required init?(coder: NSCoder) { nil }
     }
 
     @Test func richAndCompactTablesKeepTheirRenderer() {
-      var environment = EnvironmentValues()
-      environment.lineHeight = .exact(points: environment.typeRamp.bodyLineHeight)
+      let environment = NativeViewContext()
       func supported(_ table: MarkdownTable) -> Bool {
         MobileMarkdownTable(table, environment: environment) != nil
       }
@@ -62,14 +70,9 @@
       let second = try #require(URL(string: "https://example.test/second"))
       report.table.rows[0][1] = MarkdownAutolink.link("Read report", to: first)
       var visits: [URL] = []
+      let context = NativeViewContext().setting(\.openURL, { visits.append($0) })
       let window = try InProcessWindow(
-        Screen(report: report).environment(
-          \.openURL,
-          OpenURLAction {
-            visits.append($0)
-            return .handled
-          }),
-        width: 390, height: 520)
+        view: Screen(report: report, context: context), width: 390, height: 520)
       defer { window.close() }
       await window.settle()
       let grid = try #require(window.views(MobileMarkdownTable.Scroll.self).first)
@@ -77,7 +80,7 @@
         grid.subviews.compactMap { $0 as? UILabel }.first { $0.text == "Read report" })
       #expect(link.accessibilityTraits.contains(.link))
       #expect(
-        link.attributedText?.attribute(.underlineStyle, at: 0, effectiveRange: nil) as? Int
+        unsafe link.attributedText?.attribute(.underlineStyle, at: 0, effectiveRange: nil) as? Int
           == NSUnderlineStyle.single.rawValue)
       grid.scrollRectToVisible(link.frame, animated: false)
       await window.settle()
@@ -99,16 +102,42 @@
       report.table.rows[0][1] = "Read report"
       await window.settle()
       #expect(field.copiedText == "Read report")
-      #expect(field.attributedText.attribute(.underlineStyle, at: 0, effectiveRange: nil) == nil)
+      #expect(
+        unsafe field.attributedText.attribute(.underlineStyle, at: 0, effectiveRange: nil) == nil)
       #expect(field.resignFirstResponder())
       #expect(!link.accessibilityTraits.contains(.link))
       #expect(!grid.openLink(at: center))
       #expect(visits.count == 3)
     }
 
+    @Test func richTableKeepsTheSelectedCellWhenRowsChange() async throws {
+      let report = Report()
+      var label = AttributedString("First row")
+      label.inlinePresentationIntent = .stronglyEmphasized
+      report.table.rows[0][0] = label
+      let window = try InProcessWindow(view: Screen(report: report), width: 390, height: 560)
+      defer { window.close() }
+      await window.settle()
+      let grid = try #require(window.views(MobileRichTable.self).first)
+      let field = try #require(window.views(UITextView.self).first { $0.text == "First row" })
+      let selected = NSRange(location: 0, length: 5)
+      field.selectedRange = selected
+      grid.setContentOffset(CGPoint(x: 64, y: 0), animated: false)
+      report.table.rows.append(["New row"])
+      await window.settle()
+      #expect(window.views(MobileRichTable.self).first === grid)
+      #expect(window.views(UITextView.self).contains { $0 === field })
+      #expect(field.selectedRange == selected)
+      #expect(abs(grid.contentOffset.x - 64) < 1)
+      #expect(window.views(UITextView.self).contains { $0.text == "New row" })
+      report.table.rows.removeLast()
+      await window.settle()
+      #expect(!window.views(UITextView.self).contains { $0.text == "New row" })
+    }
+
     @Test func wideTableRetainsSelectionOffsetAndToolbar() async throws {
       let report = Report()
-      let window = try InProcessWindow(Screen(report: report), width: 390, height: 560)
+      let window = try InProcessWindow(view: Screen(report: report), width: 390, height: 560)
       defer { window.close() }
       await window.settle()
       let scroll = try #require(window.views(MobileMarkdownTable.Scroll.self).first)

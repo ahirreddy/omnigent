@@ -10,7 +10,6 @@ import XCTest
 final class MacTranscriptKeysFlowUITests: XCTestCase {
   /// The table list, its messages drawn as TextKit text drawn ahead.
   private static let tableArguments = [
-    "-omnigent:transcript-list", "table", "-omnigent:message-text", "textkit",
     "-omnigent:message-text-surface", "raster",
   ]
 
@@ -42,8 +41,8 @@ final class MacTranscriptKeysFlowUITests: XCTestCase {
     }
   }
 
-  /// With keyboard navigation on, a click in a message beside its text gives the message the
-  /// keyboard, as a SwiftUI message made focusable does; the keys scroll the transcript.
+  /// With keyboard navigation on, a click beside the text focuses its message.
+  /// Scrolling keys still reach the transcript.
   @MainActor
   func testKeysScrollFromAFocusedMessage() throws {
     try XCTSkipUnless(

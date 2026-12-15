@@ -1,5 +1,6 @@
+import CoreGraphics
 import Foundation
-import SwiftUI
+import OmnigentPlatform
 import Testing
 
 @testable import OmnigentUIComponents
@@ -13,9 +14,13 @@ enum LookFixtures {
   // MARK: Decisions
 
   static func card(
-    _ card: DecisionCard, draft: FormDraft = FormDraft(), context: String = "Claude Code"
-  ) -> some View {
-    LookDecision(card: card, draft: draft, context: context)
+    _ card: DecisionCard, draft: FormDraft = FormDraft(), context: String = "Claude Code",
+    in values: NativeViewContext
+  ) -> NativeView {
+    let view = DecisionCardView(
+      card: card, phase: .pending, isReadOnly: false, context: context, respond: { _ in },
+      validate: { PreviewData.validate(card, $0) }, draft: .local(draft))
+    return NativeStack(insets: .init(Theme.Spacing.medium), views: [view.makeView(in: values)])
   }
 
   static var questionDraft: FormDraft {
@@ -56,8 +61,8 @@ enum LookFixtures {
 
   // MARK: Composer
 
-  static var rewind: some View {
-    RewindPickerSheet(
+  static func rewind(in values: NativeViewContext) -> NativeView {
+    return RewindPickerSheet(
       state: RewindPickerState(
         phase: .loaded,
         prompts: [
@@ -67,10 +72,11 @@ enum LookFixtures {
           .init(id: "m2", text: "Fix the parser so it accepts trailing commas"),
           .init(id: "m1", text: "Read the parser and explain how it handles lists"),
         ], older: .available),
-      actions: RewindPickerActions(choose: { _ in }, loadOlder: {}, dismiss: {}))
+      actions: RewindPickerActions(choose: { _ in }, loadOlder: {}, dismiss: {})
+    ).makeView(in: values)
   }
 
-  static var mcpBar: some View {
+  static func mcpBar(in values: NativeViewContext) -> NativeView {
     var options = NewSessionOptions(
       folder: "/workspace/app", recentFolders: ["/workspace/app"], offersWorktrees: true)
     options.mcpServices = McpLaunchServices(
@@ -81,8 +87,9 @@ enum LookFixtures {
       ], selectedCount: 2)
     var actions = NewSessionOptionActions(selectFolder: { _ in }, selectWorktree: { _ in })
     actions.mcpServices = McpLaunchActions(toggle: { _, _ in }, reload: {})
-    return NewSessionOptionsBar(options: options, actions: actions)
-      .padding(Theme.Spacing.medium)
+    return NativeStack(
+      insets: .init(Theme.Spacing.medium),
+      views: [NewSessionOptionsBar(options: options, actions: actions).makeView(in: values)])
   }
 
   // MARK: Pull requests
@@ -114,7 +121,7 @@ enum LookFixtures {
     return actions
   }
 
-  static func changes(find: Bool) -> some View {
+  static func changes(find: Bool, in values: NativeViewContext) -> NativeView {
     var state = PullRequestChangesState()
     state.showsFileControls = true
     state.offersCommits = true
@@ -138,10 +145,10 @@ enum LookFixtures {
     state.viewedPaths = [diffFiles[1].path]
     state.activePath = diffFiles[0].path
     state.body = .diff(StackedDiffContent(files: diffFiles))
-    return PullRequestChangesView(state: state, actions: changesActions)
+    return PullRequestChangesView(state: state, actions: changesActions).makeView(in: values)
   }
 
-  static var commits: some View {
+  static func commits(in values: NativeViewContext) -> NativeView {
     var list = PullRequestCommitsState()
     list.commits = [
       PullRequestCommitRow(
@@ -158,10 +165,10 @@ enum LookFixtures {
     state.offersCommits = true
     state.showsCommitList = true
     state.body = .commits(list)
-    return PullRequestChangesView(state: state, actions: changesActions)
+    return PullRequestChangesView(state: state, actions: changesActions).makeView(in: values)
   }
 
-  static var threads: some View {
+  static func threads(in values: NativeViewContext) -> NativeView {
     let comments = [
       PullRequestReviewCommentRow(
         id: "c1", author: "reviewer", date: now.addingTimeInterval(-3_600),
@@ -186,15 +193,18 @@ enum LookFixtures {
     var newThread = PullRequestNewThreadState(
       lineLabel: "Line 18", body: "Can we name this constant?", problem: nil)
     newThread.offersAgent = true
-    return PullRequestReviewThreadsView(
-      threads: [open, resolved], newThread: newThread,
-      localComments: [
-        PullRequestLocalCommentState(
-          id: "l1", lineLabel: "New lines 10\u{2013}12", earlier: false, addressed: false,
-          body: "Split this function before the agent continues.", canEdit: true)
-      ], actions: actions, localActions: localCommentActions
-    )
-    .padding(Theme.Spacing.medium)
+    return NativeStack(
+      insets: .init(Theme.Spacing.medium),
+      views: [
+        PullRequestReviewThreadsView(
+          threads: [open, resolved], newThread: newThread,
+          localComments: [
+            PullRequestLocalCommentState(
+              id: "l1", lineLabel: "New lines 10\u{2013}12", earlier: false, addressed: false,
+              body: "Split this function before the agent continues.", canEdit: true)
+          ], actions: actions, localActions: localCommentActions
+        ).makeView(in: values)
+      ])
   }
 
   private static var localCommentActions: PullRequestLocalCommentActions {
@@ -204,7 +214,7 @@ enum LookFixtures {
     return actions
   }
 
-  static var fileHeader: some View {
+  static func fileHeader(in values: NativeViewContext) -> NativeView {
     var viewed = PullRequestFileActionsState(
       path: "Sources/App/Parser.swift", previousPath: nil, openLabel: "Open on the provider",
       openURL: URL(string: "https://example.com/file"), openUnavailable: "")
@@ -217,39 +227,23 @@ enum LookFixtures {
     unviewed.changedSinceViewed = false
     unviewed.conversations = 0
     let file = StackedDiffFile(diff: WorkspaceSamples.mainDiff)
-    return VStack(spacing: 0) {
-      StackedFileHeader(
-        file: file, isCollapsed: false,
-        accessory: AnyView(
-          PullRequestFileActionsView(state: viewed, toggleEarlier: nil, toggleViewed: {})),
-        toggle: {})
-      StackedFileHeader(
-        file: StackedDiffFile(diff: WorkspaceSamples.libDiff), isCollapsed: true,
-        accessory: AnyView(
-          PullRequestFileActionsView(state: unviewed, toggleEarlier: nil, toggleViewed: {})),
-        toggle: {})
+    let other = StackedDiffFile(diff: WorkspaceSamples.libDiff)
+    var content = StackedDiffContent(files: [file, other])
+    content.collapsed = [other.path]
+    for (item, actions) in [(file, viewed), (other, unviewed)] {
+      content.annotations.headers[item.path] = { _ in
+        PullRequestFileActionsView(state: actions, toggleEarlier: nil, toggleViewed: {}).makeView(
+          in: values)
+      }
     }
-  }
-
-}
-
-/// A decision card holding its own draft, as the dock does.
-private struct LookDecision: View {
-  let card: DecisionCard
-  let context: String
-  @State private var draft: FormDraft
-
-  init(card: DecisionCard, draft: FormDraft, context: String) {
-    self.card = card
-    self.context = context
-    _draft = State(initialValue: draft)
-  }
-
-  var body: some View {
-    DecisionCardView(
-      card: card, phase: .pending, isReadOnly: false, context: context,
-      respond: { _ in }, validate: { PreviewData.validate(card, $0) }, draft: $draft
-    )
-    .padding(Theme.Spacing.medium)
+    let layout = StackedDiffLayout(content, split: false, expands: false)
+    let model = StackedDiffPage(
+      layout: layout, content: content, actions: .init(), split: false, width: 800, height: 120)
+    return NativeStack(
+      views: content.files.map { file in
+        let header = StackedFileHeader(frame: .zero)
+        header.show(file, model: model, context: values)
+        return header
+      })
   }
 }

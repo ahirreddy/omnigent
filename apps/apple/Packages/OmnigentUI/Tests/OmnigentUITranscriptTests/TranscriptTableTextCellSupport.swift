@@ -1,41 +1,38 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
-  /// The width the text cell suites lay rows out at.
-  let textCellWidth: CGFloat = 900
-
-  /// The table transcript with the TextKit renderer, in an environment the test adds to.
-  struct TextCellTableHost: View {
-    let conversation: LiveConversation
-    var actions = ConversationActions()
-    var environment: (inout EnvironmentValues) -> Void = { _ in }
-
-    var body: some View {
-      TableTranscriptView(
-        state: conversation.state, liveRows: nil, actions: actions,
-        scrollToLatestRequest: conversation.scrollRequest
-      )
-      .environment(\.messageTextRenderer, .textKit)
-      .transformEnvironment(\.self, transform: environment)
+  extension OffscreenWindow {
+    func visibleTranscriptButton(_ identifier: String) -> NSButton? {
+      allViews.compactMap { $0 as? NSButton }.first {
+        $0.accessibilityIdentifier() == identifier && !$0.isHiddenOrHasHiddenAncestor
+      }
     }
   }
+
+  /// The width the text cell suites lay rows out at.
+  let textCellWidth: CGFloat = 900
 
   /// The table transcript showing `rows`, opened.
   @MainActor
   func textTableScreen(
     _ rows: [Row], actions: ConversationActions = ConversationActions(),
-    environment: @escaping (inout EnvironmentValues) -> Void = { _ in }
-  ) async throws -> OffscreenWindow<AnyView> {
+    environment: @escaping (inout NativeViewContext) -> Void = { _ in }
+  ) async throws -> OffscreenWindow<NSView> {
     let conversation = LiveConversation(
       ConversationViewState(header: TranscriptFixture.header, rows: rows))
     let screen = transcriptScreen(
-      TextCellTableHost(conversation: conversation, actions: actions, environment: environment),
+      { context in
+        var values = context
+        environment(&values)
+        return TableTranscriptHost(conversation: conversation, actions: actions).makeView(
+          in: values)
+      },
       actions: actions, width: textCellWidth, height: 900)
     try await letTasksRun(screen, milliseconds: 200)
     return screen
@@ -43,7 +40,7 @@
 
   /// The controller of the table transcript on `screen`.
   @MainActor
-  func tableController(of screen: OffscreenWindow<AnyView>) throws -> TranscriptTableController {
+  func tableController(of screen: OffscreenWindow<NSView>) throws -> TranscriptTableController {
     let driver = TranscriptScrollDriver(screen: screen)
     let table = try #require(driver.scrollView?.documentView as? NSTableView)
     return try #require(table.delegate as? TranscriptTableController)
@@ -51,7 +48,7 @@
 
   /// The text cell showing row `id` on `screen`.
   @MainActor
-  func textCell(_ id: String, in screen: OffscreenWindow<AnyView>) throws
+  func textCell(_ id: String, in screen: OffscreenWindow<NSView>) throws
     -> TranscriptTableTextCell
   {
     let controller = try tableController(of: screen)
@@ -62,7 +59,7 @@
 
   /// Scrolls `screen`'s transcript so `view`, in one of its rows, is in the middle of it.
   @MainActor
-  func scrollToShow(_ view: NSView, in screen: OffscreenWindow<AnyView>) throws {
+  func scrollToShow(_ view: NSView, in screen: OffscreenWindow<NSView>) throws {
     let driver = TranscriptScrollDriver(screen: screen)
     let scrollView = try #require(driver.scrollView)
     let document = try #require(scrollView.documentView)
@@ -72,12 +69,11 @@
 
   /// A chat environment with the TextKit renderer, which the test adds to.
   @MainActor
-  func textCellEnvironment(_ transform: (inout EnvironmentValues) -> Void = { _ in })
+  func textCellEnvironment(_ transform: (inout NativeViewContext) -> Void = { _ in })
     -> TranscriptTableEnvironment
   {
     let environment = TranscriptTableEnvironment()
-    var values = EnvironmentValues()
-    values.messageTextRenderer = .textKit
+    var values = NativeViewContext()
     transform(&values)
     environment.values = values
     return environment
@@ -103,17 +99,18 @@
           duration: nil)))
   }
 
-  /// The height SwiftUI's row gives `row` in a hosted cell.
+  /// Measures the standalone row at the same width as the table cell.
   @MainActor
-  func hostedRowHeight(_ row: TranscriptTableRow, _ environment: TranscriptTableEnvironment)
-    -> CGFloat
-  {
-    let cell = TranscriptTableHostingCell.make(environment: environment)
-    cell.show(row, version: 0, width: textCellWidth)
-    return cell.idealHeight
+  func hostedRowHeight(
+    _ row: TranscriptTableRow, _ environment: TranscriptTableEnvironment,
+    width: CGFloat = textCellWidth
+  ) -> CGFloat {
+    let view = TranscriptTableRowContent(row: row)
+      .makeView(in: environment.values ?? NativeViewContext(), reusing: nil)
+    return ceil(view.contentSizeThatFits(width: width).height)
   }
 
-  /// `message`'s height far from view, from its runs' and hosted parts' sizes.
+  /// Computes the height of an offscreen message from its text runs and blocks.
   @MainActor
   func farRowHeight(_ message: TranscriptTableTextMessage, _ style: TranscriptTableTextStyle)
     throws -> CGFloat
@@ -128,10 +125,10 @@
         }))
   }
 
-  /// Shows `row` in a new text cell, which must take it, and checks it is as tall as SwiftUI's
+  /// Shows `row` in a new text cell, which must take it, and checks it is as tall as the reference
   /// row and as a far row measures.
   @MainActor
-  func shownMatchingSwiftUI(
+  func shownMatchingReference(
     _ row: TranscriptTableRow, _ environment: TranscriptTableEnvironment,
     sourceLocation: SourceLocation = #_sourceLocation
   ) throws -> TranscriptTableTextCell {
@@ -141,7 +138,8 @@
     let message = try #require(
       cell.message, "\(row.id) takes a text cell", sourceLocation: sourceLocation)
     #expect(
-      cell.idealHeight == hostedRowHeight(row, environment), "\(row.id) is as tall as SwiftUI's",
+      cell.idealHeight == hostedRowHeight(row, environment),
+      "\(row.id) is as tall as the reference",
       sourceLocation: sourceLocation)
     #expect(
       try farRowHeight(message, style) == cell.idealHeight, "\(row.id) measures as it shows",

@@ -1,38 +1,32 @@
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
 
 /// Opening a session that has a plan or tasks shows its Tasks tab once they are known (web
 /// `TasksTabOnOpen`). Only the opening does: a tab picked afterwards stays. An iPhone keeps the
 /// chat in front, as the web leaves a phone's drawer closed.
-struct TasksTabOnOpen: ViewModifier {
-  let sessionID: String
-  /// The session's snapshot and journal are read, so whether it has tasks is known.
-  let known: Bool
-  let hasTasks: @MainActor () -> Bool
-  let show: @MainActor () -> Void
+final class TasksTabOnOpen {
+  private var opened: String?
+  private let ready = NativeObservation()
 
-  @State private var opened: String?
-  #if os(iOS)
-    @Environment(\.horizontalSizeClass) private var sizeClass
-  #endif
-
-  func body(content: Content) -> some View {
-    content.onChange(of: known ? sessionID : nil, initial: true) { _, ready in
-      guard let ready, opened != ready else { return }
-      opened = ready
-      if showsPanel, hasTasks() { show() }
+  func update(_ input: ConversationContainer, in context: NativeViewContext) {
+    let store = input.conversation
+    guard opened != store.sessionID else { return }
+    ready.bind {
+      TasksAdapter.tasksKnown(input.tasks, conversation: store)
+    } update: { [weak self] known in
+      guard let self, known, opened != store.sessionID else { return }
+      opened = store.sessionID
+      ready.cancel()
+      #if os(iOS)
+        guard context.layoutWidth != .compact else { return }
+      #endif
+      if TasksAdapter.hasTasks(input.tasks, conversation: store) { input.showTasks() }
     }
   }
 
-  private var showsPanel: Bool {
-    #if os(iOS)
-      sizeClass != .compact
-    #else
-      true
-    #endif
-  }
+  func stop() { ready.cancel() }
 }
 
 extension TasksAdapter {

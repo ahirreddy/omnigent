@@ -1,4 +1,10 @@
-public import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Whether the viewer can use an MCP service.
 nonisolated public enum McpServiceConnection: Hashable, Sendable {
@@ -123,85 +129,62 @@ nonisolated public struct McpLaunchServices: Hashable, Sendable {
 
 /// The MCPs chip and its menu of services under the new-session composer; nothing where the
 /// server has no registry or the page offers no toggles.
-struct McpLaunchMenu: View {
+struct McpLaunchMenu {
   let state: McpLaunchServices?
   let actions: McpLaunchActions?
 
-  var body: some View {
-    if let state, let actions {
-      menu(state, actions)
-    }
-  }
-
-  private func menu(_ state: McpLaunchServices, _ actions: McpLaunchActions) -> some View {
-    Menu {
-      Section {
-        Text(
-          "Turn on the server-configured MCP services this session should use. Sign in to "
-            + "services that need it in Omnigent's MCP settings on the web.")
-      } header: {
-        Text("Tools for this session")
-      }
-      switch state.phase {
-      case .loading:
-        Text("Loading MCP services\u{2026}")
-      case .failed(let message):
-        Text(message)
-        Button("Retry", action: actions.reload)
-      case .loaded where state.services.isEmpty:
-        Text("No managed services are available for your account.")
-      case .loaded:
-        ForEach(state.services) { service in
-          Toggle(
-            isOn: Binding(get: { service.isSelected }, set: { actions.toggle(service.id, $0) })
-          ) {
-            Text(service.title)
-            Text(service.status)
-          }
-          .disabled(!service.canToggle)
-          .help(service.description ?? service.title)
-          .accessibilityIdentifier("new-session-mcp-\(service.id)")
-        }
-        if let signIn = actions.signIn, state.services.contains(where: \.needsAccount) {
-          Section {
-            Button("Sign In on the Web\u{2026}", systemImage: "safari", action: signIn)
-              .accessibilityIdentifier("new-session-mcp-sign-in")
-          }
-        }
-      }
-    } label: {
-      chipLabel(state)
-    }
-    .fixedSize()
-    .help(
-      state.needsSignInCount > 0
-        ? "\(state.needsSignInCount) MCP services need sign-in" : "MCP services"
-    )
-    .accessibilityLabel(Self.accessibilityLabel(state))
-    .accessibilityIdentifier("new-session-mcp-services")
-  }
-
-  /// A label like the folder and worktree chips beside it; a service waiting on sign-in turns
-  /// the symbol into the warning one.
-  private func chipLabel(_ state: McpLaunchServices) -> some View {
+  func makeView(in context: NativeViewContext) -> NativeView {
+    guard let state, let actions else { return NativeSlot(frame: .zero) }
     let needs = state.needsSignInCount
-    return Label {
-      if needs > 0 {
-        let warning = Text("\u{00B7} \(needs) needs sign-in").foregroundStyle(Theme.warning)
-        Text("\(state.chipTitle) \(warning)")
-      } else {
-        Text(state.chipTitle)
-      }
-    } icon: {
-      if needs > 0 {
-        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning)
-      } else {
-        Image(systemName: "powerplug")
-      }
+    let title = needs > 0 ? "\(state.chipTitle) · \(needs) needs sign-in" : state.chipTitle
+    let menu = contentMenu(
+      title, symbol: needs > 0 ? "exclamationmark.triangle.fill" : "powerplug", iconOnly: false,
+      in: context
+    ) {
+      Self.entries(state, actions: actions)
     }
+    menu.explain(needs > 0 ? "\(needs) MCP services need sign-in" : "MCP services")
+    menu.describeContent(Self.accessibilityLabel(state))
+    return menu.named("new-session-mcp-services")
   }
 
-  /// The chip's label, as the web's `aria-label`.
+  static func entries(_ state: McpLaunchServices, actions: McpLaunchActions) -> [TabMenuEntry] {
+    var items: [TabMenuEntry] = [.action(.init(title: "Tools for this session", enabled: false) {})]
+    switch state.phase {
+    case .loading:
+      items.append(.action(.init(title: "Loading MCP services…", enabled: false) {}))
+    case .failed(let message):
+      items.append(.action(.init(title: message, enabled: false) {}))
+      items.append(.action(.init(title: "Retry", run: actions.reload)))
+    case .loaded where state.services.isEmpty:
+      items.append(
+        .action(
+          .init(title: "No managed services are available for your account.", enabled: false) {}))
+    case .loaded:
+      for service in state.services {
+        items.append(
+          .action(
+            .init(
+              title: "\(service.title) · \(service.status)",
+              symbol: service.isSelected ? "checkmark" : nil,
+              identifier: "new-session-mcp-\(service.id)",
+              help: service.description ?? service.title, enabled: service.canToggle
+            ) {
+              actions.toggle(service.id, !service.isSelected)
+            }))
+      }
+      if let signIn = actions.signIn, state.services.contains(where: \.needsAccount) {
+        items.append(.divider)
+        items.append(
+          .action(
+            .init(
+              title: "Sign In on the Web…", symbol: "safari", identifier: "new-session-mcp-sign-in",
+              run: signIn)))
+      }
+    }
+    return items
+  }
+
   static func accessibilityLabel(_ state: McpLaunchServices) -> String {
     let needs = state.needsSignInCount
     return "MCP services: \(state.selectedCount) selected"

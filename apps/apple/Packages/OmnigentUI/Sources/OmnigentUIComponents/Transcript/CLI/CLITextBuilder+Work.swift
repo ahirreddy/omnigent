@@ -16,7 +16,7 @@ nonisolated extension CLITextBuilder {
       items.append(
         CLITextStackItem(gap: items.isEmpty ? 0 : CLIMetrics.blockGap, node: self.cell(cell)))
     }
-    return .stack(items)
+    return .stack(items, roundsChildren: true)
   }
 
   /// A cell: its `•` line, the marker hanging in the gutter, then its details.
@@ -36,10 +36,10 @@ nonisolated extension CLITextBuilder {
     for detail in cell.details {
       items.append(CLITextStackItem(gap: gap, node: self.detail(detail)))
     }
-    return .region(.stack(items), id: cell.id)
+    return .region(.stack(items, roundsChildren: true), id: cell.id)
   }
 
-  private mutating func detail(_ detail: CLIWorkDetail) -> CLITextNode {
+  mutating func detail(_ detail: CLIWorkDetail) -> CLITextNode {
     switch detail {
     case .tree(let tree):
       return self.tree(tree)

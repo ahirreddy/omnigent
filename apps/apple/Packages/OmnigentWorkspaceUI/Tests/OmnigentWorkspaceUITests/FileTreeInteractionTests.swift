@@ -3,7 +3,6 @@
   import Foundation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentWorkspaceUI
@@ -24,9 +23,10 @@
     func hosted(
       _ model: FileTreeModel, _ source: ListedSource, actions: WorkspaceActions = .none,
       height: CGFloat = 320
-    ) -> OffscreenWindow<FileTreeView> {
+    ) -> OffscreenWindow<NSView> {
       OffscreenWindow(
-        FileTreeView(model: model, source: source, actions: actions), width: 320, height: height)
+        FileTreeView(model: model, source: source, actions: actions).makeView(), width: 320,
+        height: height)
     }
 
     @Test("the filter button shows the include and exclude fields and hides them again")
@@ -38,10 +38,10 @@
       let before = screen.controls.count
       try screen.click(try #require(screen.appKitButtons.first))
       #expect(model.showsSearchFilters)
-      #expect(screen.controls.count == before + 2)
+      #expect(await settle(screen) { screen.controls.count == before + 2 })
       try screen.click(try #require(screen.appKitButtons.first))
       #expect(!model.showsSearchFilters)
-      #expect(screen.controls.count == before)
+      #expect(await settle(screen) { screen.controls.count == before })
     }
 
     @Test("the eye button shows hidden files, and refresh reads the tree again")
@@ -141,8 +141,8 @@
     }
 
     /// The first row's chevron: the first control at a row's leading edge, under the search field.
-    private func firstChevron<Content: View>(
-      _ screen: OffscreenWindow<Content>
+    private func firstChevron(
+      _ screen: OffscreenWindow<NSView>
     ) throws -> CGRect {
       let button = try #require(
         screen.allViews.compactMap { $0 as? MacFileTreeCell }

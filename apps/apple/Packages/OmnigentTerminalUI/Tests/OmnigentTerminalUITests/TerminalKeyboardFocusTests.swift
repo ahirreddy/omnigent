@@ -1,7 +1,8 @@
 #if os(macOS)
   import AppKit
+  import Observation
+  import OmnigentPlatform
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
 
   @testable import OmnigentTerminalUI
@@ -17,27 +18,59 @@
     var showsSheet = false
   }
 
-  private struct FocusHost: View {
-    @Bindable var page: FocusPage
-    @State private var search = ""
-    @State private var notes = ""
+  private final class FocusHost: NSView {
+    let page: FocusPage
+    private let fields = [NSTextField(), NSTextField()]
+    private let focus = PageFocusView(frame: .zero)
+    private let watch = NativeObservation()
+    private var terminal: SessionTerminalView?
 
-    var body: some View {
-      VStack(spacing: 8) {
-        TextField("Search", text: $search)
-        TextField("Notes", text: $notes)
-        Group {
-          if let surface = page.surface {
-            SessionTerminalView(controller: surface)
-          } else {
-            Text("Starting the terminal")
-          }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .terminalKeyboardFocus(page.surface, isShown: page.isShown, isActive: page.isActive)
+    init(page: FocusPage) {
+      self.page = page
+      super.init(frame: .zero)
+      for (field, title) in zip(fields, ["Search", "Notes"]) {
+        field.placeholderString = title
+        addSubview(field)
       }
-      .sheet(isPresented: $page.showsSheet) {
-        Text("A sheet").frame(width: 200, height: 100)
+      addSubview(focus)
+      watch.observe { [weak self] in self?.refresh() }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override var isFlipped: Bool { true }
+    override func layout() {
+      super.layout()
+      for (index, field) in fields.enumerated() {
+        field.frame = CGRect(
+          x: 8, y: CGFloat(index) * 32, width: max(1, bounds.width - 16), height: 24)
+      }
+      terminal?.frame = CGRect(x: 0, y: 64, width: bounds.width, height: max(1, bounds.height - 64))
+    }
+
+    private func refresh() {
+      if let surface = page.surface {
+        if let terminal {
+          terminal.show(surface)
+        } else {
+          let view = SessionTerminalView(controller: surface)
+          terminal = view
+          addSubview(view)
+          needsLayout = true
+        }
+      } else {
+        terminal?.removeFromSuperview()
+        terminal = nil
+      }
+      focus.update(
+        target: page.surface?.keyboardTarget, isShown: page.isShown, isActive: page.isActive)
+      if page.showsSheet, let owner = unsafe window, owner.attachedSheet == nil {
+        let sheet = NSWindow(
+          contentRect: CGRect(x: 0, y: 0, width: 200, height: 100),
+          styleMask: [.titled], backing: .buffered, defer: false)
+        sheet.isReleasedWhenClosed = false
+        owner.beginSheet(sheet)
       }
     }
   }
@@ -54,32 +87,36 @@
     var isActive = true
   }
 
-  private struct OtherPageHost: View {
-    let page: OtherPage
-
-    private struct Typing: NSViewRepresentable {
-      let view: TypingView
-      func makeNSView(context: Context) -> TypingView { view }
-      func updateNSView(_ nsView: TypingView, context: Context) {}
-    }
-
-    var body: some View {
-      Group {
-        if let view = page.view { Typing(view: view) } else { Text("Starting the page") }
+  private final class OtherPageHost: NSView {
+    private let watch = NativeObservation()
+    private let focus = PageFocusView(frame: .zero)
+    init(page: OtherPage) {
+      super.init(frame: .zero)
+      addSubview(focus)
+      watch.observe { [weak self] in
+        guard let self else { return }
+        if let view = page.view, !subviews.contains(view) {
+          addSubview(view)
+          view.frame = bounds
+        }
+        focus.update(target: page.view, isShown: true, isActive: page.isActive)
       }
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .keyboardFocusOnShow(page.view, isShown: true, isActive: page.isActive)
     }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
   }
 
   @MainActor
   @Suite("A terminal takes the keyboard as it comes on screen", .serialized)
   struct TerminalKeyboardFocusTests {
-    private typealias Screen = OffscreenWindow<FocusHost>
+    private typealias Screen = OffscreenWindow<NSView>
 
     private func screen(_ page: FocusPage) -> Screen {
       SystemSideEffects.install()
-      return OffscreenWindow(FocusHost(page: page), width: 600, height: 400)
+      let screen = OffscreenWindow(FocusHost(page: page), width: 600, height: 400)
+      screen.window.makeFirstResponder(nil)
+      return screen
     }
 
     private func surface(_ connection: EchoTerminalConnection = EchoTerminalConnection())
@@ -90,7 +127,7 @@
     }
 
     /// Runs the window and the view's tasks, which need the main actor free, for `seconds`.
-    private func run<Content: View>(
+    private func run<Content>(
       _ screen: OffscreenWindow<Content>, _ seconds: Double = 0.1
     ) async throws {
       let deadline = ContinuousClock.now + .seconds(seconds)
@@ -101,7 +138,7 @@
     }
 
     /// Runs the window and its tasks until `condition` holds, or three seconds.
-    private func settle<Content: View>(
+    private func settle<Content>(
       _ screen: OffscreenWindow<Content>, until condition: () -> Bool
     ) async throws -> Bool {
       let deadline = ContinuousClock.now + .seconds(3)
@@ -152,6 +189,29 @@
       #expect(try await settle(screen) { screen.window.firstResponder === view })
     }
 
+    @Test("a page cannot take or release the keyboard after its view moves to another window")
+    func targetMoved() async throws {
+      SystemSideEffects.install()
+      let original = OffscreenWindow(NSView(), width: 300, height: 200)
+      let other = OffscreenWindow(NSView(), width: 300, height: 200)
+      defer {
+        original.close()
+        other.close()
+      }
+      let owner = PageFocusView()
+      let target = TypingView()
+      original.host.addSubview(owner)
+      original.host.addSubview(target)
+      owner.update(target: target, isShown: true, isActive: true)
+      target.removeFromSuperview()
+      other.host.addSubview(target)
+      try await run(other, 0.3)
+      #expect(other.window.firstResponder !== target)
+      #expect(other.window.makeFirstResponder(target))
+      owner.update(target: target, isShown: false, isActive: false)
+      #expect(other.window.firstResponder === target)
+    }
+
     @Test("a terminal that becomes ready after it shows takes the keyboard then")
     func readyLater() async throws {
       let page = FocusPage()
@@ -160,8 +220,7 @@
       try await run(screen, 0.3)
       // The view that finds the window, under the whole page, takes no clicks from it.
       let hit = screen.host.hitTest(CGPoint(x: 300, y: 100))
-      #expect(
-        hit.map { "\(type(of: $0))".contains("ReaderView") } == false, "\(String(describing: hit))")
+      #expect(hit != nil && !(hit is PageFocusView), "\(String(describing: hit))")
       let controller = try surface()
       page.surface = controller
       #expect(try await settle(screen) { screen.window.firstResponder === controller.view })

@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -27,30 +27,26 @@
         with: .keyDown, location: .zero, modifierFlags: modifiers,
         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil,
         characters: "\u{19}", charactersIgnoringModifiers: "\u{19}", isARepeat: false,
-        keyCode: ShiftTabWatcher.WatcherView.tabKeyCode)
+        keyCode: ComposerKey.tab)
       return try #require(event)
     }
 
-    @Test("Shift-Tab is taken ahead of focus navigation while the editor has the keyboard")
+    @Test("Only an unmodified Shift-Tab with a mode to choose takes over focus navigation")
     func shiftTabAheadOfFocusNavigation() throws {
-      let watcher = ShiftTabWatcher.WatcherView()
-      let log = log
-      watcher.perform = {
-        log.events.append("cycle")
-        return true
-      }
-      #expect(try !watcher.handle(tabKey(.shift)))
-      watcher.isActive = true
-      #expect(try watcher.handle(tabKey(.shift)))
-      #expect(log.events == ["cycle"])
-      // A plain Tab, and Shift-Tab with another modifier, are not this key.
-      #expect(try !watcher.handle(tabKey([])))
-      #expect(try !watcher.handle(tabKey([.shift, .command])))
-      #expect(log.events == ["cycle"])
-      // With no mode to move to, the key goes on to move the focus.
-      watcher.perform = { false }
-      #expect(try !watcher.handle(tabKey(.shift)))
-      #expect(watcher.hitTest(.zero) == nil)
+      let model = ComposerScreenModel(state: ComposerSamples.idle)
+      let screen = openComposer(model, log.actions)
+      defer { screen.close() }
+      let input = try #require(screen.textView as? MacComposerTextEditor.Input)
+      let owner = try #require(input.owner)
+      #expect(try !owner.handle(tabKey([])))
+      #expect(try !owner.handle(tabKey([.shift, .command])))
+      #expect(try owner.handle(tabKey(.shift)))
+      #expect(log.events == ["mode:full-access"])
+      #expect(screen.window.firstResponder === input)
+      model.state.approvalModes = nil
+      screen.settle()
+      #expect(try !owner.handle(tabKey(.shift)))
+      #expect(log.events == ["mode:full-access"])
     }
 
     @Test("A Command shortcut that shows a composer gives it the keyboard; an arrow key does not")

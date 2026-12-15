@@ -1,15 +1,9 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
-  /// The transcript list's UIKit side on iPhone and iPad: a collection view with one item per
-  /// transcript row, laid out in one column at the heights of ``TranscriptTableModel``. Cells hold
-  /// row views kept by row id: SwiftUI row hosts (``TranscriptCollectionRowHost``), and with the
-  /// TextKit renderer, settled messages drawn as text (``TranscriptCollectionTextView``), built
-  /// and drawn ahead off the main thread. Heights are measured once per row, content version and
-  /// width, ahead of the scroll and while the reader is still, and estimated until then. It
-  /// keeps the Mac table's follow rules and paging, and the touch transcript's keyboard and
-  /// width changes.
+  /// One collection item per row. Cells reuse native views by row ID or display text laid out
+  /// by TextKit in the background. Height estimates are replaced as rows approach the screen.
   @MainActor
   final class TranscriptCollectionController: NSObject, UICollectionViewDataSource,
     UICollectionViewDelegate
@@ -45,8 +39,7 @@
     /// Of a viewport, how far Jump to latest scrolls with animation; farther, it jumps.
     static let animatedJumpReach: CGFloat = 1.5
 
-    /// The views, made when the list first shows: SwiftUI makes a controller with each update of
-    /// the view that holds it, and keeps only the first.
+    /// Created lazily when the transcript first appears.
     private(set) lazy var collectionView: UICollectionView = makeCollectionView()
     let environment = TranscriptTableEnvironment()
     let disclosures = TranscriptDisclosures()
@@ -70,7 +63,8 @@
     /// One host per kind measures rows away from the viewport, whose hosts are not kept.
     var measuringHosts: [TranscriptTableCellKind: any TranscriptCollectionRowView] = [:]
     /// The style the text rows draw in.
-    lazy var textStyle = TranscriptCollectionTextStyle(environment: environment)
+    lazy var textStyle = TranscriptCollectionTextStyle(
+      environment: environment, disclosures: disclosures)
     /// The content version of each row handed to the prewarms.
     var prewarmed: [String: Int] = [:]
     /// A cell is being given its row's view.
@@ -87,8 +81,7 @@
     var follow = TranscriptFollow() {
       didSet { if follow.pill != oldValue.pill { schedulePill() } }
     }
-    /// Shows the follow rules' pill; the transcript sets it. Called back at the run loop, as
-    /// the rules change inside SwiftUI's updates too.
+    /// Delivers follow status to the jump button on the next run loop turn.
     var showPill: (TranscriptFollow.Pill) -> Void = { _ in }
     /// The row ids in order and those on screen, when the rows on screen change; called back
     /// at the run loop.
@@ -142,8 +135,7 @@
     var measurements = 0
     var hostsMade = 0
     var textViewsMade = 0
-    /// Rows measured again because SwiftUI laid them out at another height once they showed,
-    /// with both heights; the latest few.
+    /// Recent height corrections after a row was mounted.
     var remeasured: [String] = []
 
     func makeCollectionView() -> UICollectionView {
@@ -171,11 +163,10 @@
 
     // MARK: Updates
 
-    /// Takes a SwiftUI update: the rows and the conversation, and the environment the cells
-    /// render in until the environment's own feed hands it over.
+    /// Refresh the rows, actions and initial rendering context.
     func update(
       rows: TranscriptTableRows, state: ConversationViewState, actions: ConversationActions,
-      isCLI: Bool, environment values: EnvironmentValues
+      isCLI: Bool, environment values: NativeViewContext
     ) {
       _ = collectionView
       if sessionID != state.header.id {
@@ -239,7 +230,7 @@
 
     /// The transcript's environment changed: the cells take it, and a new text size measures
     /// every row again, keeping the reader on the row they read.
-    func environmentChanged(_ values: EnvironmentValues, wrapsCode: Bool = true) {
+    func environmentChanged(_ values: NativeViewContext, wrapsCode: Bool = true) {
       environment.values = quoteEnvironment(values, session: sessionID, isCLI: isCLI)
       syncTextStyle(values, wrapsCode: wrapsCode)
       let next = TranscriptTableMetrics(values)
@@ -359,8 +350,7 @@
         using: cellRegistration, for: indexPath, item: indexPath.item)
     }
 
-    /// Gives `cell` row `index`'s view: the one it already holds, one kept for the row, a
-    /// spare; a text row that can't draw the row gives way to a SwiftUI host.
+    /// Reuse the current or cached view, falling back to a native block for oversized text.
     func configure(_ cell: TranscriptCollectionCell, at index: Int) {
       guard model.rows.indices.contains(index) else { return }
       isConfiguring = true

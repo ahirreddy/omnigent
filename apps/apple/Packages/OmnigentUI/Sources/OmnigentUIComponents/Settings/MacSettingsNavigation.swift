@@ -1,9 +1,9 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// Categories navigate as the selection moves. A search result opens only on activation.
-  struct MacSettingsNavigation: NSViewRepresentable {
+  struct MacSettingsNavigation: NativeControlConfiguration {
     enum Row: Equatable {
       case category(String, symbol: String)
       case result(SettingsSearchEntry)
@@ -31,11 +31,12 @@
     let activate: @MainActor (Row) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
-    func makeNSView(context: Context) -> MacSettingsSidebarView {
+    typealias Control = MacSettingsSidebarView
+    func makeControl(context: Context) -> MacSettingsSidebarView {
       MacSettingsSidebarView(scroll: context.coordinator.scroll)
     }
 
-    func updateNSView(_ view: MacSettingsSidebarView, context: Context) {
+    func refresh(_ view: MacSettingsSidebarView, context: Context) {
       view.apply(self, environment: context.environment)
       context.coordinator.apply(self, environment: context.environment)
     }
@@ -74,7 +75,7 @@
         scroll.documentView = table
       }
 
-      func apply(_ next: MacSettingsNavigation, environment: EnvironmentValues) {
+      func apply(_ next: MacSettingsNavigation, environment: NativeViewContext) {
         let previous = model
         let previousRows = previous?.rows ?? []
         let selection =

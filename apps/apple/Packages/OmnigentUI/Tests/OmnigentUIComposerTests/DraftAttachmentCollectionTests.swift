@@ -1,5 +1,5 @@
+import OmnigentPlatform
 import OmnigentViewTesting
-import SwiftUI
 import Testing
 
 @testable import OmnigentUIComponents
@@ -69,9 +69,9 @@ import Testing
         DraftAttachmentStrip(
           attachments: files, remove: { removed.append($0) }, retry: { retried.append($0) })
       }
-      let host = UIHostingController(rootView: strip())
+      let host = strip().makeView(in: .init())
       let screen = try InProcessWindow(
-        controller: host, width: CGFloat(width), height: 80,
+        view: host, width: CGFloat(width), height: 80,
         horizontalSizeClass: width < 600 ? .compact : .regular)
       defer { screen.close() }
       await screen.settle()
@@ -83,11 +83,11 @@ import Testing
       let offset = collection.contentOffset
       #expect(collection.visibleCells.count < files.count / 2)
       files[0].state = .uploading(progress: 0.9)
-      host.rootView = strip()
+      host.apply(strip(), in: .init())
       await screen.settle()
       #expect(collection.contentOffset == offset)
       files[47].state = .failed(message: "Try again")
-      host.rootView = strip()
+      host.apply(strip(), in: .init())
       await screen.settle()
       #expect(collection.cellForItem(at: last) === cell)
       let retry = try #require(
@@ -102,7 +102,7 @@ import Testing
       retry.sendActions(for: .primaryActionTriggered)
       #expect(retried == [files[47]])
       files[47].state = .uncertain(message: "Check the upload")
-      host.rootView = strip()
+      host.apply(strip(), in: .init())
       await screen.settle()
       #expect(retry.isHidden && !remove.isHidden)
       retry.sendActions(for: .primaryActionTriggered)

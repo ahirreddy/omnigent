@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -20,12 +20,14 @@
     func screen(
       _ state: ConversationViewState, actions: ConversationActions = ConversationActions(),
       style: TranscriptStyle = .chat
-    ) async throws -> OffscreenWindow<AnyView> {
+    ) async throws -> OffscreenWindow<NSView> {
       let defaults = try #require(UserDefaults(suiteName: "rows-content-\(UUID().uuidString)"))
       let window = transcriptScreen(
-        TranscriptView(state: state, actions: actions)
-          .transcriptAppearance(
-            TranscriptPreferences(defaults: defaults).appearance(style: style)),
+        { context in
+          let appearance = TranscriptPreferences(defaults: defaults).appearance(style: style)
+          return TranscriptView(state: state, actions: actions).makeView(
+            in: context.setting(\.transcriptAppearance, appearance))
+        },
         width: 900, height: 600)
       try await letTasksRun(window, milliseconds: 150)
       return window

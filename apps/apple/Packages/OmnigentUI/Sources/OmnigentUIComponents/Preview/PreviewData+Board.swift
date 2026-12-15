@@ -1,5 +1,11 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 // Sample data for a project's board: a card in every lane, a family card, and the empty board.
 extension PreviewData {
@@ -98,11 +104,13 @@ extension PreviewData {
   /// The sample board, its composer and quick view drawn from sample data.
   /// - Parameters:
   ///   - state: The board.
+  ///   - context: The appearance of the page.
   ///   - open: Opens a card's session.
   /// - Returns: The page.
   static func projectBoard(
-    _ state: ProjectBoardViewState = boardState, open: @escaping @MainActor (String) -> Void
-  ) -> some View {
+    _ state: ProjectBoardViewState = boardState, in context: NativeViewContext = .init(),
+    open: @escaping @MainActor (String) -> Void
+  ) -> NativeView {
     var actions = ProjectBoardActions(open: open)
     actions.quickView = { _ in }
     actions.setFilter = { _ in }
@@ -121,22 +129,22 @@ extension PreviewData {
     projectActions.deleteProject = { _ in }
     return ProjectBoardView(
       state: state, actions: actions, projectActions: projectActions,
-      composer: { PreviewBoardComposer() },
+      composer: {
+        NewSessionPage(
+          draft: .local(""), composer: Self.startComposer,
+          actions: ComposerActions(send: {}),
+          isFloating: true
+        ).makeView(in: context)
+      },
       quickView: { _ in
-        ContentUnavailableView(
-          "Session", systemImage: TabKind.chat.systemImage,
-          description: Text("The session's chat shows here."))
-      })
-  }
-}
-
-/// The new-session composer as the board floats it, from sample data.
-private struct PreviewBoardComposer: View {
-  @State private var draft = ""
-
-  var body: some View {
-    NewSessionPage(
-      draft: $draft, composer: PreviewData.startComposer, actions: ComposerActions(send: {}),
-      isFloating: true)
+        let preview = NativeStack(spacing: Theme.Spacing.medium, alignment: .center)
+        preview.appendSpace()
+        preview.append(contentIcon(TabKind.chat.systemImage, size: 32))
+        preview.append(contentLabel("Session", font: context.font(.headline)))
+        preview.append(contentLabel("The session's chat shows here.", font: context.font(.callout)))
+        preview.appendSpace()
+        return preview
+      }
+    ).makeView(in: context)
   }
 }

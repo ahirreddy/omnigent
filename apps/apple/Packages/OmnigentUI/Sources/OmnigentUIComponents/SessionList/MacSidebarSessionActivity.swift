@@ -1,17 +1,17 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// The trailing indicator in an unselected session's table row.
   final class MacSidebarSessionActivity: NSView {
     struct Appearance: Equatable {
-      let tint: Color
-      let fill: Color?
-      let surface: Color?
+      let tint: NativeColor
+      let fill: NativeColor?
+      let surface: NativeColor?
       let locale: Locale
       let animates: Bool
 
-      init(_ marker: SidebarMarker, in values: EnvironmentValues) {
+      init(_ marker: SidebarMarker, in values: NativeViewContext) {
         switch marker {
         case .needsYou:
           tint = Theme.attention.resolve(in: values)
@@ -27,7 +27,7 @@
           tint = Theme.failure.resolve(in: values)
           (fill, surface) = (nil, nil)
         default:
-          tint = .secondary
+          tint = .secondaryText
           (fill, surface) = (nil, nil)
         }
         locale = values.locale
@@ -68,7 +68,7 @@
       case .needsYou(let requests):
         var resource = NeedsYouCapsule.title
         resource.locale = appearance.locale
-        let tint = NSColor(appearance.tint)
+        let tint = appearance.tint
         let title = NSAttributedString(
           string: String(localized: resource),
           attributes: [
@@ -104,8 +104,8 @@
     private func showSymbol(_ name: String, size: CGFloat) {
       image.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)
       image.contentTintColor =
-        markerAppearance?.tint == .secondary
-        ? .secondaryLabelColor : markerAppearance.map { NSColor($0.tint) }
+        markerAppearance?.tint == .secondaryText
+        ? .secondaryLabelColor : markerAppearance.map { $0.tint }
       image.isHidden = false
       idealSize = CGSize(width: size, height: size)
     }
@@ -118,9 +118,9 @@
       }
       let radius = bounds.height / 2
       let path = NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius)
-      NSColor(surface).setFill()
+      surface.setFill()
       path.fill()
-      NSColor(fill).setFill()
+      fill.setFill()
       path.fill()
       let labelX = bounds.minX + Theme.Spacing.small
       let labelY = floor(bounds.midY - title.size().height / 2)

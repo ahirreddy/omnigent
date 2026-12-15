@@ -4,7 +4,6 @@ import OmnigentCoreFFI
 import OmnigentStores
 import OmnigentTestSupport
 import OmnigentViewTesting
-import SwiftUI
 import Testing
 
 #if OMNIGENT_CHROMIUM
@@ -56,7 +55,7 @@ struct CoreDebugViewTests {
     let key = "OmnigentCoreDebugSession"
     UserDefaults.standard.set("demo-notes", forKey: key)
     defer { UserDefaults.standard.removeObject(forKey: key) }
-    let screen = OffscreenWindow(CoreDebugView().environment(store), width: 720, height: 600)
+    let screen = OffscreenWindow(CoreDebugView(connection: store), width: 720, height: 600)
     defer { screen.close() }
     for _ in 0..<200 where store.conversations["demo-notes"] == nil {
       try await Task.sleep(for: .milliseconds(20))
@@ -76,10 +75,10 @@ struct CoreDebugViewTests {
   }
 
   /// How tall the view wants to be; the offscreen window's own size stays what the test chose.
-  private func idealHeight(of screen: OffscreenWindow<some View>) -> CGFloat {
-    screen.host.sizingOptions = .intrinsicContentSize
+  private func idealHeight(of screen: OffscreenWindow<NSView>) -> CGFloat {
     screen.settle()
-    return screen.host.intrinsicContentSize.height
+    return screen.allViews.compactMap { $0 as? CoreDebugView }.first?.intrinsicContentSize.height
+      ?? 0
   }
 
   /// The session list's overlay says when a loaded list has nothing to show.
@@ -91,11 +90,12 @@ struct CoreDebugViewTests {
     store.sessionList.searchText = "no session is called this"
     #expect(store.sessionList.isLoaded)
     #expect(store.sessionList.visible.isEmpty)
-    let screen = OffscreenWindow(CoreDebugView().environment(store), width: 720, height: 600)
+    let screen = OffscreenWindow(CoreDebugView(connection: store), width: 720, height: 600)
     defer { screen.close() }
     screen.settle()
     let lists = screen.allViews.compactMap { $0 as? NSTableView }
     #expect(lists.first?.numberOfRows == 0)
+    #expect(screen.allViews.contains { ($0 as? NSTextField)?.stringValue == "No sessions" })
   }
 
   /// The core's failures show under the status, so the inspector grows to hold them.
@@ -103,13 +103,13 @@ struct CoreDebugViewTests {
     let session = try FakeServerSession.make(
       http: FakeHttpTransport(failingWith: .Other(message: "refused")))
     let store = session.connection
-    let screen = OffscreenWindow(CoreDebugView().environment(store), width: 720, height: 600)
+    let screen = OffscreenWindow(CoreDebugView(connection: store), width: 720, height: 600)
     defer { screen.close() }
     let before = idealHeight(of: screen)
 
     #expect(await store.signIn(username: "ada", password: "not a real password") == nil)
     #expect(!store.issues.isEmpty)
-    screen.settle()
+    await screen.settleTasks()
     #expect(idealHeight(of: screen) > before)
   }
 
@@ -121,7 +121,7 @@ struct CoreDebugViewTests {
     let session = try FakeServerSession.make(
       http: FakeHttpTransport(failingWith: .Other(message: "refused")))
     let store = session.connection
-    let screen = OffscreenWindow(CoreDebugView().environment(store), width: 720, height: 600)
+    let screen = OffscreenWindow(CoreDebugView(connection: store), width: 720, height: 600)
     defer { screen.close() }
     for _ in 0..<200 where store.conversations["failing"] == nil {
       try await Task.sleep(for: .milliseconds(10))
@@ -131,7 +131,7 @@ struct CoreDebugViewTests {
 
     await conversation.interrupt()
     #expect(!conversation.errors.isEmpty)
-    screen.settle()
+    await screen.settleTasks()
     #expect(idealHeight(of: screen) > before)
   }
 
@@ -143,7 +143,9 @@ struct CoreDebugViewTests {
   }
 
   private func width(of row: Row) -> CGFloat {
-    NSHostingView(rootView: CoreDebugRow(row: row)).fittingSize.width
+    let cell = CoreDebugRow()
+    cell.update(row)
+    return cell.intrinsicContentSize.width
   }
 
   /// A row names its activity and says when it is still streaming.
@@ -160,7 +162,7 @@ struct CoreDebugViewTests {
     let store = try await connectedStore()
     #expect(store.isSignedIn)
     #expect(CoreDebugView.describe(store.phase).hasPrefix("connected to "))
-    let screen = OffscreenWindow(CoreDebugView().environment(store), width: 720, height: 600)
+    let screen = OffscreenWindow(CoreDebugView(connection: store), width: 720, height: 600)
     defer { screen.close() }
     screen.settle()
     #expect(screen.window.isVisible)

@@ -1,28 +1,20 @@
 import Foundation
 
-struct FileTreeToolbarCommand {
-  let title: String
-  var symbol: String?
-  var enabled = true
-  var selected = false
-  let perform: () -> Void
-}
-
 /// Browsing actions for the tree's current location and selected session owner.
 @MainActor
 struct FileTreeFolderMenu {
   let model: FileTreeModel
   let source: any WorkspaceDataSource
   let actions: WorkspaceActions
-  let chooseFolder: () -> Void
+  let chooseFolder: @MainActor () -> Void
 
   var isAvailable: Bool {
     source.canBrowseHost || model.activePath != nil || !model.root.isEmpty
       || source.absoluteLocation(of: model.root) != nil
   }
 
-  var items: [FileTreeToolbarCommand] {
-    var items: [FileTreeToolbarCommand] = []
+  var items: [WorkspaceCommand] {
+    var items: [WorkspaceCommand] = []
     if let active = model.activePath {
       items.append(
         .init(title: String(localized: "Reveal Active File in Tree"), symbol: "scope") {

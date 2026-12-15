@@ -2,7 +2,6 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
   import UniformTypeIdentifiers
 
@@ -124,17 +123,12 @@
     @Test("The settings file writes its bytes, and reads back what a regular file holds")
     func document() throws {
       let bytes = Data("{}".utf8)
-      let wrapper = try SettingsFile(data: bytes)
-        .fileWrapper(configuration: FileDocumentConfigurations.write())
+      let wrapper = SettingsFile(data: bytes).fileWrapper()
       #expect(wrapper.regularFileContents == bytes)
-      let read = try SettingsFile(
-        configuration: FileDocumentConfigurations.read(
-          FileWrapper(regularFileWithContents: bytes)))
+      let read = try SettingsFile(file: FileWrapper(regularFileWithContents: bytes))
       #expect(read.data == bytes)
       #expect(throws: CocoaError.self) {
-        try SettingsFile(
-          configuration: FileDocumentConfigurations.read(
-            FileWrapper(directoryWithFileWrappers: [:])))
+        try SettingsFile(file: FileWrapper(directoryWithFileWrappers: [:]))
       }
     }
   }
@@ -150,22 +144,16 @@
     @Test("An export document holds UTF-8 text in both directions, and refuses anything else")
     func document() throws {
       #expect(TextExportDocument.readableContentTypes == [.plainText])
-      let wrapper = try TextExportDocument(text: "héllo")
-        .fileWrapper(configuration: FileDocumentConfigurations.write())
+      let wrapper = TextExportDocument(text: "héllo").fileWrapper()
       #expect(wrapper.regularFileContents == Data("héllo".utf8))
       let read = try TextExportDocument(
-        configuration: FileDocumentConfigurations.read(
-          FileWrapper(regularFileWithContents: Data("héllo".utf8))))
+        file: FileWrapper(regularFileWithContents: Data("héllo".utf8)))
       #expect(read.text == "héllo")
       #expect(throws: CocoaError.self) {
-        try TextExportDocument(
-          configuration: FileDocumentConfigurations.read(
-            FileWrapper(regularFileWithContents: Data([0xFF, 0xFE]))))
+        try TextExportDocument(file: FileWrapper(regularFileWithContents: Data([0xFF, 0xFE])))
       }
       #expect(throws: CocoaError.self) {
-        try TextExportDocument(
-          configuration: FileDocumentConfigurations.read(
-            FileWrapper(directoryWithFileWrappers: [:])))
+        try TextExportDocument(file: FileWrapper(directoryWithFileWrappers: [:]))
       }
     }
 
@@ -179,10 +167,12 @@
     @Test("A failed save shows an alert, and OK dismisses it")
     func alert() {
       SystemSideEffects.reset()
-      let screen = OffscreenWindow(
-        Color.clear.modifier(TextExporter(export: .constant(nil), failure: "no room")),
-        width: 300, height: 200)
+      let host = NSView()
+      let screen = OffscreenWindow(host, width: 300, height: 200)
       defer { screen.close() }
+      let missing = FileManager.default.temporaryDirectory.appending(path: "\(UUID())/no-write.txt")
+      SystemSideEffects.answer(panel: .OK, panelURL: missing)
+      MessageTextExport.save("text", name: "sample.txt", from: host)
       screen.settle(0.2)
       #expect(SystemSideEffects.record.alertMessages == ["Could Not Save"])
     }

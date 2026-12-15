@@ -1,289 +1,327 @@
-import OmnigentPlatform
-public import SwiftUI
+public import OmnigentPlatform
 
-/// The Automations page (the web's `/tasks`): the title with the guide's button and New, tabs
-/// for the caller's automations, those shared with them and the integration templates; search,
-/// an All / Active / Paused filter, the cards, and the templates suggested under the list.
-public struct AutomationsView: View {
-  private let state: AutomationsViewState
-  private let actions: AutomationsActions
-  @State private var tab: AutomationsTab
-  @State private var filter: AutomationsFilter = .all
-  @State private var sort: AutomationsSort = .nextRun
-  @State private var search = ""
-  @State private var confirmingDelete: AutomationRow?
-  @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
-  @Environment(\.layoutWidth) private var layoutWidth
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
-  /// Creates the page.
-  /// - Parameters:
-  ///   - state: The lists and templates.
-  ///   - actions: What the page can do.
-  ///   - initialTab: The tab it opens on.
+/// Automations, shared automations and integration templates.
+public struct AutomationsView {
+  fileprivate let state: AutomationsViewState
+  fileprivate let actions: AutomationsActions
+  private let initialTab: AutomationsTab
+
+  /// Configures the automations list, available actions and initial tab.
   public init(
     state: AutomationsViewState, actions: AutomationsActions, initialTab: AutomationsTab = .yours
   ) {
     self.state = state
     self.actions = actions
-    _tab = State(initialValue: initialTab)
+    self.initialTab = initialTab
   }
 
-  /// The page.
-  public var body: some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: 0) {
-        header.padding(.bottom, Theme.Spacing.extraLarge)
-        Picker("Automation views", selection: $tab) {
-          ForEach(tabs) { Text($0.title).tag($0) }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .fixedSize()
-        .accessibilityIdentifier("automations-tabs")
-        VStack(alignment: .leading, spacing: 0) {
-          switch tab {
-          case .yours: yours
-          case .shared: shared
-          case .templates: templates
-          }
-        }
-        .padding(.top, Theme.Spacing.large)
-      }
-      .padding(.horizontal, AutomationStyle.gutter(layoutWidth))
-      .padding(.vertical, Theme.Spacing.extraLarge)
-      .frame(maxWidth: Theme.inboxWidth, alignment: .leading)
-      .frame(maxWidth: .infinity)
-    }
-    .themeCanvas()
-    .navigationTitle("Automations")
-    .pagePaletteActions { paletteActions }
-    .onChange(of: filter) { actions.filter?(filter, search) }
-    .onChange(of: search) { actions.filter?(filter, search) }
-    .onChange(of: sort) { actions.sort?(sort) }
-    .onChange(of: tab) { _, tab in if tab == .shared { actions.loadShared?() } }
-    .confirmationDialog(
-      "Delete this automation?",
-      isPresented: Binding(
-        get: { confirmingDelete != nil }, set: { if !$0 { confirmingDelete = nil } }),
-      presenting: confirmingDelete
-    ) { row in
-      Button("Delete", role: .destructive) { actions.delete?(row.id) }
-    } message: { row in
-      Text("\u{201C}\(row.name)\u{201D} stops running. Sessions it started stay.")
-    }
+  /// Builds the page on the requested tab.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let page = AutomationsPage(initialTab: initialTab)
+    update(page, in: context)
+    return page
   }
 
-  private var tabs: [AutomationsTab] {
+  /// Updates the automations and actions while retaining the selected tab.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    guard let page = view as? AutomationsPage else { return }
+    page.input = self
+    page.show(in: context)
+    context.pagePaletteActions(on: page) { [weak page] in page?.paletteActions ?? [] }
+  }
+
+  fileprivate var tabs: [AutomationsTab] {
     AutomationsTab.allCases.filter { $0 != .shared || state.shared != nil }
   }
 
-  /// The title with the guide's button, and New on the right.
-  private var header: some View {
-    HStack(alignment: .top, spacing: Theme.Spacing.large) {
-      HStack(spacing: Theme.Spacing.extraSmall) {
-        Text("Automations").font(AutomationStyle.pageTitle)
-          .accessibilityAddTraits(.isHeader)
-        if let showIntro = actions.showIntro {
-          Button("About automations", systemImage: "info.circle", action: showIntro)
-            .labelStyle(.iconOnly)
-            .buttonStyle(.borderless)
-            .imageScale(.large)
-            .help("About automations")
-            .accessibilityIdentifier("automations-intro-button")
-        }
-      }
-      Spacer(minLength: 0)
-      if let create = actions.create {
-        Button("New", systemImage: "plus", action: create)
-          .buttonStyle(.borderedProminent)
-          .controlSize(.large)
-          .fixedSize()
-          .accessibilityIdentifier("automations-new")
-      }
+  fileprivate func header(in context: NativeViewContext) -> NativeView {
+    let bar = NativeStack(
+      .horizontal, spacing: Theme.Spacing.extraSmall, views: [context.pageHeading("Automations")])
+    if let intro = actions.showIntro {
+      let button = ContentAction(
+        "About automations", symbol: "info.circle", iconOnly: true, in: context, action: intro)
+      bar.append(button.named("automations-intro-button"))
     }
+    bar.appendSpace()
+    if let create = actions.create {
+      let button = ContentAction("New", symbol: "plus", in: context, action: create)
+      bar.append(button.pageButton(primary: true).named("automations-new"))
+    }
+    return bar
   }
 
-  @ViewBuilder private var yours: some View {
-    controls(hasAny: state.hasAny)
-    if let error = state.loadError {
-      AutomationErrorBanner(
-        message: "Couldn\u{2019}t load automations.", detail: error,
-        actionTitle: actions.retry == nil ? nil : "Retry", action: actions.retry
-      )
-      .accessibilityIdentifier("automations-load-error")
-    } else if state.isLoading {
-      AutomationLoadingRow(title: "Loading automations\u{2026}")
-    } else if state.rows.isEmpty {
-      emptyState
-    } else {
-      rows(state.rows).accessibilityIdentifier("automations-list")
-    }
-    if state.loadError == nil, !state.isLoading, filter == .all,
-      search.trimmingCharacters(in: .whitespaces).isEmpty, !state.templates.isEmpty
-    {
-      suggested
-    }
+  fileprivate func gallery(in context: NativeViewContext) -> NativeView {
+    context.pageGrid(state.templates, columns: 2) { card in
+      AutomationTemplateCardView(card: card).makeView(in: context, create: actions.createTrigger)
+    }.named("automations-templates")
   }
 
-  /// The templates under the list, past a rule, as the web's preview gallery.
-  private var suggested: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
-      Text("Suggested").font(AutomationStyle.sectionTitle)
-        .accessibilityAddTraits(.isHeader)
-      gallery
-    }
-    .padding(.top, Theme.Spacing.extraLarge)
-    .overlay(alignment: .top) { Divider() }
-    .padding(.top, Theme.Spacing.extraLarge)
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("automations-suggested")
-  }
-
-  @ViewBuilder private var shared: some View {
-    if let shared = state.shared {
-      controls(hasAny: shared.hasAny)
-      if let error = shared.loadError {
-        AutomationErrorBanner(
-          message: "Couldn\u{2019}t load automations shared with you.", detail: error,
-          actionTitle: actions.loadShared == nil ? nil : "Retry", action: actions.loadShared)
-      } else if shared.isLoading || (!shared.hasAny && shared.hasMore) {
-        AutomationLoadingRow(title: "Loading automations\u{2026}")
-      } else if shared.rows.isEmpty {
-        Text(shared.hasAny ? "No automations found" : "No automations are shared with you yet")
-          .foregroundStyle(.secondary)
-          .frame(maxWidth: .infinity)
-          .padding(.vertical, 72)
-          .accessibilityIdentifier("automations-shared-empty")
-      } else {
-        rows(shared.rows).accessibilityIdentifier("automations-shared-list")
-      }
-      if shared.loadError == nil, shared.hasAny, shared.hasMore, let more = actions.loadMoreShared {
-        Button(action: more) {
-          HStack(spacing: Theme.Spacing.small) {
-            if shared.isLoadingMore { ProgressView().controlSize(.mini) }
-            Text("Show more")
-          }
-        }
-        .controlSize(.small)
-        .disabled(shared.isLoadingMore)
-        .frame(maxWidth: .infinity)
-        .padding(.top, Theme.Spacing.medium)
-        .accessibilityIdentifier("automations-shared-more")
-      }
-    }
-  }
-
-  @ViewBuilder private var templates: some View {
-    if state.templates.isEmpty {
-      Text(state.templatesUnavailable).foregroundStyle(.secondary)
-        .padding(.vertical, Theme.Spacing.section)
-        .accessibilityIdentifier("automations-templates-unavailable")
-    } else {
-      gallery
-    }
-  }
-
-  /// Two columns where there is room, as the web's `md:grid-cols-2`.
-  private var gallery: some View {
-    LazyVGrid(
-      columns: Array(
-        repeating: GridItem(.flexible(), spacing: Theme.Spacing.medium, alignment: .top),
-        count: layoutWidth == .compact ? 1 : 2),
-      alignment: .leading, spacing: Theme.Spacing.medium
-    ) {
-      ForEach(state.templates) { card in
-        Button {
-          actions.createTrigger?(card.id)
-        } label: {
-          AutomationTemplateCardView(card: card)
-        }
-        .buttonStyle(.plain)
-        .disabled(actions.createTrigger == nil)
-        .accessibilityLabel(card.title)
-        .accessibilityHint("\(card.description) \(card.requirement)")
-        .accessibilityIdentifier("automations-trigger-\(card.id)")
-      }
-    }
-    .accessibilityIdentifier("automations-templates")
-  }
-
-  @ViewBuilder private func rows(_ rows: [AutomationRow]) -> some View {
-    #if os(macOS)
-      AutomationCardRegion(rows: rows, actions: rowActions).list(voiceOver: voiceOverEnabled)
-    #else
-      if rows.count > 10, !voiceOverEnabled {
-        AutomationCardRegion(rows: rows, actions: rowActions)
-      } else {
-        LazyVStack(spacing: Theme.Spacing.small) {
-          ForEach(rows) { row in AutomationRowView(row: row, actions: rowActions(row)) }
-        }
-      }
-    #endif
-  }
-
-  /// The system's empty state.
-  @ViewBuilder private var emptyState: some View {
-    if state.hasAny {
-      ContentUnavailableView("No automations found", systemImage: "magnifyingglass")
-        .frame(maxWidth: .infinity).padding(.vertical, Theme.Spacing.section)
-        .accessibilityIdentifier("automations-empty")
-    } else {
-      ContentUnavailableView {
-        Label("No automations yet", systemImage: "clock")
-      } description: {
-        Text("Create an automation to run an agent session automatically on a recurring schedule.")
-      }
-      .frame(maxWidth: .infinity).padding(.vertical, Theme.Spacing.section)
-      .accessibilityIdentifier("automations-empty")
-    }
-  }
-
-  private func rowActions(_ row: AutomationRow) -> AutomationRowView.Actions {
-    var rowActions = AutomationRowView.Actions()
+  fileprivate func rows(for row: AutomationRow, in context: NativeViewContext)
+    -> AutomationRowView.Actions
+  {
+    var callbacks = AutomationRowView.Actions()
     let id = row.id
-    if let edit = actions.edit { rowActions.edit = { edit(id) } }
-    if let setPaused = actions.setPaused {
-      let paused = !row.isPaused
-      rowActions.togglePaused = { setPaused(id, paused) }
+    if let edit = actions.edit { callbacks.edit = { edit(id) } }
+    if let pause = actions.setPaused { callbacks.togglePaused = { pause(id, !row.isPaused) } }
+    if let run = actions.runNow, !row.isTrigger { callbacks.runNow = { run(id) } }
+    if let delete = actions.delete {
+      callbacks.delete = {
+        context.confirm(
+          "Delete this automation?",
+          message: "“\(row.name)” stops running. Sessions it started stay.",
+          accept: "Delete", destructive: true
+        ) { delete(id) }
+      }
     }
-    if let runNow = actions.runNow, !row.isTrigger { rowActions.runNow = { runNow(id) } }
-    if actions.delete != nil { rowActions.delete = { confirmingDelete = row } }
-    if let share = actions.share, row.canShare { rowActions.share = { share(id) } }
+    if let share = actions.share, row.canShare { callbacks.share = { share(id) } }
     if let clone = actions.clone {
-      rowActions.offersClone = true
-      rowActions.clone = { clone(id) }
+      callbacks.offersClone = true
+      callbacks.clone = { clone(id) }
     }
-    rowActions.openLastRun = openLastRun(row)
-    if let openDetail = actions.openDetail { rowActions.open = { openDetail(id) } }
-    return rowActions
-  }
-
-  private func openLastRun(_ row: AutomationRow) -> (@MainActor () -> Void)? {
-    guard let id = row.lastRunSessionID, let open = actions.openSession else { return nil }
-    return { open(id) }
+    if let session = row.lastRunSessionID, let open = actions.openSession {
+      callbacks.openLastRun = { open(session) }
+    }
+    if let open = actions.openDetail { callbacks.open = { open(id) } }
+    return callbacks
   }
 }
 
-extension AutomationsView {
-  private var paletteActions: [PagePaletteAction] {
+private final class AutomationsPage: AdaptivePage {
+  var input: AutomationsView?
+  private let page = PageColumn(spacing: Theme.Spacing.large)
+  private let header = NativeSlot()
+  private let tabs = NativeSlot()
+  private let controls = NativeStack(spacing: Theme.Spacing.medium)
+  private let searchBox = NativeSlot()
+  private let list = NativeSlot()
+  private let more = NativeSlot()
+  private let suggested = NativeSlot()
+  private let tab: NativeValue<AutomationsTab>
+  private let filter = NativeValue.local(AutomationsFilter.all)
+  private let order = NativeValue.local(AutomationsSort.nextRun)
+  private let search = NativeValue.local("")
+
+  init(initialTab: AutomationsTab) {
+    tab = .local(initialTab)
+    super.init(frame: .zero)
+    addSubview(NativeScrollPane(content: page))
+    for view in [header, tabs, controls, list, more, suggested] { page.fields.append(view) }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  override func render() {
+    guard let input else { return }
+    if !input.tabs.contains(tab.value) { tab.value = .yours }
+    page.applyGutter(in: context)
+    page.fields.backdrop = ThemeBackdrop(.canvas, in: context)
+    header.content = input.header(in: context)
+    let choices = input.tabs
+    let selected = NativeValue<Int>(
+      get: { [tab] in choices.firstIndex(of: tab.value) ?? 0 },
+      set: { [weak self] index in
+        guard let self, choices.indices.contains(index), self.tab.value != choices[index] else {
+          return
+        }
+        self.tab.value = choices[index]
+        self.render()
+        if choices[index] == .shared { self.input?.actions.loadShared?() }
+      })
+    let picker = ContentSegments(
+      "Automation views", labels: choices.map(\.title), selection: selected, in: context)
+    picker.content?.identify("automations-tabs")
+    tabs.content = NativeStack(.horizontal, views: [picker])
+    more.content = nil
+    suggested.content = nil
+    let state = input.state
+    controls.isHidden = tab.value == .templates
+    switch tab.value {
+    case .templates:
+      list.content =
+        state.templates.isEmpty
+        ? context.formDetail(state.templatesUnavailable).named("automations-templates-unavailable")
+        : input.gallery(in: context)
+    case .shared:
+      if let shared = state.shared {
+        showControls(input, hasAny: shared.hasAny)
+        showShared(shared, input: input)
+      }
+    case .yours:
+      showControls(input, hasAny: state.hasAny)
+      showYours(input)
+    }
+    more.isHidden = more.content == nil
+    updateSuggested()
+    invalidateMeasurement()
+  }
+
+  private func showControls(_ input: AutomationsView, hasAny: Bool) {
+    let query = NativeValue(
+      get: { [search] in search.value },
+      set: { [weak self] value in
+        guard let self, self.search.value != value else { return }
+        self.search.value = value
+        self.applyFilter()
+      })
+    searchBox.mount(
+      SearchField("Search automations", text: query, identifier: "automations-search"), in: context)
+    var views: [NativeView] = [searchBox]
+    if hasAny {
+      let filters = AutomationsFilter.allCases
+      let chosen = NativeValue<Int>(
+        get: { [filter] in filters.firstIndex(of: filter.value) ?? 0 },
+        set: { [weak self] index in
+          if filters.indices.contains(index) { self?.select(filters[index]) }
+        })
+      let picker = ContentSegments(
+        "Filter automations", labels: filters.map(\.title), selection: chosen, in: context)
+      picker.content?.identify("automations-filter")
+      if input.actions.sort != nil {
+        let sorting = NativeValue(
+          get: { [order] in order.value },
+          set: { [weak self] value in
+            guard let self, self.order.value != value else { return }
+            self.order.value = value
+            self.input?.actions.sort?(value)
+          })
+        let sort = context.formChoice(
+          "Sort By", selection: sorting,
+          options: AutomationsSort.allCases.map { ($0, $0.title) }, identifier: "automations-sort")
+        sort.explain("Sort automations")
+        views.append(ContentPair(picker, sort, minimumLeading: picker.contentSizeThatFits().width))
+      } else {
+        views.append(NativeStack(.horizontal, views: [picker]))
+      }
+    }
+    if let message = input.state.actionError {
+      views.append(
+        AutomationErrorBanner(
+          message: message, actionTitle: "Dismiss", action: input.actions.dismissError
+        )
+        .makeView(in: context))
+    }
+    controls.setViews(views)
+  }
+
+  private func select(_ choice: AutomationsFilter) {
+    guard filter.value != choice else { return }
+    filter.value = choice
+    applyFilter()
+  }
+
+  private func applyFilter() {
+    input?.actions.filter?(filter.value, search.value)
+    updateSuggested()
+  }
+
+  private func updateSuggested() {
+    let show =
+      tab.value == .yours && filter.value == .all
+      && search.value.trimmingCharacters(in: .whitespaces).isEmpty
+    suggested.isHidden = !show || suggested.content == nil
+    page.fields.invalidateMeasurement()
+  }
+
+  private func showYours(_ input: AutomationsView) {
+    let state = input.state
+    if let error = state.loadError {
+      list.content = AutomationErrorBanner(
+        message: "Couldn’t load automations.", detail: error,
+        actionTitle: "Retry", action: input.actions.retry
+      ).makeView(in: context).named("automations-load-error")
+    } else if state.isLoading {
+      list.content = AutomationLoadingRow(title: "Loading automations…").makeView(in: context)
+    } else {
+      if state.rows.isEmpty {
+        let empty =
+          state.hasAny
+          ? inspectorEmpty("No automations found", symbol: "magnifyingglass", in: context)
+          : inspectorCentered(
+            contentIcon("clock", size: 34), context.formHeading("No automations yet"),
+            context.formDetail(
+              "Create an automation to run an agent session automatically on a recurring schedule.")
+          )
+        list.content = empty.named("automations-empty")
+      } else {
+        showRows(state.rows, input: input, identifier: "automations-list")
+      }
+      if !state.templates.isEmpty {
+        suggested.content = NativeStack(
+          spacing: Theme.Spacing.medium,
+          views: [contentDivider(), context.formHeading("Suggested"), input.gallery(in: context)]
+        ).named("automations-suggested")
+      }
+    }
+  }
+
+  private func showShared(_ shared: SharedAutomationsState, input: AutomationsView) {
+    if let error = shared.loadError {
+      list.content = AutomationErrorBanner(
+        message: "Couldn’t load automations shared with you.", detail: error,
+        actionTitle: "Retry", action: input.actions.loadShared
+      ).makeView(in: context)
+    } else if shared.isLoading || (!shared.hasAny && shared.hasMore) {
+      list.content = AutomationLoadingRow(title: "Loading automations…").makeView(in: context)
+    } else if shared.rows.isEmpty {
+      let title = shared.hasAny ? "No automations found" : "No automations are shared with you yet"
+      list.content = inspectorCentered(context.formDetail(title)).named("automations-shared-empty")
+    } else {
+      showRows(shared.rows, input: input, identifier: "automations-shared-list")
+    }
+    if shared.loadError == nil, shared.hasAny, shared.hasMore,
+      let load = input.actions.loadMoreShared
+    {
+      let button = ContentAction("Show more", in: context, action: load)
+      button.isEnabled = context.isEnabled && !shared.isLoadingMore
+      let bar = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+      bar.appendSpace()
+      if shared.isLoadingMore { bar.append(inspectorSpinner()) }
+      bar.append(button.named("automations-shared-more"))
+      bar.appendSpace()
+      more.content = bar
+    }
+  }
+
+  private func showRows(_ rows: [AutomationRow], input: AutomationsView, identifier: String) {
+    let region = AutomationCardRegion(rows: rows) { [context] row in
+      input.rows(for: row, in: context)
+    }
+    list.mount(region, in: context)
+    list.content?.identify(identifier)
+  }
+}
+
+extension AutomationsPage {
+  fileprivate var paletteActions: [PagePaletteAction] {
+    guard let input else { return [] }
+    let state = input.state
     var commands: [PagePaletteAction] = []
-    if let create = actions.create {
+    if let create = input.actions.create {
       commands.append(
         PagePaletteAction(
           "new", "New automation…", symbol: "plus", detail: "Automations", run: create))
     }
-    if tab != .templates, tab == .yours ? state.hasAny : state.shared?.hasAny == true {
+    if tab.value != .templates, tab.value == .yours ? state.hasAny : state.shared?.hasAny == true {
       commands += AutomationsFilter.allCases.map { choice in
         PagePaletteAction(
           "filter-\(choice.id)", "Automations filter: \(choice.title)",
           symbol: "line.3.horizontal.decrease",
-          detail: choice == filter ? "Current filter" : "Automations"
-        ) { filter = choice }
+          detail: choice == filter.value ? "Current filter" : "Automations"
+        ) { [weak self] in
+          self?.select(choice)
+        }
       }
     }
-    guard tab == .yours, state.loadError == nil, !state.isLoading else { return commands }
+    guard tab.value == .yours, state.loadError == nil, !state.isLoading else { return commands }
     for row in state.rows {
-      let callbacks = rowActions(row)
+      let callbacks = input.rows(for: row, in: context)
       commands +=
         AutomationPaletteActions(
           id: row.id, name: row.name, paused: row.isPaused, trigger: row.isTrigger,
@@ -294,75 +332,33 @@ extension AutomationsView {
     }
     return commands
   }
-
-  /// The system's search field and, once there is anything to filter, the All / Active /
-  /// Paused segments and the Next run / Name order.
-  private func controls(hasAny: Bool) -> some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
-      SearchField("Search automations", text: $search, identifier: "automations-search")
-        .controlSize(.large)
-        .accessibilityIdentifier("automations-search")
-      if hasAny {
-        HStack(spacing: Theme.Spacing.medium) {
-          Picker("Filter automations", selection: $filter) {
-            ForEach(AutomationsFilter.allCases) { Text($0.title).tag($0) }
-          }
-          .pickerStyle(.segmented)
-          .labelsHidden()
-          .fixedSize()
-          .accessibilityIdentifier("automations-filter")
-          Spacer(minLength: 0)
-          if actions.sort != nil {
-            Picker("Sort By", selection: $sort) {
-              ForEach(AutomationsSort.allCases) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.menu)
-            .fixedSize()
-            .help("Sort automations")
-            .accessibilityIdentifier("automations-sort")
-          }
-        }
-      }
-      if let error = state.actionError {
-        AutomationErrorBanner(
-          message: error, actionTitle: actions.dismissError == nil ? nil : "Dismiss",
-          action: actions.dismissError)
-      }
-    }
-    .padding(.bottom, Theme.Spacing.large)
-  }
 }
 
-/// A template card: the service's mark in its brand color, its title, what it does and what it
-/// needs, on the system's material.
-struct AutomationTemplateCardView: View {
+struct AutomationTemplateCardView {
   let card: AutomationTemplateCard
-  @State private var isHovered = false
 
-  var body: some View {
-    HStack(alignment: .top, spacing: Theme.Spacing.medium) {
-      Image(systemName: card.systemImage)
-        .font(.title3)
-        .foregroundStyle(AutomationStyle.brandColor(card.id))
-        .frame(width: 36, height: 36)
-        .background(
-          AutomationStyle.brandColor(card.id).opacity(0.12),
-          in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-        )
-        .accessibilityHidden(true)
-      VStack(alignment: .leading, spacing: Theme.Spacing.extraSmall) {
-        Text(card.title).font(AutomationStyle.cardTitle)
-        Text(card.description).font(AutomationStyle.detail).foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
-        Text(card.requirement).font(.caption).foregroundStyle(.tertiary)
-          .fixedSize(horizontal: false, vertical: true)
-      }
-      Spacer(minLength: 0)
+  func makeView(in context: NativeViewContext, create: (@MainActor (String) -> Void)?) -> NativeView
+  {
+    let text = NativeStack(
+      spacing: Theme.Spacing.extraSmall,
+      views: [
+        contentLabel(card.title, font: context.font(.headline)),
+        contentLabel(card.description, font: context.font(.callout), color: .secondaryText),
+        context.formDetail(card.requirement),
+      ])
+    let line = NativeStack(
+      .horizontal, spacing: Theme.Spacing.medium,
+      insets: .init(Theme.Spacing.medium), alignment: .start)
+    line.append(
+      contentIcon(card.systemImage, size: 22, color: AutomationStyle.brandColor(card.id)), fixed: 36
+    )
+    line.append(text, share: 1)
+    let target = PressableContent(PageCard(line, in: context), label: card.title, in: context) {
+      create?(card.id)
     }
-    .padding(Theme.Spacing.medium)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .automationCard(isHighlighted: isHovered)
-    .contentShape(RoundedRectangle(cornerRadius: AutomationStyle.cardRadius, style: .continuous))
-    .onHover { isHovered = $0 }
+    target.button.isEnabled = context.isEnabled && create != nil
+    target.button.explain("\(card.description) \(card.requirement)")
+    target.button.identify("automations-trigger-\(card.id)")
+    return target
   }
 }

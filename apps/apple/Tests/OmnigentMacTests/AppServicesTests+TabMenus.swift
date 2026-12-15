@@ -1,8 +1,8 @@
 import AppKit
 import OmnigentAppUI
 import OmnigentDesktop
+import OmnigentPlatform
 import OmnigentViewTesting
-import SwiftUI
 import Testing
 
 @testable import OmnigentUIComponents
@@ -19,13 +19,13 @@ extension AppServicesTests {
   }
 
   @Test("A cached AppKit menu selects a tab only in its current native window")
-  func tabMenuWindow() async throws {
+  func tabMenuWindow() throws {
     let scratch = try TestScratch()
     defer { scratch.remove() }
     let services = scratch.services
     let registry = services.desktop.registry
     let destination = MenuDestination()
-    func tabs(_ id: UUID, settings: SettingsNavigator) -> (TabStore, TabCommandActions) {
+    func tabs(_ id: UUID, settings: SettingsNavigator) -> TabStore {
       let store = TabStore()
       _ = store.open(.newTab)
       _ = store.open(.newTab)
@@ -33,26 +33,26 @@ extension AppServicesTests {
       let actions = TabCommandActions(
         selectTab: { store.select(position: $0) }, count: store.tabs.count)
       services.tabContext(for: id, settings: settings).reportCommands?(actions)
-      return (store, actions)
+      return store
     }
     let first = UUID()
     let second = UUID()
     let settings = SettingsNavigator()
-    let (original, offered) = tabs(first, settings: SettingsNavigator())
-    let (current, _) = tabs(second, settings: settings)
-    let screen = OffscreenWindow(
-      Menu("Tabs") {
-        TabMenuItems(
-          actions: offered, resolve: { services.menuTabCommands(in: destination.window) })
-      }.frame(width: 180, height: 40).serverWindowLifetime(first, registry: registry))
+    let original = tabs(first, settings: SettingsNavigator())
+    let current = tabs(second, settings: settings)
+    let screen = OffscreenWindow(NSView())
     defer { screen.close() }
-    let other = OffscreenWindow(Color.clear.serverWindowLifetime(second, registry: registry))
+    let other = OffscreenWindow(NSView())
     defer { other.close() }
-    await screen.settleTasks()
-    await other.settleTasks()
+    registry.attach(screen.window, to: first)
+    registry.attach(other.window, to: second)
     destination.window = screen.window
-    let frame = try #require(screen.controlFrames.first)
-    let menu = try screen.openMenu(CGPoint(x: frame.midX, y: frame.midY))
+    let source = OmnigentCommands(context: {
+      var context = NativeViewContext()
+      context.tabCommands = services.menuTabCommands(in: destination.window)
+      return context
+    })
+    let menu = source.menu("Tabs", groups: [.tabs])
     let initial = try #require(original.selectedID)
     let target = try #require(current.tabs.dropFirst().first?.id)
     destination.window = other.window

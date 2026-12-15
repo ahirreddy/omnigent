@@ -1,6 +1,12 @@
 import Foundation
+import OmnigentPlatform
 import OmnigentWorkspaceUI
-import SwiftUI
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// A colored class of code text in a markdown code block.
 nonisolated enum CodeToken: Hashable, Sendable {
@@ -72,7 +78,7 @@ nonisolated enum CodeHighlighting {
   }
 
   /// `code` with `spans` colored for `scheme`.
-  @MainActor static func attributed(_ code: String, spans: [CodeSpan], scheme: ColorScheme)
+  @MainActor static func attributed(_ code: String, spans: [CodeSpan], scheme: InterfaceScheme)
     -> AttributedString
   {
     attributed(code, spans: spans) { color($0, scheme: scheme) }
@@ -82,7 +88,7 @@ nonisolated enum CodeHighlighting {
   /// code. Spans come in order without overlapping; one that overlaps or runs past the end, or
   /// splits a character, is skipped.
   static func attributed(
-    _ code: String, spans: [CodeSpan], color: (CodeToken) -> Color
+    _ code: String, spans: [CodeSpan], color: (CodeToken) -> NativeColor
   ) -> AttributedString {
     guard !spans.isEmpty else { return AttributedString(code) }
     let utf16 = code.utf16
@@ -107,7 +113,7 @@ nonisolated enum CodeHighlighting {
     return result
   }
 
-  @MainActor private static func color(_ token: CodeToken, scheme: ColorScheme) -> Color {
+  @MainActor private static func color(_ token: CodeToken, scheme: InterfaceScheme) -> NativeColor {
     let dark = scheme == .dark
     return switch token {
     case .syntax(let syntax): WorkspaceTheme.tokenColor(syntax, scheme)
@@ -138,7 +144,7 @@ final class CodeHighlightCache {
   }
 
   /// `code` colored for `scheme`, or `nil` when the language is not highlighted.
-  func attributed(_ code: String, language: String?, scheme: ColorScheme) -> AttributedString? {
+  func attributed(_ code: String, language: String?, scheme: InterfaceScheme) -> AttributedString? {
     guard CodeHighlighting.supports(language) else { return nil }
     let key = Key(code: code, language: language, dark: scheme == .dark)
     return entries.value(for: key) {

@@ -1,6 +1,5 @@
 #if os(macOS)
   public import AppKit
-  public import SwiftUI
 
   /// A failure to drive an offscreen window.
   public enum OffscreenWindowError: Error, Equatable, CustomStringConvertible {
@@ -36,36 +35,57 @@
     }
   }
 
-  /// Hosts a SwiftUI view off every display and drives it with real AppKit events, so a test runs
-  /// the same hit testing, focus and key handling as the app without a UI test.
-  ///
-  /// Clicks reach `Button`s of any style, `Toggle`s, text fields, menus, tap gestures and presented
-  /// sheets: while a sheet is up, every call here acts on it. `doubleClick` reaches a two-tap
-  /// gesture and `hover` reaches `onHover`. Dialogs and alerts answer at once through
-  /// `SystemSideEffects`.
+  private final class TestRootView: NSView {
+    override var isFlipped: Bool { true }
+
+    init(_ content: NSView) {
+      super.init(frame: content.frame)
+      content.frame = bounds
+      content.autoresizingMask = [.width, .height]
+      addSubview(content)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+  }
+
+  /// Exercises real AppKit events off every display without taking the keyboard.
   @MainActor
-  public final class OffscreenWindow<Content: View> {
+  public final class OffscreenWindow<Content> {
     /// Far past any display, so the window is never seen and takes no real clicks.
     private static var origin: CGPoint { CGPoint(x: -20_000, y: -20_000) }
 
     /// The window holding the view.
     public let window: NSWindow
-    /// The hosting view; click coordinates are in its flipped space, from the top left.
-    public let host: NSHostingView<Content>
+    /// The native root view; click coordinates are in its flipped space, from the top left.
+    public var host: NSView { root }
+    private let root: NSView
+    private var retainedController: NSViewController?
+    private weak var hovered: NSView?
 
-    /// Puts the view on its window and lays it out.
-    /// - Parameters:
-    ///   - view: The view under test.
-    ///   - width: The window's width.
-    ///   - height: The window's height.
-    ///   - appearance: Light or dark, set here so a result never follows the system's setting.
-    ///   - styleMask: The window's style; a title bar gives a toolbar and a title somewhere to go.
-    ///   - sceneBridging: What the view hands its window, such as its toolbar; SwiftUI's default
-    ///     when `nil`.
-    public init(
-      _ view: Content, width: CGFloat = 800, height: CGFloat = 600,
-      appearance: NSAppearance.Name = .darkAqua, styleMask: NSWindow.StyleMask = [.borderless],
-      sceneBridging: NSHostingSceneBridgingOptions? = nil
+    /// Retains a controller while its view is mounted, including through asynchronous actions.
+    public convenience init(
+      controller: NSViewController, width: CGFloat = 800, height: CGFloat = 600,
+      appearance: NSAppearance.Name = .darkAqua, styleMask: NSWindow.StyleMask = [.borderless]
+    ) where Content == NSView {
+      self.init(
+        controller.view, width: width, height: height, appearance: appearance, styleMask: styleMask)
+      retainedController = controller
+    }
+
+    /// Places the supplied control inside a flipped, window-sized event surface.
+    public convenience init(
+      _ view: NSView, width: CGFloat = 800, height: CGFloat = 600,
+      appearance: NSAppearance.Name = .darkAqua, styleMask: NSWindow.StyleMask = [.borderless]
+    ) where Content == NSView {
+      self.init(
+        root: TestRootView(view), width: width, height: height, appearance: appearance,
+        styleMask: styleMask)
+    }
+
+    private init(
+      root: NSView, width: CGFloat, height: CGFloat, appearance: NSAppearance.Name,
+      styleMask: NSWindow.StyleMask
     ) {
       SystemSideEffects.install()
       let app = NSApplication.shared
@@ -75,10 +95,7 @@
         ProcessInfo.processInfo.disableSuddenTermination()
         app.setActivationPolicy(.accessory)
       }
-      host = NSHostingView(rootView: view)
-      // The test chooses the size; the view's ideal size would otherwise resize the window.
-      host.sizingOptions = []
-      if let sceneBridging { host.sceneBridgingOptions = sceneBridging }
+      self.root = root
       let frame = CGRect(origin: Self.origin, size: CGSize(width: width, height: height))
       window = AlwaysKeyWindow(
         contentRect: frame, styleMask: styleMask, backing: .buffered, defer: false)
@@ -86,7 +103,7 @@
       window.setFrame(frame, display: false)
       window.isReleasedWhenClosed = false
       window.appearance = NSAppearance(named: appearance)
-      window.contentView = host
+      window.contentView = root
       window.orderFrontRegardless()
       settle()
     }
@@ -95,6 +112,7 @@
     public func close() {
       window.orderOut(nil)
       window.contentView = nil
+      retainedController = nil
       // AppKit queues run loop stops while windows change. Left for the test runner's own loop,
       // one would end the process early with exit code 0: a false pass.
       MainLoop.run(for: 0.01)
@@ -233,15 +251,22 @@
     /// - Throws: `OffscreenWindowError` when AppKit declines the event.
     public func hover(_ point: CGPoint) throws {
       let event = try mouseEvent(.mouseMoved, point, 0, [])
-      host.mouseEntered(with: event)
-      host.mouseMoved(with: event)
+      let location = activeRoot.convert(event.locationInWindow, from: nil)
+      let hit = activeRoot.hitTest(location)
+      if hovered !== hit {
+        try hovered?.mouseExited(with: mouseEvent(.mouseExited, point, 0, []))
+        hovered = hit
+        try hit?.mouseEntered(with: mouseEvent(.mouseEntered, point, 0, []))
+      }
+      hit?.mouseMoved(with: event)
       settle()
     }
 
     /// Ends a hover: the pointer left the window.
     /// - Throws: `OffscreenWindowError` when AppKit declines the event.
     public func endHover() throws {
-      host.mouseExited(with: try mouseEvent(.mouseMoved, .zero, 0, []))
+      try hovered?.mouseExited(with: mouseEvent(.mouseExited, .zero, 0, []))
+      hovered = nil
       settle()
     }
 
@@ -249,14 +274,16 @@
     public var activeWindow: NSWindow { window.attachedSheet ?? window }
 
     /// The root of what events reach; coordinates are from its top left.
-    private var activeRoot: NSView { activeWindow.contentView ?? host }
+    var activeRoot: NSView { activeWindow.contentView ?? host }
 
     /// Every view under the active window's content, in depth-first order.
     public var allViews: [NSView] { views { _ in true } }
 
     /// The views nothing above them draws at no opacity, in depth-first order. A tab kept
     /// behind the shown one is hidden that way, so its views stay in ``allViews``.
-    public var drawnViews: [NSView] { views { $0.alphaValue != 0 && $0.layer?.opacity != 0 } }
+    public var drawnViews: [NSView] {
+      views { !$0.isHidden && $0.alphaValue != 0 && $0.layer?.opacity != 0 }
+    }
 
     /// The views under the active window's content, leaving out what is under a view that
     /// `isIncluded` rejects.
@@ -277,24 +304,20 @@
 
     /// Includes app-owned controls with the same visibility, ordering and frame deduplication.
     public func controlFrames(including matches: (NSView) -> Bool) -> [CGRect] {
-      // SwiftUI rebuilds its focus proxies only with the key view loop, so a control that just
-      // became enabled or went away would otherwise be listed wrongly.
       activeWindow.recalculateKeyViewLoop()
       settle(0.02)
       let root = activeRoot
-      // A lazy stack keeps the controls of a row it dropped, hidden, until it needs them again.
-      let shown = allViews.filter {
-        (Self.isControl($0) || matches($0)) && !$0.isHiddenOrHasHiddenAncestor
+      let shown = drawnViews.filter {
+        (Self.isControl($0) || matches($0)) && ($0 as? NSControl)?.isEnabled != false
       }
       let frames = shown.map { $0.convert($0.bounds, to: root) }
       return Self.readingOrder(Self.oneFramePerControl(frames.filter { !$0.isEmpty }))
     }
 
-    /// SwiftUI keeps a focus proxy for most controls and hosts the rest in AppKit, some in both.
     private static func isControl(_ view: NSView) -> Bool {
-      let name = String(describing: Swift.type(of: view))
-      return name == "KeyViewProxy" || name == "SwiftUIAppKitButton"
-        || name.hasPrefix("_NSCoreHostingView<AppKit") || view is NSPopUpButton
+      view is NSButton || view is NSSlider || view is NSSwitch || view is NSSegmentedControl
+        || view is NSComboBox || view is NSStepper || view is NSColorWell
+        || (view as? NSTextField)?.isEditable == true
     }
 
     /// One control's views share a top left corner; its largest frame includes its label.
@@ -369,20 +392,6 @@
         }
       }
       return nil
-    }
-
-    private func mouseEvent(
-      _ type: NSEvent.EventType, _ point: CGPoint, _ clickCount: Int,
-      _ modifiers: NSEvent.ModifierFlags, delay: TimeInterval = 0
-    ) throws -> NSEvent {
-      let event = NSEvent.mouseEvent(
-        with: type, location: activeRoot.convert(point, to: nil), modifierFlags: modifiers,
-        timestamp: ProcessInfo.processInfo.systemUptime + delay,
-        windowNumber: activeWindow.windowNumber, context: nil, eventNumber: 1,
-        clickCount: clickCount,
-        pressure: 1)
-      guard let event else { throw OffscreenWindowError.eventUnavailable }
-      return event
     }
   }
 #endif

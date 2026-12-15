@@ -1,12 +1,12 @@
 import AppKit
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
 import OmnigentViewTextReading
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -15,9 +15,6 @@ import Testing
 @MainActor
 @Suite("New session screen", .serialized, .timeLimit(.minutes(1)))
 struct NewSessionScreenTests {
-  // Where the composer's menus sit in a 900 point wide window.
-  private static let hostMenu = CGPoint(x: 116, y: 423)
-  private static let modeMenu = CGPoint(x: 792, y: 423)
 
   private func startableServer() -> AppServer {
     let server = newSessionServer()
@@ -40,7 +37,7 @@ struct NewSessionScreenTests {
 
   private func page(
     _ server: AppServer, width: CGFloat = 900
-  ) async throws -> (OffscreenWindow<NewSessionContainer>, Opened) {
+  ) async throws -> (OffscreenWindow<NSView>, Opened) {
     SystemSideEffects.reset()
     let connection = try await signedInStore(server)
     try await eventually("the session list") { connection.sessionList.isLoaded }
@@ -49,7 +46,7 @@ struct NewSessionScreenTests {
     let screen = OffscreenWindow(
       NewSessionContainer(connection: connection, form: form) {
         opened.sessions.append($0)
-      },
+      }.makeView(in: .init()),
       width: width, height: 700)
     try await settle(screen, until: "the folder listing") {
       !server.requests("GET", "/v1/hosts/mac/filesystem").isEmpty
@@ -61,10 +58,10 @@ struct NewSessionScreenTests {
   }
 
   private func typeAndStart(
-    _ screen: OffscreenWindow<NewSessionContainer>, _ server: AppServer
+    _ screen: OffscreenWindow<NSView>, _ server: AppServer
   ) async throws -> [String: Any] {
     // A menu chosen before this may have taken the keyboard; a person clicks the field first.
-    let composer = try #require(screen.allViews.first { $0 is NSTextView })
+    let composer = try #require(screen.allViews.first { ($0 as? NSTextView)?.isEditable == true })
     try screen.click(composer)
     try screen.type("hello")
     try screen.press(keyCode: 36, characters: "\r")
@@ -151,7 +148,10 @@ struct NewSessionScreenTests {
     let (screen, _) = try await page(server)
     defer { screen.close() }
     try screen.choose(
-      "Full access", in: try await menu(screen, at: Self.modeMenu, onceOffering: "Full access"))
+      "Full access",
+      in: try await menu(
+        screen, at: try center(of: "composer-approval-mode", in: screen),
+        onceOffering: "Full access"))
     try await settle(screen, untilShowing: "Full access")
     #expect(try screen.shows("Full access"))
     let body = try await typeAndStart(screen, server)
@@ -164,7 +164,10 @@ struct NewSessionScreenTests {
     let server = startableServer()
     let (screen, _) = try await page(server)
     defer { screen.close() }
-    try screen.choose("box", in: try await menu(screen, at: Self.hostMenu, onceOffering: "box"))
+    try screen.choose(
+      "box",
+      in: try await menu(
+        screen, at: try center(of: "composer-host", in: screen), onceOffering: "box"))
     try await Task.sleep(for: .milliseconds(120))
     let shown = try screen.shownText()
     #expect(shown.contains { $0.contains("box") }, "\(shown)")
@@ -235,7 +238,8 @@ struct NewSessionScreenTests {
     SystemSideEffects.reset()
     let connection = try await signedInStore(server)
     let screen = OffscreenWindow(
-      NewSessionContainer(connection: connection, form: try isolatedForm()) { _ in }, width: 900,
+      NewSessionContainer(connection: connection, form: try isolatedForm()) { _ in }.makeView(
+        in: .init()), width: 900,
       height: 700)
     defer { screen.close() }
     try await settle(screen, until: "the composer to take the keyboard") {

@@ -1,5 +1,5 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
   final class MobileTabStripCell: UICollectionViewCell {
@@ -17,7 +17,7 @@
     var commands: ((String) -> [TabMenuEntry.Item])?
     private var hovered = false
     private var display: Display?
-    private var environment = EnvironmentValues()
+    private var environment = NativeViewContext()
 
     private struct Decorations {
       let pane = UILabel()
@@ -39,7 +39,7 @@
         }
       }
 
-      func show(number: Int?, marks: TabFaceMarks, in environment: EnvironmentValues) {
+      func show(number: Int?, marks: TabFaceMarks, in environment: NativeViewContext) {
         pane.text = number.map(String.init)
         pane.isHidden = number == nil
         audio.isHidden = !marks.audio
@@ -53,10 +53,10 @@
       let shown: Bool
       let offersModes: Bool
       let compact: Bool
-      let scheme: ColorScheme
-      let contrast: ColorSchemeContrast
+      let scheme: InterfaceScheme
+      let contrast: InterfaceContrast
       let theme: OmnigentTheme
-      let size: DynamicTypeSize
+      let size: InterfaceTextSize
       let motion: Bool
       let active: Bool
       let help: String
@@ -118,7 +118,7 @@
 
     func show(
       _ tab: TabItemState, selected: Bool, shown: Bool, offersModes: Bool,
-      environment: EnvironmentValues
+      environment: NativeViewContext
     ) {
       self.environment = environment
       let live = selected ? environment.tabStatusDetails?.detail(of: tab.id) : nil
@@ -136,7 +136,7 @@
       title.text = tab.displayTitle
       title.isHidden = tab.isPinned
       let traits = UITraitCollection(
-        preferredContentSizeCategory: UIContentSizeCategory(environment.dynamicTypeSize))
+        preferredContentSizeCategory: environment.dynamicTypeSize.category)
       let size = UIFont.preferredFont(forTextStyle: .callout, compatibleWith: traits).pointSize
       title.font = .systemFont(ofSize: size, weight: selected || shown ? .medium : .regular)
       title.textColor = selected ? .label : .secondaryLabel
@@ -202,13 +202,13 @@
       showClose(marks.close && !display.compact, tab: display.tab)
       let surface =
         display.compact
-        ? UIColor.secondarySystemFill : UIColor(ThemeColor.surface.resolve(in: environment))
-      select.backgroundColor = hovered ? UIColor(ThemeColor.hover.resolve(in: environment)) : .clear
+        ? UIColor.secondarySystemFill : ThemeColor.surface.resolve(in: environment)
+      select.backgroundColor = hovered ? ThemeColor.hover.resolve(in: environment) : .clear
       contentView.backgroundColor =
         display.selected ? surface : display.shown ? surface.withAlphaComponent(0.5) : .clear
       select.layer.cornerRadius = display.compact ? TabMetrics.height / 2 : Theme.Radius.small
       contentView.layer.cornerRadius = select.layer.cornerRadius
-      let border = UIColor(ThemeColor.border.resolve(in: environment))
+      let border = ThemeColor.border.resolve(in: environment)
       contentView.layer.borderColor =
         (display.shown ? border.withAlphaComponent(0.6) : border).cgColor
       contentView.layer.borderWidth = display.selected || display.shown ? 0.5 : 0

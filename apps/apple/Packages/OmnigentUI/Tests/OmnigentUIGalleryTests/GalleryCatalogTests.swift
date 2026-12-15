@@ -1,6 +1,6 @@
 import Foundation
 import OmnigentAuthUI
-import SwiftUI
+import OmnigentPlatform
 import Testing
 
 @testable import OmnigentUIComponents
@@ -10,6 +10,28 @@ struct GalleryCatalogTests {
   private let context = CatalogContext(
     screen: CatalogScreen(.mac),
     preferences: ThemePreferences(defaults: CatalogSettings.scratchDefaults))
+
+  @Test("selecting a new entry resets live mode and the step without losing the device")
+  func catalogNavigation() throws {
+    let flow = try #require(GalleryCatalog.entry("flows.decisions.approval"))
+    let other = try #require(GalleryCatalog.entry("pages.transcript.conversation"))
+    var launch = GalleryLaunchOptions()
+    launch.entryID = flow.id
+    launch.stateID = try #require(flow.states.last).id
+    launch.device = CatalogScreen(.iPhone, landscape: true).id
+    let session = CatalogSession(options: launch)
+    session.live = true
+    session.choose(flow)
+    #expect(session.live)
+    #expect(session.step == launch.stateID)
+    session.choose(other)
+    #expect(!session.live)
+    #expect(session.selection == other.id)
+    #expect(session.step == other.state(launch.stateID)?.id)
+    #expect(session.settings.screen.id == launch.device)
+    session.choose(flow)
+    #expect(session.step == launch.stateID)
+  }
 
   @Test("ids are unique and file-name safe, and every section has entries")
   func registry() {

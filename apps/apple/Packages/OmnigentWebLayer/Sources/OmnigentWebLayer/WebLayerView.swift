@@ -1,7 +1,6 @@
 public import AppKit
+internal import Observation
 internal import OmnigentInput
-internal import OmnigentPlatform
-public import SwiftUI
 
 /// Embeds a `WebView`: shows its layers, forwards user input through its renderer, reports
 /// geometry, visibility and focus, and overlays start-up progress or a recoverable error.
@@ -9,19 +8,13 @@ public final class WebLayerView: NSView {
   /// The view being displayed.
   public let webView: WebView
   private let surface: WebSurfaceView
-  private let overlay: NSHostingView<WebViewStatusOverlay>
+  private var overlay: WebViewStatusOverlay?
 
   /// Creates the view.
   public init(webView: WebView) {
     self.webView = webView
     surface = WebSurfaceView(webView: webView)
-    overlay = NSHostingView(rootView: WebViewStatusOverlay(webView: webView))
     super.init(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
-    // The tab owns both frames. The status overlay must not measure the pane or inherit
-    // changing window insets during a split-view layout.
-    overlay.sizingOptions = []
-    overlay.safeAreaRegions = []
-    overlay.autoresizingMask = [.width, .height]
     surface.frame = bounds
     surface.autoresizingMask = [.width, .height]
     addSubview(surface)
@@ -45,8 +38,11 @@ public final class WebLayerView: NSView {
   private func observeStatus() {
     switch webView.status {
     case .live, .closed:
-      overlay.removeFromSuperview()
+      overlay?.removeFromSuperview()
     case .creating, .waitingForHost, .unavailable:
+      let overlay = overlay ?? WebViewStatusOverlay(webView: webView)
+      self.overlay = overlay
+      overlay.refresh()
       if unsafe overlay.superview == nil {
         overlay.frame = bounds
         addSubview(overlay)
@@ -270,8 +266,7 @@ class WebSurfaceView: NSView {
     }
     redispatching = true
     defer { redispatching = false }
-    // The window first, as AppKit orders key equivalents: shortcuts of SwiftUI controls in the
-    // window (a browser toolbar's Find, Zoom) live in its view hierarchy, not the main menu.
+    // The window's toolbar shortcuts (Find, Zoom) take precedence over the main menu.
     if event.modifierFlags.contains(.command), hostWindow?.performKeyEquivalent(with: event) == true
     {
       return
@@ -333,53 +328,4 @@ extension NSView {
   /// `NSView.window` is `unowned(unsafe)`; AppKit keeps it valid while the view is in a window,
   /// and these views only read it on the main thread during their own callbacks.
   var hostWindow: NSWindow? { unsafe window }
-}
-
-/// Start-up progress, or the error with a Reload button.
-struct WebViewStatusOverlay: View {
-  let webView: WebView
-
-  var body: some View {
-    switch webView.status {
-    case .waitingForHost, .creating:
-      LoadingCaption(title: "Starting Chromium…")
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.background)
-        .accessibilityIdentifier("weblayer.starting")
-    case .unavailable(let error):
-      ContentUnavailableView {
-        Label("This page stopped", systemImage: "exclamationmark.triangle")
-      } description: {
-        Text(error.localizedDescription)
-          .textSelection(.enabled)
-      } actions: {
-        Button("Reload") { webView.reload() }
-          .buttonStyle(.borderedProminent)
-          .accessibilityIdentifier("weblayer.reload")
-      }
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .background(.background)
-      .accessibilityIdentifier("weblayer.unavailable")
-    case .live, .closed:
-      Color.clear
-    }
-  }
-}
-
-/// SwiftUI wrapper for `WebLayerView`.
-public struct WebLayerContent: NSViewRepresentable {
-  private let webView: WebView
-
-  /// Creates the wrapper.
-  public init(webView: WebView) {
-    self.webView = webView
-  }
-
-  /// Creates the AppKit view.
-  public func makeNSView(context: Context) -> WebLayerView {
-    WebLayerView(webView: webView)
-  }
-
-  /// Nothing to update; the view observes its `WebView`.
-  public func updateNSView(_ nsView: WebLayerView, context: Context) {}
 }

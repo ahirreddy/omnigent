@@ -1,15 +1,15 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
-  /// What an assistive client reads in a TextKit message, beside the SwiftUI renderer's.
+  /// What an assistive client reads in a TextKit message, and a standalone Markdown document.
   @MainActor
-  @Suite("A TextKit message's accessibility beside SwiftUI's", .serialized)
+  @Suite("A TextKit message's accessibility tree", .serialized)
   struct MessageTextAccessibilityTests {
     private static let markdown = """
       # Title
@@ -33,16 +33,6 @@
       | - | - |
       | 1 | 2 |
       """
-
-    private func screen(_ renderer: MessageTextRenderer) -> OffscreenWindow<AnyView> {
-      OffscreenWindow(
-        AnyView(
-          MessageMarkdown(text: Self.markdown)
-            .environment(\.messageTextRenderer, renderer)
-            .frame(width: 600, alignment: .topLeading)
-            .frame(maxHeight: .infinity, alignment: .top)),
-        width: 600, height: 800)
-    }
 
     private static func attribute(_ name: String, of element: NSObject) -> Any? {
       element.responds(to: NSSelectorFromString(name)) ? element.value(forKey: name) : nil
@@ -68,8 +58,8 @@
       return found
     }
 
-    private func read(_ renderer: MessageTextRenderer) throws -> [String] {
-      let screen = screen(renderer)
+    private func read(_ view: NSView) throws -> [String] {
+      let screen = OffscreenWindow(view, width: 600, height: 800)
       defer { screen.close() }
       return try screen.withAccessibilityTree {
         _ = Self.elements(under: screen.host)
@@ -80,24 +70,23 @@
 
     @Test("Headings, paragraphs and links, list numbers and task boxes, code and tables read alike")
     func sameElements() throws {
-      let swiftUI = try read(.swiftUI)
-      let textKit = try read(.textKit)
-      #expect(textKit == swiftUI, "\(textKit)\nvs\n\(swiftUI)")
-      #expect(swiftUI.contains { $0.hasPrefix("0|AXHeading||Title|Title") })
+      let article = try read(MarkdownView(Self.markdown).makeView(in: .init()))
+      let message = try read(MessageMarkdown(text: Self.markdown).makeView(in: .init()))
+      #expect(message == article, "\(message)\nvs\n\(article)")
+      #expect(message.contains { $0.contains("AXHeading") && $0.contains("Title") })
+      #expect(message.contains { $0.contains("Body with") && $0.contains("link") })
+      #expect(message.contains { $0.contains("done task") })
+      #expect(message.contains { $0.contains("let a = 1") })
     }
 
     @Test("A link opens its address when pressed; the Link rotor steps through a paragraph's links")
     func links() throws {
       let opened = HostLog()
       let screen = transcriptScreen(
-        MessageMarkdown(text: Self.markdown)
-          .environment(\.messageTextRenderer, .textKit)
-          .environment(
-            \.openURL,
-            OpenURLAction { url in
-              opened.add(url.absoluteString)
-              return .handled
-            }), width: 600, height: 800)
+        { context in
+          MessageMarkdown(text: Self.markdown).makeView(
+            in: context.setting(\.openURL, { opened.add($0.absoluteString) }))
+        }, width: 600, height: 800)
       defer { screen.close() }
       let content = try #require(MessageTextFixture.contentViews(in: screen).first)
       let elements = try #require(content.accessibilityChildren() as? [NSObject])

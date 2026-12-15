@@ -1,4 +1,10 @@
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Whole screens with realistic data, built on the playground's scenarios.
 enum PageCatalog {
@@ -24,7 +30,7 @@ enum PageCatalog {
           },
           scenario("long", "3,000 rows", .longTranscript),
         ],
-        live: { context in AnyView(CatalogScenarioPage(.streaming, context: context)) }),
+        live: { context in CatalogScenarioPage(.streaming, context: context).makeView() }),
       .page(
         .newSession, "new-session", "New Session",
         summary: "\u{201C}What should we build?\u{201D}, in the shell with the session list.",
@@ -58,7 +64,7 @@ enum PageCatalog {
         systemImage: "command", keywords: ["cmd k", "jump"],
         states: [
           CatalogState("open", "Open") { context in
-            AnyView(PaletteOverlayPage(context: context))
+            paletteOverlay(in: context)
           }
         ]),
       .page(
@@ -68,26 +74,29 @@ enum PageCatalog {
         keywords: ["tabs", "overview", "terminal", "browser"],
         states: [
           CatalogState("strip", "Every tab kind") { context in
-            AnyView(TabsPage(screen: context.screen, showsOverview: false))
+            tabsPage(overview: false, in: context)
           },
           CatalogState("overview", "Tab overview") { context in
-            AnyView(TabsPage(screen: context.screen, showsOverview: true))
+            tabsPage(overview: true, in: context)
           },
         ],
-        live: { _ in AnyView(TabsPlayground()) }),
+        live: { TabsPlayground().makeView(in: $0.environment) }),
       .page(
         .settings, "settings", "Settings",
         summary: "Server settings and Appearance, as the Settings window shows them.",
         systemImage: "gearshape", canvas: .largeScreen,
         keywords: ["server", "appearance", "theme"],
         states: [
-          CatalogState("server", "Server") {
+          CatalogState("server", "Server") { context in
             ServerSettingsView(
               state: PreviewData.serverSettings, selectedServer: .constant("dbx"),
-              actions: ServerSettingsActions())
+              actions: ServerSettingsActions()
+            ).makeView(in: context.environment)
           },
           CatalogState("appearance", "Appearance") { context in
-            AnyView(NavigationStack { ThemeSettingsView(preferences: context.preferences) })
+            NativeScrollPane(
+              content: ThemeSettingsView(preferences: context.preferences).makeView(
+                in: context.environment))
           },
         ]),
       .page(
@@ -95,28 +104,30 @@ enum PageCatalog {
         summary: "The dock above the touch composer, and the sheet a substantial request opens.",
         systemImage: "iphone", canvas: .phone, keywords: ["iphone", "sheet", "dock"],
         states: [
-          CatalogState("dock", "Dock") { PhoneDecisionPage() },
-          CatalogState("sheet", "Request sheet") {
+          CatalogState("dock", "Dock") { phoneDecisions(in: $0.environment) },
+          CatalogState("sheet", "Request sheet") { context in
             DecisionSheet(
               state: DecisionSamples.conversation(PreviewData.dockDecisions),
               actions: GalleryActions.conversation, path: .constant([PreviewData.form.id]),
-              close: {})
+              close: {}
+            ).makeView(in: context.environment)
           },
         ],
-        live: { _ in AnyView(DecisionPlayground()) }),
+        live: { DecisionPlayground().makeView(in: $0.environment) }),
       .page(
         .transcript, "phone-reading", "Reading on iPhone",
         summary: "A long running session on iPhone, with a draft kept per session.",
         systemImage: "iphone.gen3", canvas: .phone, keywords: ["iphone", "jump to latest"],
         states: [
-          CatalogState("reading", "Reading") {
+          CatalogState("reading", "Reading") { context in
             GalleryConversation(
               state: PhoneReadingSamples.sessions[0], composer: PreviewData.sessionComposer
             )
-            .catalogNavigationBar(PhoneReadingSamples.sessions[0].header.title)
+            .makeView(in: context.environment).catalogNavigationBar(
+              PhoneReadingSamples.sessions[0].header.title, in: context.environment)
           }
         ],
-        live: { _ in AnyView(PhoneReadingPlayground()) }),
+        live: { PhoneReadingPlayground().makeView(in: $0.environment) }),
     ]
   }
 
@@ -126,7 +137,7 @@ enum PageCatalog {
     configure: @escaping @MainActor (PlaygroundModel) -> Void = { _ in }
   ) -> CatalogState {
     CatalogState(id, title) { context in
-      AnyView(CatalogScenarioPage(scenario, context: context, configure: configure))
+      CatalogScenarioPage(scenario, context: context, configure: configure).makeView()
     }
   }
 }
@@ -144,180 +155,141 @@ enum PageSamples {
   }
 }
 
-/// A playground scenario as a page: the full shell on Mac and iPad, the destination in a
-/// navigation stack on iPhone.
-struct CatalogScenarioPage: View {
-  @State private var model: PlaygroundModel
-  private let screen: CatalogScreen
+struct CatalogScenarioPage {
+  let model: PlaygroundModel
+  let context: CatalogContext
 
   init(
     _ scenario: PlaygroundScenario, context: CatalogContext,
     configure: @MainActor (PlaygroundModel) -> Void = { _ in }
   ) {
-    let model = PlaygroundModel(scenario: scenario, preferences: context.preferences)
+    model = PlaygroundModel(scenario: scenario, preferences: context.preferences)
+    self.context = context
     configure(model)
-    _model = State(initialValue: model)
-    screen = context.screen
   }
 
-  var body: some View { CatalogShell(model: model, screen: screen) }
+  func makeView() -> NativeView {
+    CatalogShell(model: model, screen: context.screen).makeView(in: context.environment)
+  }
 }
 
-/// The shell for a playground model on a screen: the session list beside the destination where
-/// the app's split view shows both (Mac, iPad landscape, the unfolded Duo), the destination
-/// alone elsewhere. Columns are laid out directly (not in a split view) so captures draw the
-/// sidebar, and the right panel is a column so it draws too.
-struct CatalogShell: View {
-  @Bindable var model: PlaygroundModel
+/// An explicit right column keeps the inspector visible in offscreen renders.
+struct CatalogShell {
+  let model: PlaygroundModel
   let screen: CatalogScreen
 
-  var body: some View {
-    HStack(spacing: 0) {
-      if screen.showsSidebar {
-        NavigationStack {
-          SidebarView(
-            state: model.sidebar, selection: $model.selection, searchText: $model.search,
-            actions: model.sidebarActions)
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let values = NativeValue.constant(model)
+    let columns = NativeStack(.horizontal, alignment: .fill)
+    if screen.showsSidebar {
+      let sidebar = CatalogRegion { mounted in
+        let page = SidebarView(
+          state: model.sidebar, selection: values.selection,
+          searchText: values.search, actions: model.sidebarActions)
+        if let mounted {
+          page.update(mounted, in: context)
+          return mounted
         }
-        .frame(width: 272)
-        Divider()
+        return page.makeView(in: context)
       }
-      NavigationStack { CatalogDetail(model: model) }
-        .catalogNavigationBar(model.navigationTitle)
-      if model.showsInspector, model.selection != .newSession, screen.size.width >= 1_100 {
-        Divider()
-        WorkspaceInspector(
+      columns.append(sidebar, fixed: 272)
+      columns.append(contentDivider(vertical: true))
+    }
+    let destination = PlaygroundDestination(model: model, separateInspector: true, in: context)
+    let title = ObservedContent(
+      reading: { model.navigationTitle },
+      render: { title in
+        destination.catalogNavigationBar(title, in: context)
+      })
+    columns.append(title, share: 1)
+    if screen.size.width >= 1100 {
+      let inspector = CatalogRegion { mounted in
+        guard model.showsInspector, model.selection != .newSession else { return nil }
+        let page = WorkspaceInspector(
           state: model.conversation, actions: model.conversationActions,
-          slots: WorkspaceSlots(), tab: $model.inspectorTab
-        )
-        .frame(width: 340)
-      }
-    }
-  }
-}
-
-/// The destination the playground shell's detail column shows for the model's selection.
-private struct CatalogDetail: View {
-  @Bindable var model: PlaygroundModel
-
-  /// Import does nothing in the gallery; offering it shows the first-run page.
-  private static let importSessions: @MainActor @Sendable () -> Void = {}
-
-  var body: some View {
-    switch model.selection {
-    case .newSession, .nestedSession, nil:
-      NewSessionPage(
-        draft: $model.startDraft, composer: model.startComposer, actions: model.startActions,
-        importSessions: model.sidebar.list.sessions.isEmpty ? Self.importSessions : nil)
-    case .inbox:
-      InboxView(state: model.inbox, actions: model.inboxActions)
-    case .canvas:
-      CanvasView(
-        state: PreviewData.canvas(model.sidebar.list.sessions),
-        actions: CanvasActions { model.selection = .session($0) })
-    case .automations:
-      AutomationsView(state: PreviewData.automations, actions: AutomationsActions())
-    case .workflows:
-      WorkflowsView(state: PreviewData.workflows, actions: WorkflowsActions())
-    case .usage:
-      UsageView(state: PreviewData.usage, actions: UsageActions(formatCost: PreviewData.cost))
-    case .extensionPage:
-      ExtensionPageView(
-        state: PreviewData.extensionPage, channel: ExtensionFrameChannel(), actions: .inert)
-    case .grid:
-      ContentUnavailableView("Session Grid", systemImage: "square.grid.2x2")
-    case .project:
-      PreviewData.projectBoard { model.selection = .session($0) }
-    case .session:
-      ConversationScreen(
-        state: model.conversation, composer: model.composer, draft: $model.draft,
-        showsInspector: .constant(false), inspectorTab: $model.inspectorTab,
-        mode: $model.mode, fork: $model.fork, actions: model.conversationActions,
-        composerActions: model.composerActions,
-        extras: ConversationExtras(
-          sessionActions: model.sidebarActions.sessions,
-          share: (model.share, model.shareActions), forkActions: model.forkActions)
-      ) {
-        TerminalPlaceholderView(harness: model.conversation.header.settings?.harness)
-      }
-    }
-  }
-}
-
-/// A modal drawn in place over a page, so captures show it (a real sheet draws in its own
-/// window).
-struct CatalogSheetOverlay<Content: View>: View {
-  @ViewBuilder var content: Content
-
-  var body: some View {
-    ZStack {
-      Color.black.opacity(0.25).ignoresSafeArea()
-      content
-        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.large, style: .continuous))
-        .shadow(radius: 24, y: 8)
-        .padding(Theme.Spacing.extraLarge)
-    }
-  }
-}
-
-private struct PaletteOverlayPage: View {
-  @State private var model: PlaygroundModel
-  private let screen: CatalogScreen
-
-  init(context: CatalogContext) {
-    _model = State(
-      initialValue: PlaygroundModel(scenario: .streaming, preferences: context.preferences))
-    screen = context.screen
-  }
-
-  var body: some View {
-    CatalogShell(model: model, screen: screen)
-      .overlay {
-        CatalogSheetOverlay {
-          CommandPalette(
-            state: model.paletteState,
-            commands: PaletteCatalog.entries(
-              state: model.paletteState,
-              commands: SessionCommandActions(
-                focusComposer: {}, toggleViewMode: {}, openChanges: {})),
-            perform: { model.paletteActions.perform($0) }
-          )
-          .frame(maxWidth: 640, maxHeight: 540)
-          .background(.regularMaterial)
+          slots: WorkspaceSlots(), tab: values.inspectorTab)
+        if let mounted {
+          page.update(mounted, in: context)
+          return mounted
         }
+        return page.makeView(in: context)
       }
-  }
-}
-
-private struct PhoneDecisionPage: View {
-  @State private var draft = ""
-
-  var body: some View {
-    NavigationStack {
-      ConversationScreen(
-        state: DecisionSamples.conversation(PreviewData.dockDecisions),
-        composer: DecisionSamples.composer, draft: $draft, showsInspector: .constant(false),
-        actions: GalleryActions.conversation, composerActions: GalleryActions.composer)
+      let container = ObservedContent(
+        reading: { model.showsInspector && model.selection != .newSession },
+        render: { visible in
+          guard visible else { return nil }
+          let row = NativeStack(.horizontal, alignment: .fill)
+          row.append(contentDivider(vertical: true))
+          row.append(inspector, fixed: 340)
+          return row
+        })
+      columns.append(container)
     }
-    .catalogNavigationBar(PreviewData.shellConversation.header.title)
+    return columns
   }
 }
 
-/// Every tab kind in the shell, optionally with the overview over it.
-private struct TabsPage: View {
-  let screen: CatalogScreen
-  let showsOverview: Bool
-  @State private var model = TabsPlaygroundModel()
+extension PageCatalog {
+  static func tabsPage(overview: Bool, in context: CatalogContext) -> NativeView {
+    let model = TabsPlaygroundModel()
+    let page = CatalogTabsShell(model: model, screen: context.screen).makeView(
+      in: context.environment)
+    guard overview else { return page }
+    let tabs = TabOverviewSheet(state: model.state, actions: model.actions, dismiss: {})
+    return CatalogSheetOverlay(
+      page: page, sheet: tabs.makeView(in: context.environment),
+      size: .init(width: 820, height: 600), in: context.environment)
+  }
 
-  var body: some View {
-    CatalogTabsShell(model: model, screen: screen)
-      .overlay {
-        if showsOverview {
-          CatalogSheetOverlay {
-            TabOverviewSheet(state: model.state, actions: model.actions, dismiss: {})
-              .frame(maxWidth: 820, maxHeight: 600)
-          }
-        }
-      }
+  static func paletteOverlay(in context: CatalogContext) -> NativeView {
+    let scenario = CatalogScenarioPage(.streaming, context: context)
+    return CatalogSheetOverlay(
+      page: scenario.makeView(), sheet: scenario.model.palette(in: context.environment),
+      size: .init(width: 640, height: 540), in: context.environment)
+  }
+
+  static func phoneDecisions(in context: NativeViewContext) -> NativeView {
+    let page = ConversationScreen(
+      state: DecisionSamples.conversation(PreviewData.dockDecisions),
+      composer: DecisionSamples.composer, draft: .local(""), showsInspector: .local(false),
+      actions: GalleryActions.conversation, composerActions: GalleryActions.composer)
+    return page.makeView(in: context).catalogNavigationBar(
+      PreviewData.shellConversation.header.title, in: context)
+  }
+}
+
+/// A modal drawn in the page so an offscreen export includes it.
+final class CatalogSheetOverlay: NativeLayoutView {
+  private let page: NativeView
+  private let dim = NativeView(frame: .zero)
+  private let sheet: NativeStack
+  private let size: CGSize
+
+  init(page: NativeView, sheet content: NativeView, size: CGSize, in context: NativeViewContext) {
+    self.page = page
+    self.size = size
+    sheet = NativeStack()
+    super.init(frame: .zero)
+    dim.catalogLayer.backgroundColor = NativeColor.black.withAlphaComponent(0.25).cgColor
+    sheet.backdrop = ThemeBackdrop(
+      .card(tint: .surface, stroke: .border), in: context, radius: Theme.Radius.large)
+    sheet.catalogLayer.cornerRadius = Theme.Radius.large
+    sheet.catalogLayer.masksToBounds = true
+    sheet.append(content, share: 1)
+    addSubview(page)
+    addSubview(dim)
+    addSubview(sheet)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  override func arrange(in rect: CGRect) {
+    page.place(in: rect)
+    dim.place(in: rect)
+    let width = max(0, min(rect.width - 2 * Theme.Spacing.extraLarge, size.width))
+    let height = max(0, min(rect.height - 2 * Theme.Spacing.extraLarge, size.height))
+    sheet.place(
+      in: CGRect(x: rect.midX - width / 2, y: rect.midY - height / 2, width: width, height: height))
   }
 }

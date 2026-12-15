@@ -1,6 +1,7 @@
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
+  import Observation
+  import OmnigentPlatform
   import Testing
   import UIKit
 
@@ -22,24 +23,34 @@
       var opened = false
     }
 
-    private struct Question: View {
+    private struct Question {
       let state: Presentation
       let card = DecisionCard(
         id: "focus", carryingSessionId: "session", title: "Request", detail: "Which focus?",
         kind: .choice(answerKey: "focus", options: ["Speed", "Memory", "Size"]))
 
-      var body: some View {
-        let destination = state.destination
-        DecisionSummaryRow(
-          card: card, phase: state.phase, context: "Example agent", canRespond: state.enabled,
-          showsActions: true, act: { destination.answers.append($0) },
-          open: { destination.opened = true }
-        )
-        .environment(\.layoutWidth, state.width < 600 ? .compact : .regular)
-        .environment(\.layoutDirection, state.rightToLeft ? .rightToLeft : .leftToRight)
-        .environment(\.dynamicTypeSize, state.rightToLeft ? .accessibility1 : .large)
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(width: state.width)
+      func makeView() -> UIView {
+        DecisionTestSurface {
+          let destination = state.destination
+          let row = DecisionSummaryRow(
+            card: card, phase: state.phase, context: "Example agent", canRespond: state.enabled,
+            showsActions: true, act: { destination.answers.append($0) },
+            open: { destination.opened = true })
+          var values = NativeViewContext()
+          values.layoutWidth = state.width < 600 ? .compact : .regular
+          values.isRightToLeft = state.rightToLeft
+          values.dynamicTypeSize = state.rightToLeft ? .init(.accessibilityLarge) : .large
+          let choice = MobileDecisionChoiceRow(
+            row: row, summary: DecisionSummary(card), options: options)
+          return (choice, values)
+        } show: { input, root in
+          root.mount(input.0, in: input.1)
+        }
+      }
+
+      private var options: [String] {
+        guard case .choice(_, let options) = card.kind else { return [] }
+        return options
       }
     }
 
@@ -47,7 +58,8 @@
     func wrapsQuestion() async throws {
       let state = Presentation()
       let original = state.destination
-      let screen = try InProcessWindow(Question(state: state), width: state.width, height: 520)
+      let screen = try InProcessWindow(
+        view: Question(state: state).makeView(), width: state.width, height: 520)
       defer { screen.close() }
       await screen.settle()
       let lead = try screen.element("decision-open-focus")
@@ -59,6 +71,7 @@
       #expect(lead.accessibilityLabel == "Which focus?, Example agent")
 
       state.width = 245
+      screen.window.frame.size.width = state.width
       state.rightToLeft = true
       state.destination = Responses()
       await screen.settle()

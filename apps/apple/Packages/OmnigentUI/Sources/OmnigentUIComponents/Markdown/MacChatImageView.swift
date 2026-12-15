@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// The row displays a thumbnail and keeps the original bytes for zoom and export.
   struct MacChatPhoto {
@@ -136,18 +136,20 @@
 
   }
 
-  struct MacMarkdownImagePreview: NSViewRepresentable {
+  struct MacMarkdownImagePreview: NativeControlConfiguration {
     let photo: MacChatPhoto
     let title: String
 
-    func makeNSView(context: Context) -> MacChatImageView { MacChatImageView(frame: .zero) }
+    typealias Coordinator = Void
+    typealias Control = MacChatImageView
+    func makeControl(context: Context) -> MacChatImageView { MacChatImageView(frame: .zero) }
 
-    func updateNSView(_ view: MacChatImageView, context: Context) {
+    func refresh(_ view: MacChatImageView, context: Context) {
       view.rightToLeft = context.environment.layoutDirection == .rightToLeft
       view.show(photo, title: title, enabled: context.environment.isEnabled)
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: MacChatImageView, context: Context)
+    func measure(_ proposal: ControlSizeLimit, control nsView: MacChatImageView, context: Context)
       -> CGSize?
     {
       MacChatImageView.size(
@@ -155,7 +157,7 @@
         width: proposal.width ?? .greatestFiniteMagnitude)
     }
 
-    static func dismantleNSView(_ view: MacChatImageView, coordinator: Void) {
+    static func releaseControl(_ view: MacChatImageView, coordinator: Void) {
       view.show(nil, title: "", enabled: false)
     }
   }

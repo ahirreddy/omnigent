@@ -1,16 +1,20 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
-  struct MacSessionInspectorFacts: NSViewRepresentable {
+  struct MacSessionInspectorFacts: NativeControlConfiguration {
     let facts: [SessionInspectorFact]
 
-    func makeNSView(context: Context) -> MacSessionFactColumn { MacSessionFactColumn() }
-    func updateNSView(_ view: MacSessionFactColumn, context: Context) {
+    typealias Coordinator = Void
+    typealias Control = MacSessionFactColumn
+    func makeControl(context: Context) -> MacSessionFactColumn { MacSessionFactColumn() }
+    func refresh(_ view: MacSessionFactColumn, context: Context) {
       view.show(facts, environment: context.environment)
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: MacSessionFactColumn, context: Context)
+    func measure(
+      _ proposal: ControlSizeLimit, control nsView: MacSessionFactColumn, context: Context
+    )
       -> CGSize?
     {
       guard let width = proposal.width, width.isFinite else { return nil }
@@ -21,14 +25,14 @@
   /// An intrinsic-height group within the inspector's single scrolling document.
   final class MacSessionFactColumn: NSView {
     private var rows: [MacSessionFactRow] = []
-    private var readingDirection = LayoutDirection.leftToRight
+    private var readingDirection = InterfaceDirection.leftToRight
     private var measuredWidth: CGFloat?
     private var heights: [CGFloat] = []
     override var isFlipped: Bool { true }
 
-    func show(_ facts: [SessionInspectorFact], environment: EnvironmentValues) {
+    func show(_ facts: [SessionInspectorFact], environment: NativeViewContext) {
       let previous = Dictionary(uniqueKeysWithValues: rows.map { ($0.factID, $0) })
-      let faceFont = Font.body.resolve(in: environment.fontResolutionContext).ctFont as NSFont
+      let faceFont = environment.font(.body)
       var changed = readingDirection != environment.layoutDirection || rows.count != facts.count
       readingDirection = environment.layoutDirection
       let next = facts.map { fact in

@@ -1,125 +1,188 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
 
-/// Settings › Appearance › Show in agent pickers, as the web's: a summary of what the pickers
-/// show, Edit (a checklist of the server's harnesses and agents) and Show all.
-struct PickerVisibilitySetting: View {
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+/// The picker list belongs to the selected server. The exclusions are device preferences.
+struct PickerVisibilitySetting: SettingsContent {
   let source: PickerVisibilitySource
-  @AppStorage(PickerVisibility.key) private var hiddenRaw: String?
-  @State private var entries: [PickerVisibilityEntry] = []
-  @State private var isLoaded = false
-  @State private var failure: String?
-  @State private var isEditing = false
-  @State private var attempt = 0
 
-  private var hidden: Set<String> { PickerVisibility.hiddenNames(hiddenRaw) }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    PickerVisibilityControls(source: source, in: context)
+  }
+}
 
-  var body: some View {
-    LabeledContent {
-      HStack {
-        if failure != nil, !isLoaded {
-          Button("Retry") { attempt += 1 }
-        }
-        Button("Edit\u{2026}") { isEditing = true }
-          .disabled(entries.isEmpty)
-          .accessibilityLabel("Edit which agents the pickers show")
-          .accessibilityIdentifier("settings.picker-visibility-edit")
-        Button("Show All") { hiddenRaw = nil }
-          .disabled(!entries.contains { hidden.contains($0.name) })
-          .accessibilityLabel("Show all agents in the pickers")
-          .accessibilityIdentifier("settings.picker-visibility-reset")
-      }
-    } label: {
-      Text("Show in agent pickers")
-      Text(
-        "Choose which of this server's harnesses and agents appear when you start a chat or set "
-          + "a project default. Existing sessions are unaffected, and the entry you have "
-          + "selected always stays visible.")
-      Text(summary)
-        .foregroundStyle(ThemeColor.primary)
-        .accessibilityIdentifier("settings.picker-visibility-summary")
+final class PickerVisibilityControls: NativeSlot {
+  private let summary: ContentLabel
+  private let edit: ContentAction
+  private let reset: ContentAction
+  private let retry: ContentAction
+  private let actions: NativeStack
+  private let monitor = SettingsDefaultsMonitor()
+  private var context: NativeViewContext
+  private var source: PickerVisibilitySource?
+  private var entries: [PickerVisibilityEntry] = []
+  private var isLoaded = false
+  private var failure: String?
+  private var task: Task<Void, Never>?
+
+  init(source: PickerVisibilitySource, in context: NativeViewContext) {
+    self.context = context
+    summary = contentLabel("", font: context.font(.caption1))
+    edit = ContentAction("Edit…", in: context) {}
+    reset = ContentAction("Show All", in: context) {}
+    retry = ContentAction("Retry", in: context) {}
+    actions = NativeStack(.horizontal, spacing: 8, views: [retry, edit, reset])
+    super.init(frame: .zero)
+    summary.identify("settings.picker-visibility-summary")
+    retry.identify("settings.picker-visibility-retry")
+    edit.identify("settings.picker-visibility-edit")
+    edit.describeContent("Edit which agents the pickers show")
+    reset.identify("settings.picker-visibility-reset")
+    reset.describeContent("Show all agents in the pickers")
+    edit.invoke = { [weak self] in self?.showEditor() }
+    reset.invoke = { [weak self] in
+      self?.context.settingsDefaults.removeObject(forKey: PickerVisibility.key)
+      self?.refresh()
     }
-    .task(id: "\(source.server) \(attempt)") { await read() }
-    .sheet(isPresented: $isEditing) {
-      PickerVisibilityEditor(entries: entries, hiddenRaw: $hiddenRaw)
+    retry.invoke = { [weak self] in self?.read() }
+    let label = context.settingsCaption(
+      "Show in agent pickers",
+      detail: """
+        Choose which of this server's harnesses and agents appear when you start a chat or set \
+        a project default. Existing sessions are unaffected, and the entry you have selected \
+        always stays visible.
+        """)
+    content = ContentPair(NativeStack(spacing: 3, views: [label, summary]), actions)
+    update(source, in: context)
+  }
+
+  deinit { task?.cancel() }
+
+  func update(_ source: PickerVisibilitySource, in context: NativeViewContext) {
+    self.context = context
+    monitor.watch(context.settingsDefaults) { [weak self] in self?.refresh() }
+    let changed = source != self.source
+    self.source = source
+    if changed { read() } else { refresh() }
+  }
+
+  private func read() {
+    task?.cancel()
+    guard let source else { return }
+    entries = []
+    failure = nil
+    isLoaded = false
+    refresh()
+    task = Task { [weak self] in
+      let result = await source.load()
+      guard !Task.isCancelled, let self else { return }
+      switch result {
+      case .loaded(let loaded):
+        entries = loaded
+        isLoaded = true
+      case .failed(let message):
+        failure = message
+      }
+      refresh()
     }
   }
 
-  private var summary: String {
+  private func refresh() {
+    let hidden = PickerVisibility.hidden(in: context.settingsDefaults)
+    let message: String
     if isLoaded {
-      return entries.isEmpty
+      message =
+        entries.isEmpty
         ? "No agents available on this server yet."
         : PickerVisibility.summary(entries, hidden: hidden)
+    } else {
+      message =
+        failure.map { "Couldn't load this server's harnesses and agents: \($0)" }
+        ?? "Loading agents…"
     }
-    return failure.map { "Couldn't load this server's harnesses and agents: \($0)" }
-      ?? "Loading agents\u{2026}"
+    summary.setContent(message)
+    retry.isHidden = failure == nil
+    edit.isEnabled = context.isEnabled && !entries.isEmpty
+    reset.isEnabled = context.isEnabled && entries.contains { hidden.contains($0.name) }
+    actions.invalidateMeasurement()
   }
 
-  private func read() async {
-    // Another server's agents, or a failure from before a retry, must not show while this loads.
-    entries = []
-    isLoaded = false
-    failure = nil
-    let result = await source.load()
-    guard !Task.isCancelled else { return }
-    switch result {
-    case .loaded(let loaded):
-      entries = loaded
-      isLoaded = true
-    case .failed(let message):
-      failure = message
+  private func showEditor() {
+    var values = context
+    values.presentationAnchor = self
+    values.presentSheet("Show in Agent Pickers", size: CGSize(width: 440, height: 520)) { sheet in
+      PickerVisibilityEditor(entries: entries, in: sheet)
     }
   }
 }
 
-/// The checklist behind Edit: each harness and agent with a checkmark while it shows, filtered
-/// by name.
-private struct PickerVisibilityEditor: View {
-  let entries: [PickerVisibilityEntry]
-  @Binding var hiddenRaw: String?
-  @State private var filter = ""
-  @Environment(\.dismiss) private var dismiss
+private final class PickerVisibilityEditor: NativeLayoutView {
+  private let entries: [PickerVisibilityEntry]
+  private let context: NativeViewContext
+  private let results = NativeStack(spacing: 14, insets: ContentInsets(8))
+  private let filter: NativeValue<String> = .local("")
+  private let monitor = SettingsDefaultsMonitor()
+  private let selection: NativeValue<Set<String>>
 
-  var body: some View {
-    NavigationStack {
-      List {
-        ForEach(PickerVisibilityEntry.Group.allCases, id: \.self) { group in
-          let rows = entries.filter { $0.group == group && matches($0) }
-          if !rows.isEmpty {
-            Section(group.rawValue) {
-              ForEach(rows) { entry in
-                Toggle(entry.title, isOn: shown(entry))
-                  .accessibilityIdentifier("settings.picker-visibility-toggle-\(entry.name)")
-              }
-            }
-          }
-        }
-      }
-      .searchable(text: $filter, prompt: "Filter harnesses and agents")
-      .navigationTitle("Show in Agent Pickers")
-      .toolbar {
-        ToolbarItem(placement: .confirmationAction) {
-          Button("Done") { dismiss() }
-        }
-      }
+  init(entries: [PickerVisibilityEntry], in context: NativeViewContext) {
+    self.entries = entries
+    self.context = context
+    let store = context.settingsDefaults
+    selection = .local(PickerVisibility.hidden(in: store))
+    super.init(frame: .zero)
+    let search = SearchField(
+      "Filter harnesses and agents",
+      text: NativeValue(
+        get: { [filter] in filter.value },
+        set: { [weak self] in
+          self?.filter.value = $0
+          self?.reload()
+        }))
+    let column = NativeStack(spacing: 10, insets: ContentInsets(12))
+    column.append(search.makeView(in: context))
+    column.append(NativeScrollPane(content: results), share: 1)
+    addSubview(column)
+    monitor.watch(store) { [selection] in
+      let current = PickerVisibility.hidden(in: store)
+      if current != selection.value { selection.value = current }
     }
-    #if os(macOS)
-      .frame(minWidth: 360, minHeight: 420)
-    #endif
+    reload()
   }
 
-  private func matches(_ entry: PickerVisibilityEntry) -> Bool {
-    filter.isEmpty || entry.title.localizedCaseInsensitiveContains(filter)
-      || entry.name.localizedCaseInsensitiveContains(filter)
+  private func reload() {
+    let query = filter.value
+    results.reset()
+    for group in PickerVisibilityEntry.Group.allCases {
+      let matches = entries.filter { entry in
+        entry.group == group
+          && (query.isEmpty || entry.title.localizedCaseInsensitiveContains(query)
+            || entry.name.localizedCaseInsensitiveContains(query))
+      }
+      guard !matches.isEmpty else { continue }
+      let rows = matches.map { entry in
+        ContentToggle(
+          entry.title, isOn: shown(entry),
+          identifier: "settings.picker-visibility-toggle-\(entry.name)", in: context)
+      }
+      results.append(settingsGroup(group.rawValue, in: context, rows: rows))
+    }
   }
 
-  private func shown(_ entry: PickerVisibilityEntry) -> Binding<Bool> {
-    Binding(
-      get: { !PickerVisibility.hiddenNames(hiddenRaw).contains(entry.name) },
-      set: { isShown in
-        var names = PickerVisibility.hiddenNames(hiddenRaw)
-        if isShown { names.remove(entry.name) } else { names.insert(entry.name) }
-        let next = PickerVisibility.stored(names)
-        if next != hiddenRaw { hiddenRaw = next }
+  private func shown(_ entry: PickerVisibilityEntry) -> NativeValue<Bool> {
+    let store = context.settingsDefaults
+    let selection = selection
+    return NativeValue(
+      get: { !selection.value.contains(entry.name) },
+      set: { visible in
+        var hidden = PickerVisibility.hidden(in: store)
+        if visible { hidden.remove(entry.name) } else { hidden.insert(entry.name) }
+        selection.value = hidden
+        store.set(PickerVisibility.stored(hidden), forKey: PickerVisibility.key)
       })
   }
 }

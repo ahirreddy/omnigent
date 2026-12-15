@@ -1,4 +1,10 @@
-public import SwiftUI
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// One stored item, as raw JSON.
 nonisolated public struct ExecutionLogItem: Hashable, Sendable {
@@ -104,174 +110,139 @@ nonisolated public struct LogReadFailure: Error, Hashable, Sendable {
 /// numbered from the oldest, one line each until opened, for the session or one of its
 /// sub-agents. While the agent works the items are read again every three seconds. The SSE view
 /// shows the live stream's events instead.
-public struct ExecutionLogsView: View {
+public struct ExecutionLogsView {
   private let source: ExecutionLogSource
   private let close: @MainActor () -> Void
-  @State private var sessionID: String
-  @State private var items: [ExecutionLogItem] = []
-  @State private var next: String?
-  @State private var pages = 0
-  @State private var failure: String?
-  @State private var isLoading = true
-  @State private var opened: Set<Int> = []
-  @State private var mode = ExecutionLogMode.items
 
-  /// Creates the view.
-  /// - Parameters:
-  ///   - source: The sessions and their items.
-  ///   - close: Closes it.
+  /// Creates the viewer with its log source and dismissal action.
   public init(source: ExecutionLogSource, close: @escaping @MainActor () -> Void) {
     self.source = source
     self.close = close
-    _sessionID = State(initialValue: source.sessions.first?.id ?? "")
   }
 
-  /// The view.
-  public var body: some View {
-    NavigationStack {
-      shown
-        .navigationTitle("Execution Logs")
-        .toolbar {
-          ToolbarItem(placement: .confirmationAction) { Button("Done", action: close) }
-          if source.sessions.count > 1 {
-            ToolbarItem(placement: .principal) { sessionPicker }
-          }
-          if source.stream != nil {
-            ToolbarItem(placement: .primaryAction) { modePicker }
-          }
-        }
-    }
-    #if os(macOS)
-      .frame(minWidth: 520, minHeight: 420)
-    #endif
-    .task(id: sessionID) { await follow() }
-  }
-
-  @ViewBuilder private var shown: some View {
-    if mode == .stream, let stream = source.stream {
-      ExecutionStreamLogView(sessionID: sessionID, read: stream)
+  /// Builds the session selector, mode switch and log rows.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let column = NativeStack(.vertical, spacing: Theme.Spacing.small)
+    let line = NativeStack(
+      .horizontal, spacing: Theme.Spacing.small, insets: .init(10), alignment: .center)
+    let sessionID = NativeValue.local(source.sessions.first?.id ?? "")
+    let mode = NativeValue.local(0)
+    if source.sessions.count > 1 {
+      line.append(
+        ObservedContent {
+          sessionID.value
+        } render: { selected in
+          let title = source.sessions.first { $0.id == selected }?.title ?? "Session"
+          return contentMenu(title, symbol: "chevron.down", iconOnly: false, in: context) {
+            source.sessions.map { option in
+              .action(
+                .init(
+                  title: option.title,
+                  symbol: option.id == sessionID.value
+                    ? "checkmark" : option.isMain ? "bubble.left" : "cpu"
+                ) { sessionID.value = option.id })
+            }
+          }.named("execution-logs-session")
+        }, share: 1)
     } else {
-      content
+      line.appendSpace()
     }
-  }
-
-  /// Stored items or the live stream, as the web's Items / SSE switch.
-  private var modePicker: some View {
-    Picker("View", selection: $mode) {
-      ForEach(ExecutionLogMode.allCases, id: \.self) { Text($0.title).tag($0) }
+    if source.stream != nil {
+      line.append(
+        ContentSegments(
+          "View", labels: ExecutionLogMode.allCases.map(\.title),
+          selection: mode, in: context
+        ).named("execution-logs-mode"))
     }
-    .pickerStyle(.segmented)
-    .fixedSize()
-    .accessibilityIdentifier("execution-logs-mode")
-  }
-
-  private var sessionPicker: some View {
-    Picker("Session", selection: $sessionID) {
-      ForEach(source.sessions) { session in
-        Label(session.title, systemImage: session.isMain ? "bubble.left" : "cpu").tag(session.id)
-      }
-    }
-    .pickerStyle(.menu)
-    .accessibilityIdentifier("execution-logs-session")
-  }
-
-  @ViewBuilder private var content: some View {
-    if isLoading, items.isEmpty {
-      ProgressView("Loading\u{2026}").frame(maxWidth: .infinity, maxHeight: .infinity)
-    } else if let failure, items.isEmpty {
-      ContentUnavailableView(
-        "Failed to Load Items", systemImage: "exclamationmark.triangle",
-        description: Text(failure))
-    } else if items.isEmpty {
-      ContentUnavailableView("No Items", systemImage: "doc.text")
-    } else {
-      List {
-        ForEach(Array(items.enumerated()), id: \.offset) { index, item in
-          row(item, number: index + 1)
+    line.append(ContentAction("Done", in: context, action: close))
+    column.append(line)
+    column.append(
+      ObservedContent {
+        let session = sessionID.value
+        if mode.value == 1, let stream = source.stream {
+          return ExecutionStreamLogView(sessionID: session, read: stream).makeView(in: context)
         }
-        if next != nil {
-          Text(isLoading ? "Loading more\u{2026}" : "")
-            .frame(maxWidth: .infinity)
-            .foregroundStyle(.secondary)
-            .onAppear { Task { await loadMore() } }
-        }
-      }
-      .font(.callout.monospaced())
-      .accessibilityIdentifier("execution-logs")
-    }
+        let reader = LogPageReader(source: source, sessionID: session)
+        let table = ExecutionLogList(stream: false, in: context)
+        table.identify("execution-logs")
+        reader.table = table
+        table.more = { reader.loadMore() }
+        table.follow { await reader.follow() }
+        return table
+      }, share: 1)
+    return column
+  }
+}
+
+private final class LogPageReader {
+  let source: ExecutionLogSource
+  let sessionID: String
+  weak var table: ExecutionLogList?
+  private var items: [ExecutionLogItem] = []
+  private var cursor: String?
+  private var pages = 0
+  private var loading = false
+  private var pageRead: Task<Void, Never>?
+
+  init(source: ExecutionLogSource, sessionID: String) {
+    self.source = source
+    self.sessionID = sessionID
   }
 
-  private func row(_ item: ExecutionLogItem, number: Int) -> some View {
-    DisclosureGroup(
-      isExpanded: Binding(
-        get: { opened.contains(number) },
-        set: { isOpen in
-          if isOpen { opened.insert(number) } else { opened.remove(number) }
-        })
-    ) {
-      Text(item.pretty).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-    } label: {
-      HStack(spacing: 6) {
-        Text("#\(number)").foregroundStyle(.secondary)
-        if !opened.contains(number) {
-          Text(item.compact).lineLimit(1).truncationMode(.tail)
-        }
-      }
-    }
-    .accessibilityIdentifier("execution-log-entry")
-  }
-
-  /// Reads the chosen session from its first item, then again every three seconds while its
-  /// agent works, keeping the pages already read.
-  private func follow() async {
-    items = []
-    next = nil
-    pages = 0
-    opened = []
-    failure = nil
-    await reload(pages: 1)
+  func follow() async {
+    guard let context = table?.context else { return }
+    table?.empty = LoadingCaptionView(title: "Loading…")
+    defer { pageRead?.cancel() }
     while !Task.isCancelled {
-      try? await Task.sleep(for: .seconds(3))
-      guard !Task.isCancelled else { return }
-      if source.isRunning() { await reload(pages: max(pages, 1)) }
+      if !loading {
+        await read(in: context, append: false)
+      }
+      repeat {
+        do { try await Task.sleep(for: .seconds(3)) } catch { return }
+      } while !source.isRunning()
     }
   }
 
-  /// Reads the first `count` pages again.
-  private func reload(pages count: Int) async {
-    isLoading = true
-    defer { isLoading = false }
-    var read: [ExecutionLogItem] = []
-    var cursor: String?
-    var loaded = 0
+  func loadMore() {
+    guard let context = table?.context, !loading, cursor != nil else { return }
+    pageRead?.cancel()
+    pageRead = Task { [weak self] in await self?.read(in: context, append: true) }
+  }
+
+  private func read(in context: NativeViewContext, append: Bool) async {
+    guard !Task.isCancelled, !loading else { return }
+    loading = true
+    defer { loading = false }
+    var partial: [ExecutionLogItem] = []
+    var position = append ? cursor : nil
+    var count = 0
     repeat {
-      switch await source.read(sessionID, cursor) {
+      let response = await source.read(sessionID, position)
+      guard !Task.isCancelled else { return }
+      switch response {
       case .success(let page):
-        read += page.items
-        cursor = page.next
-        loaded += 1
+        partial += page.items
+        position = page.next != position ? page.next : nil
+        count += 1
       case .failure(let error):
-        failure = error.message
+        table?.showFailure(error.message) { [weak self] in
+          guard let self else { return }
+          self.pageRead = Task { await self.read(in: context, append: append) }
+        }
         return
       }
-    } while loaded < count && cursor != nil
-    items = read
-    next = cursor
-    pages = loaded
-    failure = nil
-  }
-
-  private func loadMore() async {
-    guard let cursor = next, !isLoading else { return }
-    isLoading = true
-    defer { isLoading = false }
-    switch await source.read(sessionID, cursor) {
-    case .success(let page):
-      items += page.items
-      next = page.next
-      pages += 1
-    case .failure(let error):
-      failure = error.message
-    }
+    } while !append && count < pages && position != nil
+    cursor = position
+    pages = append ? pages + count : count
+    if append { partial = items + partial }
+    table?.empty = contentCaption("No Items", symbol: "doc.text", in: context)
+    table?.clearFailure()
+    guard partial != items || (cursor != nil) != table?.hasMore else { return }
+    items = partial
+    table?.hasMore = cursor != nil
+    table?.replace(
+      items.enumerated().map { index, item in
+        .init(number: UInt64(index + 1), timestamp: nil, compact: item.compact, pretty: item.pretty)
+      })
   }
 }

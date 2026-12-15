@@ -1,8 +1,8 @@
 import Foundation
-import SwiftUI
 import Testing
 
 @testable import OmnigentUIComponents
+@testable import OmnigentUITestSupport
 
 /// A transcript whose tab is hidden holds its rows' width, and takes the viewport's when shown.
 extension TranscriptRowWidthTests {

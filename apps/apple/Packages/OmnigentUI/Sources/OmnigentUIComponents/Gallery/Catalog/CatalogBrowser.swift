@@ -1,93 +1,179 @@
-public import SwiftUI
+import Observation
+public import OmnigentPlatform
 
-/// The component gallery: a searchable catalog of components, pages and flows, with an
-/// inspector for appearance, theme, device and accessibility, and snapshot export.
-public struct GalleryCatalogView: View {
-  @State private var settings = CatalogSettings()
-  @State private var selection: String?
-  @State private var search = ""
-  @State private var showsInspector = true
-  private let initialStateID: String?
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
-  /// Creates the gallery.
-  /// - Parameter initialEntryID: The entry to show first, for example
-  ///   `components.composer.composer`; the first entry when `nil` or unknown.
+/// A component catalog, pages and flows with shared preview and export settings.
+public struct GalleryCatalogView {
+  private let options: GalleryLaunchOptions
+
+  /// Opens the catalog at the specified entry when one is supplied.
   public init(initialEntryID: String? = nil) {
     var options = GalleryLaunchOptions()
     options.entryID = initialEntryID
     self.init(options: options)
   }
 
-  /// Creates the gallery from launch options: the entry, state and device to start on.
-  /// - Parameter options: Parsed launch options.
-  public init(options: GalleryLaunchOptions) {
-    let entries = GalleryCatalog.entries
-    let initial = options.entryID.flatMap { id in entries.first { $0.id == id }?.id }
-    _selection = State(initialValue: initial ?? entries.first?.id)
-    initialStateID = options.stateID
-    let settings = CatalogSettings()
+  /// Configures the catalog with its launch and preview options.
+  public init(options: GalleryLaunchOptions) { self.options = options }
+
+  /// Builds the catalog browser and the selected preview.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    CatalogBrowser(options: options, in: context)
+  }
+
+  /// Updates the mounted browser with the current launch options and appearance.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? CatalogBrowser)?.update(options: options, in: context)
+  }
+}
+
+@Observable final class CatalogSession {
+  let options: GalleryLaunchOptions
+  let settings = CatalogSettings()
+  var selection: String?
+  var search = ""
+  var collapsed: Set<String> = []
+  var step: String?
+  var live = false
+  var entry: CatalogEntry? { selection.flatMap(GalleryCatalog.entry) }
+  var results: [CatalogEntry] { GalleryCatalog.search(GalleryCatalog.entries, query: search) }
+
+  init(options: GalleryLaunchOptions) {
+    self.options = options
+    selection =
+      options.entryID.flatMap(GalleryCatalog.entry)?.id ?? GalleryCatalog.entries.first?.id
+    step = options.stateID
     if let screen = options.device.flatMap(CatalogScreen.init(id:)) {
       settings.device = screen.device
       settings.isLandscape = screen.isLandscape
       settings.isUnfolded = screen.isUnfolded
     }
     settings.showsFrame = options.frames
-    _settings = State(initialValue: settings)
   }
 
-  private var results: [CatalogEntry] {
-    GalleryCatalog.search(GalleryCatalog.entries, query: search)
-  }
-
-  private var entry: CatalogEntry? { selection.flatMap(GalleryCatalog.entry) }
-
-  /// The gallery.
-  public var body: some View {
-    NavigationSplitView {
-      CatalogSidebar(entries: results, selection: $selection, isSearching: !search.isEmpty)
-        .searchable(text: $search, placement: .sidebar, prompt: "Components, pages, flows")
-        .navigationTitle("Gallery")
-        .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 340)
-    } detail: {
-      Group {
-        if let entry {
-          CatalogEntryDetail(
-            entry: entry, settings: settings,
-            initialStateID: entry.states.contains { $0.id == initialStateID } ? initialStateID : nil
-          )
-          .id(entry.id)
-        } else {
-          ContentUnavailableView(
-            "Choose an Entry", systemImage: "square.grid.2x2",
-            description: Text(CatalogSidebar.summary(GalleryCatalog.entries)))
-        }
-      }
-      .inspector(isPresented: $showsInspector) {
-        CatalogInspector(settings: settings, current: entry, results: results)
-          .inspectorColumnWidth(min: 240, ideal: 280, max: 380)
-      }
-      .toolbar {
-        ToolbarItem(placement: .primaryAction) {
-          Button {
-            showsInspector.toggle()
-          } label: {
-            Label("Gallery Controls", systemImage: "slider.horizontal.3")
-          }
-          .help("Show or hide appearance, device and export controls")
-          .accessibilityIdentifier("gallery-inspector-toggle")
-        }
-      }
-    }
-    .accessibilityIdentifier("gallery")
+  func choose(_ entry: CatalogEntry) {
+    guard entry.id != selection else { return }
+    selection = entry.id
+    step = entry.state(options.stateID)?.id
+    live = false
   }
 }
 
-/// The catalog's sidebar: three sections, each grouped by area.
-struct CatalogSidebar: View {
-  let entries: [CatalogEntry]
-  @Binding var selection: String?
-  let isSearching: Bool
-  @State private var collapsed: Set<String> = []
+private final class CatalogBrowser: NativeLayoutView {
+  private var session: CatalogSession
+  private var inspectorModel: CatalogInspector
+  private var context: NativeViewContext
+  private let sidebar = NativeSlot()
+  private let inspector = NativeSlot()
+  private let main = NativeSlot()
+  private var showsSidebar = true
+  private var showsInspector = true
+
+  init(options: GalleryLaunchOptions, in context: NativeViewContext) {
+    let session = CatalogSession(options: options)
+    self.session = session
+    inspectorModel = CatalogInspector(session: session)
+    self.context = context
+    super.init(frame: .zero)
+    identify("gallery")
+    for pane in [sidebar, main, inspector] { addSubview(pane) }
+    update(options: options, in: context)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  func update(options: GalleryLaunchOptions, in context: NativeViewContext) {
+    if options != session.options {
+      session = CatalogSession(options: options)
+      inspectorModel = CatalogInspector(session: session)
+    }
+    self.context = context
+    self.context.presentationAnchor = self
+    sidebar.content = CatalogSidebar(session: session).makeView(in: self.context)
+    inspector.content = inspectorModel.makeView(in: self.context)
+    let column = NativeStack()
+    column.append(toolbar())
+    column.append(contentDivider())
+    column.append(CatalogEntryDetail(session: session, in: self.context), share: 1)
+    main.content = column
+  }
+
+  private func toolbar() -> NativeView {
+    let bar = NativeStack(.horizontal, spacing: 8, insets: .init(horizontal: 12, vertical: 6))
+    let list = ContentAction("Gallery", symbol: "sidebar.left", in: context) { [weak self] in
+      self?.toggleSidebar()
+    }
+    bar.append(list)
+    bar.appendSpace()
+    #if os(macOS)
+      let title = "Open in Window"
+      let symbol = "macwindow.badge.plus"
+    #else
+      let title = "Full Screen"
+      let symbol = "arrow.up.left.and.arrow.down.right"
+    #endif
+    let open = ContentAction(title, symbol: symbol, iconOnly: true, in: context) { [weak self] in
+      guard let self else { return }
+      self.session.openState(in: self.context)
+    }
+    open.identify("gallery-open-full")
+    open.explain("Show this state at full size with the window's own chrome")
+    bar.append(open)
+    let toggle = ContentAction(
+      "Gallery Controls", symbol: "slider.horizontal.3", iconOnly: true, in: context
+    ) { [weak self] in
+      self?.toggleInspector()
+    }
+    toggle.identify("gallery-inspector-toggle")
+    toggle.explain("Show or hide appearance, device and export controls")
+    bar.append(toggle)
+    return bar
+  }
+
+  private func toggleSidebar() {
+    if bounds.width < 710 {
+      context.presentSheet("Gallery") { [session] context in
+        CatalogSidebar(session: session).makeView(in: context, afterSelection: context.dismiss)
+      }
+    } else {
+      showsSidebar.toggle()
+      requestLayout()
+    }
+  }
+
+  private func toggleInspector() {
+    if bounds.width < 990 {
+      context.presentSheet("Gallery Controls") { [inspectorModel] in inspectorModel.makeView(in: $0)
+      }
+    } else {
+      showsInspector.toggle()
+      requestLayout()
+    }
+  }
+
+  override func arrange(in rect: CGRect) {
+    let left: CGFloat = showsSidebar && rect.width >= 710 ? 260 : 0
+    let right: CGFloat = showsInspector && rect.width >= 990 ? 280 : 0
+    sidebar.isHidden = left == 0
+    inspector.isHidden = right == 0
+    let rtl = isLayoutRightToLeft
+    sidebar.place(in: CGRect(x: rtl ? rect.maxX - left : 0, y: 0, width: left, height: rect.height))
+    main.place(
+      in: CGRect(x: rtl ? right : left, y: 0, width: rect.width - left - right, height: rect.height)
+    )
+    inspector.place(
+      in: CGRect(x: rtl ? 0 : rect.maxX - right, y: 0, width: right, height: rect.height))
+  }
+}
+
+struct CatalogSidebar {
+  let session: CatalogSession
 
   static func summary(_ entries: [CatalogEntry]) -> String {
     CatalogSection.allCases.map { section in
@@ -95,261 +181,73 @@ struct CatalogSidebar: View {
     }.joined(separator: ", ")
   }
 
-  var body: some View {
-    List(selection: $selection) {
-      ForEach(CatalogSection.allCases) { section in
-        let groups = GalleryCatalog.groups(entries, section: section)
-        if !groups.isEmpty {
-          Section {
-            ForEach(groups, id: \.area) { group in
-              DisclosureGroup(isExpanded: expanded("\(section.rawValue).\(group.area.rawValue)")) {
-                ForEach(group.entries) { entry in
-                  Label(entry.title, systemImage: entry.systemImage)
-                    .tag(entry.id)
-                    .accessibilityIdentifier("gallery-entry-\(entry.id)")
-                }
-              } label: {
-                Text(group.area.title)
-              }
-            }
-          } header: {
-            Text("\(section.title) \u{00B7} \(groups.reduce(0) { $0 + $1.entries.count })")
-          }
-        }
-      }
-    }
-    .overlay {
-      if entries.isEmpty {
-        ContentUnavailableView.search
-      }
-    }
-  }
-
-  private func expanded(_ key: String) -> Binding<Bool> {
-    Binding(
-      get: { isSearching || !collapsed.contains(key) },
-      set: { isExpanded in
-        if isExpanded { collapsed.remove(key) } else { collapsed.insert(key) }
+  func makeView(in context: NativeViewContext, afterSelection: @escaping @MainActor () -> Void = {})
+    -> NativeView
+  {
+    let search = NativeSlot()
+    let text = NativeValue(get: { session.search }, set: { session.search = $0 })
+    let field = SearchField(
+      "Components, pages, flows", text: text, identifier: "gallery-search",
+      submit: {
+        guard let result = session.results.first else { return }
+        session.choose(result)
+        afterSelection()
       })
-  }
-}
-
-/// One entry: its header, state picker or step list, and the canvases.
-struct CatalogEntryDetail: View {
-  let entry: CatalogEntry
-  @Bindable var settings: CatalogSettings
-  @State private var stateID: String?
-  @State private var showsLive = false
-  #if os(iOS)
-    @State private var showsFullScreen = false
-  #endif
-
-  init(entry: CatalogEntry, settings: CatalogSettings, initialStateID: String? = nil) {
-    self.entry = entry
-    _settings = Bindable(settings)
-    _stateID = State(initialValue: initialStateID)
+    search.mount(field, in: context)
+    let column = NativeStack(
+      spacing: 12, insets: .init(10), views: [context.formHeading("Gallery"), search])
+    let items = ObservedContent { groups(in: context, afterSelection: afterSelection) }
+    column.append(NativeScrollPane(content: items), share: 1)
+    column.backdrop = ThemeBackdrop(.card(tint: .surface), in: context, radius: 0)
+    return column
   }
 
-  private var state: CatalogState? { entry.state(stateID) }
-  private var screen: CatalogScreen { settings.screen(for: entry.canvas) }
-  private var showsAllStates: Bool { entry.section == .components && settings.showsAllStates }
-
-  var body: some View {
-    VStack(spacing: 0) {
-      CatalogEntryHeader(
-        entry: entry, stateID: $stateID, showsLive: $showsLive, showsStatePicker: !showsAllStates
-      )
-      Divider()
-      if showsLive, let live = entry.live {
-        CatalogLiveCanvas(make: live, settings: settings, screen: screen)
-      } else if entry.section == .flows {
-        CatalogFlowDetail(entry: entry, settings: settings, stepID: $stateID)
-      } else if showsAllStates {
-        CatalogStateGrid(entry: entry, states: entry.states, settings: settings)
-      } else if let state {
-        CatalogStateGrid(entry: entry, states: [state], settings: settings).id(state.id)
-      }
-    }
-    .toolbar {
-      ToolbarItem {
-        Button {
-          open()
-        } label: {
-          #if os(macOS)
-            Label("Open in Window", systemImage: "macwindow.badge.plus")
-          #else
-            Label("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right")
-          #endif
+  private func groups(
+    in context: NativeViewContext, afterSelection: @escaping @MainActor () -> Void
+  ) -> NativeView {
+    let entries = session.results
+    guard !entries.isEmpty else { return context.formDetail("No Results") }
+    let sections = NativeStack(spacing: 12)
+    for section in CatalogSection.allCases {
+      let groups = GalleryCatalog.groups(entries, section: section)
+      guard !groups.isEmpty else { continue }
+      let count = groups.reduce(0) { $0 + $1.entries.count }
+      sections.append(context.formHeading("\(section.title) · \(count)"))
+      for group in groups {
+        let key = "\(section.rawValue).\(group.area.rawValue)"
+        let expanded = !session.search.isEmpty || !session.collapsed.contains(key)
+        let toggle = ContentAction(
+          group.area.title, symbol: expanded ? "chevron.down" : "chevron.forward", in: context
+        ) {
+          if expanded { session.collapsed.insert(key) } else { session.collapsed.remove(key) }
         }
-        .help("Show this state at full size with the window's own chrome")
-        .disabled(state == nil)
-        .accessibilityIdentifier("gallery-open-full")
-      }
-    }
-    #if os(iOS)
-      .fullScreenCover(isPresented: $showsFullScreen) {
-        if let state {
-          CatalogFullScreen(state: state, settings: settings, canvas: entry.canvas) {
-            showsFullScreen = false
-          }
-        }
-      }
-    #endif
-  }
-
-  private func open() {
-    #if os(macOS)
-      guard let state else { return }
-      let layout = CatalogLayout(canvas: entry.canvas, screen: screen, framed: settings.showsFrame)
-      CatalogWindows.open(
-        title: "\(entry.title) \u{2014} \(state.title)", state: state,
-        context: settings.context(screen),
-        traits: settings.traits(settings.appearance.schemes[0], screen: screen), layout: layout)
-    #else
-      showsFullScreen = true
-    #endif
-  }
-}
-
-/// The title, summary, picker and note above the canvas.
-private struct CatalogEntryHeader: View {
-  let entry: CatalogEntry
-  @Binding var stateID: String?
-  @Binding var showsLive: Bool
-  let showsStatePicker: Bool
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      HStack(alignment: .firstTextBaseline) {
-        VStack(alignment: .leading, spacing: Theme.Spacing.extraSmall) {
-          Text(entry.title).font(.title2.weight(.semibold))
-          Text(entry.summary).foregroundStyle(.secondary)
-        }
-        Spacer()
-        if entry.live != nil {
-          Picker("Mode", selection: $showsLive) {
-            Text(entry.section == .flows ? "Steps" : "States").tag(false)
-            Text("Live").tag(true)
-          }
-          .pickerStyle(.segmented)
-          .labelsHidden()
-          .fixedSize()
-          .accessibilityIdentifier("gallery-mode")
-        }
-      }
-      HStack(spacing: Theme.Spacing.small) {
-        Text("\(entry.section.title) \u{00B7} \(entry.area.title)")
-        Text(entry.id).monospaced()
-        Spacer()
-        if showsStatePicker, entry.section != .flows, entry.states.count > 1, !showsLive {
-          Picker("State", selection: selected) {
-            ForEach(entry.states) { Text($0.title).tag($0.id) }
-          }
-          .fixedSize()
-          .accessibilityIdentifier("gallery-state")
-        }
-      }
-      .font(.caption)
-      .foregroundStyle(.secondary)
-      if let note = entry.state(stateID)?.note, entry.section != .flows, showsStatePicker {
-        Label(note, systemImage: "lightbulb").font(.callout).foregroundStyle(.secondary)
-      }
-    }
-    .padding(.horizontal, Theme.Spacing.extraLarge)
-    .padding(.vertical, Theme.Spacing.medium)
-  }
-
-  private var selected: Binding<String> {
-    Binding(
-      get: { entry.state(stateID)?.id ?? "" },
-      set: { stateID = $0 })
-  }
-}
-
-/// States laid out with each appearance side by side, pages in device frames scaled to fit.
-private struct CatalogStateGrid: View {
-  let entry: CatalogEntry
-  let states: [CatalogState]
-  @Bindable var settings: CatalogSettings
-
-  private var screen: CatalogScreen { settings.screen(for: entry.canvas) }
-  private var layout: CatalogLayout {
-    CatalogLayout(canvas: entry.canvas, screen: screen, framed: settings.showsFrame)
-  }
-  private var isPage: Bool { layout.isPage }
-
-  var body: some View {
-    GeometryReader { proxy in
-      ScrollView([.vertical, .horizontal]) {
-        VStack(alignment: .leading, spacing: Theme.Spacing.section) {
-          ForEach(states) { state in
-            VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-              if states.count > 1 {
-                Text(state.title).font(.headline)
-                if let note = state.note {
-                  Text(note).font(.callout).foregroundStyle(.secondary)
-                }
-              }
-              row(state, scale: scale(for: proxy.size))
+        sections.append(toggle)
+        if expanded {
+          let rows = NativeStack(spacing: 3, insets: .init(leading: 16))
+          for entry in group.entries {
+            let action = ContentAction(entry.title, symbol: entry.systemImage, in: context) {
+              session.choose(entry)
+              afterSelection()
             }
+            action.identify("gallery-entry-\(entry.id)")
+            let selected = entry.id == session.selection
+            #if os(macOS)
+              action.alignment = .left
+              action.state = selected ? .on : .off
+            #else
+              action.contentHorizontalAlignment = .leading
+              action.isSelected = selected
+            #endif
+            let background = NativeStack(views: [action])
+            if selected {
+              background.backdrop = ThemeBackdrop(.card(tint: .hover), in: context, radius: 6)
+            }
+            rows.append(background)
           }
-        }
-        .padding(Theme.Spacing.extraLarge)
-        // Two-axis scroll views center smaller content; keep it at the top leading corner.
-        .frame(minWidth: proxy.size.width, minHeight: proxy.size.height, alignment: .topLeading)
-      }
-    }
-  }
-
-  private func row(_ state: CatalogState, scale: CGFloat) -> some View {
-    let schemes = settings.appearance.schemes
-    return CatalogSideBySide(isHorizontal: isPage || layout.width * 2 < 1_500) {
-      ForEach(schemes, id: \.self) { scheme in
-        let canvas = CatalogCanvasView(
-          state: state, context: settings.context(screen),
-          traits: settings.traits(scheme, screen: screen), layout: layout
-        )
-        .id(CatalogCanvasID(state: state.id, scheme: scheme, layout: layout))
-        let label = "\(screen.title) \u{00B7} \(scheme == .dark ? "Dark" : "Light")"
-        if isPage {
-          CatalogPageFrame(layout: layout, label: label) {
-            canvas
-              .scaleEffect(scale, anchor: .topLeading)
-              .frame(
-                width: layout.width * scale, height: (layout.height ?? 0) * scale,
-                alignment: .topLeading)
-          }
-        } else {
-          CatalogComponentFrame(label: scheme == .dark ? "Dark" : "Light") { canvas }
+          sections.append(rows)
         }
       }
     }
-  }
-
-  /// Pages shrink to fit the visible area when Fit is on; components stay at actual size.
-  private func scale(for available: CGSize) -> CGFloat {
-    guard isPage, settings.fitsPages else { return 1 }
-    return layout.fitScale(in: available, columns: settings.appearance.schemes.count)
-  }
-}
-
-/// A canvas's identity: a new state, appearance or layout makes its view afresh.
-struct CatalogCanvasID: Hashable {
-  let state: String
-  let scheme: ColorScheme
-  let layout: CatalogLayout
-}
-
-/// Children in a row, or a column when they would be too wide.
-private struct CatalogSideBySide<Content: View>: View {
-  let isHorizontal: Bool
-  @ViewBuilder var content: Content
-
-  var body: some View {
-    if isHorizontal {
-      HStack(alignment: .top, spacing: Theme.Spacing.extraLarge) { content }
-    } else {
-      VStack(alignment: .leading, spacing: Theme.Spacing.extraLarge) { content }
-    }
+    return sections
   }
 }

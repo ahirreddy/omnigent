@@ -1,14 +1,20 @@
-import SwiftUI
+import OmnigentPlatform
 import Testing
 
 @testable import OmnigentUIComponents
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 @MainActor
 @Suite struct ToolDiffDocumentTests {
   @Test func refitsForWidthAndFontWithoutChangingThePatch() throws {
     let document = ToolDiffDocument()
-    let environment = EnvironmentValues()
-    let font = Font.system(size: 14, design: .monospaced)
+    let environment = NativeViewContext()
+    let font = NativeFont.monospacedSystemFont(ofSize: 14, weight: .regular)
     let patch = try #require(
       DiffSummary.parse(
         "@@ -1 +1 @@\n-previous\n+" + String(repeating: "👩🏽‍💻 next ", count: 24) + "\n"))
@@ -22,7 +28,9 @@ import Testing
     #expect(document.measure(wrappingAt: nil) == ideal)
     #expect(document.show(lines.dropLast(), font: font, in: environment))
     #expect(document.measure(wrappingAt: nil).height < ideal.height)
-    #expect(document.show(lines, font: .system(size: 28, design: .monospaced), in: environment))
+    #expect(
+      document.show(
+        lines, font: .monospacedSystemFont(ofSize: 28, weight: .regular), in: environment))
     #expect(document.measure(wrappingAt: nil).height > ideal.height)
     #expect(document.show([], font: font, in: environment))
     #expect(document.measure(wrappingAt: nil) == .zero)

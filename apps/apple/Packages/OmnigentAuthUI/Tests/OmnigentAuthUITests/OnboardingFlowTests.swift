@@ -3,7 +3,6 @@
   import Foundation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentAuthUI
@@ -18,11 +17,11 @@
     static func hosted(
       directory: ServerDirectory = ServerDirectory(), local: LocalSetupState? = ready,
       spy: AuthSpy, banner: AuthBanner? = nil, canInstall: Bool = true
-    ) -> OffscreenWindow<some View> {
+    ) -> OffscreenWindow<NSView> {
       let flow = OnboardingFlowView(
         directory: directory, prefill: "", banner: banner, localSetup: local, validator: .preview,
         actions: spy.actions(localSetup: spy.setup(canInstall: canInstall)))
-      return OffscreenWindow(flow.environment(\.openURL, spy.openURL), width: 620, height: 820)
+      return OffscreenWindow(flow, options: spy.options, width: 620, height: 820)
     }
   }
 
@@ -128,7 +127,7 @@
       try screen.clickFromEnd()
       await flush(screen)
       #expect(spy.log == ["setup recheck"])
-      screen.host.rootView = flow(OnboardingFixture.ready)
+      try screen.show(flow(OnboardingFixture.ready))
       await flush(screen)
       #expect(spy.log == ["setup recheck", "setup start"])
       #expect(try screen.allText().contains("Starting Omnigent"))
@@ -196,8 +195,9 @@
       try screen.clickFromEnd()
       await flush(screen)
       #expect(spy.log == ["setup start"])
-      screen.host.rootView = flow(
-        LocalSetupState(cli: .found, server: .failed("Port 6767 is in use.")))
+      try screen.show(
+        flow(
+          LocalSetupState(cli: .found, server: .failed("Port 6767 is in use."))))
       await flush(screen)
       let text = try screen.allText()
       #expect(text.contains("Omnigent didn\u{2019}t start"))

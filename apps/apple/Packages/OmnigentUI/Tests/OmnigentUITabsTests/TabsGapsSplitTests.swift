@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -12,10 +12,9 @@
   struct TabsGapsSplitTests {
     private let split = TabSplitState(leadingID: "one", trailingID: "two", focused: .leading)
 
-    private func view(_ actions: TabActions) -> OffscreenWindow<AnyView> {
-      let content = TabSplitView(split: split, actions: actions) { _ in Color.clear }
-        .frame(width: 900, height: 400)
-      return OffscreenWindow(AnyView(content), width: 900, height: 400)
+    private func view(_ actions: TabActions) -> OffscreenWindow<NSView> {
+      let content = TabSplitView(split: split, actions: actions) { _, _ in NSView() }
+      return OffscreenWindow(content.makeView(), width: 900, height: 400)
     }
 
     @Test("Resizing a mixed-axis workspace reuses its native grips and leaves pane clicks alone")
@@ -23,7 +22,7 @@
       let tree = PaneLayout<String>.pane("left").splitting("left", with: "top", axis: .columns)
         .splitting("top", with: "bottom", axis: .rows)
       let overlay = WorkspaceDividerOverlay(frame: NSRect(x: 0, y: 0, width: 900, height: 400))
-      let screen = OffscreenWindow(Color.clear, width: 1200, height: 600)
+      let screen = OffscreenWindow(NSView(), width: 1200, height: 600)
       defer { screen.close() }
       screen.host.addSubview(overlay)
       func hit(_ point: CGPoint) -> NSView? {
@@ -45,6 +44,10 @@
       let horizontal = try #require(
         hit(CGPoint(x: 700, y: 200)) as? WorkspaceDividerGrip)
       #expect(vertical !== horizontal)
+      #expect(vertical.focusRingMaskBounds.size == CGSize(width: 3, height: 36))
+      #expect(horizontal.focusRingMaskBounds.size == CGSize(width: 36, height: 3))
+      #expect(vertical.focusRingMaskBounds.midY == vertical.bounds.midY)
+      #expect(horizontal.focusRingMaskBounds.midX == horizontal.bounds.midX)
       #expect(hit(CGPoint(x: 70, y: 50)) == nil)
       overlay.setFrameSize(NSSize(width: 1200, height: 600))
       #expect(hit(CGPoint(x: 600, y: 60)) === vertical)
@@ -123,8 +126,8 @@
       let layout = PaneLayout<String>.pane("left").splitting("left", with: "top", axis: .columns)
         .splitting("top", with: "bottom", axis: .rows)
       let content = TabSplitView(tabs, shownID: "top", split: nil, layout: layout, actions: actions)
-      { _ in Color.clear }
-      let screen = OffscreenWindow(content, width: 900, height: 400)
+      { _, _ in NSView() }
+      let screen = OffscreenWindow(content.makeView(), width: 900, height: 400)
       defer { screen.close() }
       try screen.click(CGPoint(x: 450, y: 100))
       try screen.press(keyCode: 124, characters: "\u{F703}")
@@ -167,16 +170,13 @@
     @Test("The split items show only in a window that can split")
     func splitMenuGroup() {
       var actions = TabCommandActions()
-      let cannot = OffscreenWindow(SplitMenuGroup(actions: actions).frame(width: 300, height: 200))
-      defer { cannot.close() }
-      #expect(cannot.controlFrames.isEmpty)
+      #expect(OmnigentCommands.split(actions).isEmpty)
       actions.supportsSplit = true
       actions.toggleSplit = {}
       actions.focusPane = { _ in }
-      let can = OffscreenWindow(
-        VStack { SplitMenuGroup(actions: actions) }.frame(width: 300, height: 200))
-      defer { can.close() }
-      #expect(can.controlFrames.count == 3)
+      let items = OmnigentCommands.split(actions)
+      #expect(items.map(\.title) == ["Show Split View", "Focus Left Pane", "Focus Right Pane"])
+      #expect(items.allSatisfy { $0.run != nil })
     }
 
     @Test("The selected tab is the one the state names, if it's there")
@@ -188,7 +188,7 @@
 #endif
 
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   import UIKit
   @testable import OmnigentUIComponents

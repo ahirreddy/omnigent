@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 #if os(macOS)
   import AppKit
@@ -33,15 +33,3 @@ struct ComposerEditorActions {
   var beforeSend = false
   var spacing = Theme.Spacing.extraSmall
 }
-
-#if os(iOS)
-  struct ComposerEditorShortcut: View {
-    let command: ComposerEditorCommand
-    let action: @MainActor () -> Void
-
-    var body: some View {
-      Button(String(localized: command.title), action: action)
-        .keyboardShortcut(command.shortcut)
-    }
-  }
-#endif

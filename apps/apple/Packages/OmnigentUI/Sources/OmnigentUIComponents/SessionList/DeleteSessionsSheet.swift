@@ -1,9 +1,16 @@
-import SwiftUI
+import Observation
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// The web's delete confirmation for sessions with worktrees: a table of each session's local
 /// git branch with a checkbox to delete it too (opt-in, since it cannot be undone), and an
 /// All checkbox for several.
-struct DeleteSessionsSheet: View {
+struct DeleteSessionsSheet {
   /// The sessions to delete.
   let sessions: [SessionSummary]
   /// Each session's worktree branch, by session id; sessions without one are not listed.
@@ -14,38 +21,7 @@ struct DeleteSessionsSheet: View {
   /// That automations running from some of these sessions are deleted too.
   var automationNotice: String?
 
-  @State private var chosen: Set<String> = []
-
   private var withBranch: [SessionSummary] { sessions.filter { branches[$0.id] != nil } }
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
-      Text(title).font(.headline)
-      Text(
-        "This permanently deletes the \(sessions.count == 1 ? "session" : "sessions") and all "
-          + "\(sessions.count == 1 ? "its" : "their") history. This cannot be undone."
-      )
-      .foregroundStyle(.secondary)
-      if let automationNotice {
-        Label(automationNotice, systemImage: "exclamationmark.triangle.fill")
-          .symbolRenderingMode(.multicolor)
-          .fixedSize(horizontal: false, vertical: true)
-          .accessibilityIdentifier("delete-sessions-automation-notice")
-      }
-      if !withBranch.isEmpty { branchTable }
-      HStack {
-        Spacer()
-        Button("Cancel", role: .cancel, action: cancel)
-          .keyboardShortcut(.cancelAction)
-        Button("Delete", role: .destructive) { delete(chosen) }
-          .keyboardShortcut(.defaultAction)
-          .accessibilityIdentifier("delete-sessions-confirm")
-      }
-    }
-    .padding(Theme.Spacing.large)
-    .frame(width: 460)
-    .accessibilityIdentifier("delete-sessions-sheet")
-  }
 
   private var title: String {
     guard sessions.count == 1 else { return "Delete \(sessions.count) sessions?" }
@@ -65,65 +41,105 @@ struct DeleteSessionsSheet: View {
     }
   }
 
-  private var branchTable: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      Text(
-        "Optionally delete the local git branches of these worktree sessions. This is "
-          + "irreversible."
-      )
-      .font(.callout)
-      .foregroundStyle(.secondary)
-      if withBranch.count > 1 {
-        Toggle("All branches", isOn: allBinding)
-          .checkboxStyle()
-          .accessibilityIdentifier("delete-branches-all")
-      }
-      ScrollView {
-        VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-          ForEach(withBranch) { session in
-            Toggle(isOn: binding(session.id)) {
-              VStack(alignment: .leading, spacing: 2) {
-                Label(branches[session.id] ?? "", systemImage: "arrow.triangle.branch")
-                  .font(Theme.codeFont)
-                Text(session.title).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-              }
-            }
-            .checkboxStyle()
-            .accessibilityLabel("Delete branch \(branches[session.id] ?? "")")
-            .accessibilityIdentifier("delete-branch-checkbox")
-          }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-      }
-      .frame(maxHeight: 220)
+  @discardableResult
+  func present(in context: NativeViewContext) -> Bool {
+    let height = min(540, 290 + 52 * withBranch.count + (automationNotice == nil ? 0 : 52))
+    let selection = Selection()
+    return context.presentSheet(
+      title, size: CGSize(width: 460, height: height),
+      showsDone: false, onDismiss: { if !selection.answered { cancel() } },
+      content: { sheet in
+        makeView(in: sheet, selection: selection, dismiss: sheet.dismiss)
+      }) != nil
+  }
+
+  func makeView(in context: NativeViewContext) -> NativeView {
+    makeView(in: context, selection: Selection(), dismiss: {})
+  }
+
+  @Observable fileprivate final class Selection {
+    var chosen: Set<String> = []
+    var answered = false
+  }
+
+  private func makeView(
+    in context: NativeViewContext, selection: Selection,
+    dismiss: @escaping @MainActor () -> Void
+  ) -> NativeView {
+    let root = NativeStack(
+      .vertical, spacing: Theme.Spacing.medium, insets: ContentInsets(Theme.Spacing.large))
+    root.identify("delete-sessions-sheet")
+    let body = NativeStack(.vertical, spacing: Theme.Spacing.medium)
+    body.append(contentLabel(title, font: context.font(.headline)))
+    let subject = sessions.count == 1 ? "session and all its" : "sessions and all their"
+    body.append(
+      contentLabel(
+        "This permanently deletes the \(subject) history. This cannot be undone.",
+        font: context.font(.body), color: .secondaryText))
+    if let automationNotice {
+      let warning = contentCaption(
+        automationNotice, symbol: "exclamationmark.triangle.fill",
+        in: context)
+      warning.identify("delete-sessions-automation-notice")
+      body.append(warning)
     }
-    .padding(Theme.Spacing.medium)
-    .background(
-      Theme.failure.opacity(0.06), in: RoundedRectangle(cornerRadius: Theme.Radius.medium))
+    if !withBranch.isEmpty { body.append(branchTable(selection, in: context)) }
+    root.append(NativeScrollPane(content: body), share: 1)
+    let cancelButton = SidebarDialog.button("Cancel", role: .cancel, in: context) {
+      selection.answered = true
+      dismiss()
+      cancel()
+    }
+    let confirm = SidebarDialog.button(
+      "Delete", role: .destructive,
+      id: "delete-sessions-confirm", in: context
+    ) {
+      selection.answered = true
+      dismiss()
+      delete(selection.chosen)
+    }
+    root.append(SidebarDialog.footer([cancelButton, confirm]))
+    return root
   }
 
-  private func binding(_ id: String) -> Binding<Bool> {
-    Binding(
-      get: { chosen.contains(id) },
-      set: { isOn in
-        if isOn { chosen.insert(id) } else { chosen.remove(id) }
-      })
-  }
-
-  private var allBinding: Binding<Bool> {
-    Binding(
-      get: { withBranch.allSatisfy { chosen.contains($0.id) } },
-      set: { isOn in chosen = isOn ? Set(withBranch.map(\.id)) : [] })
-  }
-}
-
-extension View {
-  /// A checkbox on the Mac; the platform's switch elsewhere.
-  @ViewBuilder func checkboxStyle() -> some View {
-    #if os(macOS)
-      toggleStyle(.checkbox)
-    #else
-      self
-    #endif
+  private func branchTable(_ selection: Selection, in context: NativeViewContext) -> NativeView {
+    let list = NativeStack(
+      .vertical, spacing: Theme.Spacing.small,
+      insets: ContentInsets(Theme.Spacing.medium))
+    list.append(
+      contentLabel(
+        "Optionally delete the local git branches of these worktree sessions. This is irreversible.",
+        font: context.font(.callout), color: .secondaryText))
+    let sessions = withBranch
+    if sessions.count > 1 {
+      let ids = Set(sessions.map(\.id))
+      let all = NativeValue(
+        get: { selection.chosen == ids },
+        set: { selection.chosen = $0 ? ids : [] })
+      list.append(SidebarOption("All branches", value: all, id: "delete-branches-all", in: context))
+    }
+    for session in sessions {
+      guard let branch = branches[session.id] else { continue }
+      let value = NativeValue(
+        get: { selection.chosen.contains(session.id) },
+        set: { enabled in
+          if enabled {
+            selection.chosen.insert(session.id)
+          } else {
+            selection.chosen.remove(session.id)
+          }
+        })
+      let row = NativeStack(.vertical, spacing: 2)
+      row.append(
+        SidebarOption(
+          branch, value: value, id: "delete-branch-checkbox",
+          label: "Delete branch " + branch, font: Theme.codeFont, in: context))
+      row.append(
+        contentLabel(
+          session.title, font: context.font(.caption1),
+          color: .secondaryText, lines: 2))
+      list.append(row)
+    }
+    return list
   }
 }

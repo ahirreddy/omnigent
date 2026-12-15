@@ -1,18 +1,5 @@
 #if os(iOS)
-  import SwiftUI
   import UIKit
-
-  struct TurnRailNativeViewport: UIViewRepresentable {
-    let content: TurnRailContent
-
-    func makeUIView(context: Context) -> TurnRailMobileScroll { TurnRailMobileScroll() }
-
-    func updateUIView(_ view: TurnRailMobileScroll, context: Context) {
-      view.show(
-        content, enabled: context.environment.isEnabled,
-        reduceMotion: context.environment.accessibilityReduceMotion)
-    }
-  }
 
   final class TurnRailMobileScroll: UIView, UIScrollViewDelegate {
     private let scroll = UIScrollView()

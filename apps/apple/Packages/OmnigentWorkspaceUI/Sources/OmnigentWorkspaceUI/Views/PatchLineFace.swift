@@ -1,5 +1,5 @@
 import CoreText
-import SwiftUI
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
@@ -43,17 +43,7 @@ enum PatchLineFace: Equatable {
     return false
   }
 
-  func size(_ proposal: ProposedViewSize, natural: CGFloat) -> CGSize {
-    let proposed = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? natural
-    let width =
-      switch self {
-      case .unified: max(natural, proposed)
-      case .side: proposed
-      }
-    return CGSize(width: width, height: WorkspaceTheme.lineHeight)
-  }
-
-  func attributedSource(highlight: Range<Int>?, font: PlatformFont, scheme: ColorScheme)
+  func attributedSource(highlight: Range<Int>?, font: PlatformFont, scheme: InterfaceScheme)
     -> NSAttributedString
   {
     let text = DiffText.display(self.text)
@@ -64,7 +54,7 @@ enum PatchLineFace: Equatable {
     #endif
     let result = NSMutableAttributedString(
       string: text, attributes: [.font: font, .foregroundColor: foreground])
-    let mark: (Range<String.Index>?, Color)?
+    let mark: (Range<String.Index>?, NativeColor)?
     if let highlight {
       mark = (DiffText.match(highlight, in: text), WorkspaceTheme.matchBackground(scheme))
     } else if case .side(let cell?) = self {
@@ -82,7 +72,7 @@ enum PatchLineFace: Equatable {
           .map { UIFont(descriptor: $0, size: font.pointSize) } ?? font
       #endif
       result.addAttributes(
-        [.backgroundColor: PlatformColor(mark.1), .font: bold], range: NSRange(range, in: text))
+        [.backgroundColor: mark.1, .font: bold], range: NSRange(range, in: text))
     }
     return result
   }

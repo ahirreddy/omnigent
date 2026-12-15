@@ -1,6 +1,5 @@
 #if os(iOS)
   import OmnigentPlatform
-  import SwiftUI
   import UIKit
 
   /// A standalone tool call in live or historical chat. The closed row has only UIKit controls.
@@ -17,8 +16,6 @@
     private var clock: Task<Void, Never>?
     private let details = TranscriptCollectionHostedContent()
     private var nativeDetails: MobileToolDetails?
-    private enum DetailFace { case unresolved, native, hosted }
-    private var detailFace = DetailFace.unresolved
     private var height: CGFloat = 0
     private(set) var shown: TranscriptTableShown?
     var kind: TranscriptTableCellKind? { .native(.tools) }
@@ -62,7 +59,6 @@
       {
         if self.entry?.id != entry.id { closeNativeDetails() }
         self.entry = entry
-        detailFace = .unresolved
         diff = entry.cardDiff
         presentation = TranscriptShellPresentation(entry, diff: diff?.summary)
         setCopyActions(entry)
@@ -104,10 +100,7 @@
     }
 
     private func showDetails(_ entry: ToolEntry, width: CGFloat) {
-      if detailFace == .unresolved {
-        detailFace = entry.attachments.contains { $0.previewableImage != nil } ? .hosted : .native
-      }
-      if detailFace == .native, style.environment.values != nil {
+      if style.environment.values != nil {
         if nativeDetails == nil {
           details.close()
           let content = MobileToolDetails(style: style, disclosures: disclosures)
@@ -123,7 +116,7 @@
         let root = TranscriptShellDetails(
           entry: entry, diff: diff, width: width, environment: style.environment,
           disclosures: disclosures)
-        details.show(root, in: self, width: width) { [weak self] in self?.detailsChanged() }
+        details.show(root, in: self) { [weak self] in self?.detailsChanged() }
       }
     }
 

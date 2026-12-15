@@ -1,12 +1,13 @@
+import AppKit
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentRemoteBrowser
 import OmnigentTerminalStores
 import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
 import OmnigentViewTextReading
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -60,7 +61,7 @@ struct TabRestorationTests {
     }
   }
 
-  private final class Restored {
+  final class Restored {
     var pages: [SidebarDestination?] = []
   }
 
@@ -69,7 +70,7 @@ struct TabRestorationTests {
     let browser: FakeBrowserHost
     let persistence: TabPersistence
     let context: TabWindowContext
-    let screen: OffscreenWindow<AnyView>
+    let screen: OffscreenWindow<NSView>
     let restored: Restored
     let directory: URL
   }
@@ -88,9 +89,16 @@ struct TabRestorationTests {
     let browser = FakeBrowserHost()
     let context = TabWindowContext(persistence: persistence, browser: browser)
     let restored = Restored()
-    let view = Color.clear.modifier(SessionTabsLifecycle(session: session)).modifier(
-      TabRestoration(session: session, context: context) { restored.pages.append($0) })
-    let screen = OffscreenWindow(AnyView(view), width: 300, height: 200)
+    let binding = TabRestorationBinding(session: session, context: context) {
+      restored.pages.append($0)
+    }
+    let view = NativeSlot(frame: .zero)
+    var watch: Task<Void, Never>?
+    view.attachmentDidChange = { attached in
+      watch?.cancel()
+      if attached { watch = Task { await binding.observe() } }
+    }
+    let screen = OffscreenWindow(view, width: 300, height: 200)
     try await settle(screen, until: "the binding") { !restored.pages.isEmpty }
     return Bound(
       session: session, browser: browser, persistence: persistence, context: context,

@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -13,7 +13,7 @@
     func iconMarks() {
       let icon = MacTabFaceIcon(frame: NSRect(x: 0, y: 0, width: 16, height: 16))
       var tab = TabFixture.tab("tools", .terminal, isPinned: true)
-      let environment = EnvironmentValues()
+      let environment = NativeViewContext()
       icon.show(tab, selected: true, environment: environment)
       #expect(icon.subviews.count == 1)
       tab.status = .needsYou
@@ -48,7 +48,7 @@
           tabs: [target, chat], activeID: chat.id, isFocused: true, isSplit: true,
           isInTitlebar: false, numberedPanes: [target], actions: actions, drag: nil, origin: .zero,
           dragChanged: { _, _, _, _ in }, dragEnded: { _, _ in }, pinned: false),
-        environment: EnvironmentValues())
+        environment: NativeViewContext())
       let menu = try #require(rail.buttons.last?.currentMenu())
       menu.update()
       #expect(menu.item(withTitle: "Close Tab")?.isEnabled == false)
@@ -79,13 +79,51 @@
       #expect(origin(0, 100, width: 400) == 100)
     }
 
+    @Test(
+      "A status-only update leaves both tab viewports idle while drag still repositions the tab")
+    func statusDoesNotReflow() throws {
+      let section = MacTabStripSectionView(frame: NSRect(x: 0, y: 0, width: 480, height: 36))
+      let pinned = TabFixture.tab("pinned", isPinned: true)
+      var chat = TabFixture.tab("chat")
+      func show(_ drag: TabDrag? = nil) {
+        section.update(
+          TabStripSection(
+            tabs: [pinned, chat], numberedPanes: [], activeID: pinned.id, isFocused: true,
+            isSplit: false, isInTitlebar: false, actions: TabActions(), drag: drag,
+            dragChanged: { _, _, _, _ in }, dragEnded: { _, _ in },
+            moveDroppedTab: { _, _ in false }),
+          origin: .zero, environment: .init())
+      }
+      show()
+      section.layoutSubtreeIfNeeded()
+      let viewports = section.subviews.compactMap { $0 as? MacTabScrollViewport }
+      let scroll = try #require(
+        viewports.flatMap(\.subviews).compactMap { $0 as? NSScrollView }.first)
+      let rail = try #require(scroll.documentView as? MacTabStripGroupView)
+      let button = try #require(rail.buttons.first)
+      let start = button.frame
+      #expect(viewports.count == 2 && start.width > 0)
+      chat.status = .needsYou
+      show()
+      #expect(button.accessibilityHelp()?.contains("Needs you") == true)
+      #expect(!section.needsLayout)
+      #expect(viewports.allSatisfy { !$0.needsLayout })
+      #expect(!rail.needsLayout)
+      show(TabDrag(id: chat.id, offset: 14))
+      section.layoutSubtreeIfNeeded()
+      #expect(button.frame.minX == start.minX + 14)
+      show()
+      section.layoutSubtreeIfNeeded()
+      #expect(button.frame == start)
+    }
+
     @Test("Switching other tabs keeps a native face in place and its actions current")
     func unchangedButtons() throws {
       let rail = MacTabStripGroupView(frame: .zero)
       var other = TabFixture.tab("other")
       other.viewMode = .chat
       let tabs = [TabFixture.tab("one"), other, TabFixture.tab("two")]
-      var environment = EnvironmentValues()
+      var environment = NativeViewContext()
       let previous = TabSpy()
       let current = TabSpy()
       func update(_ id: String, actions: TabActions) {
@@ -132,7 +170,7 @@
           tabs: tabs, activeID: id, isFocused: true, isSplit: false, isInTitlebar: false,
           numberedPanes: [], actions: TabActions(), drag: nil, origin: .zero,
           dragChanged: { _, _, _, _ in }, dragEnded: { _, _ in }, pinned: false)
-        viewport.update(strip, environment: EnvironmentValues())
+        viewport.update(strip, environment: NativeViewContext())
         viewport.layoutSubtreeIfNeeded()
       }
       update("tab0")

@@ -3,7 +3,7 @@
 
   /// One document's text view, the layers behind its code blocks, tables, quotes and rules, and
   /// the controls over them. It lays out once per width and keeps that layout, so showing it
-  /// again draws without typesetting. A table cell or a SwiftUI row hosts it through
+  /// again draws without typesetting. Table cells and Markdown rows measure it with
   /// ``fittingSize(for:fillsWidth:)``.
   final class MessageTextContentView: NSView, NSTextViewDelegate {
     var copyFileCitation: (@MainActor (String) -> Void)? {
@@ -34,6 +34,7 @@
     lazy var spans = MessageTextBlockSpan.spans(in: document.text)
     /// Code blocks whose long lines scroll sideways instead of wrapping.
     private var unwrapped: Set<Int> = []
+    var wrappingChanged: (() -> Void)?
     /// Blocks whose text is hidden here, drawn by a copy that scrolls sideways.
     var hiddenBlocks: Set<Int> = []
     /// The copies drawing blocks that scroll sideways, by block.
@@ -67,7 +68,7 @@
       configureTextView()
       addSubview(layers)
       addSubview(textView)
-      // Accessibility reads the text as SwiftUI's renderer exposes it, not as one text area.
+      // VoiceOver steps through individual blocks, links and controls.
       textView.setAccessibilityElement(false)
     }
 
@@ -212,6 +213,7 @@
       guard wraps == unwrapped.contains(block) else { return }
       if wraps { unwrapped.remove(block) } else { unwrapped.insert(block) }
       forgetLayout()
+      wrappingChanged?()
     }
 
     /// Forgets every width's layout, after the text or its wrapping changed; whoever hosts the
@@ -334,7 +336,9 @@
           let range = NSTextRange(location: start, end: end)
         else { continue }
         layout.enumerateTextSegments(in: range, type: .standard) { _, frame, _, _ in
-          rects.append(Self(rect: frame, url: link.url))
+          // TextKit can repeat the final segment at the document boundary.
+          let segment = Self(rect: frame, url: link.url)
+          if rects.last != segment { rects.append(segment) }
           return true
         }
       }

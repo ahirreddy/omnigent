@@ -1,5 +1,5 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
   /// A selectable patch with its filename, counts, copy action and folded tail.
@@ -37,13 +37,13 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-    func show(_ next: DiffView, in environment: EnvironmentValues) {
+    func show(_ next: DiffView, in environment: NativeViewContext) {
       let patchChanged = card?.diff != next.diff
       card = next
       mirrored = environment.layoutDirection == .rightToLeft
       pixel = 1 / max(1, environment.displayScale)
-      let context = environment.fontResolutionContext
-      files.font = Theme.Typography.section.resolve(in: context).ctFont as UIFont
+      let context = environment
+      files.font = Theme.Typography.section
       files.textAlignment = mirrored ? .right : .left
       files.text = next.fileNames
       help.defaultToolTip = next.diff.files.joined(separator: "\n")
@@ -59,7 +59,7 @@
       let hidden = next.diff.lines.count - next.maxLines
       remaining.isHidden = hidden <= 0 || next.showAll != nil
       expand.isHidden = hidden <= 0 || next.showAll == nil
-      remaining.font = Font.caption.resolve(in: context).ctFont as UIFont
+      remaining.font = context.font(.caption1)
       remaining.textAlignment = mirrored ? .right : .left
       if !remaining.isHidden {
         remaining.text = String(localized: "\(hidden) more lines", locale: environment.locale)
@@ -69,7 +69,7 @@
         expand.setTitle(ShowAllButton.title(hidden), for: .normal)
         expand.isEnabled = environment.isEnabled
       }
-      backgroundColor = UIColor(Color(Theme.codeBackground.resolve(in: environment)))
+      backgroundColor = Theme.codeBackground.resolved(in: environment)
       layer.borderWidth = pixel
       let border = UIColor.separator.withAlphaComponent(0.6)
       layer.borderColor = border.cgColor
@@ -80,17 +80,16 @@
       setNeedsLayout()
     }
 
-    private func configureCounts(_ diff: DiffSummary, in environment: EnvironmentValues) {
+    private func configureCounts(_ diff: DiffSummary, in environment: NativeViewContext) {
       let font =
-        Font.caption.monospacedDigit().weight(.medium).resolve(
-          in: environment.fontResolutionContext
-        ).ctFont as UIFont
+        UIFont.monospacedDigitSystemFont(
+          ofSize: environment.font(.caption1).pointSize, weight: .medium)
       let value = NSMutableAttributedString(string: "")
       for (count, sign, tint) in [
         (diff.added, "+", ThemeColor.diffAdded), (diff.removed, "−", ThemeColor.diffRemoved),
       ] where count > 0 {
         let prefix = value.length == 0 ? "" : " "
-        let color = UIColor(tint.resolve(in: environment))
+        let color = tint.resolve(in: environment)
         value.append(
           NSAttributedString(
             string: "\(prefix)\(sign)\(count)", attributes: [.font: font, .foregroundColor: color]))

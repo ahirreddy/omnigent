@@ -2,7 +2,6 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentUIComponents
@@ -23,7 +22,7 @@
 
     private func screen(
       _ phase: HarnessFixSheetState.Phase, isChecking: Bool = false
-    ) -> OffscreenWindow<some View> {
+    ) -> OffscreenWindow<NSView> {
       let state = HarnessFixSheetState(
         title: "Switch Account", hostName: "Mac", phase: phase, isChecking: isChecking)
       let actions = actions
@@ -175,7 +174,7 @@
         loginCommand: login)
     }
 
-    private func screen(_ state: HarnessSetupSheetState) -> OffscreenWindow<some View> {
+    private func screen(_ state: HarnessSetupSheetState) -> OffscreenWindow<NSView> {
       let actions = actions
       return sheetScreen { HarnessSetupSheet(state: state, actions: actions) }
     }

@@ -1,10 +1,10 @@
 import AppKit
 import OmnigentAppUI
 import OmnigentDesktop
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
 import OmnigentViewTesting
-import SwiftUI
 import Testing
 
 #if OMNIGENT_CHROMIUM
@@ -14,6 +14,48 @@ import Testing
 #endif
 
 extension ServerWindowRootTests {
+  @Test func workspaceCanvasFollowsTheWindowTheme() async throws {
+    let scratch = try TestScratch(launchArguments: ["-OmnigentDemo"])
+    defer { scratch.remove() }
+    let theme = scratch.services.theme
+    theme.mode = .dark
+    theme.paletteID = "nord"
+    let binding = WindowBinding(ServerWindowID(serverURL: URL(string: ServerSession.demoServerURL)))
+    let screen = OffscreenWindow(
+      binding.view(services: scratch.services), width: 1200, height: 800, appearance: .aqua,
+      styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView])
+    screen.window.toolbarStyle = .unified
+    defer { screen.close() }
+    let registry = scratch.desktop.registry
+    let instance = binding.id.instance
+    try #require(try await waitFor { registry.entry(instance)?.isReady == true })
+    await screen.settleTasks()
+    registry.deliver(.conversation(sessionID: "demo-notes"), to: instance)
+    try #require(try await waitFor { registry.entry(instance)?.viewedSessionID == "demo-notes" })
+    await screen.settleTasks()
+    #expect(screen.window.appearance?.name == .darkAqua)
+    let canvas = try #require(
+      screen.drawnViews.compactMap { $0 as? ThemeBackdrop }.first {
+        $0.bounds.width > 700 && $0.bounds.height > 600
+      })
+    let dark = try #require(theme.theme.palette(for: .dark).canvas).resolved(
+      in: NativeViewContext(view: canvas))
+    #expect(canvas.layer?.backgroundColor == dark.cgColor)
+    #expect(screen.window.titlebarAppearsTransparent)
+    #expect(screen.window.backgroundColor == dark)
+    try #require(
+      try await waitFor {
+        let visible = screen.window.toolbar?.visibleItems ?? []
+        let ids = Set(visible.map(\.itemIdentifier.rawValue))
+        return ids.isSuperset(of: ["workspace.tabs", "workspace.controls", "workspace.actions"])
+      })
+    theme.mode = .light
+    await screen.settleTasks()
+    #expect(screen.window.appearance?.name == .aqua)
+    #expect(canvas.layer?.backgroundColor != dark.cgColor)
+    #expect(screen.window.backgroundColor != dark)
+  }
+
   @Test func replacingContentPreservesTheWorkspaceUntilTheWindowCloses() async throws {
     var sessions: [ServerSession] = []
     let scratch = try TestScratch(
@@ -27,7 +69,7 @@ extension ServerWindowRootTests {
     let registry = scratch.desktop.registry
     let binding = WindowBinding(ServerWindowID(serverURL: URL(string: ServerSession.demoServerURL)))
     let instance = binding.id.instance
-    let root = { AnyView(Host(binding: binding, services: scratch.services)) }
+    let root = { binding.view(services: scratch.services) }
     let screen = OffscreenWindow(root(), width: 1080, height: 720)
     defer { screen.close() }
     try #require(try await waitFor { registry.entry(instance)?.isReady == true })
@@ -40,7 +82,7 @@ extension ServerWindowRootTests {
     try arrange(tabs)
     let saved = tabs.snapshot
 
-    screen.host.rootView = AnyView(Color.clear)
+    screen.host.subviews = []
     await screen.settleTasks()
     #expect(registry.entry(instance)?.isReady == false)
     first.tabs.agentHeldSessions = ["demo-design"]
@@ -48,7 +90,7 @@ extension ServerWindowRootTests {
     first.tabs.agentHeldSessions = []
     #expect(try await waitFor { !first.openSessionIDs.contains("demo-design") })
     #expect(first.tabs.current === tabs)
-    screen.host.rootView = root()
+    mount(root(), in: screen.host)
     try #require(try await waitFor { registry.entry(instance)?.isReady == true })
     #expect(sessions.count == 1)
     #expect(first.tabs.current === tabs)
@@ -65,8 +107,8 @@ extension ServerWindowRootTests {
     let url = URL(string: ServerSession.demoServerURL)
     let first = WindowBinding(ServerWindowID(serverURL: url))
     let second = WindowBinding(ServerWindowID(serverURL: url))
-    let notes = OffscreenWindow(Host(binding: first, services: scratch.services))
-    let design = OffscreenWindow(Host(binding: second, services: scratch.services))
+    let notes = OffscreenWindow(first.view(services: scratch.services))
+    let design = OffscreenWindow(second.view(services: scratch.services))
     defer {
       notes.close()
       design.close()
@@ -88,9 +130,9 @@ extension ServerWindowRootTests {
     let desktop = scratch.isolation.makeDesktop()
     let reopened = scratch.isolation.makeServices(
       desktop: desktop, launchArguments: ["-OmnigentDemo"])
-    let other = OffscreenWindow(Host(binding: second, services: reopened))
+    let other = OffscreenWindow(second.view(services: reopened))
     defer { other.close() }
-    let original = OffscreenWindow(Host(binding: first, services: reopened))
+    let original = OffscreenWindow(first.view(services: reopened))
     defer { original.close() }
     let restored = desktop.registry
     try #require(
@@ -115,20 +157,26 @@ extension ServerWindowRootTests {
     }
   }
 
+  private func mount(_ view: NSView, in container: NSView) {
+    view.frame = container.bounds
+    view.autoresizingMask = [.width, .height]
+    container.addSubview(view)
+  }
+
   private func checkDetachedLinkAndClose(
-    _ screen: OffscreenWindow<AnyView>, root: () -> AnyView, scratch: TestScratch, instance: UUID
+    _ screen: OffscreenWindow<NSView>, root: () -> NSView, scratch: TestScratch, instance: UUID
   ) async throws {
     let registry = scratch.desktop.registry
-    screen.host.rootView = AnyView(Color.clear)
+    screen.host.subviews = []
     await screen.settleTasks()
     let link = DeepLinkRoute.conversation(sessionID: "demo-design")
     registry.deliver(link, to: instance)
     #expect(registry.pendingRoute(for: instance) == link)
-    screen.host.rootView = root()
+    mount(root(), in: screen.host)
     #expect(try await waitFor { registry.entry(instance)?.viewedSessionID == "demo-design" })
     #expect(registry.pendingRoute(for: instance) == nil)
     let workspace = scratch.services.workspace(for: instance)
-    screen.host.rootView = AnyView(Color.clear)
+    screen.host.subviews = []
     await screen.settleTasks()
     screen.window.close()
     #expect(registry.entry(instance) == nil)

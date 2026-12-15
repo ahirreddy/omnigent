@@ -1,5 +1,11 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// A `sys_advise_models` call read as the web's `SmartRoutingCard` reads it: the dispatches the
 /// orchestrator planned, from its arguments, and the model Smart Routing sized for each, from
@@ -121,79 +127,49 @@ nonisolated struct SmartRoutingPlan: Hashable, Sendable {
 /// A Smart Routing plan as a card: each planned dispatch with its worker, the recommended
 /// model and why, or the dispatcher's message when no plan came back; the raw answer is one
 /// disclosure away.
-struct SmartRoutingCardView: View {
+struct SmartRoutingCardView {
   let plan: SmartRoutingPlan
   let isJudging: Bool
   let output: String?
 
-  @State private var showsRaw = false
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      header
-      if !isJudging, !plan.isSized {
-        Text(output ?? SmartRoutingPlan.missingDecision)
-          .font(.callout)
-          .foregroundStyle(.secondary)
-          .textSelection(.enabled)
-      } else {
-        ForEach(Array(plan.tasks.enumerated()), id: \.offset) { _, task in row(task) }
-      }
-      if showsRaw, let output {
-        CodeBlockView(code: output, language: "json", maxLines: 30)
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let stack = NativeStack(.vertical, spacing: Theme.Spacing.small)
+    let face = StandaloneRoutingFace(self, context: context)
+    stack.append(face)
+    if let output, !output.isEmpty {
+      let raw = NativeSlot(frame: .zero)
+      raw.isHidden = true
+      stack.append(raw)
+      face.header.toggleRaw = { [weak raw, weak face] in
+        guard let raw, let face else { return }
+        if raw.content == nil {
+          raw.content = CodeBlockView(code: output, language: "json", maxLines: 30).makeView(
+            in: context)
+        }
+        raw.isHidden.toggle()
+        face.header.showDisclosure(!raw.isHidden)
+        raw.invalidateMeasurement()
       }
     }
-    .padding(Theme.Spacing.small)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .cardSurface(cornerRadius: Theme.Radius.small)
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("smart-routing-card")
+    return stack.named("smart-routing-card")
+  }
+}
+
+private final class StandaloneRoutingFace: NativeLayoutView {
+  let header = TranscriptRoutingFace(frame: .zero)
+  init(_ model: SmartRoutingCardView, context: NativeViewContext) {
+    super.init(frame: .zero)
+    let style = TranscriptTableEnvironment.styled(context, disclosures: .init())
+    header.show(model.plan, judging: model.isJudging, output: model.output, style: style)
+    header.showDisclosure(false)
+    addSubview(header)
   }
 
-  private var header: some View {
-    HStack(spacing: Theme.Spacing.extraSmall) {
-      Image(systemName: "brain").foregroundStyle(.secondary).accessibilityHidden(true)
-      Text("Smart routing").fontWeight(.medium)
-      Text(plan.status(judging: isJudging)).foregroundStyle(.secondary)
-      if isJudging { ProgressView().controlSize(.mini) }
-      Spacer(minLength: 0)
-      if output != nil {
-        Button {
-          showsRaw.toggle()
-        } label: {
-          Image(systemName: showsRaw ? "chevron.down" : "chevron.right")
-            .accessibilityLabel("Show raw routing response")
-        }
-        .buttonStyle(.borderless)
-        .help("Show raw routing response")
-      }
-    }
-    .font(.callout)
-  }
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
 
-  private func row(_ task: SmartRoutingPlan.Task) -> some View {
-    VStack(alignment: .leading, spacing: 2) {
-      HStack(spacing: Theme.Spacing.small) {
-        Text(task.title).font(.callout.monospaced()).lineLimit(1).truncationMode(.tail)
-        if !task.agent.isEmpty {
-          Text("\u{2192} \(task.agent)").font(.callout).foregroundStyle(.tertiary).lineLimit(1)
-        }
-        Spacer(minLength: Theme.Spacing.small)
-        if let model = task.model {
-          Text(SmartRoutingPlan.shortModelName(model))
-            .font(.caption2.monospaced().weight(.medium))
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(.quaternary, in: Capsule())
-            .help(model)
-        } else {
-          Text(isJudging ? "Sizing\u{2026}" : "\u{2014}").font(.callout).foregroundStyle(.tertiary)
-        }
-      }
-      if !task.rationale.isEmpty {
-        Text(task.rationale).font(.callout).foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
-      }
-    }
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    let width = limit.width ?? Theme.transcriptWidth
+    return CGSize(width: width, height: header.fit(width: width))
   }
 }

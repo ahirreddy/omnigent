@@ -1,187 +1,105 @@
 #if os(macOS)
   import AppKit
-  import OmnigentWorkspaceUI
-  import SwiftUI
+  import OmnigentPlatform
 
-  struct MacWorkspaceInspector<Panel: View>: View {
-    let session: String
-    let selection: InspectorTab?
-    let retainsFiles: Bool
-    let commands: InspectorTrailingControls
-    let sections: [InspectorMenuSection]
-    let isMaximized: Bool
-    let heading: String?
-    var search: ContentSearchPanel?
-    let panel: Panel
+  struct MacInspectorSplit: NativeControlConfiguration {
+    typealias Coordinator = Void
+    typealias Control = InspectorSplitController
+    let content: NSView
 
-    var body: some View { InspectorEnvironmentBridge(model: self) }
-  }
+    func makeControl(context: Context) -> InspectorSplitController {
+      let controller = InspectorSplitController()
+      controller.install(content)
+      return controller
+    }
 
-  @MainActor @Observable private final class InspectorEnvironment {
-    var values = EnvironmentValues()
-    @ObservationIgnored var initialized = false
-  }
-
-  private struct InspectorEnvironmentBridge<Panel: View>: View {
-    let model: MacWorkspaceInspector<Panel>
-    @State private var inherited = InspectorEnvironment()
-
-    var body: some View {
-      InspectorPanelRepresentable(model: model, inherited: inherited)
-        .background {
-          InspectorEnvironmentReader(inherited: inherited).equatable().frame(width: 0, height: 0)
-            .accessibilityHidden(true)
-        }
+    func refresh(_ control: InspectorSplitController, context: Context) {
+      control.main.content = content
     }
   }
 
-  // The retained slot inherits arbitrary environment keys independently of header updates.
-  private struct InspectorEnvironmentReader: NSViewRepresentable, Equatable {
-    let inherited: InspectorEnvironment
-    @Environment(\.self) private var values
-    init(inherited: InspectorEnvironment) { self.inherited = inherited }
-    nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.inherited === rhs.inherited }
-    func makeNSView(context: Context) -> NSView { NSView() }
-    func updateNSView(_ view: NSView, context: Context) {
-      inherited.values = values
-      inherited.initialized = true
+  /// Hidden conversations keep the viewport used for their latest text layout.
+  final class ConversationColumn: NativeSlot {
+    // The split controller sets the column width, independently of its last viewport.
+    override var intrinsicContentSize: NSSize {
+      NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
+    }
+
+    var hiddenTab = false {
+      didSet { if oldValue != hiddenTab { requestLayout() } }
+    }
+
+    override func arrange(in rect: CGRect) {
+      if !hiddenTab || content?.frame.isEmpty != false { super.arrange(in: rect) }
     }
   }
 
-  private struct InspectorPanelRepresentable<Panel: View>: NSViewRepresentable {
-    let model: MacWorkspaceInspector<Panel>
-    let inherited: InspectorEnvironment
-    func makeNSView(context: Context) -> MacInspectorPanelView<Panel> { MacInspectorPanelView() }
-    func updateNSView(_ view: MacInspectorPanelView<Panel>, context: Context) {
-      if !inherited.initialized {
-        inherited.values = context.environment
-        inherited.initialized = true
+  final class InspectorSplitController: NSSplitViewController {
+    let main = ConversationColumn(frame: .zero)
+    let inspector = NativeLayoutView(frame: .zero)
+    let sizing = InspectorWindowSize.Probe()
+    private let relay = InspectorColumnRelay()
+    private var collapse: NSKeyValueObservation?
+    private var defaults: NativeDefaultsObservation?
+    private var initialWidth = true
+    private var enabled = false
+    private var width: CGFloat = 360
+    private var column: NSSplitViewItem { splitViewItems[1] }
+
+    func install(_ content: NSView) {
+      splitView.isVertical = true
+      splitView.dividerStyle = .thin
+      let primary = NSViewController()
+      primary.view = main
+      main.content = content
+      let mainItem = NSSplitViewItem(viewController: primary)
+      mainItem.minimumThickness = 1
+      addSplitViewItem(mainItem)
+      let secondary = NSViewController()
+      secondary.view = inspector
+      let item = NSSplitViewItem(inspectorWithViewController: secondary)
+      item.minimumThickness = 260
+      item.maximumThickness = 600
+      item.canCollapse = true
+      // The workspace owns window growth. This nested split stays inside the chat column.
+      item.collapseBehavior = .preferResizingSiblingsWithFixedSplitView
+      item.holdingPriority = .defaultHigh
+      addSplitViewItem(item)
+      inspector.sizeDidChange = { [weak self] in self?.updateWidth() }
+      collapse = item.observe(\.isCollapsed, options: [.new]) { [weak self] _, change in
+        guard let collapsed = change.newValue else { return }
+        MainActor.assumeIsolated { self?.relay.report(!collapsed) }
       }
-      view.show(model, environment: context.environment, inherited: inherited)
-    }
-    func sizeThatFits(
-      _ proposal: ProposedViewSize, nsView: MacInspectorPanelView<Panel>, context: Context
-    ) -> CGSize? {
-      proposal.replacingUnspecifiedDimensions(by: .zero)
-    }
-  }
-
-  @MainActor @Observable private final class PanelPayload<Panel: View> {
-    var panel: Panel
-    init(_ panel: Panel) { self.panel = panel }
-  }
-  private struct PanelContents<Panel: View>: View {
-    let payload: PanelPayload<Panel>
-    var body: some View { payload.panel }
-  }
-  private struct InspectorSlotContent<Panel: View>: View {
-    let payload: PanelPayload<Panel>
-    let inherited: InspectorEnvironment
-    var body: some View {
-      let values = inherited.values
-      PanelContents(payload: payload).transformEnvironment(\.self) { $0 = values }
-    }
-  }
-
-  final class MacInspectorPanelView<Panel: View>: NSView {
-    private typealias PanelContentHost = NSHostingView<InspectorSlotContent<Panel>>
-    private let header = MacWorkspaceInspectorHeader()
-    private var session: String?
-    private var files: PanelContentHost?
-    private var current: PanelContentHost?
-    private var active: NSView?
-    private var surface = NSColor.windowBackgroundColor
-
-    override var isFlipped: Bool { true }
-
-    override init(frame: NSRect) {
-      super.init(frame: frame)
-      addSubview(header)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-    fileprivate func show(
-      _ model: MacWorkspaceInspector<Panel>, environment: EnvironmentValues,
-      inherited: InspectorEnvironment
-    ) {
-      if session != model.session {
-        if active is MacContentSearchView {
-          active?.removeFromSuperview()
-          active = nil
-        }
-        discard(&current)
-        discard(&files)
-        session = model.session
-      }
-      if !model.retainsFiles { discard(&files) }
-      let color = NSColor(ThemeColor.surface.resolve(in: environment))
-      if surface != color {
-        surface = color
-        needsDisplay = true
-      }
-      header.show(model, environment: environment)
-      if let search = model.search {
-        discard(&current)
-        let view = active as? MacContentSearchView ?? MacContentSearchView()
-        search.update(view, environment: environment)
-        display(view)
-        return
-      }
-      let showFiles = model.selection == .files && model.retainsFiles
-      let next: PanelContentHost
-      if showFiles {
-        discard(&current)
-        next = update(&files, root: model.panel, inherited: inherited)
-      } else {
-        next = update(&current, root: model.panel, inherited: inherited)
-      }
-      display(next)
-    }
-
-    private func display(_ next: NSView) {
-      if active !== next {
-        active?.removeFromSuperview()
-        active = next
-        addSubview(next)
-        needsLayout = true
+      readPreference()
+      defaults = NativeDefaultsObservation(.standard) { [weak self] in
+        self?.readPreference()
       }
     }
 
-    private func update(
-      _ host: inout PanelContentHost?, root: Panel, inherited: InspectorEnvironment
-    ) -> PanelContentHost {
-      if let host {
-        host.rootView.payload.panel = root
-        return host
+    private func readPreference() {
+      let next = UserDefaults.standard.bool(forKey: InterfacePreferences.widenWindowForInspectorKey)
+      guard enabled != next else { return }
+      enabled = next
+      updateWidth()
+    }
+
+    func setColumn(_ model: WorkspaceInspectorPresentation, visible: Bool) {
+      let presented = model.isPresented
+      relay.hand(NativeValue(get: { visible }, set: { presented.value = $0 }))
+      let next = !relay.isPresented
+      if column.isCollapsed != next { column.isCollapsed = next }
+      relay.report(!column.isCollapsed)
+      updateWidth()
+    }
+
+    func updateWidth() {
+      let presented = !column.isCollapsed
+      if presented && splitView.bounds.width > 360 && initialWidth {
+        initialWidth = false
+        splitView.setPosition(splitView.bounds.width - 360, ofDividerAt: 0)
       }
-      let view = PanelContentHost(
-        rootView: InspectorSlotContent(payload: PanelPayload(root), inherited: inherited))
-      view.sizingOptions = []
-      host = view
-      return view
-    }
-
-    private func discard(_ host: inout PanelContentHost?) {
-      guard let view = host else { return }
-      if active === view { active = nil }
-      view.removeFromSuperview()
-      host = nil
-    }
-
-    override func layout() {
-      super.layout()
-      let height = min(bounds.height, header.intrinsicContentSize.height)
-      let headerFrame = NSRect(x: 0, y: 0, width: bounds.width, height: height)
-      if header.frame != headerFrame { header.frame = headerFrame }
-      let body = NSRect(x: 0, y: height, width: bounds.width, height: bounds.height - height)
-      if let active, active.frame != body { active.frame = body }
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-      surface.setFill()
-      dirtyRect.fill()
+      if presented && inspector.frame.width >= 260 { width = inspector.frame.width }
+      sizing.update(InspectorWindowSize(isPresented: presented, width: width, enabled: enabled))
     }
   }
 #endif

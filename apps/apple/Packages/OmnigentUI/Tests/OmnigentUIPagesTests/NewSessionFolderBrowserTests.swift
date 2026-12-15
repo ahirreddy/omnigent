@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -37,7 +37,7 @@
   struct NewSessionFolderBrowserTests {
     private let log = FolderBrowserLog()
 
-    private func open(initial: String? = nil) async -> OffscreenWindow<some View> {
+    private func open(initial: String? = nil) async -> OffscreenWindow<NSView> {
       log.listings["home"] = FolderListing(
         path: "/home/me", parent: "/home",
         folders: [
@@ -50,7 +50,8 @@
       let screen = OffscreenWindow(
         FolderBrowserView(
           initialPath: initial, load: log.load,
-          choose: { log.chosen.append($0) }, cancel: { log.cancels += 1 }))
+          choose: { log.chosen.append($0) }, cancel: { log.cancels += 1 }
+        ).makeView(in: .init()))
       screen.settle(0.5)
       await screen.drainTasks()
       return screen
@@ -92,7 +93,7 @@
       #expect(log.chosen == ["/home/me"])
     }
 
-    private func rowPoint(_ screen: OffscreenWindow<some View>, row: Int) throws -> CGPoint {
+    private func rowPoint(_ screen: OffscreenWindow<NSView>, row: Int) throws -> CGPoint {
       let table = try #require(screen.allViews.lazy.compactMap { $0 as? NSTableView }.first)
       let frame = table.convert(table.rect(ofRow: row), to: screen.activeWindow.contentView)
       // On the row's name.

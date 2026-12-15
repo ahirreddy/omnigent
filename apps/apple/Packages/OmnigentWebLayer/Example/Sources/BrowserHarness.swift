@@ -3,7 +3,6 @@ internal import Foundation
 internal import OmnigentBrowser
 internal import OmnigentBrowserChromium
 internal import OmnigentWebLayer
-internal import SwiftUI
 
 /// Offers both engines to the shared browser UI; Chromium reuses the example's session, so the
 /// proofs drive one web host.
@@ -71,7 +70,7 @@ final class BrowserHarness {
       styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
     window.title = "Shared browser UI (\(kind.displayName))"
     window.isReleasedWhenClosed = false
-    window.contentView = NSHostingView(rootView: BrowserView(controller: controller))
+    window.contentView = BrowserView(controller: controller)
     window.level = .floating
     window.makeKeyAndOrderFront(nil)
     controller.activate()

@@ -1,6 +1,12 @@
 public import Foundation
+import OmnigentPlatform
 import OmnigentWorkspaceUI
-import SwiftUI
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Workspace and embedded image sources. Private PR attachments have their own scoped reader.
 nonisolated enum MarkdownImageSource: Hashable {
@@ -84,64 +90,61 @@ nonisolated enum MarkdownImageError: LocalizedError {
 }
 
 /// Displays a supported Markdown image and exposes the reason a read failed.
-struct MarkdownImageView: View {
+struct MarkdownImageView {
   let source: String
   let alt: String
   var failure: String?
-  @Environment(\.workspaceFileLinks) private var viewer
-  @Environment(\.workspaceImageLinks) private var links
 
-  var body: some View {
-    if let failure {
-      unavailable(failure)
-    } else if let attachment = PullRequestMarkdownAttachment(source) {
-      PullRequestMarkdownImage(attachment: attachment, alt: alt)
-    } else {
-      localImage
+  func makeView(in context: NativeViewContext, reusing previous: NativeView? = nil) -> NativeView {
+    if let failure { return unavailable(failure, in: context) }
+    if let attachment = PullRequestMarkdownAttachment(source) {
+      return PullRequestMarkdownImage(attachment: attachment, alt: alt).makeView(in: context)
     }
-  }
-
-  private var localImage: some View {
-    LoadedImageView(
+    let links = context.workspaceImageLinks
+    return LoadedImageView(
       id: links?.imageKey(source) ?? source, alt: alt,
       suggestedName: MarkdownImageSource(source)?.suggestedName,
-      load: { try await MarkdownImageSource.read(source, using: links) }, unavailable: unavailable
-    )
-    .id(links.map(ObjectIdentifier.init))
+      load: { try await MarkdownImageSource.read(source, using: links) },
+      unavailable: { unavailable($0, in: context) }
+    ).makeView(in: context, reusing: previous)
   }
 
-  @ViewBuilder private func unavailable(_ reason: String) -> some View {
-    if let target = MarkdownImageSource.failureTarget(source, viewer: viewer, reader: links),
-      let viewer
+  private func unavailable(_ reason: String, in context: NativeViewContext) -> NativeView {
+    let viewer = context.workspaceFileLinks
+    let surface = NativeStack(
+      .horizontal,
+      insets: ContentInsets(
+        horizontal: Theme.Spacing.medium, vertical: Theme.Spacing.small))
+    surface.backdrop = ThemeBackdrop(.card(tint: .hover), in: context, radius: Theme.Radius.small)
+    let description: String
+    let message: NativeView
+    if let target = MarkdownImageSource.failureTarget(
+      source, viewer: viewer, reader: context.workspaceImageLinks), let viewer
     {
-      Button {
-        viewer.open(target)
-      } label: {
-        imageLabel(URL(filePath: target.path).lastPathComponent)
-      }
-      .buttonStyle(.plain)
-      .help(reason)
-      .accessibilityLabel("Open \(target.path)")
-      .accessibilityIdentifier("chat-image-open-file")
+      message = ContentAction(
+        URL(filePath: target.path).lastPathComponent, symbol: "photo",
+        in: context
+      ) { viewer.open(target) }
+      message.identify("chat-image-open-file")
+      description = "Open \(target.path)"
     } else {
-      imageLabel(alt.isEmpty ? "Image" : alt)
-        .help(reason)
-        .accessibilityLabel("\(alt.isEmpty ? "Image" : alt), not shown: \(reason)")
+      let title = alt.isEmpty ? "Image" : alt
+      message = contentLabel(title, font: context.font(.callout), color: .secondaryText)
+      description = "\(title), not shown: \(reason)"
     }
+    #if os(macOS)
+      message.setAccessibilityLabel(description)
+      message.toolTip = reason
+    #else
+      message.accessibilityLabel = description
+      message.accessibilityHint = reason
+    #endif
+    surface.append(message, share: 1)
+    return surface
   }
-
-  private func imageLabel(_ title: String) -> some View {
-    Label(title, systemImage: "photo")
-      .font(.callout)
-      .foregroundStyle(.secondary)
-      .padding(.horizontal, Theme.Spacing.medium)
-      .padding(.vertical, Theme.Spacing.small)
-      .background(ThemeColor.hover, in: .rect(cornerRadius: Theme.Radius.small))
-  }
-
 }
 
-// The session-scoped byte reader shared by hosted Markdown and retained transcript images.
+// The session-scoped byte reader shared by Markdown documents and retained transcript images.
 extension MarkdownImageSource {
   var suggestedName: String? {
     if case .workspace(let path) = self { return path }
@@ -162,132 +165,120 @@ extension MarkdownImageSource {
 }
 
 /// An inline image with an original-size preview and a caller-provided load failure view.
-struct LoadedImageView<Unavailable: View>: View {
-  /// Identifies the bytes: a new id loads again.
+struct LoadedImageView {
   let id: String
   let alt: String
   var suggestedName: String?
   let load: @MainActor () async throws -> Data
-  @ViewBuilder let unavailable: (String) -> Unavailable
-  @State private var result: (id: String, phase: Phase)?
-  @Environment(\.displayScale) private var displayScale
+  let unavailable: @MainActor (String) -> NativeView
 
-  private enum Phase {
-    #if os(macOS)
-      case loaded(MacChatPhoto)
-    #else
-      case loaded(MobileChatPhoto)
-    #endif
-    case failed(String)
-  }
-
-  var body: some View {
-    content
-      .task(id: id) { await read() }
-  }
-
-  @ViewBuilder private var content: some View {
-    #if os(iOS)
-      let phase = result.flatMap { $0.id == id ? $0.phase : nil }
-      if case .failed(let reason) = phase {
-        unavailable(reason)
-      } else {
-        let photo: MobileChatPhoto? = if case .loaded(let photo) = phase { photo } else { nil }
-        MobileMarkdownImagePreview(photo: photo, title: alt, image: photo?.preview)
-      }
-    #else
-      if let result, result.id == id {
-        switch result.phase {
-        case .loaded(let photo): MacMarkdownImagePreview(photo: photo, title: alt)
-        case .failed(let reason):
-          unavailable(reason)
-        }
-      } else {
-        RoundedRectangle(cornerRadius: Theme.Radius.small)
-          .fill(ThemeColor.hover)
-          .frame(width: 160, height: 120)
-          .overlay { ProgressView().controlSize(.small) }
-          .accessibilityLabel("Loading image \(alt)")
-      }
-    #endif
-  }
-
-  private func read() async {
-    do {
-      let data = try await load()
-      try Task.checkCancellation()
-      #if os(macOS)
-        let image = try await MacChatPhoto.preview(from: data)
-        try Task.checkCancellation()
-        result = (id, .loaded(MacChatPhoto(data: data, image: image, suggestedName: suggestedName)))
-      #else
-        let photo = try MobileChatPhoto(
-          data: data, suggestedName: suggestedName, scale: displayScale)
-        try Task.checkCancellation()
-        result = (id, .loaded(photo))
-        try await photo.preparePreview()
-      #endif
-    } catch is CancellationError {
-      // Scrolled away mid-read; the next appearance reads again.
-    } catch {
-      guard !Task.isCancelled else { return }
-      result = (id, .failed(error.localizedDescription))
-    }
+  func makeView(in context: NativeViewContext, reusing previous: NativeView? = nil) -> NativeView {
+    let slot = previous as? ImageSlot ?? ImageSlot(frame: .zero)
+    slot.show(self, in: context)
+    return slot
   }
 }
 
-/// An image shown large, fitted to the window, with zoom.
-struct ImageLightbox: View {
-  let image: Image
-  let size: CGSize
-  let title: String
-  var document: ChatImageExport?
-  @Environment(\.dismiss) private var dismiss
-  @State private var zoom: CGFloat = 1
-  @GestureState(initialValue: 1) private var pinch: CGFloat
-
-  var body: some View {
-    NavigationStack {
-      GeometryReader { geometry in
-        let fitted = ChatImageZoom.fitted(size, in: geometry.size)
-        ScrollView([.horizontal, .vertical]) {
-          image.resizable().scaledToFit()
-            .frame(width: fitted.width * scale, height: fitted.height * scale)
-            .frame(minWidth: geometry.size.width, minHeight: geometry.size.height)
-        }
-        .gesture(
-          MagnifyGesture()
-            .updating($pinch) { value, state, _ in state = value.magnification }
-            .onEnded { value in zoom = ChatImageZoom.clamped(zoom * value.magnification) })
-      }
-      .navigationTitle(title.isEmpty ? "Image" : title)
-      .toolbar {
-        ToolbarItemGroup {
-          if let document { SaveChatImageButton(document: document) }
-          Button("Zoom Out", systemImage: "minus.magnifyingglass") {
-            zoom = ChatImageZoom.clamped(zoom / 1.5)
-          }
-          .keyboardShortcut("-", modifiers: .command)
-          Button("Fit to Window", systemImage: "arrow.down.right.and.arrow.up.left") { zoom = 1 }
-            .keyboardShortcut("0", modifiers: .command)
-          Button("Zoom In", systemImage: "plus.magnifyingglass") {
-            zoom = ChatImageZoom.clamped(zoom * 1.5)
-          }
-          .keyboardShortcut("=", modifiers: .command)
-        }
-        ToolbarItem(placement: .confirmationAction) {
-          Button("Done") { dismiss() }
-            .accessibilityIdentifier("chat-image-done")
-        }
-      }
-    }
-    #if os(macOS)
-      .frame(minWidth: 640, idealWidth: 960, minHeight: 480, idealHeight: 720)
-    #endif
+private final class ImageSlot: NativeSlot {
+  private struct Source: Equatable {
+    let id: String
+    let suggestedName: String?
+    let reader: ObjectIdentifier?
+    let scope: WorkspaceFileLinks.Scope?
+    let attachments: ObjectIdentifier?
   }
 
-  private var scale: CGFloat { ChatImageZoom.clamped(zoom * pinch) }
+  #if os(macOS)
+    private typealias Photo = MacChatPhoto
+  #else
+    private typealias Photo = MobileChatPhoto
+  #endif
 
+  private var source: Source?
+  private var request: Task<Void, Never>?
+  private var image: LoadedImageView?
+  private var context = NativeViewContext()
+  private var photo: Photo?
+  private var failure: String?
+  isolated deinit { request?.cancel() }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    if photo == nil, failure == nil {
+      return CGSize(width: min(limit.width ?? 160, 160), height: 120)
+    }
+    return super.preferredSize(in: limit)
+  }
+
+  func show(_ image: LoadedImageView, in context: NativeViewContext) {
+    self.image = image
+    self.context = context
+    let key = Source(
+      id: image.id, suggestedName: image.suggestedName,
+      reader: context.workspaceImageLinks.map(ObjectIdentifier.init),
+      scope: context.workspaceImageLinks?.scope,
+      attachments: context.attachmentPreviews.map(ObjectIdentifier.init))
+    guard source != key else {
+      refresh()
+      return
+    }
+    source = key
+    request?.cancel()
+    photo = nil
+    failure = nil
+    refresh()
+    request = Task { [weak self] in
+      do {
+        let data = try await image.load()
+        try Task.checkCancellation()
+        #if os(macOS)
+          let preview = try await MacChatPhoto.preview(from: data)
+          try Task.checkCancellation()
+          self?.photo = MacChatPhoto(data: data, image: preview, suggestedName: image.suggestedName)
+        #else
+          let photo = try MobileChatPhoto(
+            data: data, suggestedName: image.suggestedName, scale: context.displayScale)
+          self?.photo = photo
+          self?.refresh()
+          try await photo.preparePreview()
+          try Task.checkCancellation()
+        #endif
+        self?.refresh()
+      } catch is CancellationError {
+        return
+      } catch {
+        guard !Task.isCancelled else { return }
+        self?.failure = error.localizedDescription
+        self?.refresh()
+      }
+    }
+  }
+
+  private func refresh() {
+    guard let image else { return }
+    if let failure {
+      content = image.unavailable(failure)
+      return
+    }
+    #if os(macOS)
+      guard let photo else {
+        content = LoadingCaptionView(title: "Loading image \(image.alt)")
+        return
+      }
+      let value = MacMarkdownImagePreview(photo: photo, title: image.alt)
+    #else
+      let value = MobileMarkdownImagePreview(photo: photo, title: image.alt, image: photo?.preview)
+    #endif
+    install(value)
+  }
+
+  private func install<Preview: NativeControlConfiguration>(_ preview: Preview) {
+    if let current = content as? BoundControl<Preview> {
+      current.apply(preview, in: context)
+      invalidateMeasurement()
+    } else {
+      content = preview.makeView(in: context)
+    }
+  }
 }
 
 nonisolated enum ChatImageZoom {

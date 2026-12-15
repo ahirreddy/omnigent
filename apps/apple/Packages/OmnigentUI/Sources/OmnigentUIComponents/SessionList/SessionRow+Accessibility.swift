@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 struct SessionRowAccessibilityText {
   let summary: String
@@ -10,11 +10,6 @@ struct SessionRowAccessibilityText {
 }
 
 extension SessionRow {
-  /// How the row's parts read: as one element, or each on its own while the title is edited.
-  static func accessibilityChildren(isRenaming: Bool) -> AccessibilityChildBehavior {
-    isRenaming ? .contain : .combine
-  }
-
   func accessibilityText(for metadata: [Detail]) -> String {
     accessibilityDescription(for: metadata).label(at: now ?? Date())
   }

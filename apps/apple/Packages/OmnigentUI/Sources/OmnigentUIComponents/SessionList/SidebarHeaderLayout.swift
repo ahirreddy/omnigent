@@ -1,63 +1,37 @@
-import SwiftUI
+import CoreGraphics
 
-/// The sidebar header's row: the wordmark at the leading edge, the buttons at the trailing edge
-/// and the server name just before them. When the name doesn't fit beside the wordmark (a narrow
-/// iPad sidebar, a long host) it moves to its own line under the wordmark instead of truncating.
-/// Subviews: the wordmark, then the server name if shown, then the buttons.
-struct SidebarHeaderLayout: Layout {
-  var spacing: CGFloat
+/// Keep the tools visible and move a long server name below the brand.
+nonisolated struct SidebarHeaderFrames {
+  let size: CGSize
+  let brand: CGRect
+  let server: CGRect?
+  let tools: CGRect
 
-  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
-    let width = proposal.width ?? Self.rowWidth(sizes, spacing: spacing)
-    let firstRow = max(sizes.first?.height ?? 0, sizes.last?.height ?? 0)
-    guard let name = Self.nameSize(sizes), !Self.fitsOneRow(sizes, width: width, spacing: spacing)
-    else {
-      return CGSize(width: width, height: sizes.map(\.height).max() ?? 0)
-    }
-    return CGSize(width: width, height: firstRow + spacing + name.height)
-  }
-
-  func placeSubviews(
-    in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+  init(
+    width proposed: CGFloat?, brand: CGSize, server: CGSize?, tools: CGSize,
+    spacing: CGFloat, rightToLeft: Bool = false
   ) {
-    let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
-    guard let wordmark = subviews.first, let buttons = subviews.last, subviews.count > 1 else {
-      subviews.first?.place(at: bounds.origin, proposal: proposal)
-      return
+    let toolsGap = tools.width > 0 ? spacing : 0
+    let ideal = brand.width + (server.map { $0.width + spacing } ?? 0) + toolsGap + tools.width
+    let width = proposed.flatMap { $0.isFinite ? max(0, $0) : nil } ?? ideal
+    let wrapped = server != nil && width < ideal
+    let firstRow = max(brand.height, tools.height, wrapped ? 0 : server?.height ?? 0)
+    let toolsStart = max(0, width - tools.width)
+    let available = max(0, toolsStart - toolsGap)
+    func frame(_ size: CGSize, leading: CGFloat, top: CGFloat? = nil) -> CGRect {
+      CGRect(
+        x: rightToLeft ? width - leading - size.width : leading,
+        y: top ?? (firstRow - size.height) / 2, width: size.width, height: size.height)
     }
-    let oneRow = Self.fitsOneRow(sizes, width: bounds.width, spacing: spacing)
-    let rowHeight = oneRow ? bounds.height : max(sizes[0].height, sizes[sizes.count - 1].height)
-    wordmark.place(
-      at: CGPoint(x: bounds.minX, y: bounds.minY + rowHeight / 2), anchor: .leading,
-      proposal: ProposedViewSize(sizes[0]))
-    buttons.place(
-      at: CGPoint(x: bounds.maxX, y: bounds.minY + rowHeight / 2), anchor: .trailing,
-      proposal: ProposedViewSize(sizes[sizes.count - 1]))
-    guard subviews.count == 3 else { return }
-    let name = sizes[1]
-    if oneRow {
-      let trailing = bounds.maxX - sizes[2].width - spacing
-      subviews[1].place(
-        at: CGPoint(x: trailing, y: bounds.minY + rowHeight / 2), anchor: .trailing,
-        proposal: ProposedViewSize(name))
-    } else {
-      subviews[1].place(
-        at: CGPoint(x: bounds.minX, y: bounds.minY + rowHeight + spacing), anchor: .topLeading,
-        proposal: ProposedViewSize(width: min(name.width, bounds.width), height: name.height))
+    self.brand = frame(CGSize(width: min(available, brand.width), height: brand.height), leading: 0)
+    self.tools = frame(tools, leading: toolsStart)
+    self.server = server.map { name in
+      wrapped
+        ? frame(
+          CGSize(width: min(width, name.width), height: name.height), leading: 0,
+          top: firstRow + spacing)
+        : frame(name, leading: available - name.width)
     }
-  }
-
-  private static func nameSize(_ sizes: [CGSize]) -> CGSize? {
-    sizes.count == 3 ? sizes[1] : nil
-  }
-
-  private static func rowWidth(_ sizes: [CGSize], spacing: CGFloat) -> CGFloat {
-    sizes.map(\.width).reduce(0, +) + spacing * CGFloat(max(sizes.count - 1, 0))
-  }
-
-  /// Whether everything fits on one line at its ideal width.
-  static func fitsOneRow(_ sizes: [CGSize], width: CGFloat, spacing: CGFloat) -> Bool {
-    rowWidth(sizes, spacing: spacing) <= width
+    size = CGSize(width: width, height: max(firstRow, self.server?.maxY ?? 0))
   }
 }

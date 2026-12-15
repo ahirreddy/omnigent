@@ -2,14 +2,13 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
-  /// What a text cell draws beside a settled message's text, as the SwiftUI row does: linked
-  /// workspace paths, attachments, mentions and collapsed prompts.
+  /// Linked workspace paths, attachments, mentions and collapsed prompts in table cells.
   @Suite("Transcript table text cell gaps", .serialized)
   @MainActor
   struct TranscriptTableTextCellGapsTests {
@@ -81,11 +80,11 @@
 
     // MARK: Attachments
 
-    @Test("A message's attachments sit where SwiftUI's row puts them, as tall as that row")
-    func attachmentsMatchSwiftUI() throws {
+    @Test("A message's attachments sit where the reference row puts them, as tall as that row")
+    func attachmentsMatchReference() throws {
       let environment = textCellEnvironment()
       let attached = [Self.attachment]
-      let prompt = try shownMatchingSwiftUI(
+      let prompt = try shownMatchingReference(
         textCellRow(Row(id: "u-att", role: .user, text: "With a file", attachments: attached)),
         environment)
       // They lead the bubble, above the text.
@@ -99,11 +98,11 @@
         Row(id: "u-only", role: .user, attachments: attached),
         Row(id: "u-upload", role: .user, text: "[Attached: /tmp/notes.txt]", attachments: attached),
       ] {
-        let cell = try shownMatchingSwiftUI(textCellRow(alone), environment)
+        let cell = try shownMatchingReference(textCellRow(alone), environment)
         #expect(cell.runs.isEmpty && cell.accessoryViews.count == 1, "\(alone.id)")
       }
       // An answer's follow its text.
-      let answer = try shownMatchingSwiftUI(
+      let answer = try shownMatchingReference(
         textCellRow(
           Row(
             id: "a-att", role: .assistant, text: "Here it is.", attachments: attached,
@@ -134,11 +133,11 @@
 
     // MARK: Mentions
 
-    @Test("A prompt's mentions are chips above its text, as tall as SwiftUI's row")
-    func mentionsMatchSwiftUI() throws {
+    @Test("A prompt's mentions are chips above its text, as tall as the reference row")
+    func mentionsMatchReference() throws {
       let environment = textCellEnvironment()
       let mentioned = "[Attached: src/app.swift]\n[Attached: docs/]\nWhat do these do?"
-      let cell = try shownMatchingSwiftUI(
+      let cell = try shownMatchingReference(
         textCellRow(Row(id: "u-mention", role: .user, text: mentioned)), environment)
       let chips = try #require(cell.accessoryViews.first)
       #expect(
@@ -151,11 +150,11 @@
       #expect(chips.frame.maxY + Theme.Spacing.small <= text.frame.minY + 0.5)
       #expect(cell.message?.markdown == "What do these do?", "the markers leave the text")
       // Mentions alone, and after attachments.
-      let alone = try shownMatchingSwiftUI(
+      let alone = try shownMatchingReference(
         textCellRow(Row(id: "u-mention-only", role: .user, text: "[Attached: src/app.swift]")),
         environment)
       #expect(alone.runs.isEmpty && alone.accessoryViews.count == 1)
-      let both = try shownMatchingSwiftUI(
+      let both = try shownMatchingReference(
         textCellRow(
           Row(
             id: "u-mention-file", role: .user, text: mentioned, attachments: [Self.attachment])),
@@ -168,11 +167,11 @@
 
     private static let longPrompt = String(repeating: "A long prompt line. ", count: 700)
 
-    @Test("A long prompt starts collapsed with Show full prompt, as tall as SwiftUI's row")
-    func collapsedPromptMatchesSwiftUI() throws {
+    @Test("A long prompt starts collapsed with Show full prompt, as tall as the reference row")
+    func collapsedPromptMatchesReference() throws {
       let environment = textCellEnvironment()
       let prompt = textCellRow(Row(id: "u-long", role: .user, text: Self.longPrompt))
-      let cell = try shownMatchingSwiftUI(prompt, environment)
+      let cell = try shownMatchingReference(prompt, environment)
       #expect(cell.message?.promptFold == .collapsed)
       #expect(cell.message?.markdown.hasSuffix("\u{2026}") == true)
       #expect(
@@ -237,28 +236,26 @@
         try await waitUntil(screen) { controller.model.height(at: index) == collapsedHeight })
     }
 
-    // MARK: Interrupted
-
     // MARK: Content this app can't show
 
     private static let unshown = Activity(
       kind: .unknown, title: "Audio",
       details: [DetailSection(id: "d", title: "Raw", text: "Inner text")])
 
-    @Test("Content this app can't show is SwiftUI's quiet line, as tall as its row, and opens")
+    @Test("Unsupported content matches the reference row and opens its native details")
     func unsupportedContent() async throws {
       let environment = textCellEnvironment()
       let answerRow = Row(id: "a-unshown", role: .assistant, text: "Hi", activity: Self.unshown)
-      let answer = try shownMatchingSwiftUI(textCellRow(answerRow), environment)
+      let answer = try shownMatchingReference(textCellRow(answerRow), environment)
       #expect(answer.accessoryViews.map(\.accessory) == [.unsupported(Self.unshown)])
       // In a prompt's bubble, after its text; a prompt of that alone has no text.
-      let prompt = try shownMatchingSwiftUI(
+      let prompt = try shownMatchingReference(
         textCellRow(Row(id: "u-unshown", role: .user, text: "Hi", activity: Self.unshown)),
         environment)
       let line = try #require(prompt.accessoryViews.last)
       let text = try #require(prompt.runs.first?.view)
       #expect(text.frame.maxY + Theme.Spacing.small <= line.frame.minY + 0.5)
-      let alone = try shownMatchingSwiftUI(
+      let alone = try shownMatchingReference(
         textCellRow(Row(id: "u-unshown-only", role: .user, activity: Self.unshown)), environment)
       #expect(alone.runs.isEmpty)
       // Its line opens to the safe text in the cell, which grows to show it.
@@ -266,7 +263,7 @@
       defer { screen.close() }
       let cell = try textCell("a-unshown", in: screen)
       let closedHeight = cell.idealHeight
-      let shown = try #require(cell.accessoryViews.first)
+      let shown = try #require(cell.accessoryViews.first as? MacMessageAnnotation)
       #expect(try screen.shownText(under: shown).contains("Audio \u{00B7} not shown in this app"))
       try screen.click(shown)
       #expect(
@@ -278,18 +275,20 @@
       #expect(
         try await waitUntil(screen) { controller.model.height(at: index) == cell.idealHeight })
       #expect(shown.frame.size == shown.intrinsicContentSize)
+      #expect(shown.subviews.contains { $0 is MacToolRawSections })
+      #expect(try farRowHeight(try #require(cell.message), cell.style) == cell.idealHeight)
     }
   }
 
   extension TranscriptTableTextCellGapsTests {
-    @Test("An interrupted message says so where SwiftUI's row does, as tall as that row")
-    func interruptedMatchesSwiftUI() async throws {
+    @Test("An interrupted message says so where the reference row does, as tall as that row")
+    func interruptedMatchesReference() async throws {
       let environment = textCellEnvironment()
       let promptRow = Row(id: "u-cut", role: .user, text: "Cut off", interrupted: true)
       let answerRow = Row(
         id: "a-cut", role: .assistant, text: "Cut off too", responseId: "r1", interrupted: true)
       // Under a prompt's bubble, at its trailing edge.
-      let prompt = try shownMatchingSwiftUI(textCellRow(promptRow), environment)
+      let prompt = try shownMatchingReference(textCellRow(promptRow), environment)
       let line = try #require(prompt.accessoryViews.last)
       #expect(line.accessory == .interrupted)
       let bubble = try #require(prompt.subviews.first { $0 is TranscriptTableBubbleView })
@@ -298,10 +297,10 @@
       // Under an answer's text, after its attachments.
       var attached = answerRow
       attached.attachments = [Self.attachment]
-      let answer = try shownMatchingSwiftUI(textCellRow(attached), environment)
+      let answer = try shownMatchingReference(textCellRow(attached), environment)
       #expect(
         answer.accessoryViews.map(\.accessory) == [.attachments([Self.attachment]), .interrupted])
-      // Both read as SwiftUI's line does.
+      // Both read as the reference line does.
       let screen = try await textTableScreen([promptRow, answerRow])
       defer { screen.close() }
       for id in ["u-cut", "a-cut"] {
@@ -321,7 +320,7 @@
       let environment = textCellEnvironment()
       let style = textCellStyle(environment)
       var row = Row(id: "retry", role: .user, text: "Waiting", startupDelivery: .unconfirmed)
-      let cell = try shownMatchingSwiftUI(textCellRow(row), environment)
+      let cell = try shownMatchingReference(textCellRow(row), environment)
       let label = try #require(cell.accessoryViews.last as? TranscriptTableStatusLabel)
       #expect(label.accessibilityIdentifier() == "message-undelivered-retry")
       #expect(label.label.stringValue == "Delivery unconfirmed")
@@ -345,32 +344,15 @@
       #expect(!cell.subviews.contains(label))
     }
 
-    @Test("Wrapping, larger text and right-to-left accessories keep their adaptive layout")
-    func adaptiveAccessories() {
-      let standard = textCellStyle(textCellEnvironment())
-      let enlarged = textCellStyle(textCellEnvironment { $0.dynamicTypeSize = .accessibility1 })
-      let rtl = textCellStyle(textCellEnvironment { $0.layoutDirection = .rightToLeft })
-      for accessory: TranscriptTableAccessory in [
-        .promptToggle(title: "Show full prompt", collapses: false), .interrupted,
-        .startupDelivery(.unconfirmed),
-      ] {
-        #expect(TranscriptTableAccessoryRenderer(accessory, style: standard, width: 1) == .hosted)
-        for style in [enlarged, rtl] {
-          #expect(
-            TranscriptTableAccessoryRenderer(accessory, style: style, width: textCellWidth)
-              == .hosted)
-        }
-      }
-    }
   }
 
   // MARK: Question replies
 
   extension TranscriptTableTextCellGapsTests {
     @Test("A reply to an agent's questions is one run: small secondary questions over answers")
-    func questionReplyMatchesSwiftUI() throws {
+    func questionReplyMatchesReference() throws {
       let environment = textCellEnvironment()
-      let cell = try shownMatchingSwiftUI(
+      let cell = try shownMatchingReference(
         textCellRow(Fixture.questionReply("u-reply")), environment)
       let message = try #require(cell.message)
       // One run and nothing beside it, which iPhone and iPad text rows draw too.

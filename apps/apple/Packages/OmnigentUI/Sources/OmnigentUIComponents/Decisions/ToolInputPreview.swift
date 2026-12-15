@@ -1,5 +1,11 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Reads the core's tool-input preview (`name({...})`, pretty JSON with escaped strings): the
 /// edits it carries as one unified diff, or the JSON with its strings unescaped.
@@ -137,57 +143,59 @@ nonisolated enum ToolInputPreview {
 /// A gated tool's input on an approval card: its edits as a tinted diff, or its JSON with
 /// strings unescaped. Long input starts folded to a few lines, with Show all. On a phone the
 /// code is 13 pt and wraps; the full-screen review unfolds it and can scroll lines instead.
-struct PreviewBlock: View {
+struct PreviewBlock {
   let text: String
-  @State private var isExpanded = false
-  @Environment(\.layoutWidth) private var layoutWidth
-  @Environment(\.decisionCodeLayout) private var codeLayout
 
-  private var foldedLines: Int { layoutWidth == .compact ? DecisionPayloadSize.compactLines : 12 }
-  private var showsAll: Bool { isExpanded || codeLayout.isFullScreen }
-  private var wraps: Bool { codeLayout.wraps(layoutWidth) }
-
-  var body: some View {
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let width = context.layoutWidth
+    let layout = context.decisionCodeLayout
+    let foldedLines = width == .compact ? DecisionPayloadSize.compactLines : 12
+    let wraps = layout.wraps(width)
+    let code = DecisionCode.font(width)
+    let host = NativeSlot(frame: .zero)
     if let diff = ToolInputPreview.diff(in: text) {
-      DiffView(
-        diff: diff, maxLines: showsAll ? 400 : foldedLines,
-        showAll: showsAll ? nil : { isExpanded = true }, codeFont: DecisionCode.font(layoutWidth),
-        wrapsLines: wraps)
+      let expanded = DiffView(diff: diff, codeFont: code, wrapsLines: wraps)
+      if layout.isFullScreen { return expanded.makeView(in: context) }
+      host.content = DiffView(
+        diff: diff, maxLines: foldedLines,
+        showAll: { [weak host] in
+          guard let host, let panel = host.content as? BoundControl<DiffView> else { return }
+          panel.apply(expanded, in: context)
+          host.invalidateMeasurement()
+        },
+        codeFont: code, wrapsLines: wraps
+      ).makeView(in: context)
+      return host
+    }
+    let plain = ToolInputPreview.unescaped(text)
+    let lines = plain.components(separatedBy: "\n")
+    let folded = !layout.isFullScreen && lines.count > foldedLines
+    func block(_ text: String) -> NativeView {
+      let inner = NativeStack(
+        insets: .init(Theme.Spacing.medium),
+        views: [
+          contentLabel(text, font: code, selectable: true)
+        ])
+      inner.backdrop = ThemeBackdrop(.card(), in: context, radius: Theme.Radius.medium)
+      if layout.isFullScreen && !wraps {
+        return NativeScrollPane(content: inner, axis: .horizontal)
+      }
+      return inner
+    }
+    if folded {
+      let button = ShowAllButton(hidden: lines.count - foldedLines) { [weak host] in
+        host?.content = NativeScrollPane(content: block(plain), maximumHeight: 480)
+      }
+      host.content = NativeStack(views: [
+        block(lines.prefix(foldedLines).joined(separator: "\n")), button.makeView(in: context),
+      ])
     } else {
-      plain(ToolInputPreview.unescaped(text))
+      host.content = block(plain)
     }
-  }
-
-  private func plain(_ text: String) -> some View {
-    let lines = text.components(separatedBy: "\n")
-    let isFolded = !showsAll && lines.count > foldedLines
-    let shown = isFolded ? lines.prefix(foldedLines).joined(separator: "\n") : text
-    return VStack(alignment: .leading, spacing: 0) {
-      BoundedScrollView(maxHeight: isExpanded && !codeLayout.isFullScreen ? 480 : .infinity) {
-        // Plain input always wrapped inline; only the review can switch it to scrolling.
-        if wraps || !codeLayout.isFullScreen {
-          code(shown).frame(maxWidth: .infinity, alignment: .leading)
-        } else {
-          ScrollView(.horizontal) { code(shown).fixedSize(horizontal: true, vertical: false) }
-        }
-      }
-      if isFolded {
-        ShowAllButton(hidden: lines.count - foldedLines) { isExpanded = true }
-      }
-    }
-    .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: Theme.Radius.medium))
-  }
-
-  private func code(_ text: String) -> some View {
-    Text(verbatim: text)
-      .font(DecisionCode.font(layoutWidth))
-      .textSelection(.enabled)
-      .padding(Theme.Spacing.medium)
+    return host
   }
 }
 
-/// How a payload diff lays out: wrapped on a phone and scrolling elsewhere, unless the
-/// full-screen review says otherwise.
 enum DecisionCodeLayout: Hashable {
   /// Inline: wrap on a phone, scroll elsewhere.
   case automatic
@@ -207,28 +215,27 @@ enum DecisionCodeLayout: Hashable {
   }
 }
 
-extension EnvironmentValues {
-  @Entry var decisionCodeLayout = DecisionCodeLayout.automatic
+extension NativeViewContext {
+  var decisionCodeLayout: DecisionCodeLayout {
+    get { self[DecisionCodeLayoutOption.self] }
+    set { self[DecisionCodeLayoutOption.self] = newValue }
+  }
+
+  private enum DecisionCodeLayoutOption: NativeContextKey {
+    static let defaultValue = DecisionCodeLayout.automatic
+  }
 }
 
 /// "Show all" under a folded preview, naming how many lines are hidden.
-struct ShowAllButton: View {
+struct ShowAllButton {
   let hidden: Int
-  let action: () -> Void
+  let action: @MainActor () -> Void
 
   static func title(_ hidden: Int) -> String {
     String(localized: "Show all \u{00B7} \(hidden) more \(hidden == 1 ? "line" : "lines")")
   }
 
-  var body: some View {
-    Button(action: action) {
-      Text(verbatim: Self.title(hidden))
-        .font(.caption)
-    }
-    .buttonStyle(.borderless)
-    .tint(.secondary)
-    .padding(.horizontal, Theme.Spacing.medium)
-    .padding(.bottom, Theme.Spacing.small)
-    .accessibilityIdentifier("preview-show-all")
+  func makeView(in context: NativeViewContext) -> NativeView {
+    ContentAction(Self.title(hidden), in: context, action: action).named("preview-show-all")
   }
 }

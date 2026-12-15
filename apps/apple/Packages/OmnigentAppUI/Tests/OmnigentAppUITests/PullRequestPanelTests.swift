@@ -1,12 +1,12 @@
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentTerminalStores
 import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
 import OmnigentViewTextReading
 import OmnigentWorkspaceUI
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -137,7 +137,7 @@ struct PullRequestPanelTests {
     actions.select?(pullRequestURL)
     try await eventually("the detail") { panel.files.value != nil }
     let changes = try #require(PullRequestPanelSlots.extras(panel, canEdit: true).changes)
-    let shown = OffscreenWindow(changes, width: 600, height: 400)
+    let shown = OffscreenWindow(changes(nil, .init()), width: 600, height: 400)
     defer { shown.close() }
     #expect(try shown.shownText().contains { $0.contains("a.txt") })
 
@@ -157,7 +157,7 @@ struct PullRequestPanelTests {
     let panel = try await panel(server)
     await panel.showPullRequest(pullRequestURL)
     var view = try #require(PullRequestPanelSlots.extras(panel, canEdit: true).changes)
-    var shown = OffscreenWindow(view, width: 600, height: 400)
+    var shown = OffscreenWindow(view(nil, .init()), width: 600, height: 400)
     #expect(try shown.shows("The host could not read the diff"))
     shown.close()
 
@@ -168,7 +168,7 @@ struct PullRequestPanelTests {
       ))
     await panel.reloadDetail()
     view = try #require(PullRequestPanelSlots.extras(panel, canEdit: true).changes)
-    shown = OffscreenWindow(view, width: 600, height: 400)
+    shown = OffscreenWindow(view(nil, .init()), width: 600, height: 400)
     #expect(try shown.shownText().contains { $0.contains("outside this workspace") })
     shown.close()
 
@@ -176,7 +176,7 @@ struct PullRequestPanelTests {
     server.route("\(githubPath)/changes", .json(#"{"object":"list","data":[],"has_more":false}"#))
     await panel.reloadDetail()
     view = try #require(PullRequestPanelSlots.extras(panel, canEdit: true).changes)
-    shown = OffscreenWindow(view, width: 600, height: 400)
+    shown = OffscreenWindow(view(nil, .init()), width: 600, height: 400)
     defer { shown.close() }
     #expect(try shown.shows("No changes vs base."))
   }
@@ -187,7 +187,7 @@ struct PullRequestPanelTests {
     await panel.showPullRequest(pullRequestURL)
     panel.files = .loading
     let view = try #require(PullRequestPanelSlots.extras(panel, canEdit: true).changes)
-    let shown = OffscreenWindow(view, width: 600, height: 400)
+    let shown = OffscreenWindow(view(nil, .init()), width: 600, height: 400)
     defer { shown.close() }
     try await settle(shown, untilShowing: "Loading changes")
   }

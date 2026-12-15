@@ -1,9 +1,9 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   extension ProjectMenu {
-    func nativeMenu(in environment: EnvironmentValues) -> NSMenu {
+    func nativeMenu(in environment: NativeViewContext) -> NSMenu {
       let menu = NSMenu.sidebarMenu()
       let enabled = environment.isEnabled
       func localized(_ title: String) -> String {

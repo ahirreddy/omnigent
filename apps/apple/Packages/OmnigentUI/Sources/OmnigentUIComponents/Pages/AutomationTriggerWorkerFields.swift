@@ -1,4 +1,10 @@
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// What a trigger's worker fields say, as the web's `TriggerWorkerSettingsFields`.
 enum AutomationWorkerText {
@@ -57,79 +63,12 @@ enum AutomationWorkerText {
 /// A trigger's worker fields under Advanced settings: the model, effort and permissions its
 /// matching sessions start with, and on an edit their harness.
 extension AutomationEditorSheet {
-  /// The rows, or none when the trigger's harness takes no settings.
-  var workerRows: [AdvancedRow] {
-    guard let trigger = draft.trigger, let options = context.workerOptions,
-      let shown = trigger.worker ?? context.workerDefaults
-    else { return [] }
-    let creating = !context.isEditing
-    var rows: [AdvancedRow] = []
-    if !creating {
-      let reuses = draft.continuesSession && context.hasContinuingSession && !draft.startNewSession
-      rows.append(
-        AdvancedRow(
-          "polling", nil,
-          groupHeading("Polling session", AutomationWorkerText.pollingNote(reusesSession: reuses))))
-    }
-    rows.append(
-      AdvancedRow(
-        "worker", nil,
-        groupHeading(
-          AutomationWorkerText.groupName(taskSession: trigger.taskSession),
-          creating ? AutomationWorkerText.pollingIntro : nil)))
-    if !creating {
-      rows.append(AdvancedRow("worker-agent", "Harness for matching sessions", workerAgentPicker))
-    }
-    if options.takesModel || !options.models.isEmpty || !shown.model.isEmpty {
-      rows.append(
-        AdvancedRow(
-          "worker-model", "Model",
-          overridePicker("Model", selection: workerBinding(\.model), options: options.models)))
-    }
-    if !options.efforts.isEmpty || !shown.effort.isEmpty {
-      rows.append(
-        AdvancedRow(
-          "worker-effort", "Effort",
-          overridePicker("Effort", selection: workerBinding(\.effort), options: options.efforts)))
-    }
-    if !options.permissionModes.isEmpty || !shown.permissionMode.isEmpty {
-      rows.append(AdvancedRow("worker-permission", "Permissions", workerPermissionPicker(options)))
-    }
-    if !shown.permissionMode.isEmpty,
-      !options.permissionModes.contains(where: { $0.id == shown.permissionMode })
-    {
-      rows.append(AdvancedRow("worker-unapplied", nil, unappliedMode(shown.permissionMode)))
-    }
-    let footer = AutomationWorkerText.footer(
-      creating: creating, taskSession: trigger.taskSession,
-      followsPolling: creating && trigger.worker == nil,
-      inheritsPolling: context.workerInheritsPolling,
-      offersModes: !options.permissionModes.isEmpty)
-    rows.append(
-      AdvancedRow(
-        "worker-footer", nil,
-        Text(footer).font(.callout).foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)))
-    return rows
-  }
-
-  private func groupHeading(_ title: String, _ note: String?) -> some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.extraSmall) {
-      Text(title).font(.headline)
-      if let note {
-        Text(note).font(.callout).foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
-      }
-    }
-    .accessibilityElement(children: .combine)
-  }
-
   /// A field of the workers; the first change on a new trigger stops it following the polling
   /// session.
   private func workerBinding(_ field: WritableKeyPath<AutomationTriggerWorker, String>)
-    -> Binding<String>
+    -> NativeValue<String>
   {
-    Binding(
+    NativeValue(
       get: { (draft.trigger?.worker ?? context.workerDefaults)?[keyPath: field] ?? "" },
       set: { value in
         guard var worker = draft.trigger?.worker ?? context.workerDefaults else { return }
@@ -143,26 +82,101 @@ extension AutomationEditorSheet {
       })
   }
 
-  private func workerPermissionPicker(_ options: AutomationOverrideOptions) -> some View {
-    let selection = workerBinding(\.permissionMode)
-    return Picker("Permissions", selection: selection) {
-      Text(context.workerInheritsPolling ? AutomationWorkerText.inheritedPermission : "Default")
-        .tag("")
-      ForEach(options.permissionModes) { Text($0.name).tag($0.id) }
-      if !selection.wrappedValue.isEmpty,
-        !options.permissionModes.contains(where: { $0.id == selection.wrappedValue })
-      {
-        Text(selection.wrappedValue).tag(selection.wrappedValue)
-      }
+  var workerRows: [AdvancedRow] {
+    guard let trigger = draft.trigger, let options = context.workerOptions,
+      let shown = trigger.worker ?? context.workerDefaults
+    else { return [] }
+    let creating = !context.isEditing
+    var rows: [AdvancedRow] = []
+    if !creating {
+      let reuses = draft.continuesSession && context.hasContinuingSession && !draft.startNewSession
+      rows.append(
+        AdvancedRow("polling", nil) {
+          groupHeading(
+            "Polling session", AutomationWorkerText.pollingNote(reusesSession: reuses), in: $0)
+        })
     }
-    .labelsHidden()
-    .fixedSize()
-    .accessibilityIdentifier("automation-worker-permission")
+    rows.append(
+      AdvancedRow("worker", nil) {
+        groupHeading(
+          AutomationWorkerText.groupName(taskSession: trigger.taskSession),
+          creating ? AutomationWorkerText.pollingIntro : nil, in: $0)
+      })
+    if !creating {
+      rows.append(
+        AdvancedRow("worker-agent", "Harness for matching sessions") {
+          picker(
+            "Harness for matching sessions", identifier: "automation-worker-agent",
+            selection: workerAgent, options: context.agents, empty: nil, in: $0)
+        })
+    }
+    if options.takesModel || !options.models.isEmpty || !shown.model.isEmpty {
+      rows.append(
+        AdvancedRow("worker-model", "Model") {
+          picker(
+            "Model", identifier: "automation-worker-model", selection: workerBinding(\.model),
+            options: options.models, in: $0)
+        })
+    }
+    if !options.efforts.isEmpty || !shown.effort.isEmpty {
+      rows.append(
+        AdvancedRow("worker-effort", "Effort") {
+          picker(
+            "Effort", identifier: "automation-worker-effort", selection: workerBinding(\.effort),
+            options: options.efforts, in: $0)
+        })
+    }
+    rows += permissions(shown, options: options)
+    let footer = AutomationWorkerText.footer(
+      creating: creating, taskSession: trigger.taskSession,
+      followsPolling: creating && trigger.worker == nil,
+      inheritsPolling: context.workerInheritsPolling,
+      offersModes: !options.permissionModes.isEmpty)
+    rows.append(AdvancedRow("worker-footer", nil) { $0.formDetail(footer) })
+    return rows
   }
 
-  /// An edit's harness for its matching sessions; a switch drops their other settings.
-  private var workerAgentPicker: some View {
-    let agent = Binding(
+  private func groupHeading(_ title: String, _ note: String?, in environment: NativeViewContext)
+    -> NativeView
+  {
+    let heading = NativeStack(
+      spacing: Theme.Spacing.extraSmall, views: [environment.formHeading(title)])
+    if let note { heading.append(environment.formDetail(note)) }
+    return heading
+  }
+
+  private func permissions(_ worker: AutomationTriggerWorker, options: AutomationOverrideOptions)
+    -> [AdvancedRow]
+  {
+    let mode = worker.permissionMode
+    guard !options.permissionModes.isEmpty || !mode.isEmpty else { return [] }
+    var rows = [
+      AdvancedRow("worker-permission", "Permissions") {
+        picker(
+          "Permissions", identifier: "automation-worker-permission",
+          selection: workerBinding(\.permissionMode),
+          options: options.permissionModes,
+          empty: context.workerInheritsPolling
+            ? AutomationWorkerText.inheritedPermission : "Default", in: $0)
+      }
+    ]
+    if !mode.isEmpty, !options.permissionModes.contains(where: { $0.id == mode }) {
+      rows.append(
+        AdvancedRow("worker-unapplied", nil) { environment in
+          let message = AutomationWorkerText.unapplied(mode, modesApply: context.workerModesApply)
+          let button = ContentAction("Clear", in: environment) {
+            workerBinding(\.permissionMode).value = ""
+          }
+          return ContentPair(
+            environment.formDetail(message, color: .systemRed),
+            button.named("automation-worker-permission-clear"))
+        })
+    }
+    return rows
+  }
+
+  private var workerAgent: NativeValue<String> {
+    NativeValue(
       get: { draft.trigger?.worker?.agentID ?? draft.agentID },
       set: { id in
         guard var worker = draft.trigger?.worker else { return }
@@ -172,23 +186,5 @@ extension AutomationEditorSheet {
         worker.permissionMode = ""
         draft.trigger?.worker = worker
       })
-    return Picker("Harness for matching sessions", selection: agent) {
-      ForEach(context.agents) { Text($0.name).tag($0.id) }
-    }
-    .labelsHidden()
-    .fixedSize()
-    .accessibilityIdentifier("automation-worker-agent")
-  }
-
-  private func unappliedMode(_ mode: String) -> some View {
-    HStack(alignment: .firstTextBaseline) {
-      Text(AutomationWorkerText.unapplied(mode, modesApply: context.workerModesApply))
-        .font(.callout)
-        .foregroundStyle(Theme.failure)
-        .fixedSize(horizontal: false, vertical: true)
-      Spacer()
-      Button("Clear") { draft.trigger?.worker?.permissionMode = "" }
-        .accessibilityIdentifier("automation-worker-permission-clear")
-    }
   }
 }

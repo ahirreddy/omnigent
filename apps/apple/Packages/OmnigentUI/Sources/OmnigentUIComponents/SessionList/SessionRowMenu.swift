@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 /// The row menu in the web's order, shared by the context menu and the hover menu.
 struct SessionRowMenu {
@@ -84,12 +84,6 @@ struct SessionRowMenu {
     return items
   }
 
-  var accessibilityItems: some View {
-    ForEach(accessibleActions, id: \.title) { item in
-      Button(item.title, action: item.perform).disabled(!item.enabled)
-    }
-  }
-
   /// Mark as read applies: the row is unread, or muted with activity the user has not seen.
   var showsUnread: Bool {
     isUnread || (isMuted && actions.hasUnseenWhileMuted?(session.id) == true)
@@ -112,6 +106,4 @@ struct SessionRowMenu {
     actions.moveToNest != nil && !isShared && !session.isArchived
       && (actions.canJoinNests || session.family != nil)
   }
-
-  var items: some View { SessionRowMenuItems(menu: self, includesGadgets: false) }
 }

@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -18,26 +18,12 @@
       SystemSideEffects.reset()
     }
 
-    private struct Host: View {
-      let conversation: LiveConversation
-
-      var body: some View {
-        TableTranscriptView(
-          state: conversation.state, liveRows: nil, actions: ConversationActions(),
-          scrollToLatestRequest: conversation.scrollRequest
-        )
-        .environment(\.messageTextRenderer, .textKit)
-      }
-    }
-
     private static let diagram = "Before\n\n```mermaid\ngraph TD\n  A --> B\n```"
 
     /// The style a text cell draws in, read from a chat environment with TextKit chosen.
     private func textStyle() -> TranscriptTableTextStyle {
       let environment = TranscriptTableEnvironment()
-      var values = EnvironmentValues()
-      values.messageTextRenderer = .textKit
-      environment.values = values
+      environment.values = NativeViewContext()
       let style = TranscriptTableTextStyle(environment: environment)
       style.refresh()
       return style
@@ -145,20 +131,25 @@
           == (bubble.frame.height + Theme.Spacing.extraSmall + Theme.Spacing.row).rounded(.up))
     }
 
-    @Test("Settled text, a settled diagram and a streaming answer take text cells")
+    @Test("Queued prompts, settled text, a settled diagram and a streaming answer take text cells")
     func cellKinds() async throws {
       var streaming = TranscriptFixture.answer("a-live", "Streaming", responseID: "r-live")
       streaming.isStreaming = true
+      var queued = TranscriptFixture.user("queued", "Follow up")
+      queued.awaitingAgentSince = Date()
       let rows = [
         TranscriptFixture.user("u1", "Short?"),
         TranscriptFixture.answer("a1", "Yes.\n\n- one\n- two", responseID: "r1"),
         TranscriptFixture.answer("a-diagram", Self.diagram, responseID: "r-diagram"),
-        streaming,
+        streaming, queued,
       ]
       let conversation = LiveConversation(
         ConversationViewState(header: TranscriptFixture.header, rows: rows))
       let window = transcriptScreen(
-        Host(conversation: conversation), width: Self.width, height: 900)
+        { context in
+          TableTranscriptHost(conversation: conversation, actions: ConversationActions()).makeView(
+            in: context)
+        }, width: Self.width, height: 900)
       defer { window.close() }
       try await letTasksRun(window, milliseconds: 200)
       let driver = TranscriptScrollDriver(screen: window)
@@ -166,7 +157,7 @@
       let controller = try #require(table.delegate as? TranscriptTableController)
       let expected: [String: TranscriptTableCellKind] = [
         "u1": .text(.userMessage), "a1": .text(.answer),
-        "a-diagram": .text(.answer), "a-live": .text(.answer),
+        "a-diagram": .text(.answer), "a-live": .text(.answer), "queued": .text(.userMessage),
         TranscriptTableRow.footerID: .native(.footer),
       ]
       for (id, kind) in expected {
@@ -194,7 +185,11 @@
       let conversation = LiveConversation(
         ConversationViewState(
           header: TranscriptFixture.header, rows: TranscriptFixture.turns(30)))
-      let window = transcriptScreen(Host(conversation: conversation), width: Self.width)
+      let window = transcriptScreen(
+        { context in
+          TableTranscriptHost(conversation: conversation, actions: ConversationActions()).makeView(
+            in: context)
+        }, width: Self.width)
       defer { window.close() }
       try await letTasksRun(window, milliseconds: 200)
       let driver = TranscriptScrollDriver(screen: window)
@@ -220,7 +215,11 @@
       let conversation = LiveConversation(
         ConversationViewState(
           header: TranscriptFixture.header, rows: TranscriptFixture.turns(30, startingAt: 200)))
-      let window = transcriptScreen(Host(conversation: conversation), width: Self.width)
+      let window = transcriptScreen(
+        { context in
+          TableTranscriptHost(conversation: conversation, actions: ConversationActions()).makeView(
+            in: context)
+        }, width: Self.width)
       defer { window.close() }
       try await letTasksRun(window, milliseconds: 200)
       let driver = TranscriptScrollDriver(screen: window)

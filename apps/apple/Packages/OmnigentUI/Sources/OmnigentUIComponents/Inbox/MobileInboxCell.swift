@@ -1,5 +1,5 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
   final class MobileInboxCell: UITableViewCell {
@@ -58,7 +58,7 @@
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
     func show(
-      _ item: InboxItem, feed: InboxFeed, environment: EnvironmentValues, width: CGFloat
+      _ item: InboxItem, feed: InboxFeed, environment: NativeViewContext, width: CGFloat
     ) {
       let summary = InboxSummary(item, now: feed.now ?? .now)
       let selected = feed.selection == item.id
@@ -66,14 +66,14 @@
       _ = face.update(summary, environment: environment)
       measure(width)
       let presentation = InboxKindTile(item: item)
-      let color = UIColor(presentation.tone.resolve(in: environment))
+      let color = presentation.tone.resolve(in: environment)
       let author = item.comment?.author
       glyph.isHidden = author != nil
       initials.isHidden = author == nil
       if let tile = glyph.superview {
         if let author {
           initials.text = AuthorAvatar.initials(author)
-          tile.backgroundColor = UIColor(Color(hex: AuthorAvatar.color(for: author)))
+          tile.backgroundColor = NativeColor(hex: AuthorAvatar.color(for: author))
           tile.layer.cornerRadius = 16
         } else {
           glyph.image = UIImage(
@@ -91,7 +91,7 @@
       button.accessibilityValue =
         expanded ? String(localized: "Expanded") : String(localized: "Collapsed")
       button.accessibilityTraits = selected ? [.button, .selected] : [.button]
-      backgroundColor = selected ? UIColor(Theme.selection.resolve(in: environment)) : .clear
+      backgroundColor = selected ? Theme.selection.resolve(in: environment) : .clear
     }
 
     func setActions(_ actions: [UIAccessibilityCustomAction]) {

@@ -2,7 +2,6 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentUIComponents
@@ -40,15 +39,16 @@
 
     private func screen(
       _ state: ServerSettingsViewState, actions: ServerSettingsActions? = nil,
-      hosted: @escaping (ServerSettingsPane) -> AnyView? = { _ in nil }
-    ) -> OffscreenWindow<some View> {
+      hosted: @escaping @MainActor (ServerSettingsPane) -> NSView? = { _ in nil }
+    ) -> OffscreenWindow<NSView> {
       SystemSideEffects.reset()
       let server = server
       let pane = pane
       return OffscreenWindow(
         ServerSettingsView(
           state: state, selectedServer: server.binding, selectedPane: pane.binding,
-          actions: actions ?? self.actions, hostedPane: hosted), width: 900, height: 700)
+          actions: actions ?? self.actions, hostedPane: hosted
+        ).makeView(), width: 900, height: 700)
     }
 
     @Test(
@@ -177,7 +177,7 @@
     func hostedPane() throws {
       pane.value = .git
       let screen = screen(state()) { pane in
-        pane == .git ? AnyView(Text("Host's own Git")) : nil
+        pane == .git ? NSTextField(labelWithString: "Host's own Git") : nil
       }
       defer { screen.close() }
       #expect(try screen.shows("Host's own Git"))
@@ -208,7 +208,7 @@
 
     /// The middle of the sidebar row that draws this title.
     private func rowPoint(
-      titled title: String, in screen: OffscreenWindow<some View>
+      titled title: String, in screen: OffscreenWindow<NSView>
     ) throws -> CGPoint {
       let list = try #require(screen.list)
       let row = try (0..<list.numberOfRows).first { row in
@@ -224,7 +224,8 @@
       let server = server
       // The view keeps the pane itself, as a window's state does for the app.
       let screen = OffscreenWindow(
-        ServerSettingsView(state: state(), selectedServer: server.binding, actions: actions),
+        ServerSettingsView(state: state(), selectedServer: server.binding, actions: actions)
+          .makeView(),
         width: 900, height: 700)
       defer { screen.close() }
       try await screen.letTasksRun()
@@ -253,7 +254,8 @@
       SystemSideEffects.reset()
       let server = server
       let screen = OffscreenWindow(
-        ServerSettingsView(state: state(), selectedServer: server.binding, actions: actions),
+        ServerSettingsView(state: state(), selectedServer: server.binding, actions: actions)
+          .makeView(),
         width: 900, height: 700)
       defer { screen.close() }
       try await screen.letTasksRun()

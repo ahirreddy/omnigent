@@ -1,30 +1,13 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
-  /// Which rows the table transcript draws in AppKit beyond settled messages:
-  /// `omnigent:transcript-cells`. `native` (the default) draws Worked folds, shell executions, the history header
-  /// and an empty footer in AppKit cells; `hosted` keeps them SwiftUI's, as the stack draws them.
-  nonisolated enum TranscriptTableCellStyle: String, Sendable {
-    case native
-    case hosted
-
-    static let key = "omnigent:transcript-cells"
-
-    /// The style this launch's defaults choose.
-    static let launchValue = Self(defaults: .standard)
-
-    init(defaults: UserDefaults) {
-      self = defaults.string(forKey: Self.key).flatMap(Self.init(rawValue:)) ?? .native
-    }
-
-    /// Whether a row can be drawn with a native table cell.
-    func drawsNatively(_ row: TranscriptTableRow) -> Bool {
-      guard self == .native else { return false }
-      switch row.content {
+  extension TranscriptTableRow {
+    /// Rows with a dedicated cell when no text or activity renderer handled them.
+    nonisolated var usesNativeCell: Bool {
+      switch content {
       case .segment(let entry):
         if case .worked = entry.segment { return true }
-        return row.nativeToolKind != nil
+        return nativeToolKind != nil
       case .header(let header):
         return header.usesNativeHistoryCell
       case .footer(let footer):
@@ -35,10 +18,8 @@
     }
   }
 
-  /// The Worked folds and long prompts the reader opened or closed, kept in the transcript's
-  /// ``TranscriptDisclosures``: a fold under ``WorkedFold``'s key, which a fold SwiftUI draws
-  /// reads too, and a prompt under its row's id. A row's cell shows other rows once it scrolls
-  /// away, so the choice lives with the table.
+  /// Reader choices live with the table so they follow a row when its cell is reused.
+  /// Both fold renderers share the same disclosure key, and prompts use their row id.
   @MainActor
   final class TranscriptTableFolds {
     let disclosures: TranscriptDisclosures
@@ -57,9 +38,7 @@
     }
   }
 
-  /// A Worked fold drawn in AppKit, as ``WorkedFold`` draws it: its title ("4 steps") and
-  /// chevron as a plain button with a hover highlight, the hairline under it, and, while open,
-  /// its items. A closed fold's height is known without a SwiftUI pass.
+  /// A closed fold only needs the button and divider. Its rows mount on demand.
   final class TranscriptTableFoldCell: NSView, TranscriptTableCell {
     private(set) var shown: TranscriptTableShown?
     private(set) var kind: TranscriptTableCellKind?
@@ -70,16 +49,16 @@
     let button = TranscriptTableFoldButton()
     let divider = TranscriptTableRuleView()
     /// The open fold's items.
-    var itemsView: NSView? { toolItems ?? mixedItems as NSView? ?? hostedItems as NSView? }
+    var itemsView: NSView? { toolItems ?? mixedItems as NSView? ?? fittedItems as NSView? }
     private var mixedItems: TranscriptWorkedContent?
     private var toolItems: TranscriptTableFoldToolGroup?
-    private var hostedItems: TranscriptTableFoldItemsView?
+    private var fittedItems: TranscriptTableFoldItemsView?
     private var fold: Fold?
     private var styleSerial = -1
     private var width: CGFloat = 0
     private var height: CGFloat = 0
 
-    /// A hairline as wide as the column, as SwiftUI's `Divider` draws one.
+    /// A hairline spanning the column.
     static let dividerHeight: CGFloat = 1
 
     private struct Fold {
@@ -167,7 +146,7 @@
       } else {
         removeMixedItems()
         removeToolItems()
-        removeHostedItems()
+        removeFittedItems()
       }
       return (bottom + Theme.Spacing.row).rounded(.up)
     }
@@ -177,7 +156,7 @@
         let shown
       {
         removeMixedItems()
-        removeHostedItems()
+        removeFittedItems()
         let view =
           toolItems ?? TranscriptTableFoldToolGroup(style: style, disclosures: folds.disclosures)
         if toolItems == nil {
@@ -188,14 +167,12 @@
         view.show(row, version: shown.version, width: width)
         return (view, view.group.idealHeight)
       }
-      if style.usesNativeTableGrid, fold.items.count > 1 || fold.items.first?.isReasoning == true,
-        let shown
-      {
+      if style.usesNativeTableGrid, let shown {
         let view =
           mixedItems ?? TranscriptWorkedContent(style: style, disclosures: folds.disclosures)
         if view.show(fold.items, id: fold.id, version: shown.version, width: width) {
           removeToolItems()
-          removeHostedItems()
+          removeFittedItems()
           if mixedItems == nil {
             mixedItems = view
             view.changed = { [weak self] in self?.itemsSizeChanged() }
@@ -206,9 +183,9 @@
       }
       removeMixedItems()
       removeToolItems()
-      let view = hostedItems ?? TranscriptTableFoldItemsView.make(environment: style.environment)
-      if hostedItems == nil {
-        hostedItems = view
+      let view = fittedItems ?? TranscriptTableFoldItemsView.make(environment: style.environment)
+      if fittedItems == nil {
+        fittedItems = view
         view.sizeChanged = { [weak self] in self?.itemsSizeChanged() }
         addSubview(view)
       }
@@ -222,10 +199,10 @@
       mixedItems = nil
     }
 
-    private func removeHostedItems() {
-      hostedItems?.sizeChanged = nil
-      hostedItems?.removeFromSuperview()
-      hostedItems = nil
+    private func removeFittedItems() {
+      fittedItems?.sizeChanged = nil
+      fittedItems?.removeFromSuperview()
+      fittedItems = nil
     }
 
     private func removeToolItems() {
@@ -252,14 +229,12 @@
     }
   }
 
-  /// The hosting view for an open fold's items.
+  /// The fitted contents of an open fold.
   final class TranscriptTableFoldItemsView: TranscriptTablePieceView<TranscriptTableFoldItemsRoot> {
     static func make(environment: TranscriptTableEnvironment) -> TranscriptTableFoldItemsView {
-      let view = TranscriptTableFoldItemsView(
+      TranscriptTableFoldItemsView(
         rootView: TranscriptTableFoldItemsRoot(
           id: nil, items: [], decorations: [:], width: 0, environment: environment))
-      view.configure()
-      return view
     }
 
     /// Shows fold `id`'s items at `width`, unless it shows them already.

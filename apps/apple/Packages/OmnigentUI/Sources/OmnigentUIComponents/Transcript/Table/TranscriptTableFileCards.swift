@@ -1,7 +1,6 @@
 #if os(macOS)
   import AppKit
   import OmnigentPlatform
-  import SwiftUI
 
   protocol TranscriptAttachmentCard: NSView {
     var file: Attachment? { get }
@@ -55,7 +54,7 @@
         self.rowID != rowID || self.accessory != accessory || shownWidth != width
           || styleSerial != style.serial
       else { return }
-      let fill = NSColor(Color(ThemeColor.surface.resolve(in: values).resolve(in: values)))
+      let fill = ThemeColor.surface.resolve(in: values)
       if self.rowID != rowID || self.accessory != accessory || styleSerial != style.serial {
         var available = Dictionary(grouping: cards.reversed()) { $0.file?.id }
         cards = files.map { file in

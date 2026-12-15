@@ -1,7 +1,10 @@
-import SwiftUI
+import Observation
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
+#else
+  import UIKit
 #endif
 
 /// What the project name prompt is for.
@@ -21,217 +24,84 @@ enum ProjectPrompt: Identifiable {
 
 /// The project name and icon sheet (New project, Rename project) and the Delete project
 /// confirmation.
-struct ProjectDialogs: ViewModifier {
-  @Binding var prompt: ProjectPrompt?
-  @Binding var name: String
-  @Binding var confirmingDelete: SessionProject?
+struct ProjectDialogs {
+  @NativeValue var prompt: ProjectPrompt?
+  @NativeValue var name: String
+  @NativeValue var confirmingDelete: SessionProject?
   let actions: SidebarActions
   /// Where a new project from a repository can run; empty offers none.
   var runChoices: [ProjectRunChoice] = []
-  @State private var icon = ""
-  @State private var repository = ProjectRepositoryDraft()
-
-  func body(content: Content) -> some View {
-    content
-      .sheet(item: $prompt) { prompt in
-        ProjectNameSheet(
-          prompt: prompt, name: $name, icon: $icon, repository: $repository,
-          runChoices: offersRepository(prompt) ? runChoices : [],
-          creation: actions.repositoryProjects,
-          submit: { submit(prompt) }, createFromRepository: createFromRepository,
-          cancel: { self.prompt = nil }
-        )
-        .onAppear {
-          if case .rename(let project) = prompt { icon = project.icon ?? "" } else { icon = "" }
-          repository = ProjectRepositoryDraft()
-        }
+  @discardableResult
+  func present(in context: NativeViewContext, presenter: ProjectFormPresenter? = nil) -> Bool {
+    if let prompt {
+      let creation = actions.repositoryProjects
+      let offersRepository: Bool
+      if case .create(nil) = prompt {
+        offersRepository = creation.create != nil
+      } else {
+        offersRepository = false
       }
-      .confirmationDialog(
-        "Delete project?",
-        isPresented: Binding(
-          get: { confirmingDelete != nil }, set: { if !$0 { confirmingDelete = nil } }),
-        presenting: confirmingDelete
-      ) { project in
-        Button("Delete Project", role: .destructive) { actions.deleteProject?(project) }
-      } message: { project in
-        Text(
-          "This deletes the project \(project.name) and archives all of its sessions. Their "
-            + "history is kept. You can find and restore them anytime from Settings.")
+      let sheet = ProjectNameSheet(
+        prompt, name: $name, actions: actions,
+        choices: offersRepository ? runChoices : [])
+      let size = CGSize(width: offersRepository ? 510 : 380, height: offersRepository ? 580 : 230)
+      let result = context.presentSheet(
+        sheet.title, size: size, showsDone: false,
+        onDismiss: {
+          if self.prompt?.id == prompt.id { self.prompt = nil }
+        }, content: { sheet.makeView(in: $0) })
+      if let result, offersRepository {
+        presenter?.form = sheet
+        presenter?.presentation = result
+        creation.loadChoices?()
       }
-  }
-
-  /// A new project not moving a session in, on a server that clones repositories.
-  private func offersRepository(_ prompt: ProjectPrompt) -> Bool {
-    guard case .create(nil) = prompt else { return false }
-    return actions.repositoryProjects.create != nil
-  }
-
-  /// Creates the project from the repository; the sheet stays open with the reason on failure.
-  private func createFromRepository() async -> String? {
-    guard let create = actions.repositoryProjects.create else { return nil }
-    let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-    let failure = await create(name, ProjectNameSheet.icon(icon), repository)
-    if failure == nil { prompt = nil }
-    return failure
-  }
-
-  private func submit(_ prompt: ProjectPrompt) {
-    let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-    let icon = ProjectNameSheet.icon(icon)
-    switch prompt {
-    case .create(let session): actions.createProject?(name, icon, session)
-    case .rename(let project): actions.renameProject?(project, name, icon)
+      return result != nil
     }
-    self.prompt = nil
+    guard let project = confirmingDelete else { return false }
+    return context.confirm(
+      "Delete project?",
+      message: "This deletes the project \(project.name) and archives all of its sessions. Their "
+        + "history is kept. You can find and restore them anytime from Settings.",
+      accept: "Delete Project", destructive: true, onCancel: { confirmingDelete = nil },
+      action: {
+        confirmingDelete = nil
+        actions.deleteProject?(project)
+      })
   }
 }
 
-/// The name field and emoji icon of a new or renamed project.
-private struct ProjectNameSheet: View {
+/// The host list can finish loading after the project sheet appears.
+final class ProjectFormPresenter {
+  fileprivate weak var form: ProjectNameSheet?
+  fileprivate weak var presentation: NativeSheet?
+
+  func update(_ choices: [ProjectRunChoice]) {
+    if presentation != nil, form?.choices != choices { form?.choices = choices }
+  }
+}
+
+@Observable
+private final class ProjectNameSheet {
   let prompt: ProjectPrompt
-  @Binding var name: String
-  @Binding var icon: String
-  @Binding var repository: ProjectRepositoryDraft
-  /// Where it can run from a repository; empty shows name and icon only.
-  let runChoices: [ProjectRunChoice]
-  let creation: ProjectCreationActions
-  let submit: () -> Void
-  let createFromRepository: () async -> String?
-  let cancel: () -> Void
-  @FocusState private var iconFocused: Bool
-  @State private var isCreating = false
-  @State private var failure: String?
+  let actions: SidebarActions
+  var choices: [ProjectRunChoice]
+  private let editedName: NativeValue<String>
+  private var name: String
+  private var icon: String
+  private var repository = ProjectRepositoryDraft()
+  private var creating = false
+  private var failure: String?
 
-  /// The server's limit.
-  private static let maxNameLength = 120
-
-  /// The first character of `text`, or `nil` for none (no icon).
-  static func icon(_ text: String) -> String? {
-    text.trimmingCharacters(in: .whitespacesAndNewlines).first.map(String.init)
-  }
-
-  var body: some View {
-    NavigationStack {
-      Form {
-        TextField("Name", text: $name)
-          .accessibilityIdentifier("project-name-field")
-        LabeledContent("Icon") {
-          HStack(spacing: Theme.Spacing.small) {
-            TextField("Icon", text: $icon, prompt: Text("None"))
-              .labelsHidden()
-              .focused($iconFocused)
-              .frame(width: 48)
-              .onChange(of: icon) { _, text in
-                // Keep one emoji: the latest pick replaces the last one.
-                let latest = text.last.map(String.init) ?? ""
-                if latest != text { icon = latest }
-              }
-              .accessibilityIdentifier("project-icon-field")
-            #if os(macOS)
-              Button("Choose\u{2026}") {
-                iconFocused = true
-                NSApp.orderFrontCharacterPalette(nil)
-              }
-            #endif
-            if !icon.isEmpty {
-              Button("Remove icon", systemImage: "xmark.circle.fill") { icon = "" }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.borderless)
-                .help("Remove icon")
-            }
-          }
-        }
-        if !runChoices.isEmpty {
-          ProjectRepositoryFields(
-            choices: runChoices, draft: $repository, actions: creation, projectName: name)
-        }
-        if let failure {
-          Text(failure).foregroundStyle(Theme.failure)
-            .accessibilityIdentifier("project-create-failure")
-        }
-      }
-      .formStyle(.grouped)
-      .disabled(isCreating)
-      .navigationTitle(isRename ? "Rename Project" : "New Project")
-      .toolbar {
-        ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: cancel) }
-        ToolbarItem(placement: .confirmationAction) {
-          Button(isRename ? "Rename" : "Create", action: create)
-            .disabled(trimmed.isEmpty || trimmed.count > Self.maxNameLength || isCreating)
-        }
-      }
-    }
-    #if os(macOS)
-      .frame(width: 380)
-    #endif
-    .accessibilityIdentifier("project-name-sheet")
-  }
-
-  /// Creates as the sheet says: from the repository, which can take minutes to clone, in a
-  /// folder on the chosen host, else by name and icon.
-  private func create() {
-    guard !runChoices.isEmpty else {
-      submit()
-      return
-    }
-    guard repository.startsFromRepository(runChoices) else {
-      createInFolder()
-      return
-    }
-    if repository.url.trimmingCharacters(in: .whitespaces).isEmpty {
-      failure = "Add the repository this project starts from."
-      return
-    }
-    if let problem = creation.problem?(repository.url, repository.branch) {
-      failure = problem
-      return
-    }
-    failure = nil
-    isCreating = true
-    Task {
-      failure = await createFromRepository()
-      isCreating = false
-    }
-  }
-
-  /// A Folder project: the host the user picked, and the folder it chose or creates.
-  private func createInFolder() {
-    guard repository.namesHost, let createFolderProject = creation.createFolderProject else {
-      submit()
-      return
-    }
-    failure = nil
-    isCreating = true
-    Task {
-      failure = await folderProject(createFolderProject)
-      isCreating = false
-    }
-  }
-
-  private func folderProject(
-    _ create: @MainActor (String, String?, ProjectRepositoryDraft) async -> String?
-  ) async -> String? {
-    var draft = repository
-    if draft.createsFolder {
-      guard let hostID = draft.targetID, let createFolder = creation.createFolder else {
-        return "Connect a host before creating a working directory."
-      }
-      if let made = draft.createdFolder, made.hostID == hostID, made.name == trimmed {
-        draft.workspace = made.path
-      } else {
-        switch await createFolder(hostID, trimmed) {
-        case .success(let path):
-          draft.workspace = path
-          repository.createdFolder = .init(hostID: hostID, name: trimmed, path: path)
-        case .failure(let error):
-          return error.message
-        }
-      }
-    }
-    let failure = await create(trimmed, Self.icon(icon), draft)
-    // Made: the sheet closes as Cancel closes it.
-    if failure == nil { cancel() }
-    return failure
+  init(
+    _ prompt: ProjectPrompt, name: NativeValue<String>, actions: SidebarActions,
+    choices: [ProjectRunChoice]
+  ) {
+    self.prompt = prompt
+    self.actions = actions
+    self.choices = choices
+    editedName = name
+    self.name = name.value
+    if case .rename(let project) = prompt { icon = project.icon ?? "" } else { icon = "" }
   }
 
   private var isRename: Bool {
@@ -239,5 +109,170 @@ private struct ProjectNameSheet: View {
     return false
   }
 
+  var title: String { isRename ? "Rename Project" : "New Project" }
   private var trimmed: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+  private var valid: Bool { !trimmed.isEmpty && trimmed.count <= 120 && !creating }
+  private var creation: ProjectCreationActions { actions.repositoryProjects }
+
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let root = NativeStack(
+      .vertical, spacing: Theme.Spacing.medium,
+      insets: ContentInsets(Theme.Spacing.large))
+    root.identify("project-name-sheet")
+    let form = NativeStack(.vertical, spacing: Theme.Spacing.medium)
+    let value = NativeValue(
+      get: { [self] in name },
+      set: { [self] text in
+        name = text
+        editedName.value = text
+      })
+    let field = ContentField("Name", text: value, in: context)
+    field.field.identify("project-name-field")
+    field.onSubmit = { [self] in create(context.dismiss) }
+    field.attachmentDidChange = { [weak field] attached in
+      if attached { Task { @MainActor [weak field] in field?.focus() } }
+    }
+    form.append(field)
+    form.append(iconEditor(in: context))
+    form.append(
+      ObservedContent(
+        reading: { [self] in choices },
+        render: { [self] options in
+          guard !options.isEmpty else { return nil }
+          let draft = NativeValue(get: { [self] in repository }, set: { [self] in repository = $0 })
+          let fields = ProjectRepositoryFields(
+            choices: options, draft: draft,
+            actions: creation, projectName: name)
+          return fields.makeView(name: { [self] in name }, in: context)
+        }))
+    form.append(
+      ObservedContent(
+        reading: { [self] in failure },
+        render: { message in
+          guard let message else { return nil }
+          return contentLabel(
+            message, font: context.font(.body), color: Theme.failure.resolve(in: context),
+            selectable: true
+          ).named("project-create-failure")
+        }))
+    let progress = ObservedContent(
+      reading: { [self] in creating },
+      render: { busy in
+        busy ? LoadingCaptionView(title: "Creating project…") : nil
+      })
+    root.append(NativeScrollPane(content: form), share: 1)
+    root.append(progress)
+    root.append(footer(in: context))
+    return root
+  }
+
+  private func footer(in context: NativeViewContext) -> NativeView {
+    ObservedContent(
+      reading: { [self] in valid },
+      render: { [self] valid in
+        let cancel = SidebarDialog.button(
+          "Cancel", role: .cancel, in: context, action: context.dismiss)
+        let confirm = SidebarDialog.button(
+          isRename ? "Rename" : "Create", role: .accept,
+          id: "project-name-confirm", in: context
+        ) { [self] in create(context.dismiss) }
+        confirm.isEnabled = valid && context.isEnabled
+        return SidebarDialog.footer([cancel, confirm])
+      })
+  }
+
+  private func iconEditor(in context: NativeViewContext) -> NativeView {
+    let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+    row.append(contentLabel("Icon", font: context.font(.body)), share: 1)
+    let choice = NativeValue(
+      get: { [self] in icon },
+      set: { [self] in
+        icon = $0.last.map(String.init) ?? ""
+      })
+    let field = ContentField("None", text: choice, in: context)
+    field.field.identify("project-icon-field")
+    field.field.describeContent("Icon")
+    row.append(field, fixed: 48)
+    #if os(macOS)
+      row.append(
+        ContentAction("Choose…", in: context) { [weak field] in
+          field?.focus()
+          NSApp.orderFrontCharacterPalette(nil)
+        })
+    #endif
+    row.append(
+      ObservedContent(
+        reading: { [self] in icon.isEmpty },
+        render: { empty in
+          guard !empty else { return nil }
+          return ContentAction(
+            "Remove icon", symbol: "xmark.circle.fill", iconOnly: true, in: context
+          ) {
+            choice.value = ""
+          }
+        }))
+    return row
+  }
+
+  private var repositoryProblem: String? {
+    if repository.url.trimmingCharacters(in: .whitespaces).isEmpty {
+      return "Add the repository this project starts from."
+    }
+    return creation.problem?(repository.url, repository.branch)
+  }
+
+  private func create(_ dismiss: @escaping @MainActor () -> Void) {
+    guard valid else { return }
+    let title = trimmed
+    let image = icon.trimmingCharacters(in: .whitespacesAndNewlines).first.map(String.init)
+    let clones = repository.startsFromRepository(choices)
+    let action = clones ? creation.create : creation.createFolderProject
+    if choices.isEmpty || (!clones && !repository.namesHost) || action == nil {
+      switch prompt {
+      case .create(let session): actions.createProject?(title, image, session)
+      case .rename(let project): actions.renameProject?(project, title, image)
+      }
+      dismiss()
+      return
+    }
+    guard let action else { return }
+    if clones, let problem = repositoryProblem {
+      failure = problem
+      return
+    }
+    failure = nil
+    creating = true
+    Task { [repository] in
+      var input = repository
+      if !clones, input.createsFolder {
+        switch await folder(for: input, name: title) {
+        case .success(let path): input.workspace = path
+        case .failure(let error):
+          failure = error.message
+          creating = false
+          return
+        }
+      }
+      failure = await action(title, image, input)
+      creating = false
+      if failure == nil { dismiss() }
+    }
+  }
+
+  private func folder(for draft: ProjectRepositoryDraft, name: String) async -> Result<
+    String, FolderBrowseError
+  > {
+    guard let host = draft.targetID, let create = creation.createFolder else {
+      return .failure(
+        FolderBrowseError(message: "Connect a host before creating a working directory."))
+    }
+    if let made = draft.createdFolder, made.hostID == host, made.name == name {
+      return .success(made.path)
+    }
+    let result = await create(host, name)
+    if case .success(let path) = result {
+      repository.createdFolder = .init(hostID: host, name: name, path: path)
+    }
+    return result
+  }
 }

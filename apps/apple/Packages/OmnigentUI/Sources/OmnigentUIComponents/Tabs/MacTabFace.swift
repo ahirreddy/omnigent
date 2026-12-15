@@ -1,22 +1,24 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// The passive face of a strip tab. The enclosing tab owns clicks, focus, menus and dragging.
-  struct MacTabFace: NSViewRepresentable, Equatable {
+  struct MacTabFace: NativeControlConfiguration, Equatable {
     let tab: TabItemState
     let selected: Bool
     let shown: Bool
     let showsIcon: Bool
     let marks: TabFaceMarks
 
-    func makeNSView(context: Context) -> MacTabFaceView { MacTabFaceView() }
+    typealias Coordinator = Void
+    typealias Control = MacTabFaceView
+    func makeControl(context: Context) -> MacTabFaceView { MacTabFaceView() }
 
-    func updateNSView(_ view: MacTabFaceView, context: Context) {
+    func refresh(_ view: MacTabFaceView, context: Context) {
       view.show(self, environment: context.environment)
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: MacTabFaceView, context: Context)
+    func measure(_ proposal: ControlSizeLimit, control nsView: MacTabFaceView, context: Context)
       -> CGSize?
     {
       CGSize(width: proposal.width ?? Theme.Control.icon, height: TabMetrics.height)
@@ -48,7 +50,7 @@
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    func show(_ face: MacTabFace, environment: EnvironmentValues) {
+    func show(_ face: MacTabFace, environment: NativeViewContext) {
       icon.isHidden = !face.showsIcon
       if face.showsIcon { icon.show(face.tab, selected: face.selected, environment: environment) }
       title.isHidden = face.tab.isPinned

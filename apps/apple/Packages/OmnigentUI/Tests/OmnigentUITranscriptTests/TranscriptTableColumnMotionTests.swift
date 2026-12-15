@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -22,11 +22,10 @@
         ConversationViewState(header: TranscriptFixture.header, rows: TranscriptFixture.turns(8)))
     }
 
-    private func transcript(_ conversation: LiveConversation) -> some View {
+    private func transcript(_ conversation: LiveConversation) -> NSView {
       TableTranscriptHost(conversation: conversation, actions: ConversationActions())
-        .environment(\.messageTextRenderer, .textKit)
-        .environment(\.layoutWidth, .regular)
-        .environment(\.flattensGlass, true)
+        .makeView(
+          in: NativeViewContext().setting(\.layoutWidth, .regular).setting(\.flattensGlass, true))
     }
 
     /// The text width of each answer on screen.
@@ -147,8 +146,9 @@
       if atOnce { sidebarItem.animations = ["collapsed": SidebarSlide.collapse] }
       let split = NSSplitViewController()
       split.addSplitViewItem(sidebarItem)
-      let content = NSSplitViewItem(
-        viewController: NSHostingController(rootView: transcript(conversation())))
+      let detail = NSViewController()
+      detail.view = transcript(conversation())
+      let content = NSSplitViewItem(viewController: detail)
       // Beside the sidebar, not under it, as the app's detail column is.
       content.automaticallyAdjustsSafeAreaInsets = false
       split.addSplitViewItem(content)

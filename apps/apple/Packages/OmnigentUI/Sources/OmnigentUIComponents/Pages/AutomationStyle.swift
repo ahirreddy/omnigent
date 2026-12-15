@@ -1,101 +1,73 @@
-import SwiftUI
+import OmnigentPlatform
 
-/// The Automations screens' look: the system's text styles, materials, separators and radii,
-/// with color only where it means something (the accent for the primary action, green for
-/// active, red for a failure, each service's brand color on its mark).
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
 enum AutomationStyle {
-  /// The page title ("Automations", an automation's name).
-  static let pageTitle = Font.largeTitle.weight(.semibold)
-  /// A card's title ("Daily standup notes").
-  static let cardTitle = Font.headline
-  /// A section heading ("Suggested", "Runs").
-  static let sectionTitle = Font.headline
-  /// A card's or a row's second line.
-  static let detail = Font.subheadline
-
-  /// The standard corner radius of a grouped card.
   static let cardRadius: CGFloat = 10
 
-  /// The page's side gutter: the platform's margins.
   static func gutter(_ layout: LayoutWidth) -> CGFloat {
     layout == .compact ? Theme.Spacing.large : Theme.Spacing.extraLarge
   }
 
-  /// The brand color of an integration's mark.
-  static func brandColor(_ source: String) -> Color {
+  static func brandColor(_ source: String) -> NativeColor {
     switch source {
-    case "jira": .blue
-    case "slack": .purple
-    case "linear": .indigo
-    case "pagerduty": .green
-    default: .primary
+    case "jira": .systemBlue
+    case "slack": .systemPurple
+    case "linear": .systemIndigo
+    case "pagerduty": .systemGreen
+    default: .primaryText
     }
   }
-}
 
-extension View {
-  /// A card on the system's regular material, with a hairline separator and the standard radius.
-  func automationCard(isHighlighted: Bool = false) -> some View {
-    let shape = RoundedRectangle(cornerRadius: AutomationStyle.cardRadius, style: .continuous)
-    return
-      background(.regularMaterial, in: shape)
-      .overlay {
-        if isHighlighted { shape.fill(.quaternary.opacity(0.5)).allowsHitTesting(false) }
-      }
-      .overlay(shape.strokeBorder(.separator, lineWidth: 0.5).allowsHitTesting(false))
-  }
-
-  /// A button that reads as a link: the link style on a Mac; iOS has none, so a borderless
-  /// button in the link color.
-  @ViewBuilder func automationLinkStyle() -> some View {
-    #if os(macOS)
-      buttonStyle(.link)
-    #else
-      buttonStyle(.borderless).foregroundStyle(Theme.link)
-    #endif
+  static func card(in context: NativeViewContext, highlighted: Bool = false) -> ThemeBackdrop {
+    ThemeBackdrop(
+      .card(tint: highlighted ? .hover : nil, stroke: .border),
+      in: context, radius: cardRadius)
   }
 }
 
-/// A failure with an optional fix: a red warning label beside its button.
-struct AutomationErrorBanner: View {
+struct AutomationErrorBanner {
   let message: String
   var detail: String?
   var actionTitle: String?
   var action: (@MainActor () -> Void)?
 
-  var body: some View {
-    HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.small) {
-      Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
-        .accessibilityHidden(true)
-      VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
-        Text(message)
-        if let detail {
-          Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-        }
-      }
-      Spacer(minLength: 0)
-      if let actionTitle, let action {
-        Button(actionTitle, action: action)
-      }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let line = NativeStack(
+      .horizontal, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium))
+    line.backdrop = AutomationStyle.card(in: context)
+    line.append(contentIcon("exclamationmark.triangle.fill", color: .systemRed))
+    let text = NativeStack(
+      spacing: Theme.Spacing.tiny, views: [contentLabel(message, font: context.font(.body))])
+    if let detail {
+      text.append(
+        contentLabel(detail, font: context.font(.caption1), color: .secondaryText, lines: 2))
     }
-    .padding(Theme.Spacing.medium)
-    .automationCard()
-    .accessibilityElement(children: .contain)
+    line.append(text, share: 1)
+    if let actionTitle, let action {
+      line.append(ContentAction(actionTitle, in: context, action: action))
+    }
+    return line
   }
 }
 
-/// A spinner and what is loading.
-struct AutomationLoadingRow: View {
+struct AutomationLoadingRow {
   let title: String
   var verticalPadding: CGFloat = 48
 
-  var body: some View {
-    HStack(spacing: Theme.Spacing.small) {
-      ProgressView().controlSize(.small)
-      Text(title).foregroundStyle(.secondary)
-    }
-    .frame(maxWidth: .infinity)
-    .padding(.vertical, verticalPadding)
-    .accessibilityElement(children: .combine)
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let row = NativeStack(
+      .horizontal, spacing: Theme.Spacing.small,
+      insets: .init(horizontal: 0, vertical: verticalPadding))
+    row.appendSpace()
+    row.append(inspectorSpinner())
+    row.append(contentLabel(title, font: context.font(.body), color: .secondaryText))
+    row.appendSpace()
+    row.describeContent(title)
+    return row
   }
 }

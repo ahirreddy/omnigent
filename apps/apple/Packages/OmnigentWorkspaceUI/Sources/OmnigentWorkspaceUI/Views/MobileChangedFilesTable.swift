@@ -1,27 +1,13 @@
 #if os(iOS)
-  import SwiftUI
   import UIKit
 
-  struct MobileChangedFilesTable: UIViewControllerRepresentable {
+  struct MobileChangedFilesTable {
     let files: [ChangedFile]
     let selection: String?
     let select: (String) -> Void
     let move: (Int) -> Void
     let source: any WorkspaceDataSource
     let actions: WorkspaceActions
-
-    func makeUIViewController(context: Context) -> MobileChangedFilesController {
-      MobileChangedFilesController(style: .plain)
-    }
-
-    func updateUIViewController(_ controller: MobileChangedFilesController, context: Context) {
-      let direction: UISemanticContentAttribute =
-        context.environment.layoutDirection == .rightToLeft ? .forceRightToLeft : .forceLeftToRight
-      if controller.view.semanticContentAttribute != direction {
-        controller.view.semanticContentAttribute = direction
-      }
-      controller.update(self, minimumHeight: context.environment.defaultMinListRowHeight)
-    }
   }
 
   final class MobileChangedFilesController: MobileWorkspaceTableController {

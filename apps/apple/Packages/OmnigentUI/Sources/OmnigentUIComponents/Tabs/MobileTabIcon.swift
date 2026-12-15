@@ -1,5 +1,5 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
   final class MobileTabIcon: UIView {
@@ -39,7 +39,7 @@
       CGSize(width: Theme.Control.icon, height: Theme.Control.icon)
     }
 
-    func apply(_ tab: TabItemState, selected: Bool, environment: EnvironmentValues) {
+    func apply(_ tab: TabItemState, selected: Bool, environment: NativeViewContext) {
       if favicon != tab.favicon || kind != tab.kind {
         kind = tab.kind
         favicon = tab.favicon
@@ -56,12 +56,12 @@
         setNeedsLayout()
       }
       guard let marks else { return }
-      let surface = ThemeColor.surface.resolve(in: environment).resolve(in: environment).cgColor
+      let surface = ThemeColor.surface.resolve(in: environment).cgColor
       marks.pinned.isHidden = dot == nil
       marks.pinned.layer.backgroundColor =
-        dot?.resolve(in: environment).resolve(in: environment).cgColor
+        dot?.resolve(in: environment).cgColor
       marks.profile.isHidden = tab.profileColor == nil
-      marks.profile.layer.backgroundColor = tab.profileColor?.resolve(in: environment).cgColor
+      marks.profile.layer.backgroundColor = tab.profileColor?.resolved(in: environment).cgColor
       marks.profile.layer.borderColor = surface
       marks.agent.isHidden = tab.agentControl == nil
       if let next = tab.agentControl {

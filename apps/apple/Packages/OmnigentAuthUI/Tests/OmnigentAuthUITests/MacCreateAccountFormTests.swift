@@ -1,7 +1,6 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
   @testable import OmnigentAuthUI
 
@@ -73,9 +72,10 @@
         "İ", selectedRange: NSRange(location: 1, length: 0),
         replacementRange: NSRange(location: 2, length: 0))
       let marked = editor.markedRange()
-      screen.host.rootView = flow(
-        .createAdmin, spy: latest,
-        banner: .init(category: .auth, message: "Test validation response."))
+      try screen.show(
+        flow(
+          .createAdmin, spy: latest,
+          banner: .init(category: .auth, message: "Test validation response.")))
       await screen.settleTasks()
       #expect(
         user.currentEditor() === editor && editor.markedRange() == marked && editor.hasMarkedText())
@@ -95,8 +95,7 @@
       let spy = AuthSpy()
       let root = flow(.createAdmin, spy: spy)
       let screen = OffscreenWindow(
-        root.environment(\.horizontalSizeClass, .compact).environment(
-          \.layoutDirection, .rightToLeft), width: 320, height: 740)
+        root, options: .rightToLeft(compact: true), width: 320, height: 740)
       defer { screen.close() }
       try screen.fill(0, "member")
       try screen.fill(1, "short")
@@ -136,17 +135,17 @@
       editor.setMarkedText(
         "編", selectedRange: NSRange(location: 1, length: 0),
         replacementRange: NSRange(location: 0, length: 0))
-      screen.host.rootView = flow(.register, spy: spy, link: invitation)
+      try screen.show(flow(.register, spy: spy, link: invitation))
       await screen.settleTasks()
       #expect(editor.hasMarkedText() && editor.string == "編")
       editor.insertText("編集", replacementRange: editor.markedRange())
       #expect(editor.string == invitation)
-      screen.host.rootView = flow(.createAdmin, spy: spy, url: "https://next.example.com")
+      try screen.show(flow(.createAdmin, spy: spy, url: "https://next.example.com"))
       await screen.settleTasks()
       #expect(screen.fields.count == 3 && secrets.allSatisfy { $0.stringValue.isEmpty })
       try screen.fill(1, "fixture input")
       try screen.fill(2, "fixture input")
-      screen.host.rootView = flow(.signIn, spy: spy)
+      try screen.show(flow(.signIn, spy: spy))
       await screen.settleTasks()
       #expect(secrets.allSatisfy { $0.stringValue.isEmpty })
     }

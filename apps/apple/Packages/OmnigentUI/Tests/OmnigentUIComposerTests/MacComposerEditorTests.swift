@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -10,8 +10,21 @@
   @Suite("AppKit chat composer", .serialized)
   @MainActor
   struct MacComposerEditorTests {
+    @Test("Narrow panes keep the queue intent visible without partial key hints")
+    func compactPrompt() throws {
+      let model = ComposerScreenModel(draft: "", state: ComposerSamples.running)
+      let screen = OffscreenWindow(
+        ComposerScreen(model: model, actions: ComposerActionLog().actions))
+      defer { screen.close() }
+      let input = try #require(screen.textView as? MacComposerTextEditor.Input)
+      let full = try #require(input.placeholder)
+      #expect(full.string.contains("Esc to stop"))
+      #expect(input.prompt(fitting: 250)?.string == "Send a follow-up (queued)…")
+      #expect(input.prompt(fitting: ceil(full.size().width)) == full)
+    }
+
     @Test("Editing preserves selection and replacing the draft clears its undo history")
-    func draftReplacement() throws {
+    func draftReplacement() async throws {
       let model = ComposerScreenModel(draft: "abc", state: ComposerSamples.idle)
       let screen = OffscreenWindow(
         ComposerScreen(model: model, actions: ComposerActionLog().actions))
@@ -24,20 +37,20 @@
       #expect(input.selectedRange() == NSRange(location: 3, length: 0))
       #expect(input.undoManager?.canUndo == true)
       input.undoManager?.undo()
-      screen.settle()
+      await screen.settleTasks()
       #expect(model.draft == "abc")
       model.draft = "restored\nline"
-      screen.settle()
+      await screen.settleTasks()
       #expect(input.string == model.draft)
       #expect(input.selectedRange() == NSRange(location: model.draft.utf16.count, length: 0))
       #expect(input.undoManager?.canUndo == false)
       model.state.availability = .unavailable(reason: "Archived")
-      screen.settle()
+      await screen.settleTasks()
       #expect(!input.isEditable)
     }
 
     @Test("Marked text and a held Return cannot send another message")
-    func queueAndSteer() throws {
+    func queueAndSteer() async throws {
       var state = ComposerSamples.idle
       state.isRunning = true
       state.canSteer = true
@@ -47,7 +60,7 @@
       var actions = log.actions
       actions.extras.startHarnessQueue = { log.events.append("promote:\($0)") }
       let screen = OffscreenWindow(
-        ComposerScreen(model: model, actions: actions).environment(\.usesAppKitComposer, true))
+        ComposerScreen(model: model, actions: actions))
       defer { screen.close() }
       screen.focusEditor()
       let input = try #require(screen.textView as? MacComposerTextEditor.Input)
@@ -58,7 +71,7 @@
       model.state.queue.append(QueuedMessage(id: "next", text: "review this"))
       let receipt = HarnessQueuedPrompt(id: "receipt", text: "from the harness", action: "start")
       model.state.harnessQueue = [receipt]
-      screen.settle()
+      await screen.settleTasks()
       let send = try #require(
         screen.allViews.compactMap { $0 as? MacDecisionButton }.first {
           $0.accessibilityIdentifier() == "queued-send-now-next"
@@ -69,7 +82,7 @@
       model.state.queue.removeLast()
       model.state.activePrompt = receipt.text
       model.state.harnessQueue = []
-      screen.settle()
+      await screen.settleTasks()
       #expect(screen.window.firstResponder === input)
       #expect(input.hasMarkedText())
       #expect(input.selectedRange() == caret)
@@ -120,7 +133,7 @@
     }
 
     @Test("The CLI band uses its text color and font size while editing and sending")
-    func cliInput() throws {
+    func cliInput() async throws {
       let defaults = try #require(UserDefaults(suiteName: "cli-composer-\(UUID().uuidString)"))
       let preferences = TranscriptPreferences(defaults: defaults)
       preferences.fontSize = 18
@@ -129,12 +142,13 @@
       palette.userText = SRGB(hex: 0xAACCEE)
       palette.placeholder = SRGB(hex: 0x998877)
       let screen = transcriptScreen(
-        CLIComposerHost(
-          state: ComposerSamples.idle, actions: log.actions, layoutStyle: .card,
-          preferences: preferences, draft: ""
-        )
-        .environment(\.cliPalette, palette)
-        .environment(\.usesAppKitComposer, true), width: 320)
+        { context in
+          CLIComposerHost(
+            state: ComposerSamples.idle, actions: log.actions, layoutStyle: .card,
+            preferences: preferences, draft: ""
+          )
+          .makeView(in: context.setting(\.cliPalette, palette))
+        }, width: 320)
       defer { screen.close() }
       screen.focusEditor()
       let input = try #require(screen.textView as? MacComposerTextEditor.Input)
@@ -146,7 +160,7 @@
       #expect(color == palette.placeholder.platformColor)
       try screen.type("typed")
       preferences.fontSize = 12
-      screen.settle()
+      await screen.settleTasks()
       #expect(input.font == NSFont.monospacedSystemFont(ofSize: 12, weight: .regular))
       #expect(input.string == "typed")
       try screen.pressReturn()
@@ -156,7 +170,7 @@
     @Test("Native shortcuts preserve modifiers and only suppress repeats of handled commands")
     func shortcutDelivery() {
       var shortcuts = MacComposerShortcuts()
-      var events: [EventModifiers] = []
+      var events: [ShortcutModifiers] = []
       func press(
         _ code: UInt16, _ flags: NSEvent.ModifierFlags = [], repeatKey: Bool = false,
         accepts: Bool = true

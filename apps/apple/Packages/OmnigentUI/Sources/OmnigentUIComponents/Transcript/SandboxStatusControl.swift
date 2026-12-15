@@ -1,73 +1,128 @@
+import Foundation
 import Observation
-import SwiftUI
+import OmnigentPlatform
 
-/// The titlebar's sandbox status: a box with a small state mark. Resting the pointer on it,
-/// clicking it, or activating it from the keyboard opens ``SandboxStatusPanel``.
-struct SandboxStatusControl: View {
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+struct SandboxStatusControl {
   let state: SandboxStatusState
   let actions: SandboxStatusActions
 
-  @State private var model = SandboxPanelModel()
+  func makeView(in context: NativeViewContext) -> NativeView { SandboxControl(self, in: context) }
 
-  var body: some View {
-    Button {
-      model.toggle()
-    } label: {
-      Label(state.title, systemImage: "shippingbox").labelStyle(.iconOnly)
-    }
-    // On the button itself, so the mark below stays an element of its own.
-    .accessibilityLabel(state.title)
-    .accessibilityValue(state.statusLine)
-    .accessibilityHint("Shows the sandbox\u{2019}s state and what it can do")
-    .accessibilityIdentifier("header-sandbox")
-    .overlay(alignment: .bottomTrailing) {
-      SandboxStatusMark(mark: state.mark).allowsHitTesting(false)
-    }
-    .onHover { model.pointerChanged(overControl: $0) }
-    .onChange(of: state.mark) { model.sandboxChanged() }
-    .popover(isPresented: Bindable(model).isPresented, arrowEdge: .bottom) {
-      SandboxStatusPanel(state: state, actions: actions, model: model)
-        .onHover { model.pointerChanged(overPanel: $0) }
-    }
+  func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? SandboxControl)?.apply(self, in: context)
   }
 }
 
-/// The state mark on the sandbox icon: a spinner while it is on its way, else a shape and color.
-struct SandboxStatusMark: View {
+private final class SandboxControl: NativeLayoutView {
+  private let model = SandboxPanelModel()
+  private let popover = PullRequestPopover()
+  private let observer = NativeObservation()
+  private let mark = NativeSlot(frame: .zero)
+  private let panel = NativeSlot(frame: .zero)
+  private let button = NativeSlot(frame: .zero)
+  private var input: SandboxStatusControl
+  private var context: NativeViewContext
+
+  init(_ input: SandboxStatusControl, in context: NativeViewContext) {
+    self.input = input
+    self.context = context
+    super.init(frame: .zero)
+    addSubview(mark)
+    addSubview(button)
+    apply(input, in: context)
+    attachmentDidChange = { [weak self] attached in
+      if !attached { self?.popover.close() }
+    }
+    observer.bind { [model] in
+      model.isPresented
+    } update: { [weak self] presented in
+      guard let self else { return }
+      if presented, contentIsAttached { show() } else { popover.close() }
+    }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  func apply(_ input: SandboxStatusControl, in context: NativeViewContext) {
+    if self.input.state.mark != input.state.mark { model.sandboxChanged() }
+    self.input = input
+    self.context = context
+    let state = input.state
+    let action = ContentAction(
+      state.title, symbol: "shippingbox", iconOnly: true, in: context,
+      action: { [model] in model.toggle() })
+    action.identify("header-sandbox")
+    action.explain("Shows the sandbox’s state and what it can do")
+    #if os(macOS)
+      WorkspaceToolbarIcon.style(action)
+      action.setAccessibilityValue(state.statusLine)
+    #else
+      action.accessibilityValue = state.statusLine
+    #endif
+    button.content = ComposerHover(action) { [model] in model.pointerChanged(overControl: $0) }
+    mark.content = SandboxStatusMark(mark: state.mark).makeView(in: context)
+    if popover.isShown { fillPanel() }
+  }
+
+  private func fillPanel() {
+    let body = SandboxStatusPanel(state: input.state, actions: input.actions, model: model)
+      .makeView(in: context)
+    panel.content = ComposerHover(body) { [model] in model.pointerChanged(overPanel: $0) }
+    panel.sizeDidChange = { [weak self] in
+      if let self, popover.isShown { popover.resize(panelSize) }
+    }
+  }
+
+  private var panelSize: CGSize {
+    CGSize(width: 320, height: min(560, panel.contentSizeThatFits(width: 320).height))
+  }
+
+  private func show() {
+    fillPanel()
+    let region = NativeScrollPane(content: panel)
+    region.attachmentDidChange = { [weak model] attached in
+      if !attached { model?.isPresented = false }
+    }
+    popover.present(region, size: panelSize, from: button, in: context)
+  }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    CGSize(width: 30, height: 28)
+  }
+
+  override func arrange(in rect: CGRect) {
+    button.place(in: rect)
+    mark.place(in: CGRect(x: rect.maxX - 10, y: rect.maxY - 10, width: 10, height: 10))
+  }
+}
+
+struct SandboxStatusMark {
   let mark: SandboxStatusState.Mark
 
-  var body: some View {
-    Group {
-      if mark == .progress {
-        ProgressView().controlSize(.mini).scaleEffect(0.7)
-      } else {
-        Image(systemName: symbol)
-          .font(.system(size: 9, weight: .bold))
-          .foregroundStyle(color)
-      }
-    }
-    .frame(width: 10, height: 10)
-    .accessibilityElement()
-    .accessibilityLabel(mark.label)
-    .accessibilityIdentifier("sandbox-mark-\(mark.rawValue)")
-  }
-
-  private var symbol: String {
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let status: NativeView
     switch mark {
-    case .attention: "exclamationmark.circle.fill"
-    case .failed: "xmark.circle.fill"
-    case .resting: "moon.circle.fill"
-    case .running, .progress: "circle.fill"
+    case .progress:
+      status = LiveIndicator.makeView(in: context, color: .success)
+    case .attention:
+      status = contentIcon(
+        "exclamationmark.circle.fill", size: 10, color: Theme.attention.resolve(in: context))
+    case .failed:
+      status = contentIcon("xmark.circle.fill", size: 10, color: Theme.failure.resolve(in: context))
+    case .running:
+      status = contentIcon("circle.fill", size: 10, color: Theme.success.resolve(in: context))
+    case .resting:
+      status = contentIcon("moon.circle.fill", size: 10, color: .secondaryText)
     }
-  }
-
-  private var color: AnyShapeStyle {
-    switch mark {
-    case .attention: AnyShapeStyle(Theme.attention)
-    case .failed: AnyShapeStyle(Theme.failure)
-    case .resting: AnyShapeStyle(.tertiary)
-    case .running, .progress: AnyShapeStyle(Theme.success)
-    }
+    status.describeContent(mark.label)
+    return status.named("sandbox-mark-\(mark.rawValue)")
   }
 }
 

@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import Observation
-  import SwiftUI
+  import OmnigentPlatform
 
   /// The sender link and independent disclosure in an incoming session message.
   final class TranscriptTableSessionOrigin: NSView, TranscriptTableAccessorySurface {
@@ -9,8 +9,8 @@
     var onToggle: (@MainActor () -> Void)?
     var sizeChanged: (() -> Void)?
     private(set) var idealSize = CGSize.zero
-    let sender: MacPressButton = OriginButton()
-    let disclosure: MacPressButton = OriginButton()
+    let sender: MacPressButton = TranscriptLinkButton()
+    let disclosure: MacPressButton = TranscriptLinkButton()
     private var geometry: Geometry?
     private var rowID: String?
     override var isFlipped: Bool { true }
@@ -191,8 +191,8 @@
     }
 
     private func render(_ content: Content) {
-      let values = style.environment.values ?? EnvironmentValues()
-      let link = NSColor(Color(Theme.link.resolve(in: values).resolve(in: values)))
+      let values = style.environment.values ?? NativeViewContext()
+      let link = Theme.link.resolve(in: values)
       sender.attributedTitle = NSAttributedString(
         string: content.title,
         attributes: [
@@ -261,7 +261,7 @@
   }
 
   /// A focused transcript action consumes Space before the table treats it as Page Down.
-  private final class OriginButton: MacPressButton {
+  final class TranscriptLinkButton: MacPressButton {
     private func activates(_ event: NSEvent) -> Bool {
       guard event.keyCode == 49,
         event.modifierFlags.isDisjoint(with: [.command, .option, .control, .shift]),

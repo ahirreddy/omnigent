@@ -1,36 +1,66 @@
-public import SwiftUI
+public import OmnigentPlatform
 
-/// Two-pane container for foldable iPhones. On iOS 27.1+ it is an `ArrangementView`, which the
-/// system lays out across the hinge when unfolded and stacks when folded; elsewhere it falls
-/// back to showing only the primary pane.
-public struct DuoLayout<Primary: View, Secondary: View>: View {
-  private let primary: Primary
-  private let secondary: Secondary
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
-  /// Creates the layout.
-  /// - Parameters:
-  ///   - primary: The leading (or top, when folded) pane.
-  ///   - secondary: The trailing pane, shown across the hinge when unfolded.
-  public init(@ViewBuilder primary: () -> Primary, @ViewBuilder secondary: () -> Secondary) {
+/// Keeps the leading pane mounted while a folding display changes its usable regions.
+public final class DuoLayout: NativeLayoutView {
+  private let primary: NativeView
+  private let secondary: NativeView
+
+  /// Creates both panes and mounts the secondary pane when a second region is available.
+  public init(primary: () -> NativeView, secondary: () -> NativeView) {
     self.primary = primary()
     self.secondary = secondary()
+    super.init(frame: .zero)
+    addSubview(self.primary)
+    #if os(iOS)
+      trackHingePosture { [weak self] _ in self?.requestLayout() }
+    #endif
   }
 
-  /// The arrangement.
-  public var body: some View {
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  public override func arrange(in rect: CGRect) {
     #if os(iOS)
-      if #available(iOS 27.1, *) {
-        HingeAwareArrangement(primary: primary, secondary: secondary)
-      } else {
-        primary
+      if #available(iOS 27.1, *),
+        let divider = reservedRegions(kind: .division).first(where: \.isActive),
+        let pair = Self.panes(in: rect, splitAt: divider.frame, rtl: isLayoutRightToLeft)
+      {
+        if secondary.superview !== self { addSubview(secondary) }
+        primary.place(in: pair.primary)
+        secondary.place(in: pair.secondary)
+        return
       }
-    #else
-      primary
     #endif
+    if secondary.contentParent === self { secondary.removeFromSuperview() }
+    primary.place(in: rect)
+  }
+
+  static func panes(in rect: CGRect, splitAt hinge: CGRect, rtl: Bool) -> (
+    primary: CGRect, secondary: CGRect
+  )? {
+    if hinge.height > hinge.width {
+      guard hinge.minX > rect.minX, hinge.maxX < rect.maxX else { return nil }
+      let leading = CGRect(
+        x: rect.minX, y: rect.minY, width: hinge.minX - rect.minX, height: rect.height)
+      let trailing = CGRect(
+        x: hinge.maxX, y: rect.minY, width: rect.maxX - hinge.maxX, height: rect.height)
+      return rtl ? (trailing, leading) : (leading, trailing)
+    }
+    guard hinge.minY > rect.minY, hinge.maxY < rect.maxY else { return nil }
+    return (
+      CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: hinge.minY - rect.minY),
+      CGRect(x: rect.minX, y: hinge.maxY, width: rect.width, height: rect.maxY - hinge.maxY)
+    )
   }
 }
 
-/// Fold state of the device hinge, from `onHingeChange`.
+/// Fold state of the display hosting the current window.
 nonisolated public enum HingePosture: Equatable, Sendable {
   /// The device has no hinge, or the OS does not report it.
   case unavailable
@@ -42,56 +72,57 @@ nonisolated public enum HingePosture: Equatable, Sendable {
   case fullyOpen
 }
 
-extension EnvironmentValues {
+extension NativeViewContext {
   /// The hinge posture of the display hosting this view.
-  @Entry public var hingePosture: HingePosture = .unavailable
+  public var hingePosture: HingePosture {
+    get { self[HingePostureOption.self] }
+    set { self[HingePostureOption.self] = newValue }
+  }
+
+  private enum HingePostureOption: NativeContextKey {
+    static let defaultValue: HingePosture = .unavailable
+  }
 }
 
 #if os(iOS)
-  extension View {
-    /// Makes the window's hinge posture available to its layout and appearance preferences.
-    @ViewBuilder public func trackingHingePosture() -> some View {
-      if #available(iOS 27.1, *) {
-        modifier(HingePostureReader())
-      } else {
-        self
+  extension UIView {
+    /// An unfolded device's vertical hinge in local coordinates.
+    public func sideBySideHinge() -> CGRect? {
+      guard #available(iOS 27.1, *) else { return nil }
+      return reservedRegions(kind: .division).first {
+        $0.isActive && $0.frame.height > $0.frame.width
+      }?.frame
+    }
+
+    /// Division margins at the edge of a pane, reported in the pane's coordinate space.
+    public func hingeMargins() -> UIEdgeInsets {
+      guard #available(iOS 27.1, *) else { return .zero }
+      let divisions = reservedRegions(kind: .division).filter(\.isActive)
+      return divisions.reduce(into: .zero) { result, region in
+        result.top = max(result.top, region.margins.top)
+        result.left = max(result.left, region.margins.left)
+        result.bottom = max(result.bottom, region.margins.bottom)
+        result.right = max(result.right, region.margins.right)
       }
     }
-  }
 
-  @available(iOS 27.1, *)
-  private struct HingePostureReader: ViewModifier {
-    @State private var posture: HingePosture = .unavailable
-
-    func body(content: Content) -> some View {
-      content.environment(\.hingePosture, posture)
-        .onHingeChange { _, context in
-          // Switching displays can briefly detach the view from its hinge.
-          let next = HingePosture(context.hinge)
-          if next != .unavailable { posture = next }
-        }
-    }
-  }
-
-  @available(iOS 27.1, *)
-  private struct HingeAwareArrangement<Primary: View, Secondary: View>: View {
-    let primary: Primary
-    let secondary: Secondary
-
-    var body: some View {
-      ArrangementView {
-        primary
-      } secondary: {
-        secondary
+    /// Only posture changes affect layout. Continuous angle updates require no view updates.
+    public func trackHingePosture(_ receive: @escaping @MainActor (HingePosture) -> Void) {
+      guard #available(iOS 27.1, *) else { return }
+      var current = HingePosture.unavailable
+      let tracker = UIHingeInteraction { _, update in
+        let posture = HingePosture(update.hinge)
+        guard posture != .unavailable, current != posture else { return }
+        current = posture
+        receive(posture)
       }
-      .arrangementViewStyle(.automatic)
-      .trackingHingePosture()
+      addInteraction(tracker)
     }
   }
 
   @available(iOS 27.1, *)
   extension HingePosture {
-    init(_ hinge: DeviceHinge?) {
+    init(_ hinge: UIHinge?) {
       guard let hinge else {
         self = .unavailable
         return
@@ -105,41 +136,4 @@ extension EnvironmentValues {
     }
   }
 
-  @available(iOS 27.1, *)
-  extension View {
-    /// Insets content so it stays clear of the hinge (`ReservedRegion.Kind.division`).
-    /// - Returns: The inset view.
-    public func avoidingHinge() -> some View {
-      modifier(HingeAvoidingModifier())
-    }
-  }
-
-  @available(iOS 27.1, *)
-  extension GeometryProxy {
-    /// An unfolded fold's hinge when it divides the view side by side, in local coordinates.
-    /// - Returns: The hinge's frame, or `nil` when there is none or it runs across the view.
-    nonisolated public func sideBySideHinge() -> CGRect? {
-      reservedRegions(kind: .division)
-        .first { $0.isActive && $0.frame.height > $0.frame.width }?.frame
-    }
-  }
-
-  @available(iOS 27.1, *)
-  private struct HingeAvoidingModifier: ViewModifier {
-    func body(content: Content) -> some View {
-      GeometryReader { proxy in
-        let margins = proxy.reservedRegions(kind: .division)
-          .filter(\.isActive)
-          .reduce(into: EdgeInsets()) { result, region in
-            result.top = max(result.top, region.margins.top)
-            result.leading = max(result.leading, region.margins.leading)
-            result.bottom = max(result.bottom, region.margins.bottom)
-            result.trailing = max(result.trailing, region.margins.trailing)
-          }
-        content
-          .padding(margins)
-          .frame(width: proxy.size.width, height: proxy.size.height)
-      }
-    }
-  }
 #endif

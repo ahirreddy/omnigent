@@ -1,11 +1,17 @@
-public import SwiftUI
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// The inspector panel: Files, Search and Changes tabs in a column narrow enough for an
 /// inspector (about 280 to 360 points). Opening something sets the browser's document, which
 /// `WorkspaceDocumentView` shows.
-public struct WorkspacePanel: View {
-  @Bindable private var model: WorkspaceBrowserModel
-  private let actions: WorkspaceActions
+public struct WorkspacePanel: WorkspaceScreen {
+  fileprivate let model: WorkspaceBrowserModel
+  fileprivate let actions: WorkspaceActions
 
   /// A panel.
   /// - Parameters:
@@ -16,220 +22,127 @@ public struct WorkspacePanel: View {
     self.actions = actions
   }
 
-  /// The view.
-  public var body: some View {
-    VStack(spacing: 0) {
-      Picker("Panel", selection: $model.tab) {
-        ForEach(WorkspaceTab.allCases) { tab in
-          Label(tab.title, systemImage: tab.symbol).tag(tab)
-        }
-      }
-      .pickerStyle(.segmented)
-      .labelsHidden()
-      .padding(8)
-      Divider()
-      switch model.tab {
-      case .files:
-        FileTreeView(model: model.tree, source: model.source, actions: actions)
-      case .search:
-        ContentSearchPanel(model: model.search, source: model.source, actions: actions) { match in
-          Task { await model.open(.file(path: match.path, line: match.line)) }
-        }
-      case .changes:
-        ChangedFilesList(model: model.changes, source: model.source, actions: actions) { file in
-          Task { await model.open(.diff(path: file.path)) }
-        }
-      }
-    }
-    .background(alignment: .topLeading) { shortcuts }
+  /// Creates the native panel.
+  public func makeView() -> NativeView {
+    let pane = WorkspacePanelPane(frame: .zero)
+    update(pane)
+    return pane
   }
 
-  /// Command-Shift-F opens Search, as in the web app; Command-1 to 3 pick tabs.
-  private var shortcuts: some View {
-    Group {
-      Button("Search File Contents") { model.tab = .search }
-        .keyboardShortcut("f", modifiers: [.command, .shift])
-      ForEach(Array(WorkspaceTab.allCases.enumerated()), id: \.element) { index, tab in
-        Button(tab.title) { model.tab = tab }
-          .keyboardShortcut(
-            KeyEquivalent(Character(String(index + 1))), modifiers: [.command, .option])
-      }
-    }
-    .opacity(0)
-    .frame(width: 0, height: 0)
-    .accessibilityHidden(true)
+  /// Updates an existing panel in place.
+  public func update(_ view: NativeView, context: NativeViewContext?) {
+    guard let pane = view as? WorkspacePanelPane else { return }
+    pane.bind(context) { [weak pane] in pane?.show(self) }
   }
 }
 
-/// The open document: a file viewer or a diff viewer, with loading and failure states.
-public struct WorkspaceDocumentView: View {
-  private let model: WorkspaceBrowserModel
-  private let actions: WorkspaceActions
+private final class WorkspacePanelPane: WorkspaceSurface {
+  private let tabs = WorkspaceSegments(label: "Panel", id: "workspace.panel.tabs")
+  private let page = WorkspacePage(frame: .zero)
+  private let divider = WorkspaceRule()
+  private var model: WorkspaceBrowserModel?
 
-  /// A document view.
-  /// - Parameters:
-  ///   - model: The browser state.
-  ///   - actions: Host hooks.
-  public init(model: WorkspaceBrowserModel, actions: WorkspaceActions = .none) {
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    addSubview(tabs)
+    addSubview(divider)
+    addSubview(page)
+    tabs.choose = { [weak self] index in self?.choose(WorkspaceTab.allCases[index]) }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+  private func choose(_ tab: WorkspaceTab) {
+    guard context.isEnabled else { return }
+    model?.tab = tab
+    refresh()
+  }
+
+  func show(_ next: WorkspacePanel) {
+    let model = next.model
     self.model = model
-    self.actions = actions
+    let cases = WorkspaceTab.allCases
+    tabs.show(cases.map(\.title), selected: cases.firstIndex(of: model.tab) ?? 0)
+    tabs.isEnabled = context.isEnabled
+    #if os(macOS)
+      for (index, tab) in cases.enumerated() {
+        tabs.setImage(
+          NSImage(systemSymbolName: tab.symbol, accessibilityDescription: nil),
+          forSegment: index)
+      }
+    #endif
+    let screen: any WorkspaceScreen
+    switch model.tab {
+    case .files:
+      screen = FileTreeView(model: model.tree, source: model.source, actions: next.actions)
+    case .search:
+      screen = ContentSearchPanel(model: model.search, source: model.source, actions: next.actions)
+      { match in
+        Task { await model.open(.file(path: match.path, line: match.line)) }
+      }
+    case .changes:
+      screen = ChangedFilesList(
+        model: model.changes, source: model.source, actions: next.actions
+      ) { file in
+        Task { await model.open(.diff(path: file.path)) }
+      }
+    }
+    page.show(screen, context: context)
   }
 
-  /// The view.
-  public var body: some View {
-    WorkspaceDocumentBrowser(model: model, actions: actions) { document }
-      .alert(
-        closeTitle, isPresented: closeConfirmation, presenting: model.closeRequest
-      ) { request in
-        Button("Save") { Task { await model.finishClose(request, saving: true) } }
-        Button("Don't Save", role: .destructive) {
-          Task { await model.finishClose(request, saving: false) }
+  override func placeContents() {
+    let size = tabs.intrinsicContentSize
+    let width = min(max(0, bounds.width - 16), size.width)
+    tabs.place(x: floor((bounds.width - width) / 2), y: 8, width: width, height: size.height)
+    let top = size.height + 16
+    divider.place(x: 0, y: top, width: bounds.width, height: 1)
+    page.place(x: 0, y: top + 1, width: bounds.width, height: bounds.height - top - 1)
+  }
+
+  #if os(macOS)
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+      guard context.isEnabled, !isHiddenOrHasHiddenAncestor,
+        let key = event.charactersIgnoringModifiers?.lowercased()
+      else { return super.performKeyEquivalent(with: event) }
+      let flags = event.modifierFlags.intersection([.control, .option, .command, .shift])
+      if flags == [.command, .shift], key == "f" {
+        choose(.search)
+        return true
+      }
+      if flags == [.command, .option], let index = Int(key),
+        WorkspaceTab.allCases.indices.contains(index - 1)
+      {
+        choose(WorkspaceTab.allCases[index - 1])
+        return true
+      }
+      return super.performKeyEquivalent(with: event)
+    }
+  #else
+    override var keyCommands: [UIKeyCommand] {
+      guard context.isEnabled else { return [] }
+      let search = UIKeyCommand(
+        input: "f", modifierFlags: [.command, .shift],
+        action: #selector(selectTab(_:)))
+      search.discoverabilityTitle = "Search File Contents"
+      return [search]
+        + WorkspaceTab.allCases.enumerated().map { index, tab in
+          let key = UIKeyCommand(
+            input: String(index + 1), modifierFlags: [.command, .alternate],
+            action: #selector(selectTab(_:)))
+          key.discoverabilityTitle = tab.title
+          return key
         }
-        Button("Cancel", role: .cancel) { model.pendingClose = nil }
-      } message: { request in
-        if request.edited.count > 1 {
-          Text(request.edited.map(\.path).joined(separator: "\n"))
-        } else {
-          Text("Your changes will be lost if you don't save them.")
-        }
-      }
-  }
-
-  private var closeTitle: String {
-    if let count = model.closeRequest?.edited.count, count > 1 {
-      return "Save changes to \(count) files?"
     }
-    return
-      "Save changes to \(model.pendingClose.map { WorkspacePaths.name(of: $0.path) } ?? "the file")?"
-  }
 
-  private var closeConfirmation: Binding<Bool> {
-    Binding(
-      get: { model.pendingClose != nil },
-      set: { presented in if !presented, model.pendingClose != nil { model.pendingClose = nil } })
-  }
-
-  @ViewBuilder private var document: some View {
-    switch model.document {
-    case nil:
-      ContentUnavailableView(
-        "No File Selected", systemImage: "doc.text.magnifyingglass",
-        description: Text("Choose a file, a search result or a changed file."))
-    case .file(_, let line):
-      switch model.file {
-      case .idle, .loading:
-        ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-      case .failed(let failure):
-        FailureView(failure: failure) { reopen() }
-      case .loaded(let file):
-        FileViewerView(
-          file: file, line: line, source: model.source, actions: actions,
-          editor: actions.canEdit ? model.editors[file.path] : nil, review: review(for: file),
-          linkedCommentID: model.linkedCommentID
-        )
-        .id(file.path)
-      }
-    case .diff:
-      switch model.diff {
-      case .idle, .loading:
-        ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-      case .failed(let failure):
-        FailureView(failure: failure) { reopen() }
-      case .loaded(let diff):
-        DiffViewerView(diff: diff, source: model.source, actions: actions)
-          .id(diff.path)
+    @objc private func selectTab(_ command: UIKeyCommand) {
+      if command.input == "f" {
+        choose(.search)
+      } else if let index = command.input.flatMap(Int.init),
+        WorkspaceTab.allCases.indices.contains(index - 1)
+      {
+        choose(WorkspaceTab.allCases[index - 1])
       }
     }
-  }
-
-  private func reopen() {
-    guard let document = model.document else { return }
-    let commentID = model.linkedCommentID
-    Task { await model.open(document, commentID: commentID) }
-  }
-
-  /// Comments, and handing spans to the agent through the host's hooks.
-  private func review(for file: WorkspaceFile) -> FileReviewContext? {
-    guard
-      actions.canEdit || actions.mention != nil || actions.ask != nil || actions.commentLink != nil
-        || model.linkedCommentID != nil
-    else { return nil }
-    let model = model
-    let mention = actions.mention
-    let ask = actions.ask
-    let path = file.path
-    var review = FileReviewContext(
-      comments: model.comments[file.path]?.value ?? [], canComment: actions.canEdit,
-      add: { body, span throws(WorkspaceFailure) in try await model.addComment(body, on: span) },
-      reveal: { line in model.reveal(line: line) },
-      attach: mention.map { mention in { span in mention(span.reference) } },
-      ask: ask)
-    if let id = model.linkedCommentID {
-      switch model.comments[path] {
-      case .loaded(let rows) where !rows.contains(where: { $0.id == id }):
-        review.linkedCommentNotice = "This comment is no longer available."
-      case .failed(let failure): review.linkedCommentNotice = failure.message
-      default: break
-      }
-    }
-    review.commentLink = actions.commentLink.map { make in { id in make(path, id) } }
-    guard actions.canEdit else { return review }
-    review.update = { comment, body, open throws(WorkspaceFailure) in
-      try await model.updateComment(comment.id, on: path, body: body, open: open)
-    }
-    review.delete = { comment throws(WorkspaceFailure) in
-      try await model.deleteComment(comment.id, on: path)
-    }
-    review.sendAll = { () throws(WorkspaceFailure) in try await model.sendOpenComments(on: path) }
-    return review
-  }
-}
-
-/// The whole browser: the document beside the panel, as an inspector would place it on a Mac.
-/// On a compact width the panel fills the screen and the document is pushed on top.
-public struct WorkspaceBrowserView: View {
-  private let model: WorkspaceBrowserModel
-  private let actions: WorkspaceActions
-  @Environment(\.horizontalSizeClass) private var sizeClass
-
-  /// A browser.
-  /// - Parameters:
-  ///   - model: The browser state.
-  ///   - actions: Host hooks.
-  public init(model: WorkspaceBrowserModel, actions: WorkspaceActions = .none) {
-    self.model = model
-    self.actions = actions
-  }
-
-  /// The view.
-  public var body: some View {
-    if sizeClass == .compact {
-      NavigationStack {
-        WorkspacePanel(model: model, actions: actions)
-          .navigationDestination(isPresented: documentPresented) {
-            WorkspaceDocumentView(model: model, actions: actions)
-          }
-      }
-    } else {
-      HStack(spacing: 0) {
-        WorkspaceDocumentView(model: model, actions: actions)
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
-        Divider()
-        WorkspacePanel(model: model, actions: actions)
-          .frame(width: 320)
-      }
-    }
-  }
-
-  private var documentPresented: Binding<Bool> {
-    Binding(
-      get: { model.document != nil },
-      set: { presented in if !presented { model.close() } })
-  }
-}
-
-#Preview("Workspace browser") {
-  @Previewable @State var model = WorkspaceBrowserModel(source: SampleWorkspaceDataSource())
-  WorkspaceBrowserView(model: model)
-    .frame(width: 1_100, height: 640)
+  #endif
 }

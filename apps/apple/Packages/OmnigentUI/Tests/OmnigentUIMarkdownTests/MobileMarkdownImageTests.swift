@@ -1,7 +1,7 @@
 #if os(iOS)
   import ImageIO
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   import UIKit
 
@@ -9,7 +9,7 @@
 
   @MainActor @Suite(.serialized)
   struct MobileMarkdownImageTests {
-    private final class ExportHost: UIHostingController<AnyView> {
+    private final class ExportHost: UIViewController {
       var picker: UIDocumentPickerViewController?
       override func present(
         _ controller: UIViewController, animated: Bool, completion: (() -> Void)? = nil
@@ -47,14 +47,15 @@
       let bytes = png(1800)
       let content = LoadedImageView(
         id: "one", alt: "Chart", suggestedName: "files/chart.PNG", load: { bytes },
-        unavailable: { Text($0) })
-      let host = ExportHost(
-        rootView: AnyView(
-          content.environment(\.colorScheme, .dark).environment(\.layoutDirection, .rightToLeft)))
+        unavailable: { contentLabel($0, font: .systemFont(ofSize: 14)) })
+      let host = ExportHost()
+      let context = NativeViewContext().setting(\.colorScheme, .dark).setting(
+        \.layoutDirection, .rightToLeft)
+      host.view = NativeStack(views: [content.makeView(in: context)])
       let screen = try InProcessWindow(controller: host, width: 393, height: 852)
       defer { screen.close() }
       let row = try await loaded(screen)
-      let fixed = row.size(in: ProposedViewSize(width: 720, height: nil))
+      let fixed = row.size(in: ControlSizeLimit(width: 720, height: nil))
       #expect(fixed.width - row.save.bounds.width - Theme.Spacing.extraSmall == 560)
       #expect(fixed.height == 256)
       #expect(row.overrideUserInterfaceStyle == .dark)
@@ -96,18 +97,17 @@
       let data = png(128)
       var release: CheckedContinuation<Data, Never>?
       defer { release?.resume(returning: data) }
-      func content(_ id: String) -> AnyView {
-        AnyView(
-          LoadedImageView(id: id, alt: id) {
-            if id == "first" {
-              return await withCheckedContinuation { release = $0 }
-            }
-            return data
-          } unavailable: {
-            Text($0)
-          })
+      func content(_ id: String) -> LoadedImageView {
+        LoadedImageView(id: id, alt: id) {
+          if id == "first" { return await withCheckedContinuation { release = $0 } }
+          return data
+        } unavailable: {
+          contentLabel($0, font: .systemFont(ofSize: 14))
+        }
       }
-      let host = ExportHost(rootView: content("first"))
+      let host = ExportHost()
+      let root = content("first").makeView(in: .init())
+      host.view = NativeStack(views: [root])
       let window = try InProcessWindow(controller: host, width: 390, height: 820)
       defer { window.close() }
       for _ in 0..<30 where release == nil { await window.settle(.milliseconds(10)) }
@@ -115,8 +115,8 @@
       #expect(row.isAccessibilityElement && row.accessibilityLabel == "Loading image first")
       #expect(!row.preview.accessibilityActivate() && !row.save.accessibilityActivate())
       #expect(
-        row.size(in: ProposedViewSize(width: 320, height: nil)) == CGSize(width: 160, height: 120))
-      host.rootView = content("second")
+        row.size(in: ControlSizeLimit(width: 320, height: nil)) == CGSize(width: 160, height: 120))
+      #expect(content("second").makeView(in: .init(), reusing: root) === root)
       let current = try await loaded(window)
       #expect(current === row && row.preview.accessibilityLabel == "second")
       let resume = try #require(release)
@@ -132,7 +132,7 @@
       let photo = try MobileChatPhoto(data: data, suggestedName: "source.png", scale: 2)
       #expect(photo.preview == nil)
       let row = MobileMarkdownImagePreview.Row(frame: .zero)
-      let host = ExportHost(rootView: AnyView(Color.clear))
+      let host = ExportHost()
       let window = try InProcessWindow(controller: host, width: 390, height: 820)
       defer { window.close() }
       host.view.addSubview(row)
@@ -192,14 +192,17 @@
         return second
       }
       let file = Attachment(id: "same", kind: .image, title: "Image.png", reference: "same-file")
-      func strip(_ reader: AttachmentPreviews) -> AnyView {
-        AnyView(AttachmentStrip(attachments: [file]).environment(\.attachmentPreviews, reader))
+      func strip(_ reader: AttachmentPreviews) -> UIView {
+        AttachmentStrip(attachments: [file]).makeView(
+          in: .init().setting(\.attachmentPreviews, reader))
       }
-      let host = ExportHost(rootView: strip(red))
+      let host = ExportHost()
+      let root = NativeSlot(content: strip(red))
+      host.view = root
       let screen = try InProcessWindow(controller: host, width: 700, height: 700)
       defer { screen.close() }
       let old = try await loaded(screen)
-      host.rootView = strip(blue)
+      root.content = strip(blue)
       await screen.settle()
       let current = try await loaded(screen)
       #expect(reads == ["first/same-file", "second/same-file"])
@@ -216,7 +219,8 @@
       let original = png(170)
       let cache = ScopedImageCache()
       var calls: [String] = []
-      func page(user: String) -> AnyView {
+      let session = PullRequestImagePage(reader: nil, cache: cache)
+      func page(user: String) -> UIView {
         let reader = PullRequestImageReader(
           server: "server", user: user, session: "session",
           pullRequest: "https://example.test/project/pull/1"
@@ -225,11 +229,13 @@
           guard calls.count > 1 else { throw WorkspaceImageError.notAnImage }
           return original
         }
-        return AnyView(
-          MarkdownImageView(source: address, alt: "Private chart").modifier(
-            PullRequestImagePage(reader: reader, cache: cache)))
+        session.update(reader: reader)
+        return MarkdownImageView(source: address, alt: "Private chart").makeView(
+          in: session.context(.init()))
       }
-      let host = ExportHost(rootView: page(user: "first"))
+      let host = ExportHost()
+      let root = NativeSlot(content: page(user: "first"))
+      host.view = root
       let screen = try InProcessWindow(controller: host, width: 390, height: 800)
       defer { screen.close() }
       for _ in 0..<50 {
@@ -239,7 +245,7 @@
       try await screen.activate("Try Again")
       let initial = try await loaded(screen)
       #expect(initial.preview.accessibilityLabel == "Private chart")
-      host.rootView = page(user: "second")
+      root.content = page(user: "second")
       await screen.settle()
       let current = try await loaded(screen)
       #expect(calls == ["first/" + address, "first/" + address, "second/" + address])

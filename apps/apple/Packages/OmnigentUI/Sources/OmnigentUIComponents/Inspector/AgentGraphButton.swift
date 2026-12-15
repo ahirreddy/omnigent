@@ -1,6 +1,5 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
   final class AgentGraphButton: MacPressButton {
     private(set) var node: AgentTreeNode?

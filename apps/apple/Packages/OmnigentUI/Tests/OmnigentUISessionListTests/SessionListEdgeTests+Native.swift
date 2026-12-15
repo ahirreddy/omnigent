@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -13,7 +13,7 @@
       let spy = SidebarSpy(SidebarFixture.state)
       spy.selection = .session("beta")
       let screen = OffscreenWindow(
-        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, true), width: 320, height: 800
+        SidebarHarness(spy: spy), width: 320, height: 800
       )
       defer { screen.close() }
       let table = try #require(screen.list as? MacSidebarListView)
@@ -27,7 +27,7 @@
       select.performClick(nil)
       #expect(
         await screen.waitUntil { cell.face.editing.isSelecting && !cell.face.editing.checked })
-      #expect(cell.hosted == nil && !cell.face.isAccessibilitySelected())
+      #expect(cell.subviews.first === cell.face && !cell.face.isAccessibilitySelected())
       try screen.clickRow(index)
       #expect(await screen.waitUntil { cell.face.editing.checked })
       #expect(cell.face.isAccessibilitySelected())
@@ -44,7 +44,7 @@
     func nativeTitleEditing(end: EndRename) async throws {
       let spy = SidebarSpy(SidebarFixture.state)
       let screen = OffscreenWindow(
-        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, true), width: 320, height: 800
+        SidebarHarness(spy: spy), width: 320, height: 800
       )
       defer { screen.close() }
       let table = try #require(screen.list as? MacSidebarListView)
@@ -57,7 +57,9 @@
       #expect(await screen.waitUntil { cell.face.editing.field?.currentEditor() != nil })
       let field = try #require(cell.face.editing.field)
       let editor = try #require(field.currentEditor() as? NSTextView)
-      #expect(cell.hosted == nil && field.accessibilityIdentifier() == "session-row-rename-field")
+      #expect(
+        cell.subviews.first === cell.face
+          && field.accessibilityIdentifier() == "session-row-rename-field")
       editor.selectAll(nil)
       try screen.type("  Edited  ")
       let caret = editor.selectedRange()
@@ -75,7 +77,7 @@
         spy.calls.filter { $0.hasPrefix("rename ") }
           == (end == .cancel ? [] : ["rename beta Edited"]))
       #expect(screen.window.firstResponder === table)
-      #expect(cell.hosted == nil && !cell.face.labels.isEditingTitle)
+      #expect(cell.subviews.first === cell.face && !cell.face.labels.isEditingTitle)
     }
 
     enum EndRename: CaseIterable, Sendable { case submit, cancel, blur }

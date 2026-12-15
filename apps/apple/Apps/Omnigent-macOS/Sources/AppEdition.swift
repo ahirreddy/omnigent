@@ -1,11 +1,12 @@
+import AppKit
 import Foundation
 import OmnigentAppUI
 import OmnigentBrowser
 import OmnigentCoreFFI
 import OmnigentDesktop
+import OmnigentPlatform
 import OmnigentTerminalUI
 import OmnigentUIComponents
-import SwiftUI
 
 #if OMNIGENT_CHROMIUM
   import OmnigentBrowserChromium
@@ -95,49 +96,46 @@ extension AppEdition {
   }
 }
 
-extension View {
-  func remoteHostLaunching(available: Bool, browser: BrowserEnvironment) -> some View {
-    environment(
-      \.remoteHostProviderSource,
+extension NativeViewContext {
+  mutating func remoteHostLaunching(available: Bool, browser: BrowserEnvironment) {
+    remoteHostProviderSource =
       available
-        ? RemoteHostProviderSource {
-          guard let launcher = try RemoteHostLauncher.load() else { return nil }
-          let known: [(name: String, hostname: String)]
-          if launcher.management?.inventory?.aliasDiscovery != nil {
-            // Alias sources can still be available when the selector cache cannot be read.
-            known = (try? launcher.instanceNaming?.knownInstances()) ?? []
-          } else {
-            known = try launcher.instanceNaming?.knownInstances() ?? []
-          }
-          return RemoteHostProvider(
-            name: launcher.name, instanceTypes: launcher.instanceTypes,
-            knownInstances: Dictionary(uniqueKeysWithValues: known.map { ($0.name, $0.hostname) }),
-            supportsNames: launcher.instanceNaming != nil,
-            canRestart: launcher.management?.stopArguments.isEmpty == false,
-            extensionModes: launcher.management?.extensionModes ?? [], live: launcher.liveInventory
-          ) { operation, name, server, event in
-            let script = try launcher.script(for: operation, name: name, server: server)
-            let surface = try TerminalSurfaceController(localScript: script) { update in
-              switch update {
-              case .title(let title):
-                if let host = RemoteHostLauncher.hostname(fromTerminalTitle: title) {
-                  event(.hostname(host))
-                }
-              case .exited(let code): event(.exited(code))
+      ? RemoteHostProviderSource {
+        guard let launcher = try RemoteHostLauncher.load() else { return nil }
+        let known: [(name: String, hostname: String)]
+        if launcher.management?.inventory?.aliasDiscovery != nil {
+          // Alias sources can still be available when the selector cache cannot be read.
+          known = (try? launcher.instanceNaming?.knownInstances()) ?? []
+        } else {
+          known = try launcher.instanceNaming?.knownInstances() ?? []
+        }
+        return RemoteHostProvider(
+          name: launcher.name, instanceTypes: launcher.instanceTypes,
+          knownInstances: Dictionary(uniqueKeysWithValues: known.map { ($0.name, $0.hostname) }),
+          supportsNames: launcher.instanceNaming != nil,
+          canRestart: launcher.management?.stopArguments.isEmpty == false,
+          extensionModes: launcher.management?.extensionModes ?? [], live: launcher.liveInventory
+        ) { operation, name, server, event in
+          let script = try launcher.script(for: operation, name: name, server: server)
+          let surface = try TerminalSurfaceController(localScript: script) { update in
+            switch update {
+            case .title(let title):
+              if let host = RemoteHostLauncher.hostname(fromTerminalTitle: title) {
+                event(.hostname(host))
               }
+            case .exited(let code): event(.exited(code))
             }
-            return AnyView(
-              HostOperationTerminal(surface: surface, browser: browser))
           }
-        } : nil
-    )
-    .environment(\.sshHostConnector, available ? Self.sshConnector(browser: browser) : nil)
+          return HostOperationTerminal(surface: surface, browser: browser)
+        }
+      } : nil
+    sshHostConnector = available ? Self.sshConnector(browser: browser) : nil
   }
 
   private static func sshConnector(browser: BrowserEnvironment) -> SSHHostConnector {
     SSHHostConnector(
       management: { server in
-        AnyView(TrustedSSHHostsView(hosts: .shared, browser: browser, server: server))
+        TrustedSSHHostsView(hosts: .shared, browser: browser, server: server).makeView()
       },
       connect: { name, server, completion in
         let connection = try SSHHostConnection(
@@ -162,8 +160,7 @@ extension View {
             Task { await connection.finish() }
           }
           return SSHHostTerminal(
-            content: AnyView(
-              HostOperationTerminal(surface: surface, browser: browser, ssh: connection))
+            content: HostOperationTerminal(surface: surface, browser: browser, ssh: connection)
           ) {
             Task { await connection.finish() }
           }
@@ -176,50 +173,59 @@ extension View {
 }
 
 /// The host manager has no session tab strip, so its browser opens over the running terminal.
-private struct HostOperationTerminal: View {
-  let surface: TerminalSurfaceController
-  let browser: BrowserEnvironment
-  @AppStorage(InterfacePreferences.openLinksInAppKey) private var openLinksInApp = false
-  @State private var page: BrowserTabModel?
-  var ssh: SSHHostConnection?
-  @State private var linkError: String?
+private final class HostOperationTerminal: NativeLayoutView {
+  private let terminal: SessionTerminalView
+  private let browser: BrowserEnvironment
+  private let ssh: SSHHostConnection?
+  private var page: BrowserTabController?
 
-  var body: some View {
-    SessionTerminalView(controller: surface)
-      .terminalKeyboardFocus(surface, isShown: true, isActive: page == nil)
-      .environment(
-        \.openTerminalURL,
-        TerminalLinkOpener { url in
-          let opener = ExternalURLOpener.system.preferringInApp(openLinksInApp) { url in
-            page = browser.makeTab(url: url)
-          }
-          do {
-            try await ssh?.prepareSignIn(url)
-            return await opener.open(url)
-          } catch {
-            linkError = error.localizedDescription
-            return false
-          }
-        }
-      )
-      .alert(
-        "Sign-in link couldn’t open",
-        isPresented: Binding(get: { linkError != nil }, set: { if !$0 { linkError = nil } })
-      ) {
-        Button("OK") { linkError = nil }
-      } message: {
-        Text(linkError ?? "")
+  init(
+    surface: TerminalSurfaceController, browser: BrowserEnvironment, ssh: SSHHostConnection? = nil
+  ) {
+    self.browser = browser
+    self.ssh = ssh
+    terminal = SessionTerminalView(controller: surface)
+    super.init(frame: .zero)
+    addSubview(terminal)
+    terminal.openTerminalURL = TerminalLinkOpener { [weak self] url in
+      guard let self else { return false }
+      let inApp = UserDefaults.standard.bool(forKey: InterfacePreferences.openLinksInAppKey)
+      let opener = ExternalURLOpener.system.preferringInApp(inApp) { [weak self] url in
+        self?.open(url)
       }
-      .sheet(item: $page) { model in
-        VStack(alignment: .trailing) {
-          Button("Done") { page = nil }
-            .keyboardShortcut(.cancelAction)
-            .padding([.top, .trailing])
-          BrowserTabContentView(model: model, environment: browser)
+      do {
+        try await ssh?.prepareSignIn(url)
+        return await opener.open(url)
+      } catch {
+        if let window = unsafe self.window {
+          let alert = NSAlert()
+          alert.messageText = "Sign-in link couldn’t open"
+          alert.informativeText = error.localizedDescription
+          await alert.beginSheetModal(for: window)
         }
-        .frame(minWidth: 640, minHeight: 420)
-        .onDisappear { model.close() }
+        return false
       }
+    }
+    terminal.updateFocus(isShown: true, isActive: true)
+  }
+
+  private func open(_ url: URL) {
+    let context = NativeViewContext(view: self)
+    let model = browser.makeTab(url: url)
+    let controller = BrowserTabController(model: model, environment: browser)
+    let sheet = context.presentSheet(
+      "Sign In", size: CGSize(width: 640, height: 420),
+      onDismiss: { [weak self] in
+        model.close()
+        self?.page = nil
+        self?.terminal.updateFocus(isShown: true, isActive: true)
+      }, content: { _ in controller.view })
+    guard sheet != nil else {
+      model.close()
+      return
+    }
+    page = controller
+    terminal.updateFocus(isShown: true, isActive: false)
   }
 }
 

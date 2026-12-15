@@ -1,8 +1,14 @@
-public import SwiftUI
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// The first-visit guide to Automations (the web's `AutomationsIntro`): a few steps, each with
 /// a small illustration, that the user pages through or dismisses.
-public struct AutomationsIntro: View {
+public struct AutomationsIntro {
   /// One step of the guide.
   nonisolated public struct Step: Hashable, Sendable, Identifiable {
     /// Stable id.
@@ -21,20 +27,16 @@ public struct AutomationsIntro: View {
     public var checklist: [String] = []
   }
 
-  private let steps: [Step]
-  private let appName: String
-  private let dismiss: () -> Void
-  @State private var index = 0
-  /// The examples show in place of the steps.
-  @State private var showsExamples = false
-  @Environment(\.layoutWidth) private var layoutWidth
-
+  fileprivate let steps: [Step]
+  fileprivate let appName: String
+  fileprivate let dismiss: @MainActor () -> Void
   /// Creates the guide.
   /// - Parameters:
   ///   - steps: The steps, from ``steps(sessionModes:sandboxes:)``.
   ///   - appName: The product name.
   ///   - dismiss: Close the guide for good.
-  public init(steps: [Step], appName: String = "Omnigent", dismiss: @escaping () -> Void) {
+  public init(steps: [Step], appName: String = "Omnigent", dismiss: @escaping @MainActor () -> Void)
+  {
     self.steps = steps
     self.appName = appName
     self.dismiss = dismiss
@@ -88,174 +90,194 @@ public struct AutomationsIntro: View {
     return steps
   }
 
-  private var active: Step? { steps.indices.contains(index) ? steps[index] : steps.last }
-  private var isLast: Bool { index >= steps.count - 1 }
+  /// Creates the first-visit guide and its navigation controls.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let guide = AutomationGuide(frame: .zero)
+    update(guide, in: context)
+    return guide
+  }
 
-  /// The guide: the steps beside their illustration, or, on a phone, the steps over the active
-  /// step's caption, as the web's narrow dialog.
-  public var body: some View {
-    Group {
-      if showsExamples {
-        AutomationExamplesView(back: { showsExamples = false }, done: dismiss)
-          .frame(minWidth: layoutWidth == .compact ? nil : 800, minHeight: 480)
-      } else if layoutWidth == .compact {
-        ScrollView {
-          VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
-            stepsColumn(showsEveryDetail: false)
-            if let step = active {
-              VStack(spacing: Theme.Spacing.small) {
-                card(step.caption, systemImage: step.systemImage)
-                Text("\(index + 1) of \(steps.count) \u{00B7} \(step.title)")
-                  .font(.caption).foregroundStyle(.secondary)
-              }
-              .frame(maxWidth: .infinity)
-              .padding(.vertical, Theme.Spacing.large)
-              .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 16))
-              .accessibilityHidden(true)
-            }
-            buttons
-          }
-          .padding(Theme.Spacing.extraLarge)
-        }
+  /// Refreshes the displayed guide and its navigation actions.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    guard let guide = view as? AutomationGuide else { return }
+    guide.source = self
+    guide.show(in: context)
+  }
+}
+
+private final class AutomationGuide: AdaptivePage {
+  typealias Step = AutomationsIntro.Step
+  var source: AutomationsIntro?
+  private let body = NativeSlot()
+  private var index = 0
+  private var showsExamples = false
+  override var narrowBelow: CGFloat { 720 }
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    identify("automations-intro")
+    addSubview(body)
+  }
+
+  override func render() {
+    guard let source else { return }
+    index = max(0, min(index, source.steps.count - 1))
+    if showsExamples {
+      let examples = AutomationExamplesView(
+        back: { [weak self] in
+          self?.showsExamples = false
+          self?.render()
+        }, done: source.dismiss)
+      body.content = examples.makeView(in: context)
+      return
+    }
+    let compact = context.layoutWidth == .compact
+    let steps = NativeStack(spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.extraLarge))
+    steps.append(context.pageHeading("Introducing Automations"))
+    steps.append(
+      contentLabel(
+        "Put recurring work on autopilot with \(source.appName).",
+        font: context.font(.body), color: .secondaryText))
+    let menu = NativeStack(spacing: Theme.Spacing.extraSmall)
+    for (offset, step) in source.steps.enumerated() {
+      menu.append(row(step, offset: offset, compact: compact))
+    }
+    steps.append(menu)
+    let split = NativeStack(.horizontal, alignment: .fill)
+    let column = NativeStack()
+    column.append(NativeScrollPane(content: steps), share: 1)
+    column.append(buttons(source))
+    split.append(column, share: compact ? 1 : 0.525)
+    if !source.steps.isEmpty {
+      let example = illustration(source.steps[index], compact: compact, source: source)
+      if compact {
+        steps.append(example)
       } else {
-        HStack(spacing: 0) {
-          VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
-            stepsColumn(showsEveryDetail: true)
-            Spacer(minLength: 0)
-            buttons
-          }
-          .padding(Theme.Spacing.extraLarge)
-          .frame(width: 420, alignment: .leading)
-          illustration
-            .frame(width: 380)
-            .frame(maxHeight: .infinity)
-            .background(.quaternary.opacity(0.4))
-        }
-        .frame(minHeight: 480)
+        split.append(NativeScrollPane(content: example, centersShortContent: true), share: 0.475)
       }
     }
-    .accessibilityIdentifier("automations-intro")
+    body.content = split
   }
 
-  /// The title, what it's for, and the numbered steps.
-  @ViewBuilder private func stepsColumn(showsEveryDetail: Bool) -> some View {
-    Text("Introducing Automations").font(.title.weight(.semibold))
-    Text("Put recurring work on autopilot with \(appName).").foregroundStyle(.secondary)
-    VStack(spacing: Theme.Spacing.extraSmall) {
-      ForEach(Array(steps.enumerated()), id: \.element.id) { offset, step in
-        stepRow(
-          step, number: offset + 1, isActive: offset == index,
-          showsDetail: showsEveryDetail || offset == index
-        ) { index = offset }
+  private func row(_ step: Step, offset: Int, compact: Bool) -> NativeView {
+    let selected = offset == index
+    let line = NativeStack(
+      .horizontal, spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.medium),
+      alignment: .start)
+    if selected {
+      line.backdrop = ThemeBackdrop(
+        .card(tint: .selection), in: context, radius: Theme.Radius.large)
+    }
+    let number = contentLabel(
+      "\(offset + 1)", font: context.font(.caption1, weight: .medium),
+      color: selected ? context.controlAccent : .secondaryText)
+    #if os(macOS)
+      number.alignment = .center
+    #else
+      number.textAlignment = .center
+    #endif
+    let badge = NativeStack(insets: .init(5), views: [number])
+    badge.backdrop = ThemeBackdrop(.card(stroke: .border), in: context, radius: 13)
+    line.append(SizedContent(badge, width: 26, height: 26))
+    let text = NativeStack(
+      spacing: Theme.Spacing.tiny,
+      views: [
+        contentLabel(step.title, font: context.font(.callout, weight: .medium))
+      ])
+    if selected || !compact {
+      text.append(contentLabel(step.detail, font: context.font(.callout), color: .secondaryText))
+    }
+    line.append(text, share: 1)
+    let action = PressableContent(
+      line, label: "\(offset + 1), \(step.title), \(step.detail)", in: context
+    ) { [weak self] in
+      self?.index = offset
+      self?.render()
+    }
+    action.button.identify("automations-intro-step-\(step.id)")
+    #if os(macOS)
+      action.button.setAccessibilitySelected(selected)
+    #else
+      if selected { action.button.accessibilityTraits.insert(.selected) }
+    #endif
+    return action
+  }
+
+  private func buttons(_ source: AutomationsIntro) -> NativeView {
+    let examples = ContentAction("See Examples", symbol: "lightbulb", in: context) { [weak self] in
+      self?.showsExamples = true
+      self?.render()
+    }
+    let later = ContentAction("Maybe later", in: context, action: source.dismiss).pageButton()
+    let last = index >= source.steps.count - 1
+    let next = InspectorFormSheet.action(
+      last ? "Done" : "Next", id: "automations-intro-next",
+      primary: true, in: context
+    ) { [weak self] in
+      if last {
+        source.dismiss()
+      } else {
+        self?.index += 1
+        self?.render()
       }
     }
-    .padding(.vertical, Theme.Spacing.small)
+    let bar = NativeStack(
+      .horizontal, spacing: Theme.Spacing.small,
+      views: [later.named("automations-intro-dismiss"), next])
+    let actions = ContentPair(
+      examples.named("automations-intro-examples"), bar,
+      minimumLeading: examples.intrinsicContentSize.width)
+    return NativeStack(insets: .init(Theme.Spacing.large), views: [actions])
   }
 
-  private var buttons: some View {
-    HStack {
-      Button("See Examples", systemImage: "lightbulb") { showsExamples = true }
-        .buttonStyle(.borderless)
-        .accessibilityIdentifier("automations-intro-examples")
-      Spacer()
-      Button("Maybe later", action: dismiss)
-        .accessibilityIdentifier("automations-intro-dismiss")
-      Button(isLast ? "Done" : "Next") {
-        if isLast { dismiss() } else { index += 1 }
+  private func illustration(_ step: Step, compact: Bool, source: AutomationsIntro) -> NativeView {
+    let panel = NativeStack(
+      spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.large), alignment: .center)
+    panel.backdrop = ThemeBackdrop(.card(tint: .hover), in: context, radius: 16)
+    if compact {
+      panel.append(card(step.caption, symbol: step.systemImage))
+    } else if step.checklist.isEmpty {
+      panel.append(
+        card(step.id == "context" ? "Earlier work" : step.caption, symbol: step.systemImage))
+      panel.append(contentIcon("arrow.down"))
+      panel.append(card(step.id == "context" ? step.caption : source.appName, symbol: "sparkles"))
+      if let result = step.result {
+        panel.append(contentIcon("arrow.down"))
+        panel.append(card(result, symbol: "text.bubble"))
       }
-      .buttonStyle(.borderedProminent)
-      .keyboardShortcut(.defaultAction)
-      .accessibilityIdentifier("automations-intro-next")
+    } else {
+      panel.append(checklist(step))
     }
+    panel.append(context.formDetail("\(index + 1) of \(source.steps.count) · \(step.title)"))
+    #if os(macOS)
+      panel.setAccessibilityElement(false)
+      panel.setAccessibilityChildren([])
+    #else
+      panel.accessibilityElementsHidden = true
+    #endif
+    return panel
   }
 
-  private func stepRow(
-    _ step: Step, number: Int, isActive: Bool, showsDetail: Bool, select: @escaping () -> Void
-  ) -> some View {
-    Button(action: select) {
-      HStack(alignment: .top, spacing: Theme.Spacing.medium) {
-        Text("\(number)").font(.caption.weight(.medium))
-          .frame(width: 26, height: 26)
-          .foregroundStyle(isActive ? Theme.accent : Theme.secondary)
-          .overlay(Circle().strokeBorder(.separator))
-        VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
-          Text(step.title).font(.callout.weight(.medium))
-          if showsDetail {
-            Text(step.detail).font(.callout).foregroundStyle(.secondary)
-              .fixedSize(horizontal: false, vertical: true)
-          }
-        }
-        Spacer(minLength: 0)
-      }
-      .padding(Theme.Spacing.medium)
-      .background(
-        Theme.selection.opacity(isActive ? 1 : 0),
-        in: RoundedRectangle(cornerRadius: Theme.Radius.large)
-      )
-      .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.large))
-    }
-    .buttonStyle(.plain)
-    .accessibilityAddTraits(isActive ? .isSelected : [])
-    .accessibilityIdentifier("automations-intro-step-\(step.id)")
+  private func card(_ text: String, symbol: String) -> NativeView {
+    let line = NativeStack(
+      .horizontal, spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.medium))
+    line.append(contentIcon(symbol, color: context.controlAccent))
+    line.append(contentLabel(text, font: context.font(.callout, weight: .medium)), share: 1)
+    line.backdrop = AutomationStyle.card(in: context)
+    return line
   }
 
-  @ViewBuilder private var illustration: some View {
-    if let step = active {
-      VStack(spacing: Theme.Spacing.medium) {
-        Spacer()
-        if step.checklist.isEmpty {
-          let first = step.id == "context" ? "Earlier work" : step.caption
-          let middle = step.id == "context" ? step.caption : appName
-          card(first, systemImage: step.systemImage)
-          arrow
-          card(middle, systemImage: "sparkles")
-          if let result = step.result {
-            arrow
-            card(result, systemImage: "text.bubble")
-          }
-        } else {
-          checklist(step)
-        }
-        Spacer()
-        Text("\(index + 1) of \(steps.count) \u{00B7} \(step.title)")
-          .font(.caption).foregroundStyle(.secondary)
-      }
-      .padding(Theme.Spacing.extraLarge)
-      .accessibilityHidden(true)
+  private func checklist(_ step: Step) -> NativeView {
+    let list = context.formSection(views: [
+      contentCaption("Your automation", symbol: step.systemImage, in: context)
+    ])
+    for item in step.checklist {
+      list.append(contentDivider())
+      let line = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+      line.append(contentLabel(item, font: context.font(.callout), color: .secondaryText), share: 1)
+      line.append(contentIcon("checkmark", color: context.controlAccent))
+      list.append(line)
     }
-  }
-
-  private var arrow: some View {
-    Image(systemName: "arrow.down").foregroundStyle(.tertiary)
-  }
-
-  private func card(_ text: String, systemImage: String) -> some View {
-    Label {
-      Text(text).font(.callout.weight(.medium))
-    } icon: {
-      Image(systemName: systemImage).foregroundStyle(Theme.accent)
-    }
-    .padding(.horizontal, Theme.Spacing.large).padding(.vertical, Theme.Spacing.medium)
-    .cardSurface(cornerRadius: Theme.Radius.large)
-  }
-
-  private func checklist(_ step: Step) -> some View {
-    VStack(alignment: .leading, spacing: 0) {
-      Label("Your automation", systemImage: step.systemImage)
-        .font(.callout.weight(.medium))
-        .padding(.bottom, Theme.Spacing.medium)
-      ForEach(step.checklist, id: \.self) { item in
-        Divider()
-        HStack {
-          Text(item).font(.callout).foregroundStyle(.secondary)
-          Spacer()
-          Image(systemName: "checkmark").foregroundStyle(Theme.accent)
-        }
-        .padding(.vertical, Theme.Spacing.small)
-      }
-    }
-    .padding(Theme.Spacing.large)
-    .frame(maxWidth: 288)
-    .cardSurface(cornerRadius: Theme.Radius.large)
+    return SizedContent(list, width: 288)
   }
 }

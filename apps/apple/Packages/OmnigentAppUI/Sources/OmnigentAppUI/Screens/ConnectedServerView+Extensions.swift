@@ -1,25 +1,25 @@
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
 
 // MARK: Extension pages and the window's restored page
 
 extension ConnectedServerView {
   /// Usage, or an extension's page.
-  @ViewBuilder func pageOfItsOwn(_ destination: SidebarDestination?) -> some View {
+  func pageOfItsOwn(_ destination: SidebarDestination?) -> any PageContent {
     switch destination {
-    case .grid(let id): gridPage(id)
+    case .grid(let id): return gridPage(id)
     case .extensionPage(let extensionID, let route):
-      extensionPage(extensionID, route: route)
+      return extensionPage(extensionID, route: route)
     default:
       let selection = selectionBinding
-      UsageAdapter(connection: connection) { selection.wrappedValue = .session($0) }
+      return UsageAdapter(connection: connection) { selection.wrappedValue = .session($0) }
     }
   }
 
   /// An extension's page; its navigation opens the extension's other pages, sessions and New
   /// session in a project.
-  func extensionPage(_ extensionID: String, route: String) -> some View {
+  func extensionPage(_ extensionID: String, route: String) -> ExtensionPageAdapter {
     let selection = selectionBinding
     let connection = connection
     return ExtensionPageAdapter(
@@ -30,7 +30,6 @@ extension ConnectedServerView {
         selection.wrappedValue = .newSession
       }
     )
-    .id("\(extensionID)/\(route)")
   }
 
   /// The window's saved page applies unless the host already chose one (a deep link, a new

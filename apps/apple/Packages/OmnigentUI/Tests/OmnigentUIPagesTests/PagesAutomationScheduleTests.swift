@@ -2,32 +2,22 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
-
-  /// The schedule fields in the Form they live in, showing what the controls wrote back.
-  private struct ScheduleHost: View {
-    let choice: EditedValue<ScheduleChoice>
-    var anchored = true
-
-    var body: some View {
-      Form { ScheduleFields(choice: choice.binding, anchoredScheduling: anchored) }
-        .formStyle(.grouped)
-    }
-  }
 
   @Suite("Schedule fields, clicked", .serialized)
   @MainActor
   struct PagesAutomationScheduleTests {
     private func screen(
       _ choice: EditedValue<ScheduleChoice>, anchored: Bool = true
-    ) -> OffscreenWindow<ScheduleHost> {
+    ) -> OffscreenWindow<NSView> {
       SystemSideEffects.reset()
       return OffscreenWindow(
-        ScheduleHost(choice: choice, anchored: anchored), width: 700, height: 700)
+        ScheduleFields(choice: choice.binding, anchoredScheduling: anchored).makeView(in: .init()),
+        width: 700, height: 700)
     }
 
     private func custom(_ frequency: ScheduleChoice.Frequency) -> EditedValue<ScheduleChoice> {
@@ -45,7 +35,7 @@
     }
 
     @Test("the preset picker switches the schedule and shows that preset's fields")
-    func presets() throws {
+    func presets() async throws {
       let choice = EditedValue(ScheduleChoice())
       let screen = screen(choice)
       defer { screen.close() }
@@ -53,9 +43,11 @@
       #expect(preset.title == "Every day")
       #expect(try screen.titles(inPopUp: preset).contains("Custom schedule"))
       try screen.choose("Every week", inPopUp: preset)
+      await screen.settleTasks()
       #expect(choice.value.preset == .weekly)
       #expect(try screen.shows("On"), "the weekdays row")
       try screen.choose("Every hour", inPopUp: try #require(screen.popUps.first))
+      await screen.settleTasks()
       #expect(choice.value.preset == .hourly)
       #expect(try screen.shows("At minute"))
       #expect(try !screen.shows("On"))
@@ -90,13 +82,14 @@
     }
 
     @Test("the custom unit decides the fields, and a yearly schedule picks its month")
-    func customUnit() throws {
+    func customUnit() async throws {
       let choice = custom(.daily)
       let screen = screen(choice)
       defer { screen.close() }
       #expect(screen.textFields.isEmpty)
       let unit = try #require(screen.popUps.first { $0.title == "Days" })
       try screen.choose("Years", inPopUp: unit)
+      await screen.settleTasks()
       #expect(choice.value.frequency == .yearly)
       #expect(screen.textFields.count == 1)
       let month = try #require(screen.popUps.first { $0.title == "January" })
@@ -150,7 +143,7 @@
     }
 
     @Test("the ending can be a date at the end of that day, or a run count from 2")
-    func endings() throws {
+    func endings() async throws {
       let choice = EditedValue(ScheduleChoice())
       let screen = screen(choice)
       defer { screen.close() }
@@ -158,6 +151,7 @@
         try #require(screen.popUps.first { ["Never", "On date", "After"].contains($0.title) })
       }
       try screen.choose("On date", inPopUp: try ends())
+      await screen.settleTasks()
       guard case .until(let date) = choice.value.end else {
         Issue.record("no end date: \(choice.value.end)")
         return
@@ -165,6 +159,7 @@
       let time = Calendar.current.dateComponents([.hour, .minute, .second], from: date)
       #expect([time.hour, time.minute, time.second] == [23, 59, 59])
       try screen.choose("After", inPopUp: try ends())
+      await screen.settleTasks()
       #expect(choice.value.end == .count(2))
       #expect(try screen.shows("2 occurrences"))
       let stepper = try #require(screen.allViews.compactMap { $0 as? NSStepper }.last)
@@ -195,13 +190,14 @@
     }
 
     @Test("Interval starts at the shortest allowed minutes and has no time of day")
-    func intervalPreset() throws {
+    func intervalPreset() async throws {
       let choice = EditedValue(ScheduleChoice())
       let screen = screen(choice)
       defer { screen.close() }
       let preset = try #require(screen.popUps.first)
       #expect(try screen.titles(inPopUp: preset).first == "Interval")
       try screen.choose("Interval", inPopUp: preset)
+      await screen.settleTasks()
       #expect(choice.value.preset == .interval)
       #expect(choice.value.frequency == .minutely)
       #expect(choice.value.interval == 10)

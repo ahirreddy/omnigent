@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -19,7 +19,7 @@
       state.context?.host = "workspace-sandbox-440409769963544"
       let screen = OffscreenWindow(
         ComposerView(draft: .constant(""), state: state, actions: log.actions)
-          .environment(\.composerLayoutStyle, .card),
+          .makeView(in: NativeViewContext().setting(\.composerLayoutStyle, .card)),
         width: width, height: 240)
       defer { screen.close() }
       return try screen.withAccessibilityTree {
@@ -31,24 +31,25 @@
     }
 
     @Test("A focus ring change leaves the editor at its new split width")
-    func focusFeedback() {
+    func focusFeedback() throws {
       let enabled = Theme.Motion.isEnabled
       Theme.Motion.isEnabled = true
       defer { Theme.Motion.isEnabled = enabled }
-      var animated: [Bool] = []
-      func pill(focused: Bool) -> some View {
-        Color.clear.frame(width: focused ? 240 : 600, height: 40)
-          .transaction { transaction in
-            if focused { animated.append(transaction.animation != nil) }
-          }
-          .modifier(ComposerPillSurface(isTargeted: false, isFocused: focused))
-      }
-      let screen = OffscreenWindow(pill(focused: false), width: 700, height: 160)
+      let screen = openComposer(ComposerScreenModel(state: ComposerSamples.idle), log.actions)
       defer { screen.close() }
-      screen.host.rootView = pill(focused: true)
+      let editor = try #require(screen.textView)
+      let pill = try #require(screen.allViews.compactMap { $0 as? ComposerPillLayout }.first)
+      let original = pill.frame.width
+      _ = screen.window.makeFirstResponder(nil)
+      screen.window.setContentSize(.init(width: 240, height: 400))
+      screen.focusEditor()
+      screen.host.layoutSubtreeIfNeeded()
+      let resized = pill.frame
+      #expect(resized.width > 0 && resized.width < original && resized.width <= 240)
+      #expect(screen.window.firstResponder === editor)
+      #expect(pill.layer?.animation(forKey: "bounds") == nil)
       screen.settle()
-      #expect(!animated.isEmpty)
-      #expect(!animated.contains(true))
+      #expect(pill.frame == resized)
     }
 
     @Test("A narrow pane shortens where it runs and keeps the controls on its line")
@@ -63,7 +64,7 @@
     @Test(
       "In a split pane the draft and running-session controls stay within reach",
       arguments: [220, 320, 520])
-    func runningSplit(width: Int) throws {
+    func runningSplit(width: Int) async throws {
       var state = ComposerSamples.running
       state.queue = []
       state.configuration?.selectedModelId = "long-context-reasoning-model"
@@ -74,16 +75,16 @@
       let model = ComposerScreenModel(state: state)
       let screen = OffscreenWindow(
         ComposerView(
-          draft: Binding(get: { model.draft }, set: { model.draft = $0 }),
+          draft: NativeValue(get: { model.draft }, set: { model.draft = $0 }),
           state: state, actions: actions
         )
-        .environment(\.composerLayoutStyle, .card),
+        .makeView(in: NativeViewContext().setting(\.composerLayoutStyle, .card)),
         width: CGFloat(width), height: 340)
       defer { screen.close() }
       let editor = try #require(screen.textView)
       let emptyWidth = editor.visibleRect.width
       model.draft = "Keep working on the review"
-      screen.settle()
+      await screen.settleTasks()
       #expect(abs(editor.visibleRect.width - emptyWidth) < 1)
       #expect(editor.visibleRect.width >= 64, "The draft has room for a word")
       try screen.withAccessibilityTree {
@@ -99,7 +100,7 @@
         }
       }
       model.draft = ""
-      screen.settle()
+      await screen.settleTasks()
       #expect(screen.textView === editor)
       #expect(abs(editor.visibleRect.width - emptyWidth) < 1)
     }
@@ -110,7 +111,7 @@
         ComposerView(
           draft: .constant("Start a review"), state: ComposerSamples.start, actions: log.actions
         )
-        .environment(\.composerLayoutStyle, .card),
+        .makeView(in: NativeViewContext().setting(\.composerLayoutStyle, .card)),
         width: 220, height: 360)
       defer { screen.close() }
       try screen.withAccessibilityTree {
@@ -125,16 +126,16 @@
     }
 
     @Test("Resizing preserves the editor, caret and draft, and Send remains clickable")
-    func resizeWhileEditing() throws {
+    func resizeWhileEditing() async throws {
       var state = ComposerSamples.running
       state.queue = []
       let model = ComposerScreenModel(draft: "draft", state: state)
       let screen = OffscreenWindow(
         ComposerView(
-          draft: Binding(get: { model.draft }, set: { model.draft = $0 }),
+          draft: NativeValue(get: { model.draft }, set: { model.draft = $0 }),
           state: state, actions: log.actions
         )
-        .environment(\.composerLayoutStyle, .card),
+        .makeView(in: NativeViewContext().setting(\.composerLayoutStyle, .card)),
         width: 800, height: 360)
       defer { screen.close() }
       screen.focusEditor()
@@ -146,6 +147,7 @@
       #expect(editor.selectedRange().location == 2)
       try screen.type("X")
       #expect(model.draft == "drXaft")
+      await screen.settleTasks()
       try screen.clickElement("composer-send")
       #expect(log.events == ["send"])
     }

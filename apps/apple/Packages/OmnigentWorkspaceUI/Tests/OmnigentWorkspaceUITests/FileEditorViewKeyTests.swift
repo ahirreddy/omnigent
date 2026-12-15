@@ -3,7 +3,6 @@
   import Foundation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentWorkspaceUI
@@ -21,15 +20,16 @@
   struct FileEditorViewKeyTests {
     private func hosted(
       _ editor: FileEditor, markdown: Bool = false, review: FileReviewContext? = nil
-    ) -> OffscreenWindow<FileEditorView> {
+    ) -> OffscreenWindow<NSView> {
       OffscreenWindow(
         FileEditorView(
-          editor: editor, language: nil, isMarkdown: markdown, review: review, comment: { _ in }),
+          editor: editor, language: nil, isMarkdown: markdown, review: review, comment: { _ in }
+        ).makeView(),
         width: 760, height: 360)
     }
 
     /// Clicks before the first character, which gives the text the keyboard with the caret there.
-    private func clickStart(_ screen: OffscreenWindow<FileEditorView>) throws -> NSTextView {
+    private func clickStart(_ screen: OffscreenWindow<NSView>) throws -> NSTextView {
       let text = try #require(screen.allViews.compactMap { $0 as? NSTextView }.first)
       let frame = text.convert(text.bounds, to: screen.host)
       try screen.click(CGPoint(x: frame.minX + 8, y: frame.minY + 16))
@@ -39,7 +39,7 @@
     }
 
     private func pressShiftArrow(
-      _ screen: OffscreenWindow<FileEditorView>, keyCode: UInt16, _ character: String,
+      _ screen: OffscreenWindow<NSView>, keyCode: UInt16, _ character: String,
       count: Int = 1
     ) throws {
       for _ in 0..<count {
@@ -89,7 +89,7 @@
       #expect(log.texts.isEmpty, "a clean file has nothing to save")
       try screen.type("old ")
       #expect(await settle(screen) { editor.isDirty })
-      #expect(try screen.shows("Unsaved"))
+      #expect(await settle(screen) { (try? screen.shows("Unsaved")) == true })
       #expect(try screen.pressShortcut("s", keyCode: 1))
       #expect(await settle(screen) { log.texts == ["old pond\n"] })
       #expect(await settle(screen) { !editor.isDirty })
@@ -138,7 +138,8 @@
       #expect(screen.sendMenuCommand(Selector(("undo:"))))
       #expect(await settle(screen) { editor.text == "pond\n" }, "\(editor.text)")
       // Undone back to the saved text, Command-S has nothing to write and the edit reads clean.
-      try screen.pressShortcut("s", keyCode: 1)
+      #expect(await settle(screen) { (try? screen.shows("Unsaved")) == true })
+      #expect(try screen.pressShortcut("s", keyCode: 1))
       #expect(await settle(screen) { !editor.isDirty })
       #expect(log.texts.isEmpty, "\(log.texts)")
     }

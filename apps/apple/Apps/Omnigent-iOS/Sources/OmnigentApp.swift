@@ -1,107 +1,51 @@
-import OSLog
 import OmnigentAppUI
-import OmnigentUIComponents
-import SwiftUI
 import UIKit
 
-@main
-struct OmnigentApp: App {
-  @UIApplicationDelegateAdaptor(PhoneAppDelegate.self) private var appDelegate
-  @State private var theme = ThemePreferences()
+/// Each iPad window has independent navigation, keyboard commands and server routing.
+final class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
+  var window: UIWindow?
+  private var root: IOSRootView? { window?.rootViewController as? IOSRootView }
 
-  var body: some Scene {
-    // iPad windows open with a request (Open in New Window, tab tear-off); the first window and
-    // those the system opens have none.
-    WindowGroup(for: PhoneWindowRequest.self) { $request in
-      #if DEBUG
-        if let gallery = Self.gallery {
-          // Debug builds launched with -OmnigentGallery show the component gallery instead.
-          GalleryCatalogView(options: gallery)
-        } else {
-          root(request)
-        }
-      #else
-        root(request)
-      #endif
-    }
-    .commands {
-      SidebarCommands()
-      OmnigentServerCommands()
-      OmnigentSessionCommands()
-      OmnigentTabCommands()
+  func scene(
+    _ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions
+  ) {
+    guard let scene = scene as? UIWindowScene else { return }
+    let request =
+      options.userActivities.compactMap(PhoneWindowRequest.init(activity:)).first
+      ?? session.stateRestorationActivity.flatMap(PhoneWindowRequest.init(activity:))
+    let controller = IOSRootView(request: request)
+    let window = UIWindow(windowScene: scene)
+    window.rootViewController = controller
+    self.window = window
+    window.makeKeyAndVisible()
+    if let url = options.urlContexts.first?.url
+      ?? options.userActivities.compactMap(\.webpageURL).first
+    {
+      controller.receive(url)
+    } else if request == nil, let launch = IOSWorkspace.launchLink {
+      controller.receive(launch)
     }
   }
 
-  private func root(_ request: PhoneWindowRequest?) -> some View {
-    IOSRootView(request: request)
-      // SwiftUI controls, sheets, pickers and links take the accent (the theme's, or the
-      // system's under Use system accent), and so do UIKit's alerts. The window keeps the system
-      // tint, so the keyboard focus ring stays neutral as the web's does, not the primary pink.
-      .background { AlertTint() }
-      .appearanceSettings(theme)
-      .trackingHingePosture()
-      .omnigentAppearance(theme)
+  func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
+    for context in contexts { root?.receive(context.url) }
   }
 
-  #if DEBUG
-    /// The gallery's launch options when `-OmnigentGallery` asked for it; a bad option is logged
-    /// and the app starts normally.
-    private static let gallery: GalleryLaunchOptions? = {
-      do {
-        let options = try GalleryLaunchOptions(
-          arguments: ProcessInfo.processInfo.arguments,
-          environment: ProcessInfo.processInfo.environment)
-        return options.showsGallery ? options : nil
-      } catch {
-        Logger(subsystem: "ai.omnigent.ios", category: "gallery").error(
-          "Gallery launch options: \(String(describing: error), privacy: .public)")
-        return nil
-      }
-    }()
-  #endif
-}
-
-/// Gives the alerts UIKit presents the theme's control tint (SwiftUI's `.tint` doesn't reach
-/// them). The color carries both schemes, so a dark-mode switch restyles them without a SwiftUI
-/// update; a theme change applies to the next alert.
-private struct AlertTint: UIViewRepresentable {
-  func makeUIView(context: Context) -> TintView {
-    let view = TintView()
-    view.isUserInteractionEnabled = false
-    return view
+  func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
+    if let url = userActivity.webpageURL { root?.receive(url) }
   }
 
-  func updateUIView(_ view: TintView, context: Context) {
-    view.tints = [ColorScheme.light, .dark].map { scheme in
-      var environment = context.environment
-      environment.colorScheme = scheme
-      return UIColor(ThemeColor.controlTint.resolve(in: environment))
-    }
+  func stateRestorationActivity(for scene: UIScene) -> NSUserActivity? {
+    root?.restorationActivity
   }
 
-  final class TintView: UIView {
-    /// The tint in light and dark mode; setting the same pair again changes nothing.
-    var tints: [UIColor] = [] {
-      didSet { if tints != oldValue { applyTint() } }
-    }
+  func sceneWillEnterForeground(_ scene: UIScene) { root?.transition(to: .inactive) }
+  func sceneDidBecomeActive(_ scene: UIScene) { root?.transition(to: .active) }
+  func sceneWillResignActive(_ scene: UIScene) { root?.transition(to: .inactive) }
+  func sceneDidEnterBackground(_ scene: UIScene) { root?.transition(to: .background) }
 
-    override func didMoveToWindow() {
-      super.didMoveToWindow()
-      applyTint()
-    }
-
-    private func applyTint() {
-      guard tints.count == 2 else { return }
-      UIView.appearance(whenContainedInInstancesOf: [UIAlertController.self]).tintColor =
-        .adaptive(light: tints[0], dark: tints[1])
-    }
-  }
-}
-
-extension UIColor {
-  /// `light` or `dark` by the traits' interface style. Nonisolated, so its provider is too:
-  /// SwiftUI's async renderer resolves tints off the main thread mid-animation.
-  nonisolated static func adaptive(light: UIColor, dark: UIColor) -> UIColor {
-    UIColor { $0.userInterfaceStyle == .dark ? dark : light }
+  func sceneDidDisconnect(_ scene: UIScene) {
+    root?.disconnect()
+    window = nil
   }
 }

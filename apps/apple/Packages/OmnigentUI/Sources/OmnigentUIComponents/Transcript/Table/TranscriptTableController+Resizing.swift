@@ -1,13 +1,11 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
   extension TranscriptTableController {
     // MARK: Resizing
 
     /// The row under the middle of what the reader sees, and how far down that row the middle
-    /// is: a new width puts that point of the row back at the middle, as the stack's reading
-    /// anchor does (``TranscriptReadingAnchor``), however the rows above it reflow.
+    /// is. Resizing keeps that point in the middle as the rows above it reflow.
     struct MiddleAnchor: Equatable {
       var id: String
       /// 0 at the row's top, 1 at its bottom.

@@ -2,30 +2,11 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
-
-  /// Lets a test change the sheet's state after it opens, as a host list arriving does.
-  @MainActor
-  @Observable
-  private final class ForkHost {
-    var state: ForkViewState
-    init(_ state: ForkViewState) { self.state = state }
-  }
-
-  private struct ForkHarness: View {
-    let host: ForkHost
-    let actions: ForkActions
-
-    var body: some View {
-      Color.clear.sheet(isPresented: .constant(true)) {
-        ForkSheet(state: host.state, actions: actions)
-      }
-    }
-  }
 
   private let forkAgents = [
     CreationAgent(id: "a", name: "Agent A", harness: "claude"),
@@ -59,9 +40,11 @@
   }
 
   @MainActor
-  func forkSheet(_ state: ForkViewState, _ actions: ForkActions) -> OffscreenWindow<AnyView> {
-    OffscreenWindow(
-      AnyView(ForkHarness(host: ForkHost(state), actions: actions)), width: 700, height: 800)
+  func forkSheet(_ state: ForkViewState, _ actions: ForkActions) -> OffscreenWindow<NSView> {
+    let root = ComposerSheetHost(size: CGSize(width: 520, height: 460)) { context in
+      ForkSheet(state: state, actions: actions).makeView(in: context)
+    }
+    return OffscreenWindow(root, width: 700, height: 800)
   }
 
   @Suite("Inspector: the fork sheet", .serialized)
@@ -113,7 +96,7 @@
     }
 
     @Test("Directory recovery requires an available host and a directory on it")
-    func anotherDirectory() throws {
+    func anotherDirectory() async throws {
       let log = SheetLog()
       let offline = forkSheet(
         forkState(.anotherDirectory, unavailable: "No host"), forkActions(log))
@@ -133,17 +116,19 @@
       let directory = try #require(screen.firstTextField)
       try screen.click(directory)
       try screen.type("/new")
+      await screen.settleTasks()
       try screen.clickBar()
       #expect(log.choices?.start == true)
       #expect(log.choices?.directory == "/new")
     }
 
     @Test("Changing the agent reports it")
-    func agentChange() throws {
+    func agentChange() async throws {
       let log = SheetLog()
       let screen = forkSheet(forkState(), forkActions(log))
       defer { screen.close() }
       try screen.pick("Agent B", in: try #require(screen.pickers.first))
+      await screen.settleTasks()
       #expect(log.calls == ["selection a -", "selection b -"])
       try screen.clickBar()
       #expect(log.choices?.agentID == "b")
@@ -163,7 +148,7 @@
     }
 
     @Test("A host's own reason counts once hosts are listed")
-    func hostReason() throws {
+    func hostReason() async throws {
       let options = ForkOptions(hosts: [
         ForkHostOption(id: "down", name: "Down box", unavailableReason: "It's asleep."),
         ForkHostOption(id: "up", name: "Up box"),
@@ -174,20 +159,25 @@
       #expect(log.calls == ["selection a down"])
       #expect(try screen.shows("Clone copies the conversation without starting it. It's asleep."))
       try screen.pick("Up box", in: screen.pickers[1])
+      await screen.settleTasks()
       #expect(log.calls.last == "selection a up")
       #expect(try screen.shows("Directory"))
       #expect(try screen.openMenu(screen.pickers[1]).item(named: "Down box (unavailable)") != nil)
     }
 
     @Test("A host list that arrives after opening starts on the first host")
-    func lateHosts() throws {
+    func lateHosts() async throws {
       let log = SheetLog()
-      let host = ForkHost(forkState())
-      let screen = OffscreenWindow(
-        AnyView(ForkHarness(host: host, actions: forkActions(log))), width: 700, height: 800)
+      var state = forkState()
+      let actions = forkActions(log)
+      let screen = forkSheet(state, actions)
       defer { screen.close() }
-      host.state.options = ForkOptions(hosts: [ForkHostOption(id: "h", name: "Box")])
-      screen.settle(0.05)
+      let sheet = try #require(screen.window.attachedSheet?.contentView)
+      state.options = ForkOptions(hosts: [ForkHostOption(id: "h", name: "Box")])
+      let content = try #require(
+        screen.allViews.first { $0.accessibilityIdentifier() == "fork-sheet" })
+      ForkSheet(state: state, actions: actions).update(content, in: NativeViewContext(view: sheet))
+      await screen.settleTasks()
       #expect(log.calls.last == "selection a h")
     }
 
@@ -201,7 +191,7 @@
       defer { busy.close() }
       #expect(try busy.shows("Clone & start"))
       // Only Cancel still takes a click.
-      try busy.clickBar()
+      try busy.clickElement("fork-cancel")
       #expect(log.choices == nil)
       #expect(log.calls.last == "cancel")
       #expect(
@@ -213,7 +203,7 @@
       let log = SheetLog()
       let screen = forkSheet(forkState(recent: ["/one", "/two"]), forkActions(log))
       defer { screen.close() }
-      try screen.pick("/two", in: try #require(screen.pickers.last))
+      try screen.pick("/two", in: screen.tabButton("fork-recent-directories"))
       try screen.clickBar()
       #expect(log.choices?.directory == "/two")
     }
@@ -226,6 +216,8 @@
       let field = try #require(
         screen.allViews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "/repo" })
       try screen.click(field)
+      let editor = try #require(field.currentEditor() as? NSTextView)
+      editor.setSelectedRange(NSRange(location: 0, length: 0))
       try screen.type("/x")
       try screen.clickBar()
       #expect(log.choices?.directory == "/x/repo")
@@ -242,10 +234,10 @@
     }
 
     /// The form as a window's root, so the browser it opens is the window's first sheet.
-    private func rootForm(_ state: ForkViewState, _ actions: ForkActions) -> OffscreenWindow<
-      AnyView
-    > {
-      OffscreenWindow(AnyView(ForkSheet(state: state, actions: actions)), width: 700, height: 800)
+    private func rootForm(_ state: ForkViewState, _ actions: ForkActions) -> OffscreenWindow<NSView>
+    {
+      OffscreenWindow(
+        ForkSheet(state: state, actions: actions).makeView(in: .init()), width: 700, height: 800)
     }
 
     @Test("Browse opens the folder browser at the directory, and Choose fills the field")
@@ -253,8 +245,7 @@
       let log = SheetLog()
       let screen = rootForm(forkState(), browsing(log))
       defer { screen.close() }
-      // Agent, Advanced, then the browse button.
-      try screen.clickControl(at: screen.controlFrames.count - 1)
+      try screen.clickElement("fork-browse-folders")
       #expect(screen.window.attachedSheet != nil)
       try await Task.sleep(for: .milliseconds(30))
       screen.settle(0.05)
@@ -269,8 +260,9 @@
       let frame = list.convert(
         list.rect(ofRow: try #require(row)), to: screen.activeWindow.contentView)
       try screen.click(CGPoint(x: frame.minX + 40, y: frame.midY))
-      // Cancel and Choose close the bar's end.
+      await screen.settleTasks()
       try screen.clickControl(at: screen.controlFrames.count - 1)
+      await screen.settleTasks()
       #expect(screen.window.attachedSheet == nil)
       let directory = try #require(screen.firstTextField)
       #expect(directory.stringValue == "/repo/sub")
@@ -281,7 +273,7 @@
       let log = SheetLog()
       let screen = rootForm(forkState(), browsing(log))
       defer { screen.close() }
-      try screen.clickControl(at: screen.controlFrames.count - 1)
+      try screen.clickElement("fork-browse-folders")
       try await Task.sleep(for: .milliseconds(30))
       screen.settle(0.05)
       // Cancel, then Choose.
@@ -296,7 +288,7 @@
       empty.directory = ""
       let screen = rootForm(empty, browsing(log))
       defer { screen.close() }
-      try screen.clickControl(at: screen.controlFrames.count - 1)
+      try screen.clickElement("fork-browse-folders")
       try await Task.sleep(for: .milliseconds(30))
       screen.settle(0.05)
       #expect(log.calls.contains("browse - -"))
@@ -306,7 +298,7 @@
     func sheetID() {
       var fork: ForkViewState? = forkState()
       let binding = ForkSheetID.binding(
-        Binding(get: { fork }, set: { fork = $0 }))
+        NativeValue(get: { fork }, set: { fork = $0 }))
       #expect(binding.wrappedValue?.id == "f")
       binding.wrappedValue = ForkSheetID(id: "other")
       #expect(fork != nil)

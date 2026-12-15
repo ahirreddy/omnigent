@@ -1,8 +1,8 @@
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentTestSupport
 import OmnigentViewTesting
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -61,13 +61,13 @@ extension ConversationWiringTests {
       } when: {
         panel.isShown.toggle()
       })
-    #expect(context.kept.panelIsShown.wrappedValue == !shown)
-    #expect(context.kept.panelChoice.wrappedValue == (shown ? .collapsed : .open))
+    #expect(context.kept.panelIsShown.value == !shown)
+    #expect(context.kept.panelChoice.value == (shown ? .collapsed : .open))
     #expect(
       observationNotifies {
-        _ = context.kept.panelIsShown.wrappedValue
+        _ = context.kept.panelIsShown.value
       } when: {
-        context.kept.panelChoice.wrappedValue = shown ? .open : .collapsed
+        context.kept.panelChoice.value = shown ? .open : .collapsed
       })
     #expect(panel.isShown == shown)
   }
@@ -150,7 +150,7 @@ extension ConversationWiringTests {
     #expect(chrome.kept.forkFlow.sheet == nil)
     fork(summary)
     try await eventually("the sheet") { chrome.kept.forkFlow.sheet != nil }
-    #expect(chrome.surface.chrome.fork.wrappedValue?.id == chrome.kept.forkFlow.sheet?.id)
+    #expect(chrome.surface.chrome.fork.value?.id == chrome.kept.forkFlow.sheet?.id)
     extras.forkActions?.cancel()
     #expect(chrome.kept.forkFlow.sheet == nil)
   }

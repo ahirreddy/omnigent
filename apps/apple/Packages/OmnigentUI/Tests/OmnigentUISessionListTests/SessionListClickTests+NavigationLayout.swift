@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -9,14 +9,14 @@
   extension SessionListClickTests {
     @Test(
       "Navigation controls survive a collapsed sidebar in both layout directions",
-      arguments: [LayoutDirection.leftToRight, .rightToLeft])
-    func collapsedNavigationButton(direction: LayoutDirection) throws {
+      arguments: [InterfaceDirection.leftToRight, .rightToLeft])
+    func collapsedNavigationButton(direction: InterfaceDirection) throws {
       let state = SidebarFixture.state
       let spy = SidebarSpy(state)
       let source = try #require(
-        MacSidebarNavigationSource(
+        SidebarNavigationSource(
           .filter(.needsResponse), state: state, selection: nil, actions: spy.actions))
-      var environment = EnvironmentValues()
+      var environment = NativeViewContext()
       environment.layoutDirection = direction
       let button = MacSidebarNavigationButton(frame: .zero)
       button.show(source, environment: environment, fonts: .init(), press: {})

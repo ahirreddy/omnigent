@@ -1,5 +1,6 @@
 #if os(macOS)
   import AppKit
+  import OmnigentPlatform
   import OmnigentUIComponents
   import OmnigentViewTesting
   import Testing
@@ -29,7 +30,7 @@
         }
       }
       let header = controls(shell, number: 2)
-      let screen = OffscreenWindow(header, width: 380, height: 27)
+      let screen = OffscreenWindow(header.makeView(in: .init()), width: 380, height: 27)
       defer { screen.close() }
       let bar = try #require(screen.allViews.compactMap { $0 as? MacPaneHeaderBar }.first)
       let picker = try button("workspace-pane-tab-\(shell.id)", in: bar)

@@ -1,6 +1,20 @@
 import OmnigentPlatform
 import OmnigentWorkspaceUI
-import SwiftUI
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+/// The layout width class. On iOS it follows the horizontal size class; on macOS, the
+/// container width (narrow windows and the compact gallery previews use `.compact`).
+nonisolated public enum LayoutWidth: Hashable, Sendable {
+  /// iPhone, Duo folded, slide-over and narrow Mac windows.
+  case compact
+  /// iPad, Duo unfolded and Mac.
+  case regular
+}
 
 /// Layout metrics and semantic styles for the components. Colors come from the system (so they
 /// follow light, dark and increased contrast) or from ``DesignTokens`` where the web UI defines
@@ -51,13 +65,15 @@ enum Theme {
       static let proseSize: CGFloat = 17
     #endif
     /// The composer's extra leading; the transcript uses ``TypeRamp`` line heights.
+    static var code: NativeFont { Theme.codeFont }
     static let leading: CGFloat = 5
     static let editorLineHeight = proseSize + leading
-    static let title = Font.title2.weight(.semibold)
-    static let label = Font.callout.weight(.medium)
-    static let section = Font.caption.weight(.medium)
-    /// Code, sized by Settings › Appearance › Code typography (callout size by default).
-    static var code: Font { CodeTypography.shared.font(size: 12) }
+    static let title = NativeFont.systemFont(
+      ofSize: NativeFont.preferredFont(forTextStyle: .title2).pointSize, weight: .semibold)
+    static let label = NativeFont.systemFont(
+      ofSize: NativeFont.preferredFont(forTextStyle: .callout).pointSize, weight: .medium)
+    static let section = NativeFont.systemFont(
+      ofSize: NativeFont.preferredFont(forTextStyle: .caption1).pointSize, weight: .medium)
   }
 
   enum Control {
@@ -79,24 +95,12 @@ enum Theme {
     static let compactDockHeight: CGFloat = 240
   }
 
-  /// The views' animations. All of them pass through ``animation(_:)``, so one switch turns them
-  /// off: launched with `-OmnigentDisableAnimations YES`, as test processes are, views change at
-  /// once.
+  /// Per-control durations are zero when the user or tests disable motion.
   enum Motion {
-    /// The launch setting that turns animations off.
     static let disabledKey = "OmnigentDisableAnimations"
-    /// Whether views animate. A test that needs a real animation turns it on for its duration.
     static var isEnabled = !UserDefaults.standard.bool(forKey: disabledKey)
-
-    static var feedback: Animation? { animation(.easeOut(duration: 0.16)) }
-    static var disclosure: Animation? { animation(.easeInOut(duration: 0.2)) }
-
-    /// `animation`, or none while animations are off.
-    /// - Parameter animation: The animation to use when views animate.
-    /// - Returns: The animation, or `nil`.
-    static func animation(_ animation: Animation) -> Animation? {
-      isEnabled ? animation : nil
-    }
+    static var feedback: TimeInterval { isEnabled ? 0.16 : 0 }
+    static var disclosure: TimeInterval { isEnabled ? 0.2 : 0 }
   }
 
   /// The views' timed pauses: debounces, settle delays, pacing, how long a flash or a notice
@@ -126,9 +130,8 @@ enum Theme {
     }
   }
 
-  static var codeFont: Font { Typography.code }
-
-  static var codeBackground: Color { Color.secondary.opacity(0.1) }
+  static var codeFont: NativeFont { CodeTypography.shared.nativeFont(size: 12) }
+  static var codeBackground: NativeColor { NativeColor.secondaryText.applyingOpacity(0.1) }
 
   // Brand colors come from the environment's `OmnigentTheme`; these resolve at render time.
   // Emphasis discipline: the accent is for the one primary action on a screen and the brand
@@ -180,186 +183,5 @@ enum Theme {
       formatter.setLocalizedDateFormatFromTemplate("MMMd")
     }
     return formatter.string(from: date)
-  }
-}
-
-/// An opaque, theme-derived card with a semantic border and optional status wash.
-struct CardSurface: ViewModifier {
-  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-  @Environment(\.colorSchemeContrast) private var contrast
-  var cornerRadius: CGFloat
-  var tint: ThemeColor?
-  var stroke: ThemeColor?
-
-  func body(content: Content) -> some View {
-    content
-      .background {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        ZStack {
-          shape.fill(ThemeColor.surface)
-          if let tint { shape.fill(tint.opacity(reduceTransparency ? 0.04 : 0.05)) }
-        }
-      }
-      .overlay {
-        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-          .strokeBorder(
-            contrast == .increased ? ThemeColor.border : (stroke ?? ThemeColor.border),
-            lineWidth: contrast == .increased ? 1.5 : 0.5
-          )
-          // The border is drawn over the card's controls; on the card's center line it would
-          // otherwise take a click meant for one of them.
-          .allowsHitTesting(false)
-      }
-  }
-}
-
-extension View {
-  func cardSurface(
-    cornerRadius: CGFloat = Theme.Radius.large, tint: ThemeColor? = nil, stroke: ThemeColor? = nil
-  )
-    -> some View
-  {
-    modifier(CardSurface(cornerRadius: cornerRadius, tint: tint, stroke: stroke))
-  }
-
-  /// A selected item's fill: the softened theme selection, in a rounded rectangle.
-  func selectionFill(_ isSelected: Bool, cornerRadius: CGFloat = Theme.Radius.small) -> some View {
-    background(
-      RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        .fill(isSelected ? AnyShapeStyle(Theme.selection) : AnyShapeStyle(.clear)))
-  }
-
-  /// A subtle hover highlight for pointer platforms.
-  func hoverHighlight(cornerRadius: CGFloat = Theme.Radius.small) -> some View {
-    modifier(HoverHighlight(cornerRadius: cornerRadius))
-  }
-}
-
-private struct HoverHighlight: ViewModifier {
-  @State private var isHovered = false
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @Environment(\.isEnabled) private var isEnabled
-  let cornerRadius: CGFloat
-
-  func body(content: Content) -> some View {
-    content
-      .background(
-        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-          .fill(ThemeColor.hover.opacity(isHovered && isEnabled ? 1 : 0))
-      )
-      .onHover { isHovered = $0 }
-      .animation(reduceMotion ? nil : Theme.Motion.feedback, value: isHovered)
-  }
-}
-
-/// A borderless copy button with a brief confirmation.
-struct CopyButton: View {
-  let text: String
-  var label = "Copy"
-  /// The button's accessibility identifier.
-  var identifier: String?
-  var showsLabel = false
-  /// How long "Copied" shows.
-  var confirmationDuration: Duration = .seconds(1.5)
-  @State private var copied = false
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-  var body: some View {
-    Button {
-      Pasteboard.copy(text)
-      copied = true
-    } label: {
-      Label(copied ? "Copied" : label, systemImage: copied ? "checkmark" : "doc.on.doc")
-        .labelStyle(CopyLabelStyle(showsTitle: showsLabel))
-        .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
-        .frame(minWidth: Theme.Control.target, minHeight: Theme.Control.target)
-        .contentShape(Rectangle())
-    }
-    .buttonStyle(.borderless)
-    .foregroundStyle(.secondary)
-    .hoverHighlight()
-    .help(label)
-    .accessibilityLabel(copied ? "Copied" : label)
-    .accessibilityIdentifier(identifier ?? "", isEnabled: identifier != nil)
-    .task(id: copied) {
-      guard copied else { return }
-      do {
-        try await Task.sleep(for: Theme.Timing.pause(confirmationDuration))
-      } catch {
-        // Cancelled because the button went away; there is nothing left to reset.
-        return
-      }
-      copied = false
-    }
-  }
-}
-
-private struct CopyLabelStyle: LabelStyle {
-  let showsTitle: Bool
-
-  func makeBody(configuration: Configuration) -> some View {
-    // Where the title doesn't fit on one line, only the icon shows (the name stays in the tooltip).
-    ViewThatFits(in: .horizontal) {
-      if showsTitle {
-        HStack(spacing: Theme.Spacing.extraSmall) {
-          configuration.icon
-          configuration.title.lineLimit(1).fixedSize()
-        }
-      }
-      configuration.icon
-    }
-    .font(Theme.Typography.section)
-  }
-}
-
-/// A small capsule badge.
-struct Pill: View {
-  let text: String
-  var systemImage: String?
-  var tint: ThemeColor = .secondary
-
-  var body: some View {
-    HStack(spacing: 4) {
-      if let systemImage {
-        Image(systemName: systemImage).imageScale(.small)
-          .accessibilityHidden(true)
-      }
-      Text(text).lineLimit(1)
-    }
-    .font(.caption.weight(.medium))
-    .padding(.horizontal, 7)
-    .padding(.vertical, 2.5)
-    .foregroundStyle(tint)
-    .background(tint.opacity(0.12), in: Capsule())
-    .accessibilityElement(children: .combine)
-  }
-}
-
-/// A pulsing dot that marks live, streaming content. Static under Reduce Motion.
-struct LiveIndicator: View {
-  static let size = CGSize(width: 7, height: 7)
-  static let shape = LoopingShape.dot(diameter: size.width)
-  static let motion = LoopingMotion.fade(low: 0.3, duration: 0.7)
-  var color: ThemeColor = Theme.running
-
-  var body: some View {
-    LoopingIndicator(shape: Self.shape, motion: Self.motion, color: color)
-      .frame(width: Self.size.width, height: Self.size.height)
-      .accessibilityElement()
-      .accessibilityLabel("Live")
-  }
-}
-
-/// Three animated dots shown while the agent is working and nothing is streaming yet.
-struct TypingIndicator: View {
-  static let shape = LoopingShape.dots(count: 3, diameter: 6, spacing: 4)
-  static let motion = LoopingMotion.fade(low: 0.25, duration: 0.5, stagger: 0.15)
-  static let size = CGSize(width: 26, height: 6)
-
-  var body: some View {
-    LoopingIndicator(shape: Self.shape, motion: Self.motion)
-      .frame(width: Self.size.width, height: Self.size.height)
-      .accessibilityElement()
-      .accessibilityLabel("The agent is working")
   }
 }

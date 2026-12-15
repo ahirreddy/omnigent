@@ -1,4 +1,3 @@
-import SwiftUI
 import WebKit
 
 #if os(macOS)
@@ -104,37 +103,35 @@ struct HTMLPreview {
     }
   }
 
-  func makeCoordinator() -> Coordinator { Coordinator() }
-
-  private func makeWebView(_ coordinator: Coordinator) -> WKWebView {
+  func makeView() -> Browser {
     let configuration = WKWebViewConfiguration()
     configuration.websiteDataStore = .nonPersistent()
-    // The page's own scripts stay off; the comment script is the app's and runs regardless.
     configuration.defaultWebpagePreferences.allowsContentJavaScript = false
+    let coordinator = Coordinator()
     if commenting != nil {
       let bridge = HTMLCommentBridge()
       bridge.received = { [weak coordinator] message in coordinator?.received(message) }
       bridge.install(in: configuration.userContentController)
     }
-    let webView = WKWebView(frame: .zero, configuration: configuration)
-    webView.navigationDelegate = coordinator
+    let webView = Browser(
+      configuration: configuration, coordinator: coordinator,
+      commentsEnabled: commenting != nil)
     coordinator.update(self, in: webView)
     return webView
   }
-}
 
-#if os(macOS)
-  extension HTMLPreview: NSViewRepresentable {
-    func makeNSView(context: Context) -> WKWebView { makeWebView(context.coordinator) }
-    func updateNSView(_ webView: WKWebView, context: Context) {
-      context.coordinator.update(self, in: webView)
+  final class Browser: WKWebView {
+    let coordinator: Coordinator
+    let commentsEnabled: Bool
+
+    init(configuration: WKWebViewConfiguration, coordinator: Coordinator, commentsEnabled: Bool) {
+      self.coordinator = coordinator
+      self.commentsEnabled = commentsEnabled
+      super.init(frame: .zero, configuration: configuration)
+      navigationDelegate = coordinator
     }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
   }
-#else
-  extension HTMLPreview: UIViewRepresentable {
-    func makeUIView(context: Context) -> WKWebView { makeWebView(context.coordinator) }
-    func updateUIView(_ webView: WKWebView, context: Context) {
-      context.coordinator.update(self, in: webView)
-    }
-  }
-#endif
+}

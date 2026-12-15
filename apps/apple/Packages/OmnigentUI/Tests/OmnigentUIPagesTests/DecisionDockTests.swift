@@ -2,7 +2,8 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import Observation
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -30,24 +31,37 @@
   }
 
   /// A dock as the conversation screen hosts it.
-  struct DecisionDockScreen: View {
-    @Bindable var host: DecisionDockModelHost
+  struct DecisionDockScreen {
+    let host: DecisionDockModelHost
     let actions: ConversationActions
     var layoutWidth = LayoutWidth.regular
     var startsExpanded = false
     var surfaces: DecisionSurfaces?
     var drafts: DecisionDrafts?
     var owner: CommandReturnOwner?
-    var width: CGFloat? = 800
+    var rightToLeft = false
 
-    var body: some View {
-      DecisionDock(state: host.state, actions: actions)
-        .environment(\.layoutWidth, layoutWidth)
-        .environment(\.decisionDockStartsExpanded, startsExpanded)
-        .environment(\.commandReturnOwner, owner)
-        .environment(surfaces)
-        .environment(drafts)
-        .frame(width: width, height: 600, alignment: .top)
+    func makeView() -> NSView {
+      var values = NativeViewContext()
+      values.layoutWidth = layoutWidth
+      values.decisionDockStartsExpanded = startsExpanded
+      values.commandReturnOwner = owner
+      values.decisionSurfaces = surfaces
+      values.decisionDrafts = drafts
+      values.conversationActions = actions
+      values.isRightToLeft = rightToLeft
+      let slot = DecisionTestSurface {
+        DecisionDock(state: host.state, actions: actions)
+      } show: { dock, root in
+        if let content = root.content {
+          dock.update(content, in: values)
+        } else {
+          root.content = dock.makeView(in: values)
+        }
+      }
+      let stack = NativeStack(views: [slot])
+      stack.appendSpace()
+      return stack
     }
   }
 
@@ -68,12 +82,13 @@
     _ state: ConversationViewState, log: DecisionDockLog, startsExpanded: Bool = false,
     surfaces: DecisionSurfaces? = nil, drafts: DecisionDrafts? = nil,
     owner: CommandReturnOwner? = nil
-  ) -> (OffscreenWindow<DecisionDockScreen>, DecisionDockModelHost) {
+  ) -> (OffscreenWindow<NSView>, DecisionDockModelHost) {
     let host = DecisionDockModelHost(state)
     let screen = OffscreenWindow(
       DecisionDockScreen(
         host: host, actions: log.actions, startsExpanded: startsExpanded, surfaces: surfaces,
-        drafts: drafts, owner: owner))
+        drafts: drafts, owner: owner
+      ).makeView())
     screen.settle()
     return (screen, host)
   }
@@ -86,13 +101,13 @@
 
     private func open(
       _ state: ConversationViewState, startsExpanded: Bool = false
-    ) -> (OffscreenWindow<DecisionDockScreen>, DecisionDockModelHost) {
+    ) -> (OffscreenWindow<NSView>, DecisionDockModelHost) {
       openDock(state, log: log, startsExpanded: startsExpanded)
     }
 
     private func open(
       _ state: ConversationViewState, drafts: DecisionDrafts
-    ) -> (OffscreenWindow<DecisionDockScreen>, DecisionDockModelHost) {
+    ) -> (OffscreenWindow<NSView>, DecisionDockModelHost) {
       openDock(state, log: log, drafts: drafts)
     }
 
@@ -143,7 +158,7 @@
         id: "focus", title: "Response requested", detail: "What next?",
         kind: .choice(answerKey: "focus", options: options))
       let screen = OffscreenWindow(
-        DecisionDock(state: .requests([card]), actions: log.actions),
+        DecisionDock(state: .requests([card]), actions: log.actions).makeView(in: .init()),
         width: CGFloat(width), height: 420)
       defer { screen.close() }
       let identifiers = options.indices.map { "dock-decision-option-focus-\($0)" }
@@ -166,8 +181,8 @@
       let cards = [request("one"), request("two")]
       let host = DecisionDockModelHost(.requests(cards))
       let screen = OffscreenWindow(
-        DecisionDockScreen(host: host, actions: log.actions, width: nil)
-          .environment(\.layoutDirection, rightToLeft ? .rightToLeft : .leftToRight), width: 800,
+        DecisionDockScreen(host: host, actions: log.actions, rightToLeft: rightToLeft).makeView(),
+        width: 800,
         height: 600)
       defer { screen.close() }
       screen.settle()
@@ -313,7 +328,8 @@
       let screen = OffscreenWindow(
         DecisionDockScreen(
           host: DecisionDockModelHost(.requests([card])), actions: ConversationActions(),
-          startsExpanded: true))
+          startsExpanded: true
+        ).makeView())
       defer { screen.close() }
       screen.settle()
       try screen.tapButton(1)

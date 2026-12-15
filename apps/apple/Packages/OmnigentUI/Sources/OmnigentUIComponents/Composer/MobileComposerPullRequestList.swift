@@ -1,21 +1,23 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
-  struct MobileComposerPullRequestList: UIViewRepresentable {
+  struct MobileComposerPullRequestList: NativeControlConfiguration {
     let pullRequests: [PullRequestSummary]
     let open: (@MainActor (String) -> Void)?
 
-    func makeUIView(context: Context) -> MobileComposerPullRequestTable {
+    typealias Coordinator = Void
+    typealias Control = MobileComposerPullRequestTable
+    func makeControl(context: Context) -> MobileComposerPullRequestTable {
       MobileComposerPullRequestTable(frame: .zero, style: .plain)
     }
 
-    func updateUIView(_ table: MobileComposerPullRequestTable, context: Context) {
+    func refresh(_ table: MobileComposerPullRequestTable, context: Context) {
       table.update(self, environment: context.environment)
     }
 
-    func sizeThatFits(
-      _ proposal: ProposedViewSize, uiView: MobileComposerPullRequestTable, context: Context
+    func measure(
+      _ proposal: ControlSizeLimit, control uiView: MobileComposerPullRequestTable, context: Context
     ) -> CGSize? {
       CGSize(
         width: proposal.width ?? uiView.bounds.width,
@@ -60,7 +62,7 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func update(_ next: MobileComposerPullRequestList, environment: EnvironmentValues) {
+    func update(_ next: MobileComposerPullRequestList, environment: NativeViewContext) {
       let style = ComposerPullRequestFace.Style(environment)
       let canOpen = environment.isEnabled && next.open != nil
       let old = source

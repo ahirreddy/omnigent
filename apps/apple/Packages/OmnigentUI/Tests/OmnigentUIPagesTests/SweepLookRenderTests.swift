@@ -1,5 +1,5 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
 import Testing
 
 @testable import OmnigentUIComponents
@@ -124,59 +124,59 @@ enum SweepLookScreen: String, CaseIterable, CustomTestStringConvertible {
 
   var fillsScreen: Bool { macHeight != nil }
 
-  @MainActor var view: AnyView {
+  @MainActor var makeView: @MainActor (NativeViewContext) -> NativeView {
     typealias Fixture = SweepLookFixtures
     switch self {
-    case .prList: return AnyView(Fixture.list(offline: false))
-    case .prListAsleep: return AnyView(Fixture.list(offline: true))
-    case .prSummary: return AnyView(Fixture.summaryTab)
-    case .prComments: return AnyView(Fixture.commentsTab)
-    case .prSuggestion: return AnyView(Fixture.suggestion)
-    case .prUnresolved: return AnyView(Fixture.unresolved)
-    case .prRemote: return AnyView(Fixture.remote)
-    case .toolFields: return AnyView(Fixture.toolFields)
-    case .smartRouting: return AnyView(Fixture.smartRouting)
-    case .mcpPanel: return AnyView(Fixture.mcpPanel)
-    case .quickAnswer: return AnyView(Fixture.quickAnswer)
-    case .markdownContents: return AnyView(Fixture.markdownContents)
-    case .sideChatSettings: return AnyView(Fixture.sideChatSettings)
-    case .advisorInbox: return AnyView(Fixture.advisorInbox(empty: false))
-    case .advisorInboxEmpty: return AnyView(Fixture.advisorInbox(empty: true))
-    case .advisorSettings: return AnyView(Fixture.advisorSettings)
-    case .advisorAdmin: return AnyView(Fixture.advisorAdmin)
-    case .approvalLink: return AnyView(Fixture.approvalLink(pending: true))
-    case .approvalLinkResolved: return AnyView(Fixture.approvalLink(pending: false))
-    case .staleProfile: return AnyView(Fixture.staleProfile)
-    case .brandedNewSession: return AnyView(Fixture.brandedNewSession)
-    case .adminView: return AnyView(Fixture.adminView)
-    case .mcpSwitches: return AnyView(Fixture.mcpSwitches)
-    case .extensionFailed: return AnyView(Fixture.extensionPage(found: true))
-    case .extensionNotFound: return AnyView(Fixture.extensionPage(found: false))
-    case .extensionSidebar: return AnyView(Fixture.extensionSidebar)
-    case .switchHostSandbox: return AnyView(Fixture.switchHostSandbox)
-    case .executionStream: return AnyView(Fixture.executionStream)
-    case .sessionOverview: return AnyView(Fixture.sessionOverview)
-    case .agentCosts: return AnyView(Fixture.agentCosts)
-    case .canvasQuickView: return AnyView(Fixture.canvasQuickView)
-    case .importReview: return AnyView(Fixture.importReview)
-    case .questionSubmitBlocked: return AnyView(Fixture.questionSubmitBlocked)
-    case .mutedRows: return AnyView(Fixture.mutedRows)
-    case .shellComposer: return AnyView(Fixture.shellComposer)
-    case .automationsSorted: return AnyView(Fixture.automationsSorted)
-    case .terminalSplit: return AnyView(Fixture.terminalSplit)
-    case .composerTints: return AnyView(Fixture.composerTints)
-    case .overviewChanges: return AnyView(Fixture.overviewChanges)
-    case .spreadsheetSheets: return AnyView(Fixture.spreadsheetSheets)
-    case .spreadsheetUnreadable: return AnyView(Fixture.spreadsheetUnreadable)
-    case .designRequests: return AnyView(Fixture.designRequests)
-    case .designOutbox: return AnyView(Fixture.designOutbox)
-    case .rruleEditor: return AnyView(Fixture.rruleEditor)
-    case .floatingPanel: return AnyView(Fixture.floatingPanel)
-    case .tableFind: return AnyView(Fixture.tableFind)
-    case .outboxSaved: return AnyView(Fixture.outboxSaved)
-    case .promptCommand: return AnyView(Fixture.promptCommand)
-    case .terminalKept: return AnyView(Fixture.terminalKept)
-    case .browserTarget: return AnyView(Fixture.browserTarget)
+    case .prList: return { Fixture.list(offline: false, in: $0) }
+    case .prListAsleep: return { Fixture.list(offline: true, in: $0) }
+    case .prSummary: return Fixture.summaryTab(in:)
+    case .prComments: return Fixture.commentsTab(in:)
+    case .prSuggestion: return Fixture.suggestion(in:)
+    case .prUnresolved: return Fixture.unresolved(in:)
+    case .prRemote: return Fixture.remote(in:)
+    case .toolFields: return Fixture.toolFields(in:)
+    case .smartRouting: return Fixture.smartRouting(in:)
+    case .mcpPanel: return Fixture.mcpPanel(in:)
+    case .quickAnswer: return Fixture.quickAnswer(in:)
+    case .markdownContents: return Fixture.markdownContents(in:)
+    case .sideChatSettings: return Fixture.sideChatSettings(in:)
+    case .advisorInbox: return { Fixture.advisorInbox(empty: false, in: $0) }
+    case .advisorInboxEmpty: return { Fixture.advisorInbox(empty: true, in: $0) }
+    case .advisorSettings: return Fixture.advisorSettings(in:)
+    case .advisorAdmin: return Fixture.advisorAdmin(in:)
+    case .approvalLink: return { Fixture.approvalLink(pending: true, in: $0) }
+    case .approvalLinkResolved: return { Fixture.approvalLink(pending: false, in: $0) }
+    case .staleProfile: return Fixture.staleProfile(in:)
+    case .brandedNewSession: return Fixture.brandedNewSession(in:)
+    case .adminView: return Fixture.adminView(in:)
+    case .mcpSwitches: return Fixture.mcpSwitches(in:)
+    case .extensionFailed: return { Fixture.extensionPage(found: true, in: $0) }
+    case .extensionNotFound: return { Fixture.extensionPage(found: false, in: $0) }
+    case .extensionSidebar: return Fixture.extensionSidebar(in:)
+    case .switchHostSandbox: return Fixture.switchHostSandbox(in:)
+    case .executionStream: return Fixture.executionStream(in:)
+    case .sessionOverview: return Fixture.sessionOverview(in:)
+    case .agentCosts: return Fixture.agentCosts(in:)
+    case .canvasQuickView: return Fixture.canvasQuickView(in:)
+    case .importReview: return Fixture.importReview(in:)
+    case .questionSubmitBlocked: return Fixture.questionSubmitBlocked(in:)
+    case .mutedRows: return Fixture.mutedRows(in:)
+    case .shellComposer: return Fixture.shellComposer(in:)
+    case .automationsSorted: return Fixture.automationsSorted(in:)
+    case .terminalSplit: return Fixture.terminalSplit(in:)
+    case .composerTints: return Fixture.composerTints(in:)
+    case .overviewChanges: return Fixture.overviewChanges(in:)
+    case .spreadsheetSheets: return Fixture.spreadsheetSheets(in:)
+    case .spreadsheetUnreadable: return Fixture.spreadsheetUnreadable(in:)
+    case .designRequests: return Fixture.designRequests(in:)
+    case .designOutbox: return Fixture.designOutbox(in:)
+    case .rruleEditor: return Fixture.rruleEditor(in:)
+    case .floatingPanel: return Fixture.floatingPanel(in:)
+    case .tableFind: return Fixture.tableFind(in:)
+    case .outboxSaved: return Fixture.outboxSaved(in:)
+    case .promptCommand: return Fixture.promptCommand(in:)
+    case .terminalKept: return Fixture.terminalKept(in:)
+    case .browserTarget: return Fixture.browserTarget(in:)
     }
   }
 }
@@ -189,10 +189,10 @@ enum SweepLookScreen: String, CaseIterable, CustomTestStringConvertible {
     @Test("draws the screen", arguments: SweepLookScreen.allCases)
     func render(screen: SweepLookScreen) throws {
       guard screen.isSelected else { return }
-      for scheme in [ColorScheme.light, .dark] {
+      for scheme in [InterfaceScheme.light, .dark] {
         let rendered = try RenderSupport.render(
-          screen.view, width: screen.macWidth, height: screen.macHeight, scheme: scheme,
-          layout: .regular)
+          width: screen.macWidth, height: screen.macHeight, scheme: scheme,
+          layout: .regular, content: screen.makeView)
         #expect(RenderSupport.inkCoverage(rendered) > 0.002, "\(screen) is blank")
         let suffix = scheme == .dark ? "-dark" : ""
         try RenderSupport.write(rendered, name: "\(screen.rawValue)-mac\(suffix)")
@@ -210,18 +210,13 @@ enum SweepLookScreen: String, CaseIterable, CustomTestStringConvertible {
     func render(screen: SweepLookScreen, pad: Bool) throws {
       guard screen.isSelected else { return }
       let size = pad ? CGSize(width: 820, height: 1_180) : CGSize(width: 390, height: 844)
-      let content =
-        screen.fillsScreen
-        ? AnyView(screen.view)
-        : AnyView(ScrollView { screen.view.frame(maxWidth: .infinity, alignment: .top) })
-      let root =
-        content
-        .environment(\.layoutWidth, pad ? .regular : .compact)
-        .environment(\.horizontalSizeClass, pad ? .regular : .compact)
-        .frame(width: size.width, height: size.height)
-        .background(Color(uiColor: .systemBackground))
-      let controller = UIHostingController(rootView: root)
+      let controller = UIViewController()
       controller.traitOverrides.horizontalSizeClass = pad ? .regular : .compact
+      var values = NativeViewContext(view: controller.view)
+      values.layoutWidth = pad ? .regular : .compact
+      let page = screen.makeView(values)
+      controller.view = screen.fillsScreen ? page : NativeScrollPane(content: page)
+      controller.view.backgroundColor = .systemBackground
       let bounds = CGRect(origin: .zero, size: size)
       let window = Self.window(bounds)
       window.rootViewController = controller

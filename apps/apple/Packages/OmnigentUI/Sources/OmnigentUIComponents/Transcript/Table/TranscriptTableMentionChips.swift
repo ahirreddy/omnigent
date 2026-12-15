@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import CoreText
-  import SwiftUI
+  import OmnigentPlatform
 
   /// Read-only workspace references in a sent prompt. Each capsule has its own hover help.
   final class TranscriptTableMentionChips: NSView, TranscriptTableAccessorySurface {
@@ -49,8 +49,8 @@
       styleSerial = style.serial
       shownWidth = width
       while chips.count > mentions.count { chips.removeLast().removeFromSuperview() }
-      let background = NSColor(Color(Color(nsColor: .quaternaryLabelColor).resolve(in: values)))
-      let foreground = NSColor(Color(Color.primary.resolve(in: values)))
+      let background = NSColor.quaternaryLabelColor.resolved(in: values)
+      let foreground = NativeColor.primaryText.resolved(in: values)
       var cursor = FlowLayout.Cursor(width: width, spacing: Theme.Spacing.extraSmall)
       for (index, mention) in mentions.enumerated() {
         if index == chips.count {

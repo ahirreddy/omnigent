@@ -5,7 +5,6 @@ import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
 import OmnigentViewTextReading
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -16,7 +15,7 @@ import Testing
 @MainActor
 @Suite("Conversation: the /permissions command", .serialized, .timeLimit(.minutes(1)))
 struct PermissionsCommandTests {
-  private typealias Screen = OffscreenWindow<AppWindowRoot>
+  private typealias Screen = OffscreenWindow<NSView>
   private static let path = "/v1/sessions/conv_a"
   private static let codexSession = """
     {"id":"conv_a","status":"idle","created_at":1,"updated_at":30,"host_id":"mac",\
@@ -57,7 +56,7 @@ struct PermissionsCommandTests {
     try await eventually("the session to hydrate") { conversation.isHydrated }
 
     let screen = OffscreenWindow(
-      AppWindowRoot(session: session, selection: WindowSelection(.session("conv_a"))),
+      AppWindowRoot(session: session, selection: WindowSelection(.session("conv_a"))).makeView(),
       width: 1200, height: 800)
     try await pause(screen, .milliseconds(300))
     let composer = conversation.composer

@@ -3,7 +3,7 @@
   import Observation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -30,15 +30,9 @@
     @ObservationIgnored var commands: SessionCommandActions?
     /// What the session's controls and the hosted chat asked the host to do.
     @ObservationIgnored var log: [String] = []
-  }
 
-  private struct ChromeCommandsProbe: View {
-    let model: ChromeModel
-    @FocusedValue(\.sessionCommands) private var commands
-
-    var body: some View {
-      model.commands = commands
-      return Color.clear.frame(width: 1, height: 1)
+    func binding<Value>(_ key: ReferenceWritableKeyPath<ChromeModel, Value>) -> NativeValue<Value> {
+      NativeValue(get: { self[keyPath: key] }, set: { self[keyPath: key] = $0 })
     }
   }
 
@@ -55,37 +49,47 @@
     }
   }
 
-  /// The session's chat, which makes its bindings in its own body as the app's chat does: a
-  /// window that renders again passes it nothing new.
-  private struct HostedChat: View {
-    @Bindable var model: ChromeModel
-    @State private var ownPanel = false
-    @State private var draft = ""
+  private final class ChromeHost: NativeSlot {
+    let model: ChromeModel
+    private let observation = NativeObservation()
+    private let mount = NativeSlot(frame: .zero)
+    private let draft = NativeValue.local("")
+    private let ownPanel = NativeValue.local(false)
 
-    /// The chat inside the window's chrome reaches the window's panel through its host.
-    private var extras: ConversationExtras {
-      let model = model
-      var extras = ConversationExtras()
-      extras.showPanelTab = { model.log.append("show \($0.rawValue)") }
-      return extras
-    }
-
-    var body: some View {
-      ConversationScreen(
-        state: ChromeSession.state, composer: ComposerViewState(), draft: $draft,
-        showsInspector: $ownPanel, mode: $model.mode, actions: ConversationActions(),
-        composerActions: ComposerActions(send: {}), extras: extras
-      ) {
-        Text("the terminal surface")
+    init(model: ChromeModel, reduceMotion: Bool) {
+      self.model = model
+      super.init(frame: .zero)
+      let visibility = WindowSidebarVisibility()
+      visibility.restore(isHidden: true)
+      var context = NativeViewContext()
+      context.windowSidebarVisibility = visibility
+      context.flattensGlass = true
+      context.accessibilityReduceMotion = reduceMotion
+      context.workspaceCommands = { model.commands = $0?.sessionCommands }
+      let shell = AppShell(
+        sidebar: SidebarSamples.empty, selection: .constant(nil), searchText: .constant(""),
+        actions: SidebarActions(sessions: SessionListActions()),
+        tabs: (TabsState(tabs: [TabFixture.tab("chat")], selectedID: "chat"), TabActions())
+      ) { [weak self] _, local in
+        let view = SessionChromeView(content: self?.mount ?? NSView())
+        self?.observe(view, in: local)
+        return view
       }
+      content = shell.makeView(in: context)
     }
-  }
 
-  /// A chat tab and a page tab under one session chrome, as a Mac window lays them out.
-  private struct ChromeHost: View {
-    @Bindable var model: ChromeModel
-    /// The window keeps one tracker, as the app's shell does.
-    @State private var tracker = TabDragTracker()
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    private var chat: ConversationScreen {
+      var extras = ConversationExtras()
+      extras.showPanelTab = { [model] in model.log.append("show \($0.rawValue)") }
+      return ConversationScreen(
+        state: ChromeSession.state, composer: ComposerViewState(), draft: ComposerDraft(draft),
+        showsInspector: ownPanel, mode: model.binding(\.mode), actions: ConversationActions(),
+        composerActions: ComposerActions(send: {}), extras: extras
+      ) { _ in NSTextField(labelWithString: "the terminal surface") }
+    }
 
     private var extras: ConversationExtras {
       let model = model
@@ -106,31 +110,44 @@
     private var chrome: SessionChrome {
       SessionChrome(
         state: ChromeSession.state, extras: extras, actions: ConversationActions(),
-        mode: $model.mode,
-        showsInspector: $model.showsInspector, inspectorTab: $model.inspectorTab,
-        fork: $model.fork)
+        mode: model.binding(\.mode),
+        showsInspector: model.binding(\.showsInspector),
+        inspectorTab: model.binding(\.inspectorTab),
+        fork: model.binding(\.fork))
     }
 
-    var body: some View {
-      NavigationStack {
-        TabSplitView(
-          ["chat", "page"].map(ChromeTab.init(id:)), shownID: model.shownID, split: model.split,
-          actions: TabActions()
-        ) { tab in
-          if tab.id == "chat" {
-            HostedChat(model: model)
-          } else {
-            Text("a page").frame(maxWidth: .infinity, maxHeight: .infinity)
-              .titlebarTrailingItems(1)
-          }
-        }
-        .sessionChrome(model.hasSession ? chrome : nil)
-        .environment(\.tabsInTitlebar, true)
-        .onPreferenceChange(TitlebarTrailingItems.self) { model.trailingItems = $0 }
-        .background { ChromeCommandsProbe(model: model) }
+    private func observe(_ view: SessionChromeView, in context: NativeViewContext) {
+      var local = context
+      local.titlebarTrailingItems = { [model] count in
+        model.trailingItems = count
+        context.titlebarTrailingItems?(count)
       }
-      .environment(tracker)
-      .environment(\.flattensGlass, true)
+      observation.start { [model] in
+        (model.hasSession, model.shownID, model.split)
+      } deliver: { [weak self, weak view, local] hasSession, shownID, split in
+        guard let self, let view else { return }
+        view.update(hasSession ? chrome : nil, in: local)
+        let pages = TabSplitView(
+          ["chat", "page"].map(ChromeTab.init(id:)), shownID: shownID, split: split,
+          actions: TabActions(),
+          updateContent: { [weak self] content, tab, values in
+            if tab.id == "chat" {
+              self?.chat.update(content, in: values)
+            } else {
+              values.titlebarTrailingItems?(1)
+            }
+          },
+          content: { [weak self] tab, values in
+            if tab.id == "chat", let self { return chat.makeView(in: values) }
+            values.titlebarTrailingItems?(1)
+            return NSTextField(labelWithString: "a page")
+          })
+        if let existing = mount.content {
+          pages.update(existing, in: view.childContext)
+        } else {
+          mount.content = pages.makeView(in: view.childContext)
+        }
+      }
     }
   }
 
@@ -141,7 +158,9 @@
     /// The trailing cluster: no viewers, no project tag, and no switch, which the tab carries.
     private static let controls = ["Session", "Share", "Right panel"]
     /// The toolbar's buttons by their identifiers, which AppKit's own button items label.
-    private static let labels = ["header-share": "Share", "toggle-inspector": "Right panel"]
+    private static let labels = [
+      "header-session-menu": "Session", "header-share": "Share", "toggle-inspector": "Right panel",
+    ]
 
     init() {
       SystemSideEffects.reset()
@@ -149,17 +168,10 @@
 
     func window(_ model: ChromeModel, width: CGFloat = 1_200, reduceMotion: Bool = false)
       async throws
-      -> OffscreenWindow<AnyView>
+      -> OffscreenWindow<NSView>
     {
-      let screen = OffscreenWindow(
-        AnyView(ChromeHost(model: model).environment(\._accessibilityReduceMotion, reduceMotion)),
-        width: width, height: 600)
-      let frame = screen.window.frame
-      screen.window.contentView = nil
-      screen.window.styleMask = [.titled, .resizable, .fullSizeContentView]
-      screen.window.setFrame(frame, display: false)
-      screen.host.sceneBridgingOptions = [.toolbars, .title]
-      screen.window.contentView = screen.host
+      let screen = titledShell(
+        ChromeHost(model: model, reduceMotion: reduceMotion), width: width, height: 600)
       try await letOpeningEnd(screen)
       // The toolbar places its items in the first layout pass after the window has them.
       screen.window.setContentSize(CGSize(width: screen.window.frame.width, height: 601))
@@ -167,40 +179,21 @@
       return screen
     }
 
-    private func labels(_ screen: OffscreenWindow<AnyView>) -> [String] {
-      (screen.window.toolbar?.visibleItems ?? []).map(\.label).filter { !$0.isEmpty }
+    private func labels(_ screen: OffscreenWindow<NSView>) -> [String] {
+      screen.visibleToolbarControls.compactMap { Self.labels[$0.accessibilityIdentifier()] }
     }
 
-    /// Where the toolbar control with an accessibility identifier is, from the top left of
-    /// the window's content.
-    private func frame(of identifier: String, in screen: OffscreenWindow<AnyView>) throws
-      -> CGRect
-    {
-      if let label = Self.labels[identifier],
-        let view = screen.window.toolbar?.visibleItems?.first(where: { $0.label == label })?.view
-      {
-        return view.convert(view.bounds, to: screen.host)
-      }
-      return try screen.withAccessibilityTree {
-        var pending: [Any] = (screen.window.toolbar?.visibleItems ?? []).compactMap(\.view)
-        var seen = Set<ObjectIdentifier>()
-        while let node = pending.popLast() {
-          guard let object = node as? NSObject, seen.insert(ObjectIdentifier(object)).inserted,
-            let element = object as? any NSAccessibilityProtocol & NSObject
-          else { continue }
-          if element.accessibilityIdentifier() == identifier {
-            let inWindow = screen.window.convertFromScreen(element.accessibilityFrame())
-            return screen.host.convert(inWindow, from: nil)
-          }
-          pending.append(contentsOf: element.accessibilityChildren() ?? [])
-        }
-        throw OffscreenWindowError.notFound("\(identifier) in the toolbar")
-      }
+    private func frame(of identifier: String, in screen: OffscreenWindow<NSView>) throws -> CGRect {
+      let control = try #require(
+        screen.visibleToolbarControls.first {
+          $0.accessibilityIdentifier() == identifier
+        })
+      return control.convert(control.bounds, to: screen.host)
     }
 
     /// Clicks a toolbar control once it has a place: the toolbar places its items in a deferred
     /// pass that a settle can't see, so this waits for a frame read twice alike.
-    private func click(_ identifier: String, in screen: OffscreenWindow<AnyView>) throws {
+    private func click(_ identifier: String, in screen: OffscreenWindow<NSView>) throws {
       var last: CGRect?
       _ = MainLoop.settle(until: {
         let current = try? self.frame(of: identifier, in: screen)
@@ -212,14 +205,21 @@
       try screen.click(CGPoint(x: frame.midX, y: frame.midY))
     }
 
-    private func sessionMenu(_ screen: OffscreenWindow<AnyView>) throws -> NSMenu {
+    private func sessionMenu(_ screen: OffscreenWindow<NSView>) throws -> NSMenu {
       let frame = try frame(of: "header-session-menu", in: screen)
       return try screen.openMenu(CGPoint(x: frame.midX, y: frame.midY))
     }
 
+    private func inspectorSplits(_ screen: OffscreenWindow<NSView>) -> [NSSplitView] {
+      screen.allViews.compactMap { $0 as? NSSplitView }.filter { split in
+        let controller = split.delegate as? NSSplitViewController
+        return controller?.splitViewItems.contains { $0.behavior == .sidebar } != true
+      }
+    }
+
     /// The right panel's column while it shows.
-    func panel(_ screen: OffscreenWindow<AnyView>) -> CGRect? {
-      let splits = screen.allViews.compactMap { $0 as? NSSplitView }
+    func panel(_ screen: OffscreenWindow<NSView>) -> CGRect? {
+      let splits = inspectorSplits(screen)
       let shown = splits.first {
         $0.arrangedSubviews.count == 2 && !$0.isSubviewCollapsed($0.arrangedSubviews[1])
       }
@@ -269,7 +269,7 @@
       try await letTasksRun(screen, milliseconds: 300)
       let beside = try #require(panel(screen))
       #expect(beside.maxX == screen.host.bounds.maxX, "\(beside)")
-      let panels = screen.allViews.compactMap { $0 as? NSSplitView }.count
+      let panels = inspectorSplits(screen).count
       #expect(panels == 1, "one panel for the window; the chat inside has none")
       #expect(try screen.shows("a page") && screen.shows("files slot"))
 
@@ -373,14 +373,15 @@
         let screen = try await window(model)
         defer { screen.close() }
         model.shownID = "page"
+        #expect(try await screen.waitUntil { try screen.shows("a page") })
         // The switch has settled once a stretch of the run loop renders nothing.
         let isQuiet = await screen.waitUntil {
           RenderTally.recording { screen.settle(0.3) }.isEmpty
         }
         try #require(isQuiet, "the window never stopped rendering")
-        let renders = RenderTally.recording {
+        let renders = await RenderTally.recordingAsync {
           model.showsInspector = true
-          screen.settle(0.3)
+          await screen.settleTasks()
         }
         #expect(panel(screen) != nil)
         let chat = renders.filter { ["screen", "transcript", "rows", "composer"].contains($0.key) }

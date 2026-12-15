@@ -1,93 +1,78 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
 
-/// The primary action: pink, and on the Mac labelled with Command-Return when it owns the
-/// shortcut.
-struct ApproveButton: View {
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+struct ApproveButton {
+  enum Size { case small, regular, large }
   let title: String
   let cardID: String
   let isEnabled: Bool
   let ownsShortcut: Bool
   let identifier: String
-  var controlSize: ControlSize = .large
-  /// Pink. A list of rows keeps pink for the one request that owns the shortcut.
+  var controlSize: Size = .large
   let isProminent: Bool
-  let action: () -> Void
+  let action: @MainActor () -> Void
 
-  var body: some View {
+  func makeView(in context: NativeViewContext) -> NativeView {
     #if os(macOS)
-      MacDecisionActionButton(
+      return MacDecisionActionButton(
         title: title, enabled: isEnabled, shortcut: ownsShortcut, identifier: identifier,
-        large: controlSize == .large, prominent: isProminent, action: action)
+        large: controlSize == .large, prominent: isProminent, action: action
+      ).makeView(in: context)
     #else
-      if isProminent {
-        button.buttonStyle(.borderedProminent).tint(Theme.accent)
-      } else {
-        button.buttonStyle(.bordered).tint(.primary)
-      }
+      let button = ContentAction(title, in: context, action: action)
+      var configuration: UIButton.Configuration = isProminent ? .filled() : .bordered()
+      configuration.title = title
+      configuration.buttonSize =
+        controlSize == .large ? .large : (controlSize == .regular ? .medium : .small)
+      configuration.baseBackgroundColor = isProminent ? Theme.accent.resolve(in: context) : nil
+      button.configuration = configuration
+      button.isEnabled = isEnabled && context.isEnabled
+      button.explain(ownsShortcut ? "\(title) (Command-Return)" : title)
+      return button.named(identifier)
     #endif
   }
-
-  #if !os(macOS)
-    private var button: some View {
-      Button(action: action) {
-        Text(title).frame(minWidth: 64)
-      }
-      .controlSize(controlSize)
-      .keyboardShortcut(ownsShortcut ? KeyboardShortcut(.return, modifiers: .command) : nil)
-      .disabled(!isEnabled)
-      .help(ownsShortcut ? "\(title) (Command-Return)" : title)
-      .accessibilityIdentifier(identifier)
-    }
-  #endif
 }
 
-/// The card's status line: read-only, sending, answered or failed.
-struct DecisionFooter: View {
+struct DecisionFooter {
   let card: DecisionCard
   let phase: DecisionPhase
   let isReadOnly: Bool
-  @Environment(\.decisionIDPrefix) private var idPrefix
 
-  var body: some View {
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let prefix = context.decisionIDPrefix
     switch phase {
     case .pending:
-      if isReadOnly {
-        Label("Read-only access cannot respond to this request.", systemImage: "eye")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .accessibilityIdentifier("\(idPrefix)decision-read-only-\(card.id)")
-      }
-    case .resolving:
-      HStack(spacing: Theme.Spacing.small) {
-        ProgressView().controlSize(.small)
-        Text("Sending your response").font(.caption).foregroundStyle(.secondary)
-      }
+      guard isReadOnly else { return NativeSlot(frame: .zero) }
+      return contentCaption(
+        "Read-only access cannot respond to this request.", symbol: "eye", in: context
+      ).named("\(prefix)decision-read-only-\(card.id)")
+    case .resolving: return LoadingCaptionView(title: "Sending your response")
     case .answered(let summary, _):
-      Label("\(summary). Waiting for the server to confirm.", systemImage: "checkmark.circle.fill")
-        .font(Theme.Typography.section)
-        .foregroundStyle(.secondary)
-        .accessibilityIdentifier("\(idPrefix)decision-status-\(card.id)")
+      return contentCaption(
+        "\(summary). Waiting for the server to confirm.", symbol: "checkmark.circle.fill",
+        in: context
+      ).named("\(prefix)decision-status-\(card.id)")
     case .failed(let message):
-      Label(message, systemImage: "exclamationmark.triangle.fill")
-        .font(.caption)
-        .foregroundStyle(Theme.failure)
-        .textSelection(.enabled)
-        .accessibilityIdentifier("\(idPrefix)decision-error-\(card.id)")
+      return contentCaption(
+        message, symbol: "exclamationmark.triangle.fill", in: context,
+        color: Theme.failure.resolve(in: context), selectable: true
+      ).named("\(prefix)decision-error-\(card.id)")
     }
   }
 }
 
-/// The small state accent: amber while the card waits, green once answered, red on failure.
-struct DecisionStateGlyph: View {
+struct DecisionStateGlyph {
   let card: DecisionCard
   let phase: DecisionPhase
 
-  var body: some View {
-    Image(systemName: symbol)
-      .font(.callout.weight(.semibold))
-      .foregroundStyle(tint)
-      .frame(width: 18)
-      .accessibilityHidden(true)
+  func makeView(in context: NativeViewContext) -> NativeView {
+    contentIcon(symbol, size: 18, color: tint.resolve(in: context))
   }
 
   var symbol: String {
@@ -115,43 +100,27 @@ struct DecisionStateGlyph: View {
   }
 }
 
-/// Fits a single set of controls, so approving and tabbing reach the same button after a resize.
-struct ApprovalActionLayout: Layout {
-  let hasMenu: Bool
-  let wrapped: FlowLayout
+/// Align overflow actions to the trailing edge when the buttons fit on a single line.
+final class ApprovalActionLayout: FlowLayout {
+  var hasMenu = false
 
-  func makeCache(subviews: Subviews) -> [CGSize] {
-    subviews.map { $0.sizeThatFits(.unspecified) }
-  }
-
-  private func idealWidth(_ sizes: [CGSize]) -> CGFloat {
-    sizes.reduce(0) { $0 + $1.width } + CGFloat(max(0, sizes.count - 1)) * wrapped.spacing
-  }
-
-  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout [CGSize]) -> CGSize
-  {
-    let ideal = idealWidth(cache)
-    let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? ideal
-    if ideal <= width { return CGSize(width: width, height: cache.map(\.height).max() ?? 0) }
-    var unused: Void = ()
-    return wrapped.sizeThatFits(proposal: proposal, subviews: subviews, cache: &unused)
-  }
-
-  func placeSubviews(
-    in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout [CGSize]
-  ) {
-    guard idealWidth(cache) <= bounds.width else {
-      var unused: Void = ()
-      wrapped.placeSubviews(in: bounds, proposal: proposal, subviews: subviews, cache: &unused)
+  override func arrange(in rect: CGRect) {
+    let buttons = subviews.filter { !$0.isHidden }
+    let sizes = buttons.map { $0.contentSizeThatFits() }
+    let ideal = sizes.reduce(0) { $0 + $1.width } + CGFloat(max(0, sizes.count - 1)) * spacing
+    guard ideal <= rect.width else {
+      super.arrange(in: rect)
       return
     }
-    var leading = bounds.minX
-    for index in subviews.indices {
-      let size = cache[index]
-      if hasMenu, index == subviews.count - 1 { leading = bounds.maxX - size.width }
-      subviews[index].place(
-        at: CGPoint(x: leading, y: bounds.midY - size.height / 2), proposal: ProposedViewSize(size))
-      leading += size.width + wrapped.spacing
+    var leading: CGFloat = 0
+    for (index, button) in buttons.enumerated() {
+      let size = sizes[index]
+      if hasMenu && index == buttons.count - 1 { leading = rect.width - size.width }
+      let originX = isLayoutRightToLeft ? rect.maxX - leading - size.width : rect.minX + leading
+      button.place(
+        in: CGRect(
+          x: originX, y: rect.midY - size.height / 2, width: size.width, height: size.height))
+      leading += size.width + spacing
     }
   }
 }

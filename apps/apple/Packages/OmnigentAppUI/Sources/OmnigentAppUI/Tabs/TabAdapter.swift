@@ -347,3 +347,13 @@ extension TabAdapter {
     }
   }
 }
+
+extension TabStore {
+  /// Tracks work without observing pane focus or building the whole strip.
+  func busyIDs(session: ServerSession, browser: (any BrowserTabHosting)?) -> Set<String> {
+    Set(
+      tabs.lazy.filter {
+        TabAdapter.item($0, session: session, browser: browser).status.isBusy
+      }.map(\.id))
+  }
+}

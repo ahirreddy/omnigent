@@ -1,13 +1,13 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
 
   extension TranscriptTableTextCellGapsTests {
-    @Test("Mention chips preserve a prompt's wrapping and measure without mounting a hosting view")
+    @Test("Mention chips preserve prompt wrapping and measure without creating an accessory view")
     func mentionChipWrap() throws {
       let environment = textCellEnvironment()
       let style = textCellStyle(environment)
@@ -22,6 +22,9 @@
         hosted.show(.mentions(mentions), rowID: row.id, width: width)
         native.show(.mentions(mentions), rowID: row.id, width: width)
         #expect(native.idealSize.height == hosted.idealSize.height)
+        let frames = native.subviews.map(\.frame)
+        #expect(frames.count == mentions.count)
+        #expect(ceil(frames.map(\.maxY).max() ?? 0) == hosted.idealSize.height)
         #expect(native.idealSize == TranscriptTableMentionChips.measure(mentions, width: width))
         #expect(native.subviews.allSatisfy { $0.frame.minX >= 0 && $0.frame.maxX <= width })
         cell.show(row, version: 0, width: width)
@@ -40,7 +43,7 @@
     func mentionChipReuse() throws {
       let environment = textCellEnvironment()
       let native = TranscriptTableMentionChips(style: textCellStyle(environment))
-      let window = OffscreenWindow(Color.clear, width: 240, height: 120)
+      let window = OffscreenWindow(NSView(), width: 240, height: 120)
       defer { window.close() }
       window.host.addSubview(native)
       let path = "Sources/Workspace/Navigation/ConversationController.swift"
@@ -66,8 +69,8 @@
     @Test("Mentions retain system text and layout behavior for bold, enlarged, and RTL settings")
     func mentionChipAccessibilitySettings() {
       let accessory = TranscriptTableAccessory.mentions([.init(path: "docs", isFolder: true)])
-      for change: (inout EnvironmentValues) -> Void in [
-        { $0.legibilityWeight = .bold }, { $0.dynamicTypeSize = .accessibility2 },
+      for change: (inout NativeViewContext) -> Void in [
+        { $0.legibilityWeight = .bold }, { $0.dynamicTypeSize = .init(scale: 33.0 / 17) },
         { $0.layoutDirection = .rightToLeft },
       ] {
         let style = textCellStyle(textCellEnvironment(change))

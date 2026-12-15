@@ -1,8 +1,11 @@
 import Foundation
+import OmnigentCoreFFI
+import OmnigentTestSupport
 import OmnigentUIComponents
 import Testing
 
 @testable import OmnigentAppUI
+@testable import OmnigentStores
 
 extension TabPersistenceTests {
   @Test("Interleaved window edits share membership and restore each window's own panes")
@@ -121,4 +124,46 @@ extension TabPersistenceTests {
     #expect(right.tab(next.id) == nil)
   }
 
+}
+
+extension TabRestorationTests {
+  @Test("A window observes live tabs once without a content view and stops when detached")
+  func windowLifetime() async throws {
+    let connection = try await signedInStore(threeSessionServer())
+    try await eventually("the session list") { connection.sessionList.isLoaded }
+    let session = ServerSession(connection: connection, opener: ExternalURLOpener { _ in true })
+    let owner = WindowTabRestoration()
+    let context = TabWindowContext()
+    let navigation = owner.navigation
+    navigation.selection = .inbox
+    for _ in 0..<2 {
+      owner.start(session: session, context: context)
+      try await eventually("the window's initial page") { session.tabs.page == .inbox }
+    }
+    let group = session.tabs.group("conv_a")
+    let background = group.open(.browser(browserID: UUID()), select: false)
+    group.noteBusy([background.id])
+    session.tabs.show(.session("conv_a"))
+    try await eventually("the open conversation") { session.openSessionIDs.contains("conv_a") }
+    try await eventually("the background page to settle without a strip") {
+      group.unread.contains(background.id)
+    }
+    #expect(navigation.selection == .session("conv_a"))
+    navigation.selection = .newSession
+    session.tabs.show(.inbox)
+    try await eventually("the explicit selection to win without a view") {
+      navigation.selection == .newSession && session.tabs.page == .newSession
+    }
+    session.tabs.goBack()
+    try await eventually("back to the other page") { navigation.selection == .inbox }
+    session.tabs.goBack()
+    try await eventually("back to the original session") {
+      navigation.selection == .session("conv_a")
+    }
+    owner.stop()
+    navigation.selection = nil
+    connection.apply(.sessionListChanged(change: .remove(ids: ["conv_a"])))
+    await Task.yield()
+    #expect(session.tabs.page == .session("conv_a"))
+  }
 }

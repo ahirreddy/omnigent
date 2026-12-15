@@ -1,76 +1,29 @@
+import Foundation
+import Observation
+public import OmnigentPlatform
 import OmnigentWorkspaceUI
-public import SwiftUI
 import UniformTypeIdentifiers
 
-/// Settings › Appearance › Settings data: Export, Import and Reset to defaults, in the web's
-/// settings file format (``SettingsPortability``).
-public struct SettingsDataSection: View {
-  @State private var flow: SettingsDataFlow
-  @State private var confirmingReset = false
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
-  /// Creates the section.
-  /// - Parameter theme: The live appearance, reloaded after an import or reset.
+/// Exchange appearance settings with other devices using the same JSON file as the web.
+public struct SettingsDataSection: SettingsContent {
+  private let flow: SettingsDataFlow
+
+  /// Connects import and export actions to the active theme preferences.
   public init(theme: ThemePreferences) {
     self.init(flow: SettingsDataFlow(theme: theme))
   }
 
-  init(flow: SettingsDataFlow) {
-    _flow = State(initialValue: flow)
-  }
+  init(flow: SettingsDataFlow) { self.flow = flow }
 
-  /// The section.
-  public var body: some View {
-    @Bindable var flow = flow
-    Section {
-      #if os(iOS)
-        // One row per action: a touch row fires every plain button it holds.
-        message
-        buttons
-      #else
-        HStack {
-          message
-          Spacer()
-          buttons
-        }
-      #endif
-    } header: {
-      Text("Settings data")
-    } footer: {
-      Text("Settings files move between this app and Omnigent on the web.")
-    }
-    .fileExporter(
-      isPresented: $flow.isExporting, document: flow.exporting, contentType: .json,
-      defaultFilename: SettingsPortability.fileName, onCompletion: flow.finishExport
-    )
-    .fileImporter(
-      isPresented: $flow.isImporting, allowedContentTypes: [.json],
-      onCompletion: flow.finishImport
-    )
-    .confirmationDialog("Reset appearance?", isPresented: $confirmingReset) {
-      Button("Reset", role: .destructive, action: flow.resetAppearance)
-    } message: {
-      Text("This will reset every appearance choice back to its default.")
-    }
-  }
-
-  @ViewBuilder private var message: some View {
-    if let failure = flow.failure {
-      Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(Theme.failure)
-    } else if let status = flow.status {
-      Text(status).foregroundStyle(.secondary)
-    }
-  }
-
-  @ViewBuilder private var buttons: some View {
-    Button("Export\u{2026}", action: flow.beginExport)
-      .accessibilityIdentifier("settings.data.export")
-      .settingsSearchAnchor("settings.data.export")
-    Button("Import\u{2026}") { flow.isImporting = true }
-      .accessibilityIdentifier("settings.data.import")
-      .settingsSearchAnchor("settings.data.import")
-    Button("Reset to Defaults\u{2026}") { confirmingReset = true }
-      .accessibilityIdentifier("settings.data.reset")
-      .settingsSearchAnchor("settings.data.reset")
+  /// Builds the controls for exchanging settings files.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    SettingsDataControls(flow, in: context)
   }
 
   /// What reading a settings file did, in the words the section shows.
@@ -174,7 +127,7 @@ final class SettingsDataFlow {
     }
   }
 
-  /// The preferences held in memory; `@AppStorage` ones follow the store by themselves.
+  /// Refreshes preferences that are held in memory.
   private func reloadLivePreferences() {
     theme.reload(from: defaults)
     CodeTypography.shared.reload()
@@ -187,7 +140,7 @@ final class SettingsDataFlow {
 }
 
 /// A settings file for the save panel.
-struct SettingsFile: FileDocument {
+struct SettingsFile {
   static var readableContentTypes: [UTType] { [.json] }
   let data: Data
 
@@ -195,14 +148,136 @@ struct SettingsFile: FileDocument {
     self.data = data
   }
 
-  init(configuration: ReadConfiguration) throws {
-    guard configuration.file.isRegularFile, let data = configuration.file.regularFileContents else {
+  init(file: FileWrapper) throws {
+    guard file.isRegularFile, let data = file.regularFileContents else {
       throw CocoaError(.fileReadCorruptFile)
     }
     self.data = data
   }
 
-  func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+  func fileWrapper() -> FileWrapper {
     FileWrapper(regularFileWithContents: data)
   }
 }
+
+private final class SettingsDataControls: NativeSlot {
+  private let flow: SettingsDataFlow
+  #if os(iOS)
+    private var file: MessageTextExportFile?
+  #endif
+
+  init(_ flow: SettingsDataFlow, in context: NativeViewContext) {
+    self.flow = flow
+    super.init(frame: .zero)
+    let message = ObservedContent {
+      if let failure = flow.failure {
+        return contentCaption(
+          failure, symbol: "exclamationmark.triangle", in: context,
+          color: .systemRed)
+      }
+      return flow.status.map { context.formDetail($0) }
+    }
+    let save = ContentAction("Export…", in: context) { [weak self] in self?.save() }
+    let open = ContentAction("Import…", in: context) { [weak self] in self?.open() }
+    let reset = ContentAction("Reset to Defaults…", in: context) { [weak self] in
+      guard let self else { return }
+      var values = context
+      values.presentationAnchor = self
+      _ = values.confirm(
+        "Reset appearance?",
+        message: "This will reset every appearance choice back to its default.", accept: "Reset",
+        destructive: true, action: flow.resetAppearance)
+    }
+    save.identify("settings.data.export")
+    open.identify("settings.data.import")
+    reset.identify("settings.data.reset")
+    #if os(macOS)
+      let controls = NativeStack(.horizontal, spacing: 10, views: [save, open, reset])
+      let rows = [ContentPair(message, controls)]
+    #else
+      let rows: [NativeView] = [message, save, open, reset]
+    #endif
+    content = settingsGroup(
+      "Settings data",
+      footer: "Settings files move between this app and Omnigent on the web.",
+      in: context, rows: rows)
+  }
+
+  #if os(macOS)
+    private func save() {
+      guard let window = unsafe window else { return }
+      flow.beginExport()
+      guard let file = flow.exporting else { return }
+      let panel = NSSavePanel()
+      panel.allowedContentTypes = [.json]
+      panel.nameFieldStringValue = SettingsPortability.fileName
+      panel.beginSheetModal(for: window) { [flow] response in
+        flow.isExporting = false
+        guard response == .OK, let url = panel.url else { return }
+        do {
+          try file.data.write(to: url, options: .atomic)
+          flow.finishExport(.success(url))
+        } catch {
+          flow.finishExport(.failure(error))
+        }
+      }
+    }
+
+    private func open() {
+      guard let window = unsafe window else { return }
+      flow.isImporting = true
+      let panel = NSOpenPanel()
+      panel.allowedContentTypes = SettingsFile.readableContentTypes
+      panel.beginSheetModal(for: window) { [flow] response in
+        flow.isImporting = false
+        if response == .OK, let url = panel.url { flow.finishImport(.success(url)) }
+      }
+    }
+  #else
+    private func save() {
+      flow.beginExport()
+      guard let export = flow.exporting else { return }
+      do {
+        let output = try MessageTextExportFile(
+          data: export.data, filename: SettingsPortability.fileName)
+        file = output
+        let picker = UIDocumentPickerViewController(forExporting: [output.url], asCopy: true)
+        picker.delegate = self
+        presentFromFront(picker)
+      } catch {
+        flow.isExporting = false
+        flow.finishExport(.failure(error))
+      }
+    }
+
+    private func open() {
+      flow.isImporting = true
+      let picker = UIDocumentPickerViewController(
+        forOpeningContentTypes: SettingsFile.readableContentTypes)
+      picker.delegate = self
+      presentFromFront(picker)
+    }
+  #endif
+}
+
+#if os(iOS)
+  extension SettingsDataControls: UIDocumentPickerDelegate {
+    func documentPicker(
+      _ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]
+    ) {
+      defer { documentPickerWasCancelled(controller) }
+      guard let url = urls.first else { return }
+      if flow.isImporting {
+        flow.finishImport(.success(url))
+      } else {
+        flow.finishExport(.success(url))
+      }
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+      flow.isImporting = false
+      flow.isExporting = false
+      file = nil
+    }
+  }
+#endif

@@ -1,5 +1,5 @@
+import OmnigentPlatform
 import QuartzCore
-import SwiftUI
 
 #if os(macOS)
   import AppKit
@@ -27,68 +27,46 @@ nonisolated enum LoopingMotion: Hashable, Sendable {
   case bob(amplitude: CGFloat, duration: Double)
 }
 
-/// A looping "working" mark that Core Animation runs in the render server, so it costs the app
-/// no work per frame (a SwiftUI `phaseAnimator` or symbol effect re-renders the window every
-/// frame). It is still under Reduce Motion and while its window is inactive or hidden.
-struct LoopingIndicator: View {
+/// A working mark whose animation runs in the render server.
+struct LoopingIndicator {
   let shape: LoopingShape
   let motion: LoopingMotion
   var color: ThemeColor = .secondary
 
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @Environment(\.appearsActive) private var appearsActive
-  @Environment(\.windowIsActive) private var windowIsActive
+  func makeView(in context: NativeViewContext) -> LoopingLayerHost {
+    let host = LoopingLayerHost()
+    update(host, in: context)
+    return host
+  }
 
-  var body: some View {
-    // A window that keeps its active look still reports its real state as `windowIsActive`.
-    LoopingLayerView(
-      shape: shape, motion: motion, color: color,
-      isAnimating: !reduceMotion && appearsActive && windowIsActive)
+  func update(_ view: LoopingLayerHost, in context: NativeViewContext) {
+    view.configure(
+      shape: shape, motion: motion, colors: LoopingColors(color, for: shape, in: context),
+      isAnimating: !context.accessibilityReduceMotion && context.appearsActive
+        && context.windowIsActive)
   }
 }
 
-#if os(macOS)
-  private struct LoopingLayerView: NSViewRepresentable {
-    let shape: LoopingShape
-    let motion: LoopingMotion
-    let color: ThemeColor
-    let isAnimating: Bool
+enum LiveIndicator {
+  static let size = CGSize(width: 7, height: 7)
+  static let shape = LoopingShape.dot(diameter: size.width)
+  static let motion = LoopingMotion.fade(low: 0.3, duration: 0.7)
+}
 
-    func makeNSView(context: Context) -> LoopingLayerHost { LoopingLayerHost() }
-
-    func updateNSView(_ view: LoopingLayerHost, context: Context) {
-      view.configure(
-        shape: shape, motion: motion,
-        colors: LoopingColors(color, for: shape, in: context.environment),
-        isAnimating: isAnimating)
-    }
-  }
-#else
-  private struct LoopingLayerView: UIViewRepresentable {
-    let shape: LoopingShape
-    let motion: LoopingMotion
-    let color: ThemeColor
-    let isAnimating: Bool
-
-    func makeUIView(context: Context) -> LoopingLayerHost { LoopingLayerHost() }
-
-    func updateUIView(_ view: LoopingLayerHost, context: Context) {
-      view.configure(
-        shape: shape, motion: motion,
-        colors: LoopingColors(color, for: shape, in: context.environment),
-        isAnimating: isAnimating)
-    }
-  }
-#endif
+enum TypingIndicator {
+  static let shape = LoopingShape.dots(count: 3, diameter: 6, spacing: 4)
+  static let motion = LoopingMotion.fade(low: 0.25, duration: 0.5, stagger: 0.15)
+  static let size = CGSize(width: 26, height: 6)
+}
 
 /// The indicator's colors, resolved for the current theme and scheme.
 struct LoopingColors: Equatable {
   var tint: CGColor
   var otto: [CGColor]
 
-  init(_ color: ThemeColor, for shape: LoopingShape, in environment: EnvironmentValues) {
-    tint = color.resolve(in: environment).resolve(in: environment).cgColor
-    otto = shape == .otto ? OttoArt.parts.map { $0.fill.resolve(in: environment).cgColor } : []
+  init(_ color: ThemeColor, for shape: LoopingShape, in environment: NativeViewContext) {
+    tint = color.resolve(in: environment).cgColor
+    otto = shape == .otto ? OttoArt.parts.map { $0.fill.cgColor } : []
   }
 }
 
@@ -100,6 +78,9 @@ struct LoopingColors: Equatable {
 
 /// The layer tree behind ``LoopingIndicator``.
 final class LoopingLayerHost: LoopingPlatformView {
+  var gaze = CGSize.zero {
+    didSet { if oldValue != gaze { layoutParts() } }
+  }
   private let content = CALayer()
   private var shape: LoopingShape?
   private var motion: LoopingMotion?
@@ -231,7 +212,7 @@ final class LoopingLayerHost: LoopingPlatformView {
       let frame = CGRect(
         x: (size.width - diameter) / 2, y: (size.height - diameter) / 2, width: diameter,
         height: diameter)
-      (parts.first as? CAShapeLayer)?.path = Path(ellipseIn: frame).cgPath
+      (parts.first as? CAShapeLayer)?.path = unsafe CGPath(ellipseIn: frame, transform: nil)
     case .dots(let count, let diameter, let spacing):
       let total = CGFloat(count) * diameter + CGFloat(max(count - 1, 0)) * spacing
       for (index, part) in parts.enumerated() {
@@ -240,8 +221,7 @@ final class LoopingLayerHost: LoopingPlatformView {
           y: (size.height - diameter) / 2, width: diameter, height: diameter)
         part.frame = frame
         (part as? CAShapeLayer)?.path =
-          Path(ellipseIn: CGRect(origin: .zero, size: frame.size))
-          .cgPath
+          unsafe CGPath(ellipseIn: CGRect(origin: .zero, size: frame.size), transform: nil)
       }
     case .glyph(let glyph, let points):
       guard let text = parts.first as? CATextLayer else { return }
@@ -258,7 +238,12 @@ final class LoopingLayerHost: LoopingPlatformView {
       )
       .scaledBy(x: scale, y: scale)
       for (index, part) in parts.enumerated() {
-        (part as? CAShapeLayer)?.path = OttoPaths.shared.path(index).applying(transform).cgPath
+        var placement = transform
+        if OttoArt.parts[index].role == .pupil {
+          placement = transform.translatedBy(
+            x: max(-1, min(1, gaze.width)) * 9.3, y: max(-1, min(1, gaze.height)) * 9.3)
+        }
+        (part as? CAShapeLayer)?.path = unsafe OttoPaths.shared.path(index).copy(using: &placement)
       }
     case nil:
       break

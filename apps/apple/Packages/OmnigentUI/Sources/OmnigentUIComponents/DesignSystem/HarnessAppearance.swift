@@ -1,4 +1,10 @@
-public import SwiftUI
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// The label, tint and glyph for a harness id. Glyphs are SF Symbols and monograms, not brand
 /// logos; brand vectors (MIT, `@lobehub/icons`) can replace the monogram later, with that
@@ -61,9 +67,9 @@ nonisolated public struct HarnessAppearance: Hashable, Sendable {
   }
 
   /// The brand tint (Claude's `#D97757`); `nil` for monochrome marks, as on the web.
-  public var tint: Color? {
+  public var tint: NativeColor? {
     switch identifier {
-    case "claude", "claude-sdk": Color(hex: 0xD97757)
+    case "claude", "claude-sdk": NativeColor(hex: 0xD97757)
     default: nil
     }
   }
@@ -71,7 +77,9 @@ nonisolated public struct HarnessAppearance: Hashable, Sendable {
   /// Codex and OpenAI Agents use the web's vertical gradient.
   var usesCodexGradient: Bool { identifier == "codex" || identifier == "openai-agents" }
 
-  static let codexGradient = [Color(hex: 0xB1A7FF), Color(hex: 0x7A9DFF), Color(hex: 0x3941FF)]
+  static let codexGradient = [
+    NativeColor(hex: 0xB1A7FF), NativeColor(hex: 0x7A9DFF), NativeColor(hex: 0x3941FF),
+  ]
 
   /// A one- or two-letter monogram.
   public var monogram: String {
@@ -85,36 +93,14 @@ nonisolated public struct HarnessAppearance: Hashable, Sendable {
   }
 }
 
-/// A harness monogram in a rounded square, sized by the caller.
-struct HarnessGlyph: View {
+struct HarnessGlyph {
   let harness: String?
   var size: CGFloat = 18
-  /// Draws the outlined monogram whatever the harness's brand color.
   var isMonochrome = false
 
-  var body: some View {
-    let appearance = HarnessAppearance(harness: harness)
-    let shape = RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-    let isPlain = isMonochrome || (appearance.tint == nil && !appearance.usesCodexGradient)
-    Text(verbatim: appearance.monogram)
-      .font(.system(size: size * 0.5, weight: .bold, design: .rounded))
-      .foregroundStyle(isPlain ? AnyShapeStyle(.primary) : AnyShapeStyle(.white))
-      .frame(width: size, height: size)
-      .background {
-        if isPlain {
-          shape.strokeBorder(.secondary.opacity(0.6), lineWidth: 1)
-        } else if appearance.usesCodexGradient {
-          shape.fill(
-            LinearGradient(
-              colors: HarnessAppearance.codexGradient,
-              startPoint: .top, endPoint: .bottom))
-        } else if let tint = appearance.tint {
-          shape.fill(tint)
-        }
-      }
-      .accessibilityElement()
-      .accessibilityLabel(appearance.label)
-      .accessibilityAddTraits(.isImage)
+  func makeView(in context: NativeViewContext) -> NativeView {
+    HarnessIcon(harness: harness, style: isMonochrome ? .monochrome : .color, size: size)
+      .makeView(in: context, monogram: true)
   }
 }
 

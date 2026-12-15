@@ -2,9 +2,8 @@
   import AppKit
 
   extension TranscriptTableCLICell {
-    // Tool work's lines as SwiftUI's tool views name them, beside the text's own elements: each
-    // call and explored line a group `tool-<id>`, a reasoning line `reasoning-<id>`, and
-    // "… +N lines" a button that opens what it hides. AppKit's signature makes them optional.
+    // Expose tool and reasoning lines alongside the text’s accessibility elements.
+    // Each “+N lines” region is a button. AppKit requires an optional return type.
     // swiftlint:disable:next discouraged_optional_collection
     override func accessibilityChildren() -> [Any]? {
       let children = super.accessibilityChildren() ?? []
@@ -15,7 +14,7 @@
       return children + workElements.elements
     }
 
-    /// An element for each region of `document` that SwiftUI's tool views name or make a button.
+    /// Creates accessibility groups for named lines and buttons for hidden output.
     private func regionElements(_ document: CLITextDocument) -> [TranscriptTableCLIRegionElement] {
       var elements: [TranscriptTableCLIRegionElement] = []
       for case .region(let rect, let id) in document.decorations {
@@ -34,8 +33,7 @@
       return elements
     }
 
-    /// The identifier SwiftUI gives the line `id` names: a tool call's or an explored line's
-    /// `tool-<id>`, a reasoning line's `reasoning-<id>`; `nil` for a region it leaves unnamed.
+    /// Tool and explored lines share the `tool-` prefix. Reasoning uses its activity row ID.
     private func workIdentifier(of id: String) -> String? {
       switch block?.work?.targets[id] {
       case .steps: "tool-\(id)"
@@ -53,8 +51,7 @@
     }
   }
 
-  /// A region of a CLI text cell's tool work as an assistive client reads it: a line SwiftUI
-  /// names, or the button "… +N lines" is. Its parent is the cell.
+  /// A named line or a button to reveal more lines, parented by the CLI cell.
   nonisolated final class TranscriptTableCLIRegionElement: NSAccessibilityElement {
     enum Role {
       /// A tool call's, explored line's or reasoning line's group, by its identifier.

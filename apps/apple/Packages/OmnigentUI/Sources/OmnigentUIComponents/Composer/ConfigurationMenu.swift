@@ -1,237 +1,153 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
 
-/// The agent, model and effort picker in the composer toolbar, in that order. Only the selected
-/// agent's models and the selected model's efforts are offered, and a default always says what
-/// it resolves to. Approval mode is a separate chip: nothing here changes permissions.
-struct ConfigurationMenu: View {
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+struct ConfigurationMenu {
   let configuration: ComposerConfiguration
   let actions: ComposerActions
   var isCompact = false
-  /// The agent's symbol only, for the tightest touch row; the name is in the label and menu.
   var showsModel = true
-  /// The Mac's row names the agent only on a new session, where it is the first choice; a
-  /// session's agent is in its context line and in the menu.
   var showsAgent = false
-  @Environment(\.usesPhonePortraitComposer) private var phonePortrait
-  @Environment(\.composerLayoutStyle) private var layout
 
-  /// The card caps the model name; the touch bar lets it take the row's free width.
-  private var modelWidth: CGFloat? {
-    if layout == .touch { return nil }
-    return isCompact ? Theme.Control.compactModelWidth : Theme.Control.modelWidth
-  }
-
-  var body: some View {
-    // A new session on the Mac chooses in order: the agent, then its model, then its effort.
-    if showsAgent, layout == .card {
-      StartConfigurationMenus(menu: self)
-    } else {
+  func makeView(in context: NativeViewContext) -> NativeView {
+    if context.composerLayoutStyle == .card {
+      if showsAgent { return StartConfigurationMenus(menu: self).makeView(in: context) }
       #if os(macOS)
-        if layout == .card {
-          MacConfigurationMenu(menu: self, style: .footer(modelWidth: modelWidth))
-            .hoverHighlight(cornerRadius: Theme.Radius.small / 2)
-            .fixedSize(horizontal: !isCompact, vertical: true)
-            .disabled(configuration.isApplying)
-        } else {
-          combinedMenu
-        }
-      #else
-        combinedMenu
+        let width = isCompact ? Theme.Control.compactModelWidth : Theme.Control.modelWidth
+        return MacConfigurationMenu(menu: self, style: .footer(modelWidth: width)).makeView(
+          in: context)
       #endif
     }
+    return combined(in: context)
   }
 
-  private var combinedMenu: some View {
-    Menu {
-      menuContent
-    } label: {
-      if phonePortrait {
-        footerLabel
-          .font(.subheadline)
-          .padding(.horizontal, Theme.Spacing.small)
-      } else if layout == .card {
-        footerLabel
-      } else {
-        label
-      }
-    }
-    .menuStyle(.button)
-    .buttonStyle(.plain)
-    .menuIndicator(.hidden)
-    .modifier(ComposerControlChrome())
-    // On touch the model name gives way to the row's other controls.
-    .fixedSize(horizontal: layout != .touch && !isCompact, vertical: true)
-    .disabled(configuration.isApplying)
-    .help("Agent, model and effort: \(configuration.title) (Control-Shift-M)")
-    .accessibilityLabel("Agent, model and effort, \(configuration.title)")
-    .accessibilityHint("Chooses the agent, then its model and reasoning effort")
-    .accessibilityIdentifier("composer-configuration")
-  }
-
-}
-
-extension ConfigurationMenu {
-  /// The choices and their availability are shared by the toolbar and CLI status line.
-  @ViewBuilder var menuContent: some View {
-    availableChoices {
-      agentChoices
-      modelChoices
-      effortChoices
-    }
-  }
-
-  @ViewBuilder func availableChoices(@ViewBuilder _ choices: () -> some View) -> some View {
-    // The choices stay visible while a busy session explains why it cannot change.
-    if let reason = configuration.busyReason {
-      Section { Text(reason) }
-    }
-    choices().disabled(configuration.busyReason != nil)
-    if let error = configuration.errorMessage {
-      Section { Text(error) }
-    }
-  }
-
-  /// The agents, grouped as on the web when the host says how.
-  @ViewBuilder var agentChoices: some View {
-    if let selectAgent = actions.selectAgent, !configuration.harnessChoices.isEmpty {
-      if configuration.agentGroups.isEmpty {
-        Section("Agent") { agentRows(configuration.harnessChoices, selectAgent) }
-      } else {
-        groupedAgentRows(selectAgent)
-      }
-    }
-  }
-
-  /// Smart Routing and the selected agent's models.
-  @ViewBuilder var modelChoices: some View {
-    SmartRoutingToggle(configuration: configuration, set: actions.extras.setSmartRouting)
-    if let selectModel = actions.selectModel, !configuration.visibleModels.isEmpty {
-      Section("Model") { modelPicker(selectModel) }
-    }
-  }
-
-  /// The selected model's efforts.
-  @ViewBuilder var effortChoices: some View {
-    if let selectEffort = actions.selectEffort, !configuration.efforts.isEmpty {
-      Section("Effort") { effortPicker(selectEffort) }
-        .disabled(configuration.isSmartRoutingOn)
-    }
-  }
-
-  private var label: some View {
-    HStack(spacing: Theme.Spacing.extraSmall) {
-      HarnessGlyph(harness: configuration.harness ?? configuration.selectedAgent?.harness, size: 15)
+  private func combined(in context: NativeViewContext) -> NativeView {
+    let portrait = context.usesPhonePortraitComposer
+    let touch = context.composerLayoutStyle == .touch
+    let line = NativeStack(
+      .horizontal, spacing: Theme.Spacing.extraSmall,
+      insets: .init(
+        horizontal: portrait ? Theme.Spacing.small : Theme.Spacing.extraSmall, vertical: 0))
+    if touch && !portrait {
+      line.append(
+        HarnessGlyph(
+          harness: configuration.harness ?? configuration.selectedAgent?.harness,
+          size: 15
+        ).makeView(in: context), fixed: 15)
       if !isCompact {
-        Text(configuration.agentTitle)
-          .font(Theme.Typography.label)
-          .lineLimit(1)
-        Text("\u{00B7}").foregroundStyle(.tertiary).accessibilityHidden(true)
-      }
-      if showsModel {
-        Text(configuration.modelTitle)
-          .font(Theme.Typography.label)
-          .foregroundStyle(configuration.isModelInherited ? .secondary : .primary)
-          .lineLimit(1)
-          .truncationMode(layout == .touch ? .tail : .middle)
-          .frame(maxWidth: modelWidth)
-          .layoutPriority(-1)
-      }
-      if let effort = configuration.effortTitle, !isCompact {
-        Text(effort)
-          .font(.callout)
-          .foregroundStyle(.secondary)
-      }
-      if configuration.isApplying {
-        ProgressView().controlSize(.mini)
-      } else if configuration.errorMessage != nil {
-        Image(systemName: "exclamationmark.triangle.fill")
-          .foregroundStyle(Theme.warning)
-          .imageScale(.small)
-          .accessibilityLabel("Model list unavailable")
-      }
-      Image(systemName: "chevron.down")
-        .font(.caption2.weight(.semibold))
-        .foregroundStyle(.secondary)
-        .accessibilityHidden(true)
-    }
-    .padding(.horizontal, Theme.Spacing.extraSmall)
-    .contentShape(Rectangle())
-    // One element: otherwise the glyph and the text each become a menu button.
-    .accessibilityElement(children: .combine)
-  }
-
-  /// The Mac's row under the pill: plain text, "Opus 5.5 High". A new session that shows its
-  /// agent uses `StartConfigurationMenus` instead.
-  private var footerLabel: some View {
-    HStack(spacing: Theme.Spacing.small) {
-      Text(configuration.modelTitle)
-        .lineLimit(1)
-        .truncationMode(.middle)
-        .frame(maxWidth: modelWidth)
-      if let effort = configuration.effortTitle {
-        Text(effort).foregroundStyle(.secondary).lineLimit(1)
-      }
-      if configuration.isApplying {
-        ProgressView().controlSize(.mini)
-      } else if configuration.errorMessage != nil {
-        Image(systemName: "exclamationmark.triangle.fill")
-          .foregroundStyle(Theme.warning)
-          .imageScale(.small)
-          .accessibilityLabel("Model list unavailable")
+        line.append(contentLabel(configuration.agentTitle, font: Theme.Typography.label, lines: 1))
+        line.append(context.formDetail("·"))
       }
     }
-    .contentShape(Rectangle())
-    .accessibilityElement(children: .combine)
+    if showsModel || portrait || !touch {
+      let font = portrait ? context.font(.subheadline) : Theme.Typography.label
+      let title = contentLabel(
+        configuration.modelTitle, font: font,
+        color: configuration.isModelInherited && !portrait ? .secondaryText : .primaryText, lines: 1
+      )
+      title.lineBreakMode = touch && !portrait ? .byTruncatingTail : .byTruncatingMiddle
+      line.append(title, share: 1)
+    }
+    if let effort = configuration.effortTitle, !isCompact || portrait || !touch {
+      line.append(
+        contentLabel(effort, font: context.font(.callout), color: .secondaryText, lines: 1))
+    }
+    if let status = statusIndicator(in: context) { line.append(status) }
+    if touch && !portrait {
+      line.append(contentIcon("chevron.down", size: 10, color: .secondaryText))
+    }
+    let name = "Agent, model and effort, \(configuration.title)"
+    let values = context.setting(\.isEnabled, context.isEnabled && !configuration.isApplying)
+    let trigger = contentMenu(name, symbol: nil, in: values) { menuContent }
+    trigger.explain("Agent, model and effort: \(configuration.title) (Control-Shift-M)")
+    trigger.identify("composer-configuration")
+    return ComposerMenuFace(line, trigger: trigger)
   }
 
-  /// The web's grouping: Harnesses (the rest under "Other…"), then Agents (custom ones under
-  /// "Other…"). The submenu names the selected agent when it is inside.
-  @ViewBuilder
-  private func groupedAgentRows(_ select: @escaping @MainActor (String) -> Void) -> some View {
-    let harnesses = choices(in: .harness)
-    let otherHarnesses = choices(in: .otherHarness)
+  func statusIndicator(in context: NativeViewContext) -> NativeView? {
+    if configuration.isApplying { return inspectorSpinner(compact: true) }
+    guard let error = configuration.errorMessage else { return nil }
+    let warning = contentIcon(
+      "exclamationmark.triangle.fill", size: 12, color: Theme.warning.resolve(in: context))
+    warning.describeContent("Model list unavailable")
+    warning.explain(error)
+    return warning
+  }
+
+  var menuContent: [TabMenuEntry] {
+    availableChoices(
+      [agentChoices, modelChoices, effortChoices].filter { !$0.isEmpty }
+        .joined(separator: [.divider]).map { $0 })
+  }
+
+  func availableChoices(_ choices: [TabMenuEntry]) -> [TabMenuEntry] {
+    var entries: [TabMenuEntry] = []
+    if let reason = configuration.busyReason { entries += [note(reason), .divider] }
+    entries += choices
+    if let error = configuration.errorMessage { entries += [.divider, note(error)] }
+    return entries
+  }
+
+  private func note(_ title: String) -> TabMenuEntry {
+    .action(.init(title: title, enabled: false) {})
+  }
+
+  var agentChoices: [TabMenuEntry] {
+    guard let select = actions.selectAgent, !configuration.harnessChoices.isEmpty else { return [] }
+    if configuration.agentGroups.isEmpty {
+      return [note("Agent")] + agentRows(configuration.harnessChoices, select)
+    }
+    let primary = choices(in: .harness)
+    let others = choices(in: .otherHarness)
     let agents = choices(in: .agent)
     let custom = choices(in: .custom)
-    if !harnesses.isEmpty || !otherHarnesses.isEmpty {
-      Section("Harnesses") {
-        agentRows(harnesses, select)
-        if !otherHarnesses.isEmpty {
-          Menu(otherTitle(otherHarnesses)) { agentRows(otherHarnesses, select) }
-            .accessibilityIdentifier("composer-agent-other-harnesses")
-        }
+    var entries: [TabMenuEntry] = []
+    if !primary.isEmpty || !others.isEmpty {
+      entries.append(note("Harnesses"))
+      entries += agentRows(primary, select)
+      if !others.isEmpty {
+        entries.append(
+          .submenu(
+            otherTitle(others), agentRows(others, select),
+            identifier: "composer-agent-other-harnesses"))
       }
     }
-    let createsAgents =
-      actions.extras.createAgent != nil || actions.extras.importAgentBundle != nil
-    if !agents.isEmpty || !custom.isEmpty || createsAgents {
-      Section("Agents") {
-        agentRows(agents, select)
-        if !custom.isEmpty || createsAgents {
-          Menu(otherTitle(custom)) {
-            agentRows(custom, select)
-            if createsAgents {
-              if !custom.isEmpty { Divider() }
-              customAgentActions
-            }
-          }
-          .accessibilityIdentifier("composer-agent-other-agents")
-        }
+    var extra = agentRows(custom, select)
+    if !extra.isEmpty
+      && (actions.extras.createAgent != nil || actions.extras.importAgentBundle != nil)
+    {
+      extra.append(.divider)
+    }
+    if let create = actions.extras.createAgent {
+      extra.append(
+        .action(
+          .init(
+            title: "Create Custom Agent\u{2026}", symbol: "plus",
+            identifier: "composer-agent-create", enabled: configuration.acceptsChanges, run: create)
+        ))
+    }
+    if let load = actions.extras.importAgentBundle {
+      extra.append(
+        .action(
+          .init(
+            title: "Import Bundle\u{2026}", symbol: "square.and.arrow.down",
+            identifier: "composer-agent-import", enabled: configuration.acceptsChanges, run: load)))
+    }
+    if !agents.isEmpty || !extra.isEmpty {
+      if !entries.isEmpty { entries.append(.divider) }
+      entries.append(note("Agents"))
+      entries += agentRows(agents, select)
+      if !extra.isEmpty {
+        entries.append(
+          .submenu(otherTitle(custom), extra, identifier: "composer-agent-other-agents"))
       }
     }
-  }
-
-  /// Create a custom agent, or import one from a bundle (a new session only).
-  @ViewBuilder private var customAgentActions: some View {
-    if let createAgent = actions.extras.createAgent {
-      Button("Create Custom Agent\u{2026}", systemImage: "plus", action: createAgent)
-        .accessibilityIdentifier("composer-agent-create")
-    }
-    if let importAgentBundle = actions.extras.importAgentBundle {
-      Button(
-        "Import Bundle\u{2026}", systemImage: "square.and.arrow.down", action: importAgentBundle
-      )
-      .accessibilityIdentifier("composer-agent-import")
-    }
+    return entries
   }
 
   private func choices(in group: AgentPickerGroup) -> [HarnessChoice] {
@@ -245,103 +161,98 @@ extension ConfigurationMenu {
     return "Other\u{2026} (\(selected.name))"
   }
 
-  @ViewBuilder
   private func agentRows(
-    _ rows: [HarnessChoice], _ select: @escaping @MainActor (String) -> Void
-  ) -> some View {
-    ForEach(rows) { choice in
-      Button {
-        select(choice.id)
-      } label: {
-        if choice.id == configuration.selectedAgentId {
-          Label(choice.name, systemImage: "checkmark")
-        } else if let reason = choice.unavailableReason {
-          Text(choice.name)
-          Text(reason)
-        } else {
-          Text(choice.name)
-        }
-      }
-      .disabled(choice.unavailableReason != nil && choice.id != configuration.selectedAgentId)
-      .accessibilityIdentifier("composer-agent-\(choice.id)")
+    _ rows: [HarnessChoice],
+    _ select: @escaping @MainActor (String) -> Void
+  ) -> [TabMenuEntry] {
+    rows.map { choice in
+      let current = choice.id == configuration.selectedAgentId
+      return .action(
+        .init(
+          title: choice.name, symbol: current ? "checkmark" : nil,
+          identifier: "composer-agent-\(choice.id)", help: choice.unavailableReason,
+          enabled: configuration.acceptsChanges && (current || choice.unavailableReason == nil)
+        ) {
+          select(choice.id)
+        })
     }
   }
 
-  /// The models; a long catalog from several creators opens one submenu per creator, the
-  /// picked model's marked, as the web's grouped model list.
-  @ViewBuilder
-  private func modelPicker(_ select: @escaping @MainActor (String?) -> Void) -> some View {
-    let selection = Binding(get: { configuration.pickedModelId }, set: { select($0) })
-    let groups = ModelCreator.groups(configuration.visibleModels)
-    Picker("Model", selection: selection) {
-      Text(configuration.defaultModelTitle).tag(String?.none)
-      if groups.count == 1 {
-        ForEach(configuration.visibleModels) { option in
-          Text(option.label).tag(Optional(option.id))
-        }
+  var modelChoices: [TabMenuEntry] {
+    var entries = [TabMenuEntry]()
+    if let smart = SmartRoutingToggle(
+      configuration: configuration, set: actions.extras.setSmartRouting
+    ).entry {
+      entries.append(smart)
+    }
+    let models = configuration.visibleModels
+    guard let select = actions.selectModel, !models.isEmpty else { return entries }
+    let selected = configuration.pickedModelId
+    func item(_ id: String?, _ title: String) -> TabMenuEntry {
+      .action(
+        .init(
+          title: title, symbol: selected == id ? "checkmark" : nil,
+          identifier: "composer-model-picker-\(id ?? "default")",
+          enabled: configuration.acceptsChanges
+        ) {
+          select(id)
+        })
+    }
+    if !entries.isEmpty { entries.append(.divider) }
+    entries += [note("Model"), item(nil, configuration.defaultModelTitle)]
+    let groups = ModelCreator.groups(models)
+    if groups.count <= 1 {
+      entries += models.map { item($0.id, $0.label) }
+    } else {
+      for group in groups {
+        let current = group.models.contains { $0.id == selected }
+        entries.append(
+          .submenu(
+            group.creator.label, group.models.map { item($0.id, $0.label) },
+            symbol: current ? "checkmark" : nil,
+            identifier: "composer-model-creator-\(group.creator.id)"))
       }
     }
-    .pickerStyle(.inline)
-    if groups.count > 1 {
-      ForEach(groups, id: \.creator) { group in
-        Menu {
-          Picker(group.creator.label, selection: selection) {
-            ForEach(group.models) { option in Text(option.label).tag(Optional(option.id)) }
-          }
-          .pickerStyle(.inline)
-          .labelsHidden()
-        } label: {
-          if group.models.contains(where: { $0.id == configuration.pickedModelId }) {
-            Label(group.creator.label, systemImage: "checkmark")
-          } else {
-            Text(group.creator.label)
-          }
-        }
-        .accessibilityIdentifier("composer-model-creator-\(group.creator.id)")
-      }
-    }
+    return entries
   }
 
-  private func effortPicker(_ select: @escaping @MainActor (String?) -> Void) -> some View {
-    Picker(
-      "Effort",
-      selection: Binding<String?>(get: { configuration.pickedEffort }, set: { select($0) })
-    ) {
-      Text(configuration.defaultEffortTitle).tag(String?.none)
-      ForEach(configuration.efforts, id: \.self) { (effort: String) in
-        Text(ComposerConfiguration.effortLabel(effort)).tag(String?.some(effort))
-      }
+  var effortChoices: [TabMenuEntry] {
+    guard let select = actions.selectEffort, !configuration.efforts.isEmpty else { return [] }
+    let enabled = configuration.acceptsChanges && !configuration.isSmartRoutingOn
+    func item(_ id: String?, title: String) -> TabMenuEntry {
+      .action(
+        .init(
+          title: title, symbol: configuration.pickedEffort == id ? "checkmark" : nil,
+          identifier: "composer-effort-\(id ?? "default")", enabled: enabled
+        ) { select(id) })
     }
-    .pickerStyle(.inline)
+    return [note("Effort"), item(nil, title: configuration.defaultEffortTitle)]
+      + configuration.efforts.map { item($0, title: ComposerConfiguration.effortLabel($0)) }
   }
 }
 
-/// The model choice Control-Shift-M opens, as in the configuration menu (which SwiftUI cannot
-/// open from code).
-struct ModelPicker: ViewModifier {
-  let configuration: ComposerConfiguration?
-  let request: Int
-  @Binding var isPresented: Bool
-  let select: (@MainActor (String?) -> Void)?
+final class ComposerMenuFace: NativeSlot {
+  let trigger: ContentAction
 
-  func body(content: Content) -> some View {
-    content
-      .onChange(of: request) {
-        isPresented = select != nil && configuration?.visibleModels.isEmpty == false
-      }
-      .confirmationDialog("Model", isPresented: $isPresented, titleVisibility: .visible) {
-        if let configuration {
-          Button(configuration.defaultModelTitle) { select?(nil) }
-          ForEach(configuration.visibleModels, id: \.id) { model in
-            Button(
-              model.id == configuration.selectedModelId ? "\(model.label) (current)" : model.label
-            ) {
-              select?(model.id)
-            }
-            .disabled(!configuration.canSelect(model: model.id))
-            .accessibilityIdentifier("composer-model-picker-\(model.id)")
-          }
-        }
-      }
+  init(_ face: NativeView, trigger: ContentAction) {
+    self.trigger = trigger
+    super.init(frame: .zero)
+    content = face
+    #if os(macOS)
+      face.setAccessibilityElement(false)
+    #else
+      face.accessibilityElementsHidden = true
+      face.isUserInteractionEnabled = false
+      trigger.configuration = nil
+    #endif
+    addSubview(trigger)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    let size = super.preferredSize(in: limit)
+    return CGSize(width: size.width, height: max(Theme.Control.target, size.height))
   }
 }

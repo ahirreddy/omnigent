@@ -3,7 +3,6 @@
   import Foundation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentAuthUI
@@ -25,12 +24,12 @@
         actions: spy.actions(), localSetup: nil, back: back, join: join, startLocal: startLocal)
     }
 
-    private func hosted(_ view: ServerPickerView) -> OffscreenWindow<ServerPickerView> {
+    private func hosted(_ view: ServerPickerView) -> OffscreenWindow<NSView> {
       OffscreenWindow(view, width: 560, height: 820)
     }
 
     /// Waits for the recent rows' probes to answer.
-    private func settledOnProbes(_ screen: OffscreenWindow<ServerPickerView>) async throws {
+    private func settledOnProbes(_ screen: OffscreenWindow<NSView>) async throws {
       let answered = await settle(screen) {
         (try? screen.allText().contains("Checking")) == false
       }
@@ -95,7 +94,7 @@
       let screen = hosted(picker(prefill: Self.remote, spy: spy))
       defer { screen.close() }
       #expect(screen.fields[0].stringValue == Self.remote)
-      screen.host.rootView = picker(prefill: "https://other.example.com", spy: spy)
+      try screen.show(picker(prefill: "https://other.example.com", spy: spy))
       await flush(screen)
       #expect(screen.fields[0].stringValue == "https://other.example.com")
     }

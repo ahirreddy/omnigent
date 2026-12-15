@@ -2,16 +2,14 @@
   import AppKit
 
   extension TranscriptTableTextCell {
-    /// `message`'s height at `width`, as a text cell shows it, from its runs' laid-out sizes
-    /// and its hosted parts' sizes: a row far from view is measured with no text view. A run
-    /// laid out nowhere yet lays out here, still with no view, and leaves its layout to the
-    /// first view that shows it.
+    /// Measures offscreen messages from TextKit runs and individual block and accessory sizes.
+    /// A new run’s layout is retained for the first view that displays it.
     /// - Parameters:
     ///   - message: The message.
     ///   - style: The style text cells draw in.
     ///   - width: The table's width.
     ///   - version: The row content version used to size any retained Markdown images.
-    ///   - blockHeight: A block's height at a width, for blocks only SwiftUI draws.
+    ///   - blockHeight: Measures a standalone Markdown block at the proposed width.
     ///   - accessorySize: A part beside the text's size, offered a width, for message
     ///     `rowID`; `nil` measures each in a view of its own.
     /// - Returns: The height; `nil` before the style is known.
@@ -67,10 +65,10 @@
       let frames = TranscriptTableTextFrames(
         role: message.role, gaps: message.gaps, sizes: sizes, metrics: metrics,
         workedHeight: isAnswer ? message.decoration.workedFor.map { _ in workedLabelHeight } : nil,
-        belowBubbleSize: message.belowBubble.map {
-          measureAccessory($0)
-        },
-        hasAvatar: message.avatar != nil)
+        belowBubbleSize: message.belowBubble.map(measureAccessory),
+        hasAvatar: message.avatar != nil,
+        awaitingHeight: TranscriptAwaitingPrompt(
+          message, style: style, width: metrics.columnWidth)?.height ?? 0)
       return frames.height
     }
 

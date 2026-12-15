@@ -1,4 +1,10 @@
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// The transcript's Markdown typography, scaled from the user's reading size.
 nonisolated struct TypeRamp: Hashable, Sendable {
@@ -53,92 +59,36 @@ nonisolated struct TypeRamp: Hashable, Sendable {
     #endif
   }
 
-  /// Collapses adjacent heading margins. The outer edges of a message have no heading margin.
-  func spacing(above block: MarkdownBlock, after previous: MarkdownBlock?) -> CGFloat {
-    guard let previous else { return 0 }
-    if case .paragraph(let text) = previous, text.isQuestionReplyQuote {
-      return Self.questionQuoteBelow
-    }
-    if case .heading(let level, _) = block {
-      return heading(level) * 1.6
-    }
-    if case .heading(let level, _) = previous { return heading(level) * 0.6 }
-    return usesCompactLeading ? body * 0.8 : Self.paragraphSpacing
-  }
-
-  /// `text` with its inline code spans set in the monospaced face at `size`.
-  func sizingCode(in text: AttributedString, size: CGFloat) -> AttributedString {
-    var sized = text
-    for run in text.runs {
-      guard let intent = run.inlinePresentationIntent, intent.contains(.code) else { continue }
-      let weight: Font.Weight = intent.contains(.stronglyEmphasized) ? .semibold : .regular
-      sized[run.range].swiftUI.font = .system(size: size, weight: weight, design: .monospaced)
-    }
-    return sized
-  }
-
   /// `value` on the nearest grid line, at least one grid step.
   static func snapped(_ value: CGFloat) -> CGFloat {
     max(grid, (value / grid).rounded() * grid)
   }
 }
 
-extension EnvironmentValues {
-  /// The reading type ramp for the prose below. Set by ``SwiftUICore/View/readingProseStyle()``.
-  @Entry var typeRamp = TypeRamp(body: TypeRamp.defaultBody)
-}
-
-/// Editable prose (the composer): its own size with the editor's leading.
-struct ProseStyle: ViewModifier {
-  @ScaledMetric(relativeTo: .body) private var size = Theme.Typography.proseSize
-  @ScaledMetric(relativeTo: .body) private var leading = Theme.Typography.leading
-
-  func body(content: Content) -> some View {
-    content.font(.system(size: size)).lineSpacing(leading)
+extension NativeViewContext {
+  private enum RampKey: NativeContextKey {
+    static let defaultValue = TypeRamp(body: TypeRamp.defaultBody)
   }
-}
 
-/// Transcript prose at the chat text size and its proportional line height.
-struct ReadingProseStyle: ViewModifier {
-  /// Dynamic Type's scale for body text, as a percentage.
-  @ScaledMetric(relativeTo: .body) private var dynamicTypePercent: CGFloat = 100
-  @Environment(\.transcriptAppearance) private var appearance
-  @Environment(\.hasDeviceHinge) private var hasHinge
+  var typeRamp: TypeRamp {
+    get { self[RampKey.self] }
+    set { self[RampKey.self] = newValue }
+  }
 
-  func body(content: Content) -> some View {
-    let ramp = TypeRamp(
-      body: CGFloat(appearance.chatFontSize) * dynamicTypePercent / 100,
+  var bodyScale: CGFloat {
+    #if os(macOS)
+      1
+    #else
+      let traits = UITraitCollection(preferredContentSizeCategory: dynamicTypeSize.category)
+      return UIFontMetrics(forTextStyle: .body).scaledValue(for: 100, compatibleWith: traits) / 100
+    #endif
+  }
+
+  mutating func applyReadingStyle(_ appearance: TranscriptAppearance, hasHinge: Bool) {
+    transcriptAppearance = appearance
+    typeRamp = TypeRamp(
+      body: appearance.chatFontSize * bodyScale, usesBoldText: legibilityWeight == .bold,
       usesCompactLeading: hasHinge)
-    content
-      .font(.system(size: ramp.body))
-      .lineHeight(.exact(points: ramp.bodyLineHeight))
-      .environment(\.typeRamp, ramp)
+    if appearance.isCLI { applyCLIPalette() }
   }
-}
-
-struct ComposerChip: ViewModifier {
-  @Environment(\.usesPhonePortraitComposer) private var phonePortrait
-
-  func body(content: Content) -> some View {
-    content
-      .font(Theme.Typography.label)
-      .padding(.horizontal, Theme.Spacing.extraSmall)
-      .frame(minWidth: Theme.Control.target, minHeight: Theme.Control.target)
-      .background {
-        if phonePortrait { Capsule().inset(by: Theme.Spacing.extraSmall).fill(.quaternary) }
-      }
-      .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.small))
-      .hoverHighlight()
-  }
-}
-
-extension View {
-  /// The transcript, dock and composer share their outside edges: the configured
-  /// ``TranscriptContentWidth`` (a reading column by default).
-  func readingColumn() -> some View { transcriptColumn() }
-  /// Editable prose at the body size (the composer).
-  func proseStyle() -> some View { modifier(ProseStyle()) }
-  /// Transcript prose from the ``TypeRamp``, which it also publishes for headings and code.
-  func readingProseStyle() -> some View { modifier(ReadingProseStyle()) }
-  func composerChip() -> some View { modifier(ComposerChip()) }
 }

@@ -1,14 +1,15 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
 
 /// The folder menus and palette share the same dialog bindings and selection.
 struct SidebarPaletteControls {
   let state: SidebarViewState
   let actions: SidebarActions
   let selection: SidebarDestination?
-  @Binding var bulk: SidebarBulkSelection
-  @Binding var projectName: String
-  @Binding var projectPrompt: ProjectPrompt?
-  @Binding var confirmingProjectDelete: SessionProject?
+  @NativeValue var bulk: SidebarBulkSelection
+  @NativeValue var projectName: String
+  @NativeValue var projectPrompt: ProjectPrompt?
+  @NativeValue var confirmingProjectDelete: SessionProject?
   let visibleSessionIDs: () -> [String]
   let expandedProjects: Set<String>
   let setExpandedProjects: (Set<String>) -> Void

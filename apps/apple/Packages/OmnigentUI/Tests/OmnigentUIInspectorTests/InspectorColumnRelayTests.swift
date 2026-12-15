@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -14,8 +14,8 @@
 
     init(_ isShown: Bool) { self.isShown = isShown }
 
-    var binding: Binding<Bool> {
-      Binding(
+    var binding: NativeValue<Bool> {
+      NativeValue(
         get: { self.isShown },
         set: {
           self.writes += 1
@@ -67,7 +67,7 @@
     func windowGrowth() async throws {
       let probe = InspectorWindowSize.Probe()
       let screen = OffscreenWindow(
-        EmptyView(), width: 460, height: 300, styleMask: [.titled, .resizable])
+        NSView(), width: 460, height: 300, styleMask: [.titled, .resizable])
       defer { screen.close() }
       let window = screen.window
       let area = try #require(NSScreen.main?.visibleFrame)
@@ -107,11 +107,11 @@
       relay.hand(left.binding)
       relay.hand(next.binding)
       #expect(!relay.isPresented, "the column is handed the next panel's choice")
-      // SwiftUI writes back what the column showed when its expand ends.
+      // The split view reports its final position when expansion ends.
       relay.isPresented = true
       #expect(!next.isShown && next.writes == 0, "the next panel chose nothing")
       #expect(left.isShown && left.writes == 0, "the panel left is as it was")
-      #expect(relay.isPresented, "SwiftUI is shown where the column is, for one update")
+      #expect(relay.isPresented, "the relay reports the actual column position for one update")
       relay.hand(next.binding)
       let moved = await MainLoop.waitUntil(timeout: .seconds(5)) { !relay.isPresented }
       #expect(moved, "then handed the next panel's choice again, to move the column to")

@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
+  import OmnigentPlatform
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
 
   @testable import OmnigentBrowser
@@ -10,10 +10,10 @@
   @Suite("Tab content, off screen", .serialized)
   struct TabContentViewTests {
     private func content(_ fixture: TabFixture, keyboardShortcuts: Bool = true)
-      -> OffscreenWindow<BrowserTabContentView>
+      -> OffscreenWindow<NSView>
     {
       OffscreenWindow(
-        BrowserTabContentView(
+        controller: BrowserTabController(
           model: fixture.model, environment: fixture.environment,
           keyboardShortcuts: keyboardShortcuts),
         width: 900, height: 600)
@@ -75,19 +75,14 @@
       fixture.model.find.query = "cat"
       await screen.catchUp()
 
-      // SwiftUI's pick among chords sharing a key changes from run to run (see below).
       #expect(try screen.shortcut("r", keyCode: 15, modifiers: shift))
-      #expect(tab.commands.last?.hasSuffix("eload") == true)
+      #expect(tab.commands.last == "hardReload")
       #expect(try screen.shortcut("g", keyCode: 5, modifiers: shift))
       await screen.catchUp()
-      #expect(tab.commands.last?.hasPrefix("find cat") == true)
+      #expect(tab.commands.last == "find cat backward false")
     }
 
-    @Test(
-      "with nothing focused, plain ⌘R still reloads rather than reloading past the cache",
-      .disabled(
-        "Through window key equivalents SwiftUI picks unpredictably among chords sharing a key. The Mac app routes these through its menu bar, so only harnesses reach this; needs a real keyboard to confirm."
-      ))
+    @Test("With nothing focused, plain ⌘R reloads from cache")
     func plainChordWithNothingFocused() async throws {
       let fixture = try TabFixture()
       let tab = try fixture.tab
@@ -102,15 +97,13 @@
     func shortcutsInSplit() async throws {
       let first = try TabFixture()
       let second = try TabFixture()
-      func panes(active: Int?) -> some View {
-        HStack {
-          BrowserTabContentView(model: first.model, environment: first.environment)
-            .environment(\.browserTabCommandsActive, active == 0)
-          BrowserTabContentView(model: second.model, environment: second.environment)
-            .environment(\.browserTabCommandsActive, active == 1)
-        }
-      }
-      let screen = OffscreenWindow(panes(active: 1), width: 900, height: 600)
+      let left = BrowserTabController(model: first.model, environment: first.environment)
+      let right = BrowserTabController(model: second.model, environment: second.environment)
+      let panes = NativeStack(.horizontal, alignment: .fill)
+      panes.append(left.view, share: 1)
+      panes.append(right.view, share: 1)
+      left.commandsActive = false
+      let screen = OffscreenWindow(panes, width: 900, height: 600)
       defer { screen.close() }
       await screen.catchUp()
       let firstFocus = first.model.omniboxFocusRequest
@@ -119,12 +112,13 @@
       #expect(first.model.omniboxFocusRequest == firstFocus)
       #expect(second.model.omniboxFocusRequest == secondFocus + 1)
 
-      screen.host.rootView = panes(active: 0)
+      left.commandsActive = true
+      right.commandsActive = false
       await screen.catchUp()
       #expect(try screen.shortcut("l", keyCode: 37))
       #expect(first.model.omniboxFocusRequest == firstFocus + 1)
       #expect(second.model.omniboxFocusRequest == secondFocus + 1)
-      screen.host.rootView = panes(active: nil)
+      left.commandsActive = false
       await screen.catchUp()
       #expect(try !screen.shortcut("l", keyCode: 37))
     }
@@ -228,7 +222,7 @@
           screen.buttons.first { $0.accessibilityIdentifier() == "browser.history.done" })
         try screen.click(done)
       } else {
-        try screen.clickDrawnButton(at: screen.drawnButtons.count - 1)
+        try screen.clickButton(at: screen.buttons.count - 1)
       }
       await screen.letSheetSettle()
       if title == "Clear Browsing Data…" {
@@ -249,10 +243,9 @@
         screen.buttons.first { $0.accessibilityIdentifier() == "browser.history.clear" })
       try screen.click(clear)
       // The old sheet slides away before the new one comes. Its time range is a picker.
-      for _ in 0..<10 where !screen.allViews.contains(where: { $0 is NSPopUpButton }) {
-        await screen.letSheetSettle()
-      }
-      #expect(screen.allViews.contains { $0 is NSPopUpButton })
+      await screen.letSheetSettle()
+      #expect(
+        screen.allViews.contains { $0.accessibilityIdentifier() == "browser.clearData.range" })
       #expect(screen.hasSheet)
     }
   }

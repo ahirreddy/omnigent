@@ -1,7 +1,7 @@
 import AppKit
 
-/// A text view keeps its typing undo when its text is replaced from code, which SwiftUI's
-/// `TextEditor` does whenever its binding changes (a sent draft, another session's draft). Undoing
+/// A text view keeps its typing undo when its text is replaced from code, as happens
+/// when the composer switches its draft (a sent draft, another session's draft). Undoing
 /// then reads a range the text no longer has, and AppKit's throw quits the app. The guard drops a
 /// text's undo when its characters change other than by editing in its text view.
 @MainActor
@@ -9,7 +9,7 @@ enum TextUndoGuard {
   private static var isInstalled = false
   /// Texts changed in this run of the main queue that no text view has reported as edited.
   private static var changedFromCode: [ObjectIdentifier: NSTextStorage] = [:]
-  /// Each text's length when its text view last reported an edit. SwiftUI sets a `TextEditor`'s
+  /// Each text's length when its text view last reported an edit. The editor sets its
   /// own text back on it after typing, and that leaves the undo valid.
   private static var editedLength: [ObjectIdentifier: Int] = [:]
   /// Set while an undo manager runs an undo or redo, which needn't report an edit.
@@ -50,14 +50,12 @@ enum TextUndoGuard {
   }
 
   nonisolated private static func textEdited(_ notification: Notification) {
-    guard Thread.isMainThread, let textView = notification.object as? NSTextView,
-      let storage = unsafe textView.textStorage
-    else { return }
-    let identifier = ObjectIdentifier(storage)
-    let length = storage.length
+    guard Thread.isMainThread, let textView = notification.object as? NSTextView else { return }
     MainActor.assumeIsolated {
+      guard let storage = unsafe textView.textStorage else { return }
+      let identifier = ObjectIdentifier(storage)
       changedFromCode[identifier] = nil
-      editedLength[identifier] = length
+      editedLength[identifier] = storage.length
     }
   }
 

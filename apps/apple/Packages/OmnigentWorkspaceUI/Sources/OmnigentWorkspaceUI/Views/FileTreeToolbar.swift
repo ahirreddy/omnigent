@@ -1,89 +1,121 @@
-import SwiftUI
+import OmnigentPlatform
 
-/// The tree's header, as the web's Files panel: a workspace-wide file search with include and
-/// exclude globs, the sort order, show hidden files, refresh, and the working folder's path
-/// actions.
-struct FileTreeToolbar: View {
-  @Bindable var model: FileTreeModel
-  let source: any WorkspaceDataSource
-  let actions: WorkspaceActions
-  @State private var isRefreshing = false
-  @State private var choosingFolder = false
-  @State private var folderPath = ""
-  #if os(macOS)
-    @FocusState private var folderFocused: Bool
-  #endif
-
-  var body: some View {
-    #if os(iOS)
-      MobileFileTreeToolbar(
-        model: model, root: model.root, showsFilters: model.showsSearchFilters,
-        folderMenu: folderMenu, folderDraft: choosingFolder ? folderPath : nil,
-        isRefreshing: isRefreshing, refresh: refresh, openFolder: openFolder,
-        cancelFolder: { choosingFolder = false }
-      )
-      .fixedSize(horizontal: false, vertical: true)
-    #else
-      macToolbar
-    #endif
-  }
-
-  #if os(macOS)
-    private var macToolbar: some View {
-      VStack(spacing: 4) {
-        if !model.root.isEmpty {
-          Text(model.root).font(.caption).lineLimit(1).truncationMode(.head)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        MacFileTreeControls(
-          model: model, isRefreshing: isRefreshing, refresh: refresh,
-          folder: folderMenu.isAvailable ? folderMenu : nil)
-        if choosingFolder {
-          HStack {
-            TextField("Folder path", text: $folderPath).focused($folderFocused)
-              .onSubmit { openFolder(folderPath) }
-              .onAppear { folderFocused = true }
-            Button("Open") { openFolder(folderPath) }
-            Button("Cancel") { choosingFolder = false }
-          }
-        }
-        if model.showsSearchFilters {
-          TextField("Files to include, e.g. src/**, *.ts", text: $model.include)
-            .accessibilityIdentifier("workspace.tree.include")
-          TextField("Files to exclude, e.g. **/test/**", text: $model.exclude)
-            .accessibilityIdentifier("workspace.tree.exclude")
-        }
-      }
-      .textFieldStyle(.roundedBorder)
-      .controlSize(.small)
-      .autocorrectionDisabled()
-      .padding(.horizontal, 8)
-      .padding(.vertical, 6)
-    }
-
-  #endif
-
-  private var folderMenu: FileTreeFolderMenu {
-    FileTreeFolderMenu(model: model, source: source, actions: actions) {
-      folderPath =
-        source.absoluteLocation(of: model.root)
-        ?? (model.root.isEmpty ? source.workingFolder ?? "" : model.root)
-      choosingFolder = true
-    }
-  }
-
-  private func openFolder(_ path: String) {
-    choosingFolder = false
-    Task { await model.showFolder(path) }
-  }
-
-  private func refresh() {
-    guard !isRefreshing else { return }
-    isRefreshing = true
-    Task {
-      await model.refresh()
-      isRefreshing = false
-    }
-  }
-
+/// Folder actions, search filters and ordering for both file tree controllers.
+struct FileTreeToolbar {
+  let model: FileTreeModel
+  let root: String
+  let showsFilters: Bool
+  let folderMenu: FileTreeFolderMenu
+  let folderDraft: String?
+  let isRefreshing: Bool
+  let refresh: () -> Void
+  let openFolder: (String) -> Void
+  let cancelFolder: () -> Void
 }
+
+#if os(macOS)
+  import AppKit
+
+  final class MacFileTreeToolbar: WorkspaceSurface {
+    private let controls = FileTreeControlRow()
+    private let root = WorkspaceLabel(style: .caption, lines: 1)
+    private let folder = WorkspaceInput("Folder path", id: "workspace.tree.folderPath")
+    private let open = WorkspaceButton("Open", id: "workspace.tree.openFolder")
+    private let cancel = WorkspaceButton("Cancel", id: "workspace.tree.cancelFolder")
+    private let include = WorkspaceInput(
+      "Files to include, e.g. src/**, *.ts", id: "workspace.tree.include")
+    private let exclude = WorkspaceInput(
+      "Files to exclude, e.g. **/test/**", id: "workspace.tree.exclude")
+    private var content: FileTreeToolbar?
+    private var reverse = false
+
+    override init(frame: NSRect) {
+      super.init(frame: frame)
+      root.lineBreakMode = .byTruncatingHead
+      root.identify("workspace.tree.root")
+      folder.submitted = { [weak self] in self?.openPath() }
+      folder.escaped = { [weak self] in self?.content?.cancelFolder() }
+      open.invoke = folder.submitted
+      cancel.invoke = folder.escaped
+      include.changed = { [weak self] in self?.content?.model.include = $0 }
+      exclude.changed = { [weak self] in self?.content?.model.exclude = $0 }
+      addSubview(controls)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    private func openPath() { content?.openFolder(folder.value) }
+
+    func show(_ next: FileTreeToolbar, direction: InterfaceDirection) {
+      let focus = content?.folderDraft == nil && next.folderDraft != nil
+      content = next
+      reverse = direction == .rightToLeft
+      root.align(reverse ? .right : .left)
+      root.value = next.root
+      display(root, when: !next.root.isEmpty)
+      controls.show(
+        next.model, isRefreshing: next.isRefreshing, refresh: next.refresh, rightToLeft: reverse,
+        folder: next.folderMenu.isAvailable ? next.folderMenu : nil)
+      for child in [folder, open, cancel] as [NSView] {
+        display(child, when: next.folderDraft != nil)
+      }
+      if focus, let path = next.folderDraft {
+        folder.value = path
+        folder.focus()
+      }
+      display(include, when: next.showsFilters)
+      display(exclude, when: next.showsFilters)
+      include.value = next.model.include
+      exclude.value = next.model.exclude
+      needsLayout = true
+    }
+
+    func height(for width: CGFloat) -> CGFloat {
+      guard let content else { return 0 }
+      return 34 + (content.root.isEmpty ? 0 : root.height(for: width - 16) + 4)
+        + (content.showsFilters ? 52 : 0) + (content.folderDraft == nil ? 0 : 26)
+    }
+
+    override func placeContents() {
+      guard let content else { return }
+      let width = max(0, bounds.width - 16)
+      var top: CGFloat = 6
+      func place(_ view: NSView, _ left: CGFloat, _ span: CGFloat, height: CGFloat = 22) {
+        view.place(
+          x: 8 + (reverse ? width - left - span : left), y: top, width: span, height: height)
+      }
+      if !content.root.isEmpty {
+        let height = root.height(for: width)
+        place(root, 0, width, height: height)
+        top += height + 4
+      }
+      place(controls, 0, width)
+      top += 26
+      if content.folderDraft != nil {
+        let cancelWidth = min(cancel.intrinsicContentSize.width, width / 3)
+        let openWidth = min(open.intrinsicContentSize.width, width / 3)
+        let fieldWidth = max(0, width - cancelWidth - openWidth - 8)
+        place(folder, 0, fieldWidth)
+        place(open, fieldWidth + 4, openWidth)
+        place(cancel, width - cancelWidth, cancelWidth)
+        top += 26
+      }
+      if content.showsFilters {
+        place(include, 0, width)
+        top += 26
+        place(exclude, 0, width)
+      }
+    }
+  }
+#else
+  import UIKit
+
+  extension MobileFileTreeControls {
+    func height(for width: CGFloat) -> CGFloat {
+      height(
+        width: width, root: !rootLabel.isHidden, folder: !path.isHidden, filters: !include.isHidden,
+        folderMenu: !folder.isHidden)
+    }
+  }
+#endif

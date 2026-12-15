@@ -85,12 +85,12 @@ struct SidebarSectionsTests {
   extension SidebarSectionsTests {
     @Test("The table reuses grouped rows until a row, status or local date changes")
     @MainActor func retainedGrouping() throws {
-      let groups = MacSidebarGroups()
+      let groups = SidebarGroups()
       let behavior = SidebarBehavior()
       var state = FamilyFixture.state()
       var calendar = Calendar(identifier: .gregorian)
       calendar.timeZone = try #require(TimeZone(identifier: "America/Los_Angeles"))
-      func current() -> MacSidebarGroups.Snapshot {
+      func current() -> SidebarGroups.Snapshot {
         let next = groups.snapshot(state, behavior: behavior, calendar: calendar)
         #expect(
           next.sections == SidebarSections.sections(behavior.holding(state), calendar: calendar))

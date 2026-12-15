@@ -1,12 +1,12 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
 
 @testable import OmnigentUIComponents
 
 /// The Tasks tab's stopping run and a step's Markdown description, and an automation that can't
 /// be shared and a new one that can't be created yet.
 extension LookFixtures {
-  static var tasksStopping: some View {
+  static func tasksStopping(in values: NativeViewContext) -> NativeView {
     let started = now.addingTimeInterval(-300)
     let list = TaskListState(
       planName: "Ship the JSON flag", updatedAt: started, summary: "1 of 3 finished",
@@ -27,7 +27,8 @@ extension LookFixtures {
     return TasksPanel(
       content: TasksPanelContent(
         state: .loaded(list), taskToShow: nil, perform: { _, _ in }, stop: {},
-        continuePlan: {}, showInChat: { _ in }, retry: {}, shown: {}))
+        continuePlan: {}, showInChat: { _ in }, retry: {}, shown: {})
+    ).makeView(in: values)
   }
 
   static let stepGoal = """
@@ -42,7 +43,7 @@ extension LookFixtures {
     **Details:** list the checks with `gh pr checks <number> --json name,state`.
     """
 
-  static var taskHistory: some View {
+  static func taskHistory(in values: NativeViewContext) -> NativeView {
     let started = now.addingTimeInterval(-600)
     let row = TaskRowState(
       id: "fix", number: 2, name: "Fix the failing checks", state: .running,
@@ -53,19 +54,23 @@ extension LookFixtures {
           id: "s1", label: "Started", state: .running, text: "Reading the logs", date: started,
           restarted: false)
       ])
-    return TaskHistoryView(row: row).padding(Theme.Spacing.medium)
+    let rows = InspectorTaskRows([row], expanded: [row.id], showsWorkflows: false)
+    return HistoryFixture(
+      row: row, formatted: rows.ids.contains(.formattedHistory(row.id)), in: values)
   }
 
-  static var legacyShareDetail: some View {
+  static func legacyShareDetail(in values: NativeViewContext) -> NativeView {
     var state = AutomationUXFixtures.detail
     state.shareDisabledReason = "This is a legacy automation. Recreate it to share it."
-    return AutomationDetailView(state: state, actions: AutomationUXFixtures.detailActions)
+    return AutomationDetailView(state: state, actions: AutomationUXFixtures.detailActions).makeView(
+      in: values)
   }
 
-  static var newAutomation: some View {
-    AutomationEditorSheet(
+  static func newAutomation(in values: NativeViewContext) -> NativeView {
+    return AutomationEditorSheet(
       draft: .constant(AutomationUXFixtures.scheduleDraft),
-      context: AutomationUXFixtures.editorContext(), save: {}, cancel: {})
+      context: AutomationUXFixtures.editorContext(), save: {}, cancel: {}
+    ).makeView(in: values)
   }
 }
 
@@ -78,33 +83,65 @@ extension LookFixtures {
   ]
 
   /// New project's Folder source with a working directory picked on the host.
-  static var newProjectFolder: some View {
+  static func newProjectFolder(in values: NativeViewContext) -> NativeView {
     var draft = ProjectRepositoryDraft()
     draft.targetID = "mac"
     draft.workspace = "/Users/dev/code/garden"
-    return newProject(draft)
+    return newProject(draft, in: values)
   }
 
   /// New project's Repository source, cloned into a folder Browse picked.
-  static var newProjectRepository: some View {
+  static func newProjectRepository(in values: NativeViewContext) -> NativeView {
     var draft = ProjectRepositoryDraft()
     draft.targetID = "mac"
     draft.fromRepository = true
     draft.url = "https://github.com/example/garden"
     draft.cloneParent = "~/code"
     draft.destination = "~/code/garden"
-    return newProject(draft)
+    return newProject(draft, in: values)
   }
 
-  private static func newProject(_ draft: ProjectRepositoryDraft) -> some View {
+  private static func newProject(_ draft: ProjectRepositoryDraft, in values: NativeViewContext)
+    -> NativeView
+  {
     var actions = ProjectCreationActions()
     actions.browse = { _, _ in .success(FolderListing(path: "/", parent: nil, folders: [])) }
     actions.cloneDestination = { _ in "~/garden" }
-    return Form {
-      TextField("Name", text: .constant("Garden"))
-      ProjectRepositoryFields(
-        choices: projectChoices, draft: .constant(draft), actions: actions, projectName: "Garden")
-    }
-    .formStyle(.grouped)
+    let name = ContentField("Name", text: .local("Garden"), in: values)
+    let repository = ProjectRepositoryFields(
+      choices: projectChoices, draft: .local(draft), actions: actions, projectName: "Garden")
+    return settings(
+      NativeStack(spacing: Theme.Spacing.medium, views: [name, repository.makeView(in: values)]))
+  }
+}
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+private final class HistoryFixture: NativeLayoutView {
+  private let history = TaskHistoryCard(frame: .zero)
+
+  init(row: TaskRowState, formatted: Bool, in context: NativeViewContext) {
+    super.init(frame: .zero)
+    addSubview(history)
+    history.updateFormattedGoal(formatted ? row : nil, environment: context)
+    history.show(row, environment: context)
+    history.heightChanged = { [weak self] _ in self?.invalidateMeasurement() }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    let width = limit.width ?? 480
+    return CGSize(width: width, height: history.place(width: width))
+  }
+
+  override func arrange(in rect: CGRect) {
+    _ = history.place(width: rect.width)
+    history.place(in: rect)
   }
 }

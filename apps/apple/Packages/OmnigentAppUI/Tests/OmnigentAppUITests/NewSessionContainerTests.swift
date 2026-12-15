@@ -1,11 +1,11 @@
 import AppKit
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
 import OmnigentViewTextReading
-import SwiftUI
 import Testing
 import UniformTypeIdentifiers
 
@@ -16,12 +16,11 @@ import UniformTypeIdentifiers
 @MainActor
 @Suite("New session page wiring", .serialized, .timeLimit(.minutes(1)))
 struct NewSessionContainerTests {
-  private static let hostMenu = CGPoint(x: 116, y: 423)
 
   /// The page in a window, its catalog read.
   private func page(
     _ server: AppServer, useThisMachine: UseThisMachineAction? = nil
-  ) async throws -> OffscreenWindow<AnyView> {
+  ) async throws -> OffscreenWindow<NSView> {
     SystemSideEffects.install()
     SystemSideEffects.reset()
     let row = sessionRow("conv_a", host: "mac", workspace: "/work/recent", updatedAt: 5)
@@ -30,8 +29,9 @@ struct NewSessionContainerTests {
     let connection = try await signedInStore(server)
     try await eventually("the session list") { connection.sessionList.isLoaded }
     let container = NewSessionContainer(connection: connection, form: try isolatedForm()) { _ in }
-    let screen = OffscreenWindow(
-      AnyView(container.environment(\.useThisMachine, useThisMachine)), width: 900, height: 700)
+    var context = NativeViewContext()
+    context.useThisMachine = useThisMachine
+    let screen = OffscreenWindow(container.makeView(in: context), width: 900, height: 700)
     try await settle(screen, until: "the folder listing") {
       !server.requests("GET", "/v1/hosts/mac/filesystem").isEmpty
     }
@@ -57,7 +57,8 @@ struct NewSessionContainerTests {
   func noCore() async throws {
     let connection = ConnectionStore(startupError: .InvalidState(message: "No keychain"))
     let screen = OffscreenWindow(
-      NewSessionContainer(connection: connection, form: try isolatedForm()) { _ in }, width: 700,
+      NewSessionContainer(connection: connection, form: try isolatedForm()) { _ in }.makeView(
+        in: .init()), width: 700,
       height: 500)
     defer { screen.close() }
     try await settle(screen, untilShowing: "Cannot Start Sessions")
@@ -71,11 +72,13 @@ struct NewSessionContainerTests {
     defer { screen.close() }
     try screen.choose(
       "Connect new host\u{2026}",
-      in: menu(screen, at: Self.hostMenu, offering: "Connect new host\u{2026}"))
+      in: menu(
+        screen, at: try center(of: "composer-host", in: screen),
+        offering: "Connect new host\u{2026}"))
     try await settle(screen, untilShowing: "Run this on the machine the agents should work on:")
     #expect(!(try screen.shows("Use This Mac")), "only where the edition can run hosts")
     let before = server.requests("GET", "/v1/hosts").count
-    try screen.clickControl(at: 2)  // Done, in the sheet's toolbar.
+    try click("Done", in: screen)
     try await settle(screen, until: "the catalog read") {
       server.requests("GET", "/v1/hosts").count > before
     }
@@ -92,9 +95,11 @@ struct NewSessionContainerTests {
     defer { screen.close() }
     try screen.choose(
       "Connect new host\u{2026}",
-      in: menu(screen, at: Self.hostMenu, offering: "Connect new host\u{2026}"))
+      in: menu(
+        screen, at: try center(of: "composer-host", in: screen),
+        offering: "Connect new host\u{2026}"))
     try await settle(screen, untilShowing: "Use This Mac")
-    try screen.clickControl(at: 2)  // After the sheet's Close and the command's Copy.
+    try click("connect-host-this-machine", in: screen)
     try await settle(screen, untilShowing: "Connecting this Mac")
     #expect(asked.urls.count == 1)
   }

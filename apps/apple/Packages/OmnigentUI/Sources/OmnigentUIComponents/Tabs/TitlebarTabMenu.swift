@@ -1,40 +1,5 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
-
-  /// A titlebar tab's context menu. The toolbar answers a secondary click on its items with its
-  /// own "Icon and Text" menu before SwiftUI's `contextMenu` sees the click, so the click is
-  /// taken here first and the tab's menu is shown in its place.
-  struct TitlebarTabMenu<Items: View>: NSViewRepresentable {
-    var willOpen: @MainActor () -> Void = {}
-    @ViewBuilder let items: () -> Items
-    @Environment(\.copyWithConfirmation) private var copy
-
-    func makeNSView(context: Context) -> TitlebarMenuClickView {
-      let view = TitlebarMenuClickView()
-      view.makeMenu = makeMenu
-      return view
-    }
-
-    func updateNSView(_ view: TitlebarMenuClickView, context: Context) {
-      view.makeMenu = makeMenu
-    }
-
-    static func dismantleNSView(_ view: TitlebarMenuClickView, coordinator: ()) {
-      view.stop()
-    }
-
-    /// The menu is built when it opens, so it shows the tab as it is then.
-    private var makeMenu: @MainActor () -> NSMenu {
-      let items = items
-      let copy = copy
-      let willOpen = willOpen
-      return {
-        willOpen()
-        return NSHostingMenu(rootView: items().environment(\.copyWithConfirmation, copy))
-      }
-    }
-  }
 
   /// Shows a menu for a secondary click inside its visible frame. It takes no clicks itself.
   final class TitlebarMenuClickView: NSView {

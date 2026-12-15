@@ -1,7 +1,6 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
   @testable import OmnigentAuthUI
 
@@ -31,7 +30,7 @@
       editor.setMarkedText(
         "編", selectedRange: NSRange(location: 1, length: 0), replacementRange: position)
       let marked = editor.markedRange()
-      screen.host.rootView = flow(spy: latest, urls: [another, current], prefill: current)
+      try screen.show(flow(spy: latest, urls: [another, current], prefill: current))
       await screen.settleTasks()
       #expect(field.currentEditor() === editor && editor.hasMarkedText())
       #expect(editor.markedRange() == marked && editor.string == current + "編")
@@ -59,8 +58,9 @@
       let bounds = primary.convert(primary.bounds, to: screen.host)
       let menu = try #require(try screen.contextMenu(at: CGPoint(x: bounds.midX, y: bounds.midY)))
       #expect(screen.window.makeFirstResponder(primary))
-      screen.host.rootView = flow(
-        spy: latest, urls: ["https://another.example.com", url], prefill: url)
+      try screen.show(
+        flow(
+          spy: latest, urls: ["https://another.example.com", url], prefill: url))
       await screen.settleTasks()
       #expect(screen.window.firstResponder === primary)
       try screen.choose("Forget Server", in: menu)
@@ -77,15 +77,13 @@
         directory: .init(), prefill: "", banner: nil, validator: .preview, actions: spy.actions(),
         back: { returns += 1 })
       let screen = OffscreenWindow(
-        picker.environment(\.layoutDirection, .rightToLeft).environment(
-          \.horizontalSizeClass, .regular), width: 360, height: 420)
+        picker, options: .rightToLeft(compact: false), width: 360, height: 420)
       defer { screen.close() }
       let buttons = screen.allViews.compactMap { $0 as? NSButton }
       let connect = try #require(buttons.first { $0.accessibilityIdentifier() == "auth.connect" })
       let back = try #require(buttons.first { $0.accessibilityIdentifier() == "auth.back" })
       #expect(connect.frame.maxX <= back.frame.minX)
-      screen.host.rootView = picker.environment(\.layoutDirection, .rightToLeft).environment(
-        \.horizontalSizeClass, .compact)
+      try screen.show(picker, options: .rightToLeft(compact: true))
       screen.settle()
       #expect(connect.frame.width == back.frame.width && connect.frame.maxY < back.frame.minY)
       try screen.pressEscape()
@@ -110,8 +108,9 @@
       let selection = NSRange(location: 8, length: 4)
       editor.setSelectedRange(selection)
       let source = "**Access** \u{202E}denied\nAsk the server owner for an invitation."
-      screen.host.rootView = picker(
-        .error(.init(category: .auth, message: "Sign-in refused.", serverReason: source)))
+      try screen.show(
+        picker(
+          .error(.init(category: .auth, message: "Sign-in refused.", serverReason: source))))
       screen.settle()
       let reason = try #require(
         screen.allViews.compactMap { $0 as? NSTextField }.first {
@@ -125,7 +124,7 @@
       let fieldFrame = field.convert(field.bounds, to: screen.host)
       #expect(!reasonFrame.intersects(fieldFrame))
       #expect(editor === field.currentEditor() && editor.selectedRange() == selection)
-      screen.host.rootView = picker(nil)
+      try screen.show(picker(nil))
       screen.settle()
       #expect(unsafe reason.window == nil)
       #expect(editor === field.currentEditor() && editor.string == current)
@@ -143,7 +142,7 @@
       editor.setMarkedText(
         "編", selectedRange: NSRange(location: 1, length: 0),
         replacementRange: NSRange(location: 0, length: 0))
-      screen.host.rootView = flow(spy: spy, urls: [], prefill: updated)
+      try screen.show(flow(spy: spy, urls: [], prefill: updated))
       await screen.settleTasks()
       #expect(editor.hasMarkedText() && editor.string == "編")
       editor.insertText("編集", replacementRange: editor.markedRange())

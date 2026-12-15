@@ -1,4 +1,4 @@
-import SwiftUI
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
@@ -12,15 +12,17 @@ import SwiftUI
 /// `isFocused` follows the keyboard and, set to `true`, puts the keyboard in the field.
 struct SearchField {
   let prompt: String
-  @Binding var text: String
+  @NativeValue var text: String
   var identifier: String?
-  var isFocused: Binding<Bool>?
+  var isFocused: NativeValue<Bool>?
   var submit: (@MainActor () -> Void)?
   var escape: (@MainActor () -> Bool)?
+  /// Moves the result selection forward for Down or backward for Up.
+  var moveSelection: (@MainActor (Bool) -> Void)?
 
   init(
-    _ prompt: String, text: Binding<String>, identifier: String? = nil,
-    isFocused: Binding<Bool>? = nil, submit: (@MainActor () -> Void)? = nil,
+    _ prompt: String, text: NativeValue<String>, identifier: String? = nil,
+    isFocused: NativeValue<Bool>? = nil, submit: (@MainActor () -> Void)? = nil,
     escape: (@MainActor () -> Bool)? = nil
   ) {
     self.prompt = prompt
@@ -54,8 +56,9 @@ struct SearchField {
 }
 
 #if os(macOS)
-  extension SearchField: NSViewRepresentable {
-    func makeNSView(context: Context) -> MacSearchField.Field {
+  extension SearchField: NativeControlConfiguration {
+    typealias Control = MacSearchField.Field
+    func makeControl(context: Context) -> MacSearchField.Field {
       makeTextField(delegate: context.coordinator)
     }
 
@@ -68,10 +71,10 @@ struct SearchField {
       return view
     }
 
-    func updateNSView(_ view: MacSearchField.Field, context: Context) {
+    func refresh(_ view: MacSearchField.Field, context: Context) {
       update(
         view, coordinator: context.coordinator, enabled: context.environment.isEnabled,
-        size: Self.controlSize(context.environment.controlSize))
+        size: context.environment.controlSize)
     }
 
     func update(
@@ -89,14 +92,6 @@ struct SearchField {
       view.requestFocus()
     }
 
-    private static func controlSize(_ size: ControlSize) -> NSControl.ControlSize {
-      switch size {
-      case .mini: .mini
-      case .small: .small
-      case .large, .extraLarge: .large
-      default: .regular
-      }
-    }
   }
 
   extension SearchField.Coordinator: NSSearchFieldDelegate {
@@ -117,6 +112,10 @@ struct SearchField {
     ) -> Bool {
       guard !textView.hasMarkedText() else { return false }
       switch selector {
+      case #selector(NSResponder.moveUp(_:)), #selector(NSResponder.moveDown(_:)):
+        guard let move = field.moveSelection else { return false }
+        move(selector == #selector(NSResponder.moveDown(_:)))
+        return true
       case #selector(NSResponder.insertNewline(_:)):
         guard let submit = field.submit else { return false }
         submit()
@@ -129,8 +128,9 @@ struct SearchField {
     }
   }
 #else
-  extension SearchField: UIViewRepresentable {
-    func makeUIView(context: Context) -> UISearchTextField {
+  extension SearchField: NativeControlConfiguration {
+    typealias Control = UISearchTextField
+    func makeControl(context: Context) -> UISearchTextField {
       makeTextField(delegate: context.coordinator)
     }
 
@@ -150,14 +150,14 @@ struct SearchField {
 
     /// The width offered and the field's own height: a text field otherwise stretches to the
     /// height a stack offers it.
-    func sizeThatFits(
-      _ proposal: ProposedViewSize, uiView view: UISearchTextField, context: Context
+    func measure(
+      _ proposal: ControlSizeLimit, control view: UISearchTextField, context: Context
     ) -> CGSize? {
       let natural = view.intrinsicContentSize
       return CGSize(width: proposal.width ?? natural.width, height: natural.height)
     }
 
-    func updateUIView(_ view: UISearchTextField, context: Context) {
+    func refresh(_ view: UISearchTextField, context: Context) {
       update(view, coordinator: context.coordinator, enabled: context.environment.isEnabled)
     }
 

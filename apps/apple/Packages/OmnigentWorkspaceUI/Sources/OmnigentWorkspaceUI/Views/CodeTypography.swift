@@ -1,9 +1,15 @@
 public import Foundation
 public import Observation
-public import SwiftUI
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// Settings › Appearance › Code typography, under the web's keys: the code font's size, family
-/// and weight for code blocks, files and diffs. Views read ``font(size:)`` in their bodies, so a
+/// and weight for code blocks, files and diffs. Views read ``nativeFont(size:)`` in their bodies, so a
 /// change redraws them.
 @Observable
 public final class CodeTypography {
@@ -72,23 +78,11 @@ public final class CodeTypography {
   /// How much larger than the default the code font is.
   public var scale: Double { size / Self.defaultSize }
 
-  /// The code font for a view whose default size is `base` points.
-  /// - Parameter base: The view's size at the default setting.
-  /// - Returns: The font.
-  public func font(size base: Double) -> Font {
-    let points = (base * scale).rounded()
-    let weight: Font.Weight = isHeavier ? .medium : .regular
-    guard !family.isEmpty else { return .system(size: points, weight: weight, design: .monospaced) }
-    return .custom(family, size: points).weight(weight)
-  }
-}
-
-extension CodeTypography {
   /// The same settings in a platform text control.
-  func nativeFont(size base: CGFloat) -> PlatformFont {
+  public func nativeFont(size base: CGFloat) -> NativeFont {
     let points = (base * scale).rounded()
-    let weight: PlatformFont.Weight = isHeavier ? .medium : .regular
-    if !family.isEmpty, let custom = PlatformFont(name: family, size: points) { return custom }
+    let weight: NativeFont.Weight = isHeavier ? .medium : .regular
+    if !family.isEmpty, let custom = NativeFont(name: family, size: points) { return custom }
     return .monospacedSystemFont(ofSize: points, weight: weight)
   }
 }

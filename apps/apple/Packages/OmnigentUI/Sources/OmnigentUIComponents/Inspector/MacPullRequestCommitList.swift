@@ -1,13 +1,15 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
-  struct MacPullRequestCommitList: NSViewRepresentable {
+  struct MacPullRequestCommitList: NativeControlConfiguration {
     let history: PullRequestCommitHistory
 
+    typealias Coordinator = MacCommitHistoryController
     func makeCoordinator() -> MacCommitHistoryController { MacCommitHistoryController() }
-    func makeNSView(context: Context) -> NSScrollView { context.coordinator.scrollView }
-    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+    typealias Control = NSScrollView
+    func makeControl(context: Context) -> NSScrollView { context.coordinator.scrollView }
+    func refresh(_ scrollView: NSScrollView, context: Context) {
       context.coordinator.update(history, environment: context.environment)
     }
   }
@@ -39,7 +41,7 @@
       return scroll
     }()
 
-    func update(_ next: PullRequestCommitHistory, environment: EnvironmentValues) {
+    func update(_ next: PullRequestCommitHistory, environment: NativeViewContext) {
       let previous = history
       history = next
       let style = PullRequestCommitCard.Style(environment)

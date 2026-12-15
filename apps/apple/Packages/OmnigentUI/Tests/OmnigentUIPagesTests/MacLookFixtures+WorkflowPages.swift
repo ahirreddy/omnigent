@@ -1,4 +1,5 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
 
 @testable import OmnigentUIComponents
 
@@ -7,57 +8,56 @@ extension LookFixtures {
 
   /// A Workflows screen, under a window root's appearance so controls take the theme's accent as
   /// they do in the app.
-  @MainActor static func workflows(_ screen: LookScreen) -> AnyView {
+  @MainActor static func workflows(_ screen: LookScreen, in values: NativeViewContext) -> NativeView
+  {
     switch screen {
     case .workflowsEmpty:
       var empty = WorkflowsViewState(yours: WorkflowListState())
       empty.offersAutomations = true
-      return themed(WorkflowsView(state: empty, actions: listActions))
+      return WorkflowsView(state: empty, actions: listActions).makeView(in: values)
     case .workflowDetail:
-      return themed(detail(PreviewData.workflowDetail))
+      return detail(PreviewData.workflowDetail).makeView(in: values)
     case .workflowDetailProposal:
       var state = PreviewData.workflowDetail
       state.proposedDescription =
         "Rerun the suite three times, file an issue for each flaky test, and open a PR for the clear fixes."
       state.hasUnsavedPlan = true
       state.canRun = false
-      return themed(detail(state))
+      return detail(state).makeView(in: values)
     case .workflowDetailDraft:
       var state = WorkflowDetailState(
         id: "wf_release", name: "Draft release notes",
         description: "Collect the merged pull requests since the last tag and draft the notes.")
       state.isDraft = true
       state.share = .enabled
-      return themed(
-        WorkflowDetailView(
-          state: state, actions: detailActions,
-          planner: WorkflowPlannerPanel(
-            title: "Create plan", expanded: .constant(false), openSession: nil, close: {},
-            content: { WorkflowPlannerStart(start: {}) })))
+      return WorkflowDetailView(
+        state: state, actions: detailActions,
+        planner: WorkflowPlannerPanel(
+          title: "Create plan", expanded: .constant(false), openSession: nil, close: {},
+          content: { WorkflowPlannerStart(start: {}).makeView(in: values) }
+        ).makeView(in: values)
+      ).makeView(in: values)
     case .workflowDetailShared:
       var state = PreviewData.workflowDetail
       state.sharedBy = "Ada Lovelace"
       state.automations = nil
       state.runs = .loaded([])
       state.hasMoreRuns = false
-      return themed(detail(state))
+      return detail(state).makeView(in: values)
     case .workflowNew:
-      return themed(NewWorkflowSheet(create: { _ in nil }, nameTaken: { _ in false }, close: {}))
+      return NewWorkflowSheet(create: { _ in nil }, nameTaken: { _ in false }, close: {}).makeView(
+        in: values)
     case .workflowRunSheet:
-      return themed(RunWorkflowSheet(source: runSource, close: {}))
+      return RunWorkflowSheet(source: runSource, close: {}).makeView(in: values)
     case .workflowTasks:
-      return themed(workflowTasks)
+      return workflowTasks.makeView(in: values)
     default:
-      return themed(WorkflowsView(state: PreviewData.workflows, actions: listActions))
+      return WorkflowsView(state: PreviewData.workflows, actions: listActions).makeView(in: values)
     }
   }
 
-  @MainActor private static func themed(_ view: some View) -> AnyView {
-    AnyView(view.omnigentAppearance(.omni))
-  }
-
-  @MainActor private static func detail(_ state: WorkflowDetailState) -> some View {
-    WorkflowDetailView(state: state, actions: detailActions, planner: EmptyView?.none)
+  @MainActor private static func detail(_ state: WorkflowDetailState) -> WorkflowDetailView {
+    WorkflowDetailView(state: state, actions: detailActions, planner: nil)
   }
 
   /// Run a workflow's saved workflows: the caller's with a plan and one shared with them.
@@ -76,7 +76,7 @@ extension LookFixtures {
   }
 
   /// The Tasks tab of a workflow's run: its plan on the graph and Save as workflow.
-  @MainActor static var workflowTasks: some View {
+  @MainActor static var workflowTasks: TasksPanel {
     let started = now.addingTimeInterval(-300)
     let list = TaskListState(
       planName: "Triage flaky tests", updatedAt: started, summary: "2 of 4 finished",

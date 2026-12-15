@@ -1,5 +1,5 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
   final class MobileToolDiffView: UIScrollView {
@@ -37,8 +37,8 @@
     }
 
     func show(
-      _ lines: ArraySlice<DiffSummary.Line>, font: Font, wraps: Bool,
-      in environment: EnvironmentValues
+      _ lines: ArraySlice<DiffSummary.Line>, font: NativeFont, wraps: Bool,
+      in environment: NativeViewContext
     ) {
       let changed = document.show(
         lines, font: font, in: environment, selection: text.selectedRange

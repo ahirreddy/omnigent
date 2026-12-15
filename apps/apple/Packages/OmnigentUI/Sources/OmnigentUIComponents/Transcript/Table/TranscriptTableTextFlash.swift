@@ -1,7 +1,8 @@
+import OmnigentPlatform
+
 #if os(macOS)
   import AppKit
   import Observation
-  import SwiftUI
 
   /// A native chat row that can be highlighted when a link opens its message.
   @MainActor
@@ -69,7 +70,7 @@
     /// The warning color at the flash's strength for the transcript's light or dark look.
     private func flashColor() -> CGColor? {
       guard let values = style.environment.values else { return nil }
-      let warning = NSColor(Color(ThemeColor.warning.resolve(in: values).resolve(in: values)))
+      let warning = ThemeColor.warning.resolve(in: values)
       return warning.withAlphaComponent(values.colorScheme == .dark ? 0.24 : 0.16).cgColor
     }
 
@@ -92,8 +93,7 @@
   }
 
   extension TranscriptTableController {
-    /// Follows the window's linked-message flash: the text cell showing the flashed row tints,
-    /// as a SwiftUI row reading the focus does.
+    /// Tint the visible message named by the window’s linked-message focus.
     func watchFlash() {
       guard !awaitsFlash, let focus = environment.values?.transcriptFocus else { return }
       awaitsFlash = true

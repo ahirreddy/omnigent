@@ -1,11 +1,47 @@
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
-import SwiftUI
 
 /// Keeps the Inbox badge's counts current while the window shows, as the web's sidebar does: the
 /// server's feeds every five minutes, and file comments whenever a session's count changes.
-struct InboxFeedsPolling: ViewModifier {
-  let connection: ConnectionStore
+final class InboxFeedsPolling {
+  private let feeds = NativeObservation()
+  private let comments = NativeObservation()
+  private var polling: Task<Void, Never>?
+  private var reading: Task<Void, Never>?
+
+  init(connection: ConnectionStore) {
+    feeds.bind {
+      Self.feedsSignature(connection)
+    } update: { [weak self] _ in
+      guard let self else { return }
+      polling?.cancel()
+      guard let pages = connection.pages, connection.connectedServer != nil else { return }
+      pages.bindSeenComments(key: Self.seenCommentsKey(connection))
+      pages.feeds.bindReadFailures(key: Self.readFailuresKey(connection))
+      polling = Task {
+        while !Task.isCancelled {
+          await pages.refreshInboxFeeds()
+          try? await Task.sleep(for: Self.interval)
+        }
+      }
+    }
+    comments.bind {
+      Self.commentSignature(connection)
+    } update: { [weak self] _ in
+      guard let self else { return }
+      reading?.cancel()
+      reading = Task {
+        guard !Task.isCancelled else { return }
+        await connection.pages?.refreshComments(Array(connection.sessionList.sessionsByID.values))
+      }
+    }
+  }
+
+  isolated deinit {
+    polling?.cancel()
+    reading?.cancel()
+  }
 
   /// How often the feeds are read again (the web's `refetchInterval`).
   static let interval: Duration = .seconds(300)
@@ -26,31 +62,16 @@ struct InboxFeedsPolling: ViewModifier {
 
   /// The server, account and feeds offered, and each return of the connection: a change starts
   /// the reads again.
-  private var feedsSignature: String {
+  private static func feedsSignature(_ connection: ConnectionStore) -> String {
     let offered = connection.pages?.offered
     return "\(Self.owner(connection)):\(offered?.inboxItems == true):"
       + "\(offered?.automationInbox == true):\(connection.health.reconnections)"
   }
 
   /// Sessions with comments and their counts.
-  private var commentSignature: [String] {
+  static func commentSignature(_ connection: ConnectionStore) -> [String] {
     connection.sessionList.sessionsByID.values.filter { $0.commentsCount > 0 }
       .map { "\($0.id):\($0.commentsCount)" }.sorted()
   }
 
-  func body(content: Content) -> some View {
-    content
-      .task(id: feedsSignature) {
-        guard let pages = connection.pages, connection.connectedServer != nil else { return }
-        pages.bindSeenComments(key: Self.seenCommentsKey(connection))
-        pages.feeds.bindReadFailures(key: Self.readFailuresKey(connection))
-        while !Task.isCancelled {
-          await pages.refreshInboxFeeds()
-          try? await Task.sleep(for: Self.interval)
-        }
-      }
-      .task(id: commentSignature) {
-        await connection.pages?.refreshComments(Array(connection.sessionList.sessionsByID.values))
-      }
-  }
 }

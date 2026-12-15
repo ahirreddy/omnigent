@@ -2,42 +2,11 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
-
-  /// Shows what the appearance host gave the views below it.
-  private struct WindowStyleReader: View {
-    @Environment(\.transcriptAppearance) private var appearance
-    @Environment(\.transcriptWindow) private var window
-
-    var body: some View {
-      VStack {
-        Text(verbatim: appearance.isCLI ? "style is cli" : "style is chat")
-        Text(
-          verbatim: window == nil ? "no controls" : "controls for \(window?.style.rawValue ?? "")")
-      }
-    }
-  }
-
-  /// Presents Appearance as iPhone and iPad do: a sheet with a Done button.
-  private struct AppearanceSheetHost: View {
-    let preferences: ThemePreferences
-    @State private var isPresented = true
-
-    init(preferences: ThemePreferences) {
-      self.preferences = preferences
-    }
-
-    var body: some View {
-      Text(verbatim: isPresented ? "sheet is up" : "sheet went away")
-        .sheet(isPresented: $isPresented) {
-          AppearanceSettingsView(preferences: preferences).frame(width: 500, height: 400)
-        }
-    }
-  }
 
   @Suite("Transcript settings", .serialized)
   @MainActor
@@ -50,9 +19,9 @@
       try #require(UserDefaults(suiteName: "transcript-settings-\(UUID().uuidString)"))
     }
 
-    private func settings(_ preferences: TranscriptPreferences) -> OffscreenWindow<AnyView> {
+    private func settings(_ preferences: TranscriptPreferences) -> OffscreenWindow<NSView> {
       transcriptScreen(
-        Form { TranscriptSettingsSection(preferences: preferences) }.formStyle(.grouped),
+        { TranscriptSettingsSection(preferences: preferences).makeView(in: $0) },
         width: 620, height: 500)
     }
 
@@ -111,7 +80,7 @@
       #expect(preferences.fontSize == TranscriptAppearance.fontSizes.upperBound)
     }
 
-    private func stepUp(_ stepper: NSStepper, on screen: OffscreenWindow<AnyView>) throws {
+    private func stepUp(_ stepper: NSStepper, on screen: OffscreenWindow<NSView>) throws {
       let frame = stepper.convert(stepper.bounds, to: screen.host)
       try screen.click(CGPoint(x: frame.midX, y: frame.midY - frame.height / 4))
     }
@@ -160,14 +129,39 @@
     func followsDevice() throws {
       let preferences = TranscriptPreferences(defaults: try privateDefaults())
       preferences.style = .chat
-      let screen = transcriptScreen(WindowStyleReader().transcriptAppearance(from: preferences))
-      defer { screen.close() }
-      #expect(try screen.shows("style is chat"))
-      #expect(try screen.shows("controls for chat"))
+      var context = NativeViewContext()
+      context.transcriptAppearance(from: preferences)
+      #expect(!context.transcriptAppearance.isCLI)
+      #expect(context.transcriptWindow?.style == .chat)
       preferences.style = .cli
-      screen.settle()
-      #expect(try screen.shows("style is cli"))
-      #expect(try screen.shows("controls for cli"))
+      context.transcriptAppearance(from: preferences)
+      #expect(context.transcriptAppearance.isCLI)
+      #expect(context.transcriptWindow?.style == .cli)
+    }
+
+    @Test("A restored AppKit style overrides the device until the window clears its choice")
+    func restoredAppKitStyle() throws {
+      let style = NativeValue.local("cli")
+      let preferences = TranscriptPreferences(defaults: try privateDefaults())
+      preferences.style = .chat
+      var context = NativeViewContext()
+      context.windowTranscriptStyle = style
+      context.transcriptAppearance(from: preferences)
+      #expect(context.transcriptAppearance.isCLI)
+      #expect(context.transcriptWindow?.style == .cli)
+      style.value = ""
+      context.transcriptAppearance(from: preferences)
+      #expect(!context.transcriptAppearance.isCLI)
+      #expect(context.transcriptWindow?.style == .chat)
+    }
+
+    private func titleMenu(
+      window: TranscriptWindowControls? = nil, appearance: OpenAppearanceSettingsAction? = nil
+    ) -> NSMenu {
+      let menu = NSMenu()
+      let source = TranscriptTitleMenu(window: window, openAppearance: appearance)
+      MacTabMenu.append(transcriptTitleMenuItems(source), to: menu)
+      return menu
     }
 
     @Test("The title menu switches this window's style; the device's own style clears the choice")
@@ -176,28 +170,19 @@
       preferences.style = .chat
       var stored = ""
       let store = TranscriptWindowStyleStore()
-      store.storage = Binding(get: { stored }, set: { stored = $0 })
+      store.storage = NativeValue(get: { stored }, set: { stored = $0 })
 
-      let onChat = transcriptScreen(
-        transcriptTitleMenuItems(
-          TranscriptTitleMenu(
-            window: TranscriptWindowControls(style: .chat, preferences: preferences, window: store),
-            openAppearance: nil)))
-      defer { onChat.close() }
-      #expect(try onChat.shows("Use CLI Style"))
-      #expect(try !onChat.shows("Appearance\u{2026}"))
-      try onChat.clickControl(at: 0)
+      let onChat = titleMenu(
+        window: TranscriptWindowControls(style: .chat, preferences: preferences, window: store))
+      try #require(titles(of: onChat) == ["Use CLI Style"])
+      onChat.performActionForItem(at: 0)
       #expect(stored == TranscriptStyle.cli.rawValue)
       #expect(preferences.style == .chat)
 
-      let onCLI = transcriptScreen(
-        transcriptTitleMenuItems(
-          TranscriptTitleMenu(
-            window: TranscriptWindowControls(style: .cli, preferences: preferences, window: store),
-            openAppearance: nil)))
-      defer { onCLI.close() }
-      #expect(try onCLI.shows("Use Chat Style"))
-      try onCLI.clickControl(at: 0)
+      let onCLI = titleMenu(
+        window: TranscriptWindowControls(style: .cli, preferences: preferences, window: store))
+      try #require(titles(of: onCLI) == ["Use Chat Style"])
+      onCLI.performActionForItem(at: 0)
       #expect(stored.isEmpty)
     }
 
@@ -221,9 +206,12 @@
             window: store))
     }
 
-    @Test("A window without its scene's storage ignores a style change instead of crashing")
+    @Test("A window without restoration storage remembers its own style")
     func storeWithoutStorage() {
-      TranscriptWindowStyleStore().setStyle("cli")
+      let store = TranscriptWindowStyleStore()
+      store.setStyle("cli")
+      #expect(store.style == "cli")
+      #expect(TranscriptWindowStyleStore().style.isEmpty)
     }
 
     @Test("The title menu's Appearance item opens the host's settings")
@@ -231,13 +219,9 @@
       let presenter = AppearanceSettingsPresenter()
       let log = HostLog()
       presenter.open = { log.add("opened") }
-      let screen = transcriptScreen(
-        transcriptTitleMenuItems(
-          TranscriptTitleMenu(
-            window: nil, openAppearance: OpenAppearanceSettingsAction(presenter: presenter))))
-      defer { screen.close() }
-      #expect(try !screen.shows("Use CLI Style"))
-      try screen.clickControl(at: 0)
+      let menu = titleMenu(appearance: OpenAppearanceSettingsAction(presenter: presenter))
+      try #require(titles(of: menu) == ["Appearance…"])
+      menu.performActionForItem(at: 0)
       #expect(log.entries == ["opened"])
       let samePresenter = OpenAppearanceSettingsAction(presenter: presenter)
       #expect(OpenAppearanceSettingsAction(presenter: presenter) == samePresenter)
@@ -253,47 +237,36 @@
     @Test("The appearance host publishes the settings action and preferences to what's below")
     func appearanceHost() throws {
       let preferences = ThemePreferences(defaults: try privateDefaults())
-      let seen = AppearanceHostProbe.Seen()
-      let screen = transcriptScreen(
-        AppearanceHostProbe(seen: seen).appearanceSettings(preferences))
-      defer { screen.close() }
-      screen.settle()
-      #expect(seen.preferences === preferences)
-      #expect(seen.hasOpenAction)
+      var context = NativeViewContext()
+      context.appearanceSettings(preferences)
+      #expect(context.themePreferences === preferences)
+      #expect(context.openAppearanceSettings != nil)
+      #expect(context.transcriptWindow?.preferences === preferences.transcript)
     }
 
     @Test("Appearance as its own screen shows the settings, and Done dismisses it")
     func appearanceScreen() throws {
       let preferences = ThemePreferences(defaults: try privateDefaults())
-      let screen = transcriptScreen(AppearanceSheetHost(preferences: preferences))
+      let root = NSTextField(labelWithString: "sheet is up")
+      let screen = transcriptScreen(root, width: 620, height: 520)
       defer { screen.close() }
+      let context = NativeViewContext(view: root)
+      context.presentSheet(
+        "Appearance", size: CGSize(width: 500, height: 400),
+        onDismiss: { root.stringValue = "sheet went away" },
+        content: { AppearanceSettingsView(preferences: preferences).makeView(in: $0) })
       screen.settle()
       #expect(screen.window.attachedSheet != nil)
       #expect(try screen.shows("Transcript"))
-      #expect(try screen.shows("Done"))
-      try screen.press(keyCode: 36, characters: "\r")
+      let done = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "sheet-done"
+        })
+      #expect(done.title == "Done")
+      try screen.click(done)
       screen.settle()
       #expect(screen.window.attachedSheet == nil)
       #expect(try screen.shows("sheet went away"))
-    }
-  }
-
-  /// Reads what ``SwiftUICore/View/appearanceSettings(_:)`` publishes.
-  private struct AppearanceHostProbe: View {
-    @MainActor
-    final class Seen {
-      var preferences: ThemePreferences?
-      var hasOpenAction = false
-    }
-
-    let seen: Seen
-    @Environment(\.openAppearanceSettings) private var open
-    @Environment(\.themePreferences) private var preferences
-
-    var body: some View {
-      seen.preferences = preferences
-      seen.hasOpenAction = open != nil
-      return Text("below the host")
     }
   }
 #endif

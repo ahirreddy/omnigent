@@ -2,11 +2,21 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
+
+  extension OffscreenWindow where Content == NSView {
+    /// The tracking band overlays the document without accepting its clicks.
+    func revealJumpToTop() async throws {
+      let controls = try #require(
+        allViews.compactMap { $0 as? MacTranscriptNavigation.Buttons }.first)
+      try controls.hoveredByPointer(true, at: CGPoint(x: controls.bounds.midX, y: 40))
+      await settleTasks(limit: .milliseconds(100))
+    }
+  }
 
   @Suite("Transcript history and links", .serialized)
   @MainActor
@@ -31,10 +41,12 @@
     func screen(
       _ conversation: LiveConversation, rows: LiveRowsSource? = nil,
       actions: ConversationActions = ConversationActions(), focus: TranscriptFocus? = nil
-    ) async throws -> (OffscreenWindow<AnyView>, TranscriptScrollDriver) {
+    ) async throws -> (OffscreenWindow<NSView>, TranscriptScrollDriver) {
       let window = transcriptScreen(
-        LiveTranscriptHost(conversation: conversation, actions: actions, rows: rows?.reader)
-          .environment(\.transcriptFocus, focus),
+        { context in
+          LiveTranscriptHost(conversation: conversation, actions: actions, rows: rows?.reader)
+            .makeView(in: context.setting(\.transcriptFocus, focus))
+        },
         width: Self.width, height: Self.height)
       try await letTasksRun(window, milliseconds: 200)
       return (window, TranscriptScrollDriver(screen: window))
@@ -74,7 +86,7 @@
     }
 
     /// The history header's button: above the first row and wider than the round Jump to top.
-    private func loadEarlierButton(on window: OffscreenWindow<AnyView>) throws -> CGRect {
+    private func loadEarlierButton(on window: OffscreenWindow<NSView>) throws -> CGRect {
       try #require(window.controlFrames.first { $0.width > 28 && $0.width < 400 && $0.minY < 100 })
     }
 
@@ -124,7 +136,7 @@
       try window.click(top)
       #expect(viewport.offset > 100)
       viewport.move(to: viewport.offset - 50)
-      try window.hover(CGPoint(x: Self.width / 2, y: 40))
+      try await window.revealJumpToTop()
       try window.click(top)
       #expect(await window.waitUntil { viewport.offset < 30 })
     }
@@ -136,7 +148,7 @@
       defer { window.close() }
       viewport.move(to: viewport.offset - 50)
       log.clear()
-      try window.hover(CGPoint(x: Self.width / 2, y: 40))
+      try await window.revealJumpToTop()
       try window.click(CGPoint(x: Self.width / 2, y: 22))
       #expect(log.entries == ["older"])
 
@@ -167,7 +179,7 @@
       defer { window.close() }
       viewport.move(to: viewport.offset - 50)
       log.clear()
-      try window.hover(CGPoint(x: Self.width / 2, y: 40))
+      try await window.revealJumpToTop()
       try window.click(CGPoint(x: Self.width / 2, y: 22))
       #expect(log.entries == ["older"])
       conversation.state.isLoadingHistory = true
@@ -301,15 +313,14 @@
       defer { window.close() }
       // The whole reply as one string: the transcript draws its paragraphs apart.
       let reply = "Line 0 of answer 12\n\nLine 1 of answer 12"
-      #expect(try !window.shows(reply))
-      try window.hover(tick(2, of: 6))
+      #expect(!window.railShows(reply))
+      try window.hoverRail(tick(2, of: 6))
       try await letTasksRun(window)
-      #expect(try window.shows(reply))
+      #expect(window.railShows(reply))
       // Past the ticks there's nothing to preview.
-      try window.hover(CGPoint(x: 16, y: Self.height / 2 + 200))
+      try window.hoverRail(nil)
       try await letTasksRun(window)
-      #expect(try !window.shows("(no text)"))
-      try window.endHover()
+      #expect(!window.railShows(reply))
     }
 
     @Test("Finding the active turn and a turn's reply")
@@ -325,7 +336,10 @@
     @Test("A phone-width transcript leaves the rail out")
     func railCompact() async throws {
       let window = transcriptScreen(
-        LiveTranscriptHost(conversation: session(), actions: ConversationActions()),
+        { context in
+          LiveTranscriptHost(conversation: session(), actions: ConversationActions()).makeView(
+            in: context)
+        },
         width: Self.width, height: Self.height, layout: .compact)
       defer { window.close() }
       try await letTasksRun(window, milliseconds: 200)

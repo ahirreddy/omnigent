@@ -1,9 +1,10 @@
 #if os(iOS)
   import OmnigentPlatform
-  import SwiftUI
   import UIKit
 
-  final class TranscriptCollectionFileCard: TouchPrimaryActionButton {
+  final class TranscriptCollectionFileCard: TouchPrimaryActionButton,
+    TranscriptCollectionAttachmentCard
+  {
     private(set) var file: Attachment?
     private weak var style: TranscriptCollectionTextStyle?
     private let icon = UIImageView()
@@ -33,7 +34,7 @@
 
     func show(
       _ attachment: Attachment, metrics: TranscriptCollectionFileMetrics,
-      style: TranscriptCollectionTextStyle, environment: EnvironmentValues
+      style: TranscriptCollectionTextStyle, environment: NativeViewContext
     ) {
       self.style = style
       let changed = file != attachment
@@ -66,14 +67,20 @@
       name.textColor = style.palette?.text ?? .label
       detail.textColor = style.palette?.secondary ?? .secondaryLabel
       icon.tintColor = detail.textColor
-      backgroundColor = UIColor(ThemeColor.surface.resolve(in: environment))
-      layer.borderColor = UIColor(ThemeColor.border.resolve(in: environment)).cgColor
+      backgroundColor = ThemeColor.surface.resolve(in: environment)
+      layer.borderColor = ThemeColor.border.resolve(in: environment).cgColor
       layer.borderWidth = environment.colorSchemeContrast == .increased ? 1.5 : 0.5
-      isEnabled = style.canOpenAttachments && attachment.copyableReference != nil
+      isEnabled =
+        environment.isEnabled && style.canOpenAttachments && attachment.copyableReference != nil
       accessibilityHint =
         isEnabled ? String(localized: "Opens a preview", locale: environment.locale) : nil
       alpha = isEnabled ? 1 : 0.5
       setNeedsLayout()
+    }
+
+    func showFailure(_ reason: String) {
+      help.defaultToolTip = reason
+      accessibilityHint = [reason, accessibilityHint].compactMap { $0 }.joined(separator: ". ")
     }
 
     private func open() {

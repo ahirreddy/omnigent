@@ -1,8 +1,8 @@
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
 
 /// The sidebar's project actions: create, rename and icon, delete, order and sort, New session
 /// in a project, and Project settings.
@@ -70,7 +70,11 @@ extension ConnectedServerView {
 
   /// The open Project settings sheet; saving re-reads the projects (a label-only one gains an
   /// id) and closes it.
-  func projectSettingsSheet(_ flow: ProjectSettingsFlow) -> some View {
+  func projectSettingsSheet(_ flow: ProjectSettingsFlow) -> ProjectSettingsPage {
+    ProjectSettingsPage(flow: flow, makeSheet: { projectSettings(flow) })
+  }
+
+  private func projectSettings(_ flow: ProjectSettingsFlow) -> ProjectSettingsSheet {
     let model = sidebarModel
     let list = connection.sessionList
     return ProjectSettingsSheet(
@@ -85,6 +89,20 @@ extension ConnectedServerView {
         },
         cancel: { model.projectSettings = nil }, browse: browseProjectFolders)
     )
-    .task { await flow.load() }
+  }
+}
+
+extension ProjectSettingsSheet: PageContent {}
+
+/// Reads once per presentation and keeps the editor alive as host or model choices arrive.
+struct ProjectSettingsPage: PageAdapter {
+  let flow: ProjectSettingsFlow
+  let makeSheet: () -> ProjectSettingsSheet
+  var local: Void = ()
+  var identity: AnyHashable { flow.id }
+
+  func render(in page: PageAdapterContent<Self>) {
+    page.load("settings", key: flow.id) { await flow.load() }
+    page.show(makeSheet())
   }
 }

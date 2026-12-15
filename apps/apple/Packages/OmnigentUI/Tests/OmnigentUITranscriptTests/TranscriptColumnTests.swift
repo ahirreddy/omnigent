@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -12,21 +12,14 @@
   struct TranscriptColumnTests {
     /// Where a row's content starts, from the leading edge of a 700 pt pane.
     private func contentStart(_ style: TranscriptStyle, _ layout: LayoutWidth) -> CGFloat {
-      final class Recorder { var minX: CGFloat = -1 }
-      let recorder = Recorder()
-      let screen = transcriptScreen(
-        Color.clear.frame(height: 10)
-          .onGeometryChange(for: CGFloat.self) {
-            $0.frame(in: .global).minX
-          } action: {
-            recorder.minX = $0
-          }
-          .transcriptColumn()
-          .transcriptAppearance(TranscriptAppearance(style: style, contentWidth: .edgeToEdge)),
-        layout: layout)
-      defer { screen.close() }
-      screen.settle()
-      return recorder.minX
+      if style == .cli {
+        return TranscriptTableCLIColumn(
+          rowWidth: 700, points: TranscriptAppearance.defaultFontSize,
+          layoutWidth: layout, maxWidth: .infinity, scale: 2
+        ).leading
+      }
+      return TranscriptTableTextMetrics(width: 700, layoutWidth: layout, maxWidth: .infinity)
+        .columnX
     }
 
     @Test("Resizing a chat inside a regular layout adapts its rail and keeps its editor")
@@ -38,8 +31,9 @@
         composer: ComposerViewState(), draft: ComposerDraft(.constant(draft)),
         showsInspector: .constant(false), mode: .constant(.chat),
         actions: ConversationActions(), composerActions: ComposerActions(send: {})
-      ) { EmptyView() }
-      let window = OffscreenWindow(AnyView(chat.layoutWidth(.regular)), width: 1280, height: 600)
+      ) { _ in NSView() }
+      let window = transcriptScreen(
+        { context in chat.makeView(in: context) }, width: 1280, height: 600)
       defer { window.close() }
       try await letOpeningEnd(window)
       let editor = try #require(
@@ -47,6 +41,7 @@
       for (width, regular) in [(1280, true), (320, false), (520, false), (568, false), (880, true)]
       {
         window.window.setContentSize(CGSize(width: width, height: 600))
+        window.host.layoutSubtreeIfNeeded()
         try await letTasksRun(window, milliseconds: 250)
         #expect(
           window.allViews.contains { $0 is TurnRailMacTicks.Document } == regular,

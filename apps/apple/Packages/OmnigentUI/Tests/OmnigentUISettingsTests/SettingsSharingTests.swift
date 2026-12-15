@@ -2,7 +2,6 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentUIComponents
@@ -42,7 +41,7 @@
         ], defaultPublicEditable: editable)
     }
 
-    private func screen(_ sharing: SharingViewState?) -> OffscreenWindow<some View> {
+    private func screen(_ sharing: SharingViewState?) -> OffscreenWindow<NSView> {
       let actions = actions
       return settingsForm(store: store) { SharingPane(sharing: sharing, actions: actions) }
     }

@@ -1,5 +1,11 @@
 import Foundation
-public import SwiftUI
+public import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 // What a decision card offers and how it reads in one line. Shared by the full card, the
 // compact row, the dock and the iPhone sheet, so every surface offers the same actions.
@@ -280,64 +286,65 @@ struct DecisionSummary: Hashable {
   }
 }
 
-extension EnvironmentValues {
+extension NativeViewContext {
   /// Prepended to every identifier inside a decision card, so the same card shown in two places
   /// (inline in the transcript and pinned in the dock) has distinct identifiers in each.
-  @Entry var decisionIDPrefix = ""
+  var decisionIDPrefix: String {
+    get { self[DecisionIDPrefixOption.self] }
+    set { self[DecisionIDPrefixOption.self] = newValue }
+  }
+
+  private enum DecisionIDPrefixOption: NativeContextKey {
+    static let defaultValue: String = ""
+  }
   /// The one card whose Approve answers Command-Return. Set by the dock (or a host showing a
   /// single focused request) so the shortcut never applies to two buttons at once.
-  @Entry var decisionShortcutCardID: String?
+  var decisionShortcutCardID: String? {
+    get { self[DecisionShortcutCardIDOption.self] }
+    set { self[DecisionShortcutCardIDOption.self] = newValue }
+  }
+
+  private enum DecisionShortcutCardIDOption: NativeContextKey {
+    static let defaultValue: String? = nil
+  }
   /// The shortcut card's Approve takes Command-Return here; `false` keeps only its emphasis
   /// (the request is answered on another surface, or the draft owns Command-Return).
-  @Entry var decisionShortcutIsLive = true
+  var decisionShortcutIsLive: Bool {
+    get { self[DecisionShortcutIsLiveOption.self] }
+    set { self[DecisionShortcutIsLiveOption.self] = newValue }
+  }
+
+  private enum DecisionShortcutIsLiveOption: NativeContextKey {
+    static let defaultValue: Bool = true
+  }
   /// The dock opens expanded (the playground uses it to show both states).
-  @Entry var decisionDockStartsExpanded = false
+  var decisionDockStartsExpanded: Bool {
+    get { self[DecisionDockStartsExpandedOption.self] }
+    set { self[DecisionDockStartsExpandedOption.self] = newValue }
+  }
+
+  private enum DecisionDockStartsExpandedOption: NativeContextKey {
+    static let defaultValue: Bool = false
+  }
 }
 
-extension View {
+extension NativeViewContext {
   /// Lets the Approve button of the card with `cardID` answer Command-Return and show the hint.
   /// - Parameters:
   ///   - cardID: The card, or `nil` for none.
   ///   - isLive: `false` keeps the card's emphasis without the shortcut.
   /// - Returns: The view.
-  public func decisionApproveShortcut(_ cardID: String?, isLive: Bool = true) -> some View {
-    environment(\.decisionShortcutCardID, cardID).environment(\.decisionShortcutIsLive, isLive)
-  }
-}
-
-extension DecisionFileChange {
-  /// Lines added, when known and not zero.
-  var shownAdded: Int? { added.flatMap { $0 == 0 ? nil : $0 } }
-  /// Lines removed, when known and not zero.
-  var shownRemoved: Int? { removed.flatMap { $0 == 0 ? nil : $0 } }
-}
-
-/// A file path read basename first: "SessionRow.swift" in "Omni/iOS".
-nonisolated struct DecisionPath: Hashable, Sendable {
-  /// The last component.
-  let name: String
-  /// Everything before it, or `nil` for a bare name.
-  let directory: String?
-
-  init(_ path: String) {
-    let trimmed = path.hasSuffix("/") ? String(path.dropLast()) : path
-    guard let slash = trimmed.lastIndex(of: "/") else {
-      name = trimmed
-      directory = nil
-      return
-    }
-    name = String(trimmed[trimmed.index(after: slash)...])
-    let parent = String(trimmed[..<slash])
-    directory = parent.isEmpty ? "/" : parent
+  public func decisionApproveShortcut(_ cardID: String?, isLive: Bool = true) -> NativeViewContext {
+    setting(\.decisionShortcutCardID, cardID).setting(\.decisionShortcutIsLive, isLive)
   }
 }
 
 /// Code in a decision payload: 13 pt monospaced on a phone, where the body-sized face clips a
 /// diff after about 25 characters; the theme's code face elsewhere.
 enum DecisionCode {
-  static func font(_ width: LayoutWidth) -> Font {
+  static func font(_ width: LayoutWidth) -> NativeFont {
     #if os(iOS)
-      if width == .compact { return .system(.footnote, design: .monospaced) }
+      if width == .compact { return .monospacedSystemFont(ofSize: 13, weight: .regular) }
     #endif
     return Theme.codeFont
   }

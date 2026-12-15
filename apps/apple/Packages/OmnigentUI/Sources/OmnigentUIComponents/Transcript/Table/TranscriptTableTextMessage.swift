@@ -1,13 +1,9 @@
 #if os(macOS) || os(iOS)
-  import SwiftUI
+  import Foundation
 
-  /// A settled chat message a text cell draws in AppKit (``TranscriptTableTextCell``): an answer
-  /// or a user's prompt as TextKit text runs, with the blocks only SwiftUI draws (math, a
-  /// diagram, an image, a wide table) hosted between them, and the parts beside the text that
-  /// SwiftUI draws (attachments, mentions, a long prompt's toggle, content this app can't show,
-  /// the Interrupted line) hosted where the message row stacks them, and a shared session
-  /// author's avatar beside their prompt. iPhone and iPad text rows
-  /// (``TranscriptCollectionTextView``) draw those that are one text run.
+  /// A chat message split into TextKit runs, standalone Markdown blocks and accessories.
+  /// AppKit lays the parts out in a table cell. UIKit also uses this description to choose
+  /// which messages it can draw in a collection cell.
   struct TranscriptTableTextMessage {
     enum Role {
       case user
@@ -21,15 +17,14 @@
     /// text (``QuestionReplyMarkdown``).
     let markdown: String
     let split: MessageTextSplit
-    /// What the message stacks, top to bottom, as its row's stacks do: the parts beside the
-    /// text that SwiftUI draws, and the text's pieces.
+    /// Text pieces and message accessories in display order.
     let entries: [Entry]
 
     /// One thing the message stacks.
     enum Entry {
-      /// A part beside the text that SwiftUI draws, hosted.
+      /// A control or status beside the text, such as a prompt toggle or attachment.
       case accessory(TranscriptTableAccessory)
-      /// A piece of the text: a run of text blocks, or a block SwiftUI draws.
+      /// A TextKit run or a Markdown block with its own view.
       case piece(MessageTextPiece)
       /// A prompt's body that shows nothing (its text was only upload markers): it takes no
       /// height, and its stack still spaces it.
@@ -80,17 +75,21 @@
     ///   - expandsOrigin: A message from another session shows whole; it starts collapsed.
     ///   - commands: The session's commands, whose leading one a prompt tints.
     ///   - attachmentOnlyAnswers: The renderer can lay out a reply consisting entirely of attachments.
-    /// - Returns: The message, or `nil` for a row that stays SwiftUI's.
+    ///   - awaitingPrompts: The renderer provides the pending prompt's caption and action row.
+    /// - Returns: A text-cell message, or `nil` when another renderer should handle the row.
     static func make(
       _ row: TranscriptTableRow, ramp: TypeRamp, expandsPrompt: Bool = false,
       expandsOrigin: Bool = false, commands: [SlashCommand] = [],
-      attachmentOnlyAnswers: Bool = false
+      attachmentOnlyAnswers: Bool = false, awaitingPrompts: Bool = false
     ) -> Self? {
       guard case .segment(let entry) = row.content,
         case .item(.message(let message)) =
           entry.segment
       else { return nil }
-      guard !message.isStreaming, message.awaitingAgentSince == nil else { return nil }
+      guard !message.isStreaming,
+        message.awaitingAgentSince == nil
+          || (awaitingPrompts && message.role == .user && message.originSessionId == nil)
+      else { return nil }
       let decoration = entry.decorations[message.id] ?? MessageDecoration()
       let attachments: [Entry] =
         message.attachments.isEmpty ? [] : [.accessory(.attachments(message.attachments))]
@@ -125,7 +124,7 @@
       case .tool:
         return nil
       }
-      // A message that shows nothing at all stays SwiftUI's.
+      // Leave rows without visible content to the full row layout.
       guard made.entries.contains(where: { if case .empty = $0 { false } else { true } }) else {
         return nil
       }
@@ -201,8 +200,7 @@
       return MessageTextSplits.shared.split(markdown, ramp: ramp).pieces.map(Entry.piece)
     }
 
-    /// The hosted parts beside the text, top to bottom: the entries', then what shows under a
-    /// prompt's bubble.
+    /// Accessories in display order, including any status below the prompt bubble.
     var accessories: [TranscriptTableAccessory] {
       let stacked = entries.compactMap { entry -> TranscriptTableAccessory? in
         if case .accessory(let accessory) = entry { return accessory }

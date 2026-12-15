@@ -1,24 +1,10 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
   import Testing
 
   @testable import OmnigentViewTesting
 
   /// A button that asks to confirm: "Do it" is the dialog's first button and Cancel its second.
-  private struct Confirming: View {
-    @State private var isConfirming = false
-    let log: (String) -> Void
-
-    var body: some View {
-      Button("Ask") { isConfirming = true }
-        .confirmationDialog("Sure?", isPresented: $isConfirming) {
-          Button("Do it") { log("done") }
-        }
-    }
-  }
-
-  /// A window that is never shown.
   @MainActor
   private func plainWindow() -> NSWindow {
     let window = NSWindow(
@@ -38,8 +24,10 @@
     @Test("a window's answer reaches its dialog, and another window's dialog answers as usual")
     func dialogsByWindow() throws {
       var log: [String] = []
-      let answered = OffscreenWindow(Confirming { log.append($0) }, width: 200, height: 100)
-      let other = OffscreenWindow(Confirming { log.append($0) }, width: 200, height: 100)
+      let answered = OffscreenWindow(
+        confirmationButton("Ask") { log.append("done") }, width: 200, height: 100)
+      let other = OffscreenWindow(
+        confirmationButton("Ask") { log.append("done") }, width: 200, height: 100)
       defer {
         answered.close()
         other.close()
@@ -58,7 +46,7 @@
 
     @Test("sheets on a window, or on a sheet over it, answer as it says; the rest answer globally")
     func sheetsByWindow() {
-      let screen = OffscreenWindow(Text("Page"), width: 300, height: 200)
+      let screen = OffscreenWindow(NSTextField(labelWithString: "Page"), width: 300, height: 200)
       defer { screen.close() }
       let other = plainWindow()
       SystemSideEffects.answer(alert: .alertThirdButtonReturn, panel: .OK, for: screen.window)

@@ -1,16 +1,15 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
-  /// The CLI's TextKit text beside its SwiftUI views: the same block takes the same height, and
-  /// its lines sit on the same baselines.
+  /// Compares the native CLI controls with the documents prepared for virtualized transcript rows.
   @MainActor
-  @Suite("CLI TextKit text beside SwiftUI's", .serialized)
+  @Suite("CLI controls and transcript row measurements", .serialized)
   struct CLITextParityTests {
     static let width: CGFloat = 640
 
@@ -54,97 +53,98 @@
       ("promptLink", "See https://example.com/a for it"),
     ]
 
-    /// The style at `scale`, the pixels per point SwiftUI rounds a text's height to: a hosting
-    /// view with no window rounds to the point, one in a window to its pixel.
+    private func context(points: Double = TranscriptAppearance.defaultFontSize) -> NativeViewContext
+    {
+      var context = NativeViewContext()
+      context.transcriptAppearance = TranscriptAppearance(style: .cli, fontSize: points)
+      context.displayScale = 1
+      context.applyCLIPalette()
+      return context
+    }
+
     private func style(scale: CGFloat = 1) -> CLITextStyle {
       CLITextStyle(
         points: CGFloat(TranscriptAppearance.defaultFontSize), scale: scale, palette: .fallback)
     }
 
     private var palette: MessageTextPalette {
-      MessageTextPalette(
-        MessageTextStyle(environment: EnvironmentValues(), code: MessageCodeFont()))
+      MessageTextPalette(MessageTextStyle(environment: context(), code: MessageCodeFont()))
     }
 
-    private func swiftUIHeight(_ view: some View) -> CGFloat {
-      let host = NSHostingView(
-        rootView: view.transcriptAppearance(TranscriptAppearance(style: .cli)).cliPalette()
-          .frame(width: Self.width, alignment: .leading)
-          .fixedSize(horizontal: false, vertical: true))
-      host.layoutSubtreeIfNeeded()
-      return host.fittingSize.height
+    private func controlHeight(_ view: NSView) -> CGFloat {
+      view.contentSizeThatFits(width: Self.width).height
     }
 
     private func textKit(_ spec: CLITextSpec, scale: CGFloat = 1) -> CLITextDocument {
       CLITextDocument.make(spec, style: style(scale: scale), width: Self.width, palette: palette)
     }
 
-    @Test("Styled output takes the height SwiftUI gives it", arguments: styled.map(\.name))
+    @Test("Styled output fits its premeasured height", arguments: styled.map(\.name))
     func styledHeights(name: String) throws {
       let markdown = try #require(Self.styled.first { $0.name == name }?.markdown)
-      let swiftUI = swiftUIHeight(CLIStyledMarkdown(text: markdown))
+      let mounted = controlHeight(CLIStyledMarkdown(text: markdown).makeView(in: context()))
       let textKit = textKit(.styled(markdown)).height
-      // The hosting view rounds its own height up to the point.
-      expectClose(swiftUI, textKit.rounded(.up), name, within: 0.01)
+      expectClose(mounted, textKit.rounded(.up), name, within: 0.01)
     }
 
-    @Test("Plain output takes the height SwiftUI gives it", arguments: plain.map(\.name))
+    @Test("Plain output fits its premeasured height", arguments: plain.map(\.name))
     func plainHeights(name: String) throws {
       let text = try #require(Self.plain.first { $0.name == name }?.text)
-      let swiftUI = swiftUIHeight(CLISourceText(text: text))
+      let mounted = controlHeight(CLISourceText(text: text).makeView(in: context()))
       let textKit = textKit(.plain(text)).height
-      expectClose(swiftUI, textKit.rounded(.up), name, within: 0.01)
+      expectClose(mounted, textKit.rounded(.up), name, within: 0.01)
     }
 
-    @Test("A prompt takes the height SwiftUI gives it", arguments: prompts.map(\.name))
+    @Test("A prompt fits its premeasured height", arguments: prompts.map(\.name))
     func promptHeights(name: String) throws {
       let text = try #require(Self.prompts.first { $0.name == name }?.text)
-      let swiftUI = swiftUIHeight(CLIUserText(text: text))
+      let mounted = controlHeight(CLIUserText(text: text).makeView(in: context()))
       let textKit = textKit(.prompt(text)).height
-      expectClose(swiftUI, textKit.rounded(.up), name, within: 0.01)
+      expectClose(mounted, textKit.rounded(.up), name, within: 0.01)
     }
 
-    @Test("A turn's footer line takes the height SwiftUI gives it")
+    @Test("A turn's footer line fits its premeasured height")
     func footerHeight() {
       let text = "Worked for 12s \u{2022} 9:47 PM"
-      let swiftUI = swiftUIHeight(Text(verbatim: text).cliFont())
-      expectClose(swiftUI, textKit(.footer(text)).height.rounded(.up), "footer", within: 0.01)
+      let mounted = controlHeight(CLIFooterLine(text: text).makeView(in: context()))
+      expectClose(mounted, textKit(.footer(text)).height.rounded(.up), "footer", within: 0.01)
     }
 
-    @Test("Every size's lines land on SwiftUI's pitch", arguments: [10.0, 13.0, 15.0, 22.0])
+    @Test("Every size's lines land on the predicted pitch", arguments: [10.0, 13.0, 15.0, 22.0])
     func sizes(points: Double) {
       let markdown =
         "One paragraph that wraps " + String(repeating: "on and on ", count: 30)
         + "\n\n- a\n- b"
-      let appearance = TranscriptAppearance(style: .cli, fontSize: points)
-      let host = NSHostingView(
-        rootView: CLIStyledMarkdown(text: markdown).transcriptAppearance(appearance).cliPalette()
-          .frame(width: Self.width, alignment: .leading)
-          .fixedSize(horizontal: false, vertical: true))
-      host.layoutSubtreeIfNeeded()
+      let control = CLIStyledMarkdown(text: markdown).makeView(in: context(points: points))
       var sized = style()
       sized.points = CGFloat(points)
       let document = CLITextDocument.make(
         .styled(markdown), style: sized, width: Self.width, palette: palette)
       expectClose(
-        host.fittingSize.height, document.height.rounded(.up), "\(points) pt", within: 0.01)
+        controlHeight(control), document.height.rounded(.up), "\(points) pt", within: 0.01)
     }
 
     @Test(
-      "Lines sit on SwiftUI's baselines",
+      "Lines sit on their predicted baselines",
       arguments: ["headings", "list", "quote", "code", "table", "answer"])
     func baselines(name: String) throws {
       let markdown = try #require(Self.styled.first { $0.name == name }?.markdown)
-      let (swiftUI, scale) = swiftUIBaselines(CLIStyledMarkdown(text: markdown))
-      let textKit = try textKitBaselines(textKit(.styled(markdown), scale: scale))
+      var settings = context()
+      settings.displayScale = 2
+      let view = CLIStyledMarkdown(text: markdown).makeView(in: settings)
+      let screen = OffscreenWindow(view, width: Self.width, height: 2_000)
+      defer { screen.close() }
+      let runs = screen.allViews.compactMap { $0 as? MessageTextContentView }
+      let mounted = try MessageBaselines.capture(runs, relativeTo: view)
+      let textKit = try textKitBaselines(textKit(.styled(markdown), scale: settings.displayScale))
       #expect(!textKit.isEmpty)
-      for baseline in textKit {
-        let nearest = swiftUI.min { abs($0 - baseline) < abs($1 - baseline) } ?? .infinity
-        expectClose(nearest, baseline, "\(name) baseline", within: 0.01, context: "\(swiftUI)")
+      #expect(mounted.count == textKit.count)
+      for (actual, baseline) in zip(mounted, textKit) {
+        expectClose(actual, baseline, "\(name) baseline", within: 0.01)
       }
     }
 
-    @Test("A quote's markers and a table's rules sit where SwiftUI draws them")
+    @Test("A quote's markers and a table's rules align with the text")
     func decorations() {
       let quote = textKit(.styled("> one\n>\n> two"))
       let markers = quote.decorations.compactMap { decoration -> CGRect? in
@@ -178,36 +178,12 @@
     }
 
     private func expectClose(
-      _ swiftUI: CGFloat, _ textKit: CGFloat, _ name: String, within: CGFloat = 0.5,
+      _ mounted: CGFloat, _ textKit: CGFloat, _ name: String, within: CGFloat = 0.5,
       context: String = ""
     ) {
-      guard abs(swiftUI - textKit) >= within else { return }
+      guard abs(mounted - textKit) >= within else { return }
       Issue.record(
-        Mismatch(description: "\(name): SwiftUI \(swiftUI), TextKit \(textKit) \(context)"))
-    }
-
-    /// Each line's baseline as SwiftUI lays `view` out in a window, from the top, and the
-    /// window's scale.
-    private func swiftUIBaselines(_ view: some View) -> ([CGFloat], CGFloat) {
-      let captured = CapturedBaselines()
-      let screen = OffscreenWindow(
-        AnyView(
-          view.transcriptAppearance(TranscriptAppearance(style: .cli)).cliPalette()
-            .overlayPreferenceValue(Text.LayoutKey.self) { layouts in
-              GeometryReader { proxy in
-                Color.clear.onAppear {
-                  for anchored in layouts {
-                    let origin = proxy[anchored.origin]
-                    captured.values += anchored.layout.map { origin.y + $0.origin.y }
-                  }
-                }
-              }
-            }
-            .frame(width: Self.width, alignment: .topLeading)
-            .frame(maxHeight: .infinity, alignment: .top)),
-        width: Self.width, height: 2_000)
-      defer { screen.close() }
-      return (captured.values, screen.window.backingScaleFactor)
+        Mismatch(description: "\(name): control \(mounted), TextKit \(textKit) \(context)"))
     }
 
     /// Each line's baseline as TextKit lays the document out, from the top.

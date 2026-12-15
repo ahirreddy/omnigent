@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -34,12 +34,13 @@
       let shell = AppShell(
         sidebar: { SidebarSamples.empty }, selection: .constant(nil), searchText: { .constant("") },
         actions: SidebarActions(sessions: SessionListActions()), sidebarVisibility: saved,
-        detail: { Color.red }
+        detail: { _ in NSView() }
       )
-      .environment(\.sidebarToggle, toggle)
+      var context = NativeViewContext()
+      context.sidebarToggle = toggle
       // A plain window, so it isn't key: the toggle has to reach a window in the background too.
       NSApplication.shared.setActivationPolicy(.accessory)
-      let host = NSHostingView(rootView: shell)
+      let host = shell.makeView(in: context)
       let window = NSWindow(
         contentRect: CGRect(x: -20_000, y: -20_000, width: 900, height: 600),
         styleMask: [.borderless], backing: .buffered, defer: false)

@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import QuartzCore
-  import SwiftUI
+  import OmnigentPlatform
 
   /// Owns scrolling, sizing and active-tab reveal. Scroll events only update the clip's fade.
   final class MacTabScrollViewport: NSView {
@@ -22,10 +22,12 @@
       clipsToBounds = false
       document.viewport = self
       if let scroll {
-        let clip = TabClip()
+        let clip = scroll.contentView
         clip.drawsBackground = false
-        clip.didScroll = { [weak self] in self?.updateFade() }
-        scroll.contentView = clip
+        clip.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(
+          self, selector: #selector(updateFade),
+          name: NSView.boundsDidChangeNotification, object: clip)
         scroll.drawsBackground = false
         scroll.borderType = .noBorder
         scroll.hasHorizontalScroller = false
@@ -44,16 +46,12 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func update(_ strip: MacTabStripGroup, environment: EnvironmentValues) {
-      if activeID != strip.activeID
-        || (strip.activeID != nil && !document.buttons.contains { $0.tabID == strip.activeID })
-      {
-        reveal = true
-      }
-      activeID = strip.activeID
+    func update(_ strip: MacTabStripGroup, environment: NativeViewContext) {
+      let selected = strip.tabs.first { $0.id == strip.activeID }?.id
+      if selected != activeID { reveal = true }
+      activeID = selected
       reduceMotion = environment.accessibilityReduceMotion
-      document.update(strip, environment: environment)
-      needsLayout = true
+      if document.update(strip, environment: environment) || reveal { needsLayout = true }
     }
 
     override func layout() {
@@ -109,7 +107,7 @@
       return min(max(0, origin), maximum)
     }
 
-    private func updateFade() {
+    @objc private func updateFade() {
       guard let scroll, scroll.bounds.width > 0, let layer = scroll.layer else { return }
       let visible = scroll.contentView.bounds
       let left = visible.minX > 1
@@ -131,14 +129,6 @@
       gradient.locations = [0, edge, 1 - edge, 1].map { .init(value: Double($0)) }
       if layer.mask !== gradient { layer.mask = gradient }
       CATransaction.commit()
-    }
-
-    private final class TabClip: NSClipView {
-      var didScroll: (() -> Void)?
-      override func setBoundsOrigin(_ origin: NSPoint) {
-        super.setBoundsOrigin(origin)
-        didScroll?()
-      }
     }
   }
 #endif

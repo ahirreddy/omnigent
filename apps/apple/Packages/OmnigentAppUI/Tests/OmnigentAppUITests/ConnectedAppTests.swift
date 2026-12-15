@@ -4,7 +4,6 @@ import OmnigentCoreFFI
 import OmnigentUIComponents
 import OmnigentViewTesting
 import OmnigentViewTextReading
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -14,7 +13,7 @@ import Testing
 @MainActor
 @Suite("Connected window", .serialized, .timeLimit(.minutes(1)))
 struct ConnectedAppTests {
-  private typealias Screen = OffscreenWindow<AppWindowRoot>
+  private typealias Screen = OffscreenWindow<NSView>
 
   private func window(
     page: SidebarDestination? = nil
@@ -22,7 +21,7 @@ struct ConnectedAppTests {
     let session = try await connectedDemo()
     let selection = WindowSelection(page)
     let screen = OffscreenWindow(
-      AppWindowRoot(session: session, selection: selection), width: 1200, height: 800)
+      AppWindowRoot(session: session, selection: selection).makeView(), width: 1200, height: 800)
     return (screen, (session, selection))
   }
 
@@ -202,7 +201,7 @@ struct ConnectedAppTests {
       let persistence = TabPersistence(directory: folder, debounce: .milliseconds(1))
       let context = TabWindowContext(window: windowID, persistence: persistence)
       let screen = OffscreenWindow(
-        AppWindowRoot(session: session, selection: selection, tabContext: context),
+        AppWindowRoot(session: session, selection: selection, tabContext: context).makeView(),
         width: 1200, height: 800)
       try await settle(screen, until: "the session's tabs") { session.tabs.current != nil }
       session.tabs.open(.newTab)
@@ -228,7 +227,7 @@ struct ConnectedAppTests {
     let persistence = TabPersistence(directory: folder, debounce: .milliseconds(1))
     let context = TabWindowContext(window: windowID, persistence: persistence)
     let screen = OffscreenWindow(
-      AppWindowRoot(session: session, selection: selection, tabContext: context),
+      AppWindowRoot(session: session, selection: selection, tabContext: context).makeView(),
       width: 1200, height: 800)
     defer { screen.close() }
     try await settle(screen, until: "the saved page") { selection.page != nil }

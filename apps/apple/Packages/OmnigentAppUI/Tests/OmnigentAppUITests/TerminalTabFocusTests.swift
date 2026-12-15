@@ -2,7 +2,6 @@ import AppKit
 import Foundation
 import OmnigentUIComponents
 import OmnigentViewTesting
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -11,7 +10,7 @@ import Testing
 @MainActor
 @Suite("Terminal tab keyboard focus", .serialized, .timeLimit(.minutes(1)))
 struct TerminalTabFocusTests {
-  private typealias Screen = OffscreenWindow<AppWindowRoot>
+  private typealias Screen = OffscreenWindow<NSView>
 
   private let terminal = AppTabContent.terminal(sessionID: "demo-design", terminalID: "t1")
 
@@ -20,7 +19,7 @@ struct TerminalTabFocusTests {
     let session = try await connectedDemo()
     let selection = WindowSelection(.session("demo-design"))
     let screen = OffscreenWindow(
-      AppWindowRoot(session: session, selection: selection), width: 1200, height: 800)
+      AppWindowRoot(session: session, selection: selection).makeView(), width: 1200, height: 800)
     // A terminal remembers what had the keyboard as it showed; the chat's editor takes it first.
     try await settle(screen, until: "the chat's editor to take the keyboard") {
       (screen.window.firstResponder as? NSTextView)?.isEditable == true

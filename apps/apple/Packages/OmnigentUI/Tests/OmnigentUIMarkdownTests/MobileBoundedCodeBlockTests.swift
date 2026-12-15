@@ -1,6 +1,6 @@
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   import UIKit
 
@@ -10,16 +10,37 @@
   @MainActor
   @Suite(.serialized)
   struct MobileBoundedCodeBlockTests {
-    @Observable final class Result {
-      var text: String
-      init(_ text: String) { self.text = text }
+    final class Result {
+      private let call: Row
+      private let context: NativeViewContext
+      private var revision: UInt64 = 0
+      let view = TableTranscriptView(frame: .zero)
+      var text: String {
+        didSet { update() }
+      }
+
+      init(_ text: String, call: Row, context: NativeViewContext) {
+        self.text = text
+        self.call = call
+        self.context = context
+        update()
+      }
+
+      private func update() {
+        let result = TranscriptFixture.toolResult("result", callID: call.id, output: text)
+        var state = ConversationViewState(header: TranscriptFixture.header, rows: [call, result])
+        revision += 1
+        state.revision = revision
+        TranscriptView(state: state).update(view, in: context)
+      }
     }
 
     @Test func expandedToolKeepsRawSelectionAndBothScrollAxes() async throws {
-      let defaults = UserDefaults.standard
-      let saved = defaults.object(forKey: codeBlockWordWrapKey)
+      let domain = UUID().uuidString
+      let defaults = try #require(UserDefaults(suiteName: domain))
+      defer { defaults.removePersistentDomain(forName: domain) }
       defaults.set(true, forKey: codeBlockWordWrapKey)
-      defer { defaults.set(saved, forKey: codeBlockWordWrapKey) }
+      let context = NativeViewContext().setting(\.settingsDefaults, defaults)
       let args =
         "{\"items\":[" + Array(repeating: "{\"name\":\"sample\"}", count: 14).joined(separator: ",")
         + "]}"
@@ -27,13 +48,12 @@
         "bounded", title: "Inspect",
         details: [.init(id: "arguments", title: "Arguments", text: args, isCode: true)])
       let first = "🐈\te\u{301} " + String(repeating: "long line ", count: 44)
-      let output = Result(([first] + (1...72).map { "row \($0)" }).joined(separator: "\r\n") + "\n")
-      let screen = try InProcessWindow(
-        ToolResultRow(output: output, call: call)
-          .environment(\.transcriptDisclosures, TranscriptDisclosures())
-          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading),
-        width: 390, height: 1150)
+      let output = Result(
+        ([first] + (1...72).map { "row \($0)" }).joined(separator: "\r\n") + "\n", call: call,
+        context: context)
+      let screen = try InProcessWindow(view: output.view, width: 390, height: 1150)
       defer { screen.close() }
+      await screen.settle()
       try await screen.activate("tool-toggle-bounded")
       let panels = screen.views(MobileBoundedCodeBlock.Panel.self)
       try #require(panels.count == 2)
@@ -68,7 +88,7 @@
       text.selectedRange = selected
       #expect(
         UIApplication.shared.sendAction(
-          #selector(UIResponderStandardEditActions.copy(_:)), to: nil, from: nil, for: nil))
+          #selector(UITextView.copy(_:)), to: nil, from: nil, for: nil))
       #expect(UIPasteboard.general.string == "🐈")
       block.sideways.setContentOffset(CGPoint(x: 85, y: 0), animated: false)
       text.setContentOffset(CGPoint(x: 0, y: 80), animated: false)
@@ -89,19 +109,8 @@
         text.selectedRange.length == 0 && buttons.copyButton.accessibilityLabel == "Copy code")
     }
 
-    private struct ToolResultRow: View {
-      let output: Result
-      let call: Row
-      var body: some View {
-        ToolRowView(
-          entry: ToolEntry(
-            call: call,
-            result: TranscriptFixture.toolResult("result", callID: call.id, output: output.text)))
-      }
-    }
-
     /// Files may hand its picker to a system scene as soon as UIKit presents it.
-    private final class ExportHost<Content: View>: UIHostingController<Content> {
+    private final class ExportHost: UIViewController {
       var picker: UIDocumentPickerViewController?
 
       override func present(
@@ -113,11 +122,11 @@
     }
 
     @Test func shortBlockFitsItsLinesAndMirrorsItsHeader() async throws {
-      let host = ExportHost(
-        rootView:
-          CodeBlockView(code: "let n = 1\n", language: "swift", maxLines: 12)
-          .environment(\.layoutDirection, .rightToLeft)
-          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading))
+      let host = ExportHost()
+      let context = NativeViewContext().setting(\.layoutDirection, .rightToLeft)
+      let view = CodeBlockView(code: "let n = 1\n", language: "swift", maxLines: 12).makeView(
+        in: context)
+      host.view = NativeStack(views: [view])
       let screen = try InProcessWindow(controller: host, width: 320, height: 600)
       defer { screen.close() }
       await screen.settle()

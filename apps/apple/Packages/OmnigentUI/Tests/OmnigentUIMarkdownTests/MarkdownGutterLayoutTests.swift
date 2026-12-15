@@ -1,7 +1,8 @@
 #if os(macOS)
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import AppKit
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -10,32 +11,19 @@
   @Suite("Markdown gutter layout", .serialized)
   @MainActor
   struct MarkdownGutterLayoutTests {
-    /// Records where each named piece lands.
-    private final class Frames {
-      var byName: [String: CGRect] = [:]
+    private func host(_ view: NSView) -> OffscreenWindow<NSView> {
+      transcriptScreen(view, width: 400, height: 300)
     }
 
-    private struct Tracked<Content: View>: View {
-      let name: String
-      let frames: Frames
-      @ViewBuilder let content: Content
-
-      var body: some View {
-        content.onGeometryChange(for: CGRect.self) { proxy in
-          proxy.frame(in: .named("root"))
-        } action: { frame in
-          frames.byName[name] = frame
-        }
-      }
-    }
-
-    private func host(_ view: some View) -> OffscreenWindow<AnyView> {
-      transcriptScreen(view.coordinateSpace(.named("root")), width: 400, height: 300)
+    private func marker(_ text: String, size: CGFloat) -> NSTextField {
+      contentLabel(text, font: .systemFont(ofSize: size), lines: 1)
     }
 
     private func renderTime(_ source: String) -> Duration {
       ContinuousClock().measure {
-        let screen = transcriptScreen(ScrollView { MarkdownView(source) })
+        let screen = transcriptScreen {
+          NativeScrollPane(content: MarkdownView(source).makeView(in: $0))
+        }
         screen.close()
       }
     }
@@ -85,24 +73,20 @@
         return
       }
       #expect(String(text.characters).contains("bottom"))
-      let view = transcriptScreen(MarkdownView(source))
+      let view = transcriptScreen { MarkdownView(source).makeView(in: $0) }
       defer { view.close() }
       #expect(try view.shows("bottom"))
     }
 
     @Test("A quote's rule runs the content's height, and the content takes the remaining width")
-    func rule() throws {
-      let frames = Frames()
-      let screen = host(
-        MarkdownGutterLayout(gutter: .fullHeightRule, spacing: 10) {
-          Tracked(name: "rule", frames: frames) { Color.red.frame(width: 3) }
-          Tracked(name: "content", frames: frames) {
-            Color.blue.frame(maxWidth: .infinity).frame(height: 80)
-          }
-        })
+    func rule() {
+      let layout = MarkdownGutterLayout(
+        gutter: .fullHeightRule, spacing: 10, marker: NSView(),
+        content: SizedContent(NSView(), height: 80))
+      let screen = host(layout)
       defer { screen.close() }
-      let rule = try #require(frames.byName["rule"])
-      let content = try #require(frames.byName["content"])
+      let rule = layout.marker.frame
+      let content = layout.body.frame
       #expect(rule.width == 3)
       #expect(rule.height == 80)
       #expect(content.minX == 13)
@@ -110,19 +94,20 @@
     }
 
     @Test("A marker sits on the content's first baseline, whichever is taller")
-    func baselines() throws {
+    func baselines() {
       for (markerSize, contentSize) in [(CGFloat(30), CGFloat(10)), (10, 30)] {
-        let frames = Frames()
-        let screen = host(
-          MarkdownGutterLayout(gutter: .baselineMarker, spacing: 8) {
-            Tracked(name: "marker", frames: frames) { Text("1.").font(.system(size: markerSize)) }
-            Tracked(name: "content", frames: frames) {
-              Text("Body").font(.system(size: contentSize))
-            }
-          })
+        let label = marker("Body", size: contentSize)
+        let layout = MarkdownGutterLayout(
+          gutter: .baselineMarker, spacing: 8, marker: marker("1.", size: markerSize),
+          content: label, baseline: label.firstBaselineOffsetFromTop)
+        let screen = host(layout)
         defer { screen.close() }
-        let marker = try #require(frames.byName["marker"])
-        let content = try #require(frames.byName["content"])
+        let marker = layout.marker.frame
+        let content = label.frame
+        #expect(
+          abs(
+            marker.minY + layout.marker.firstBaselineOffsetFromTop - content.minY
+              - label.firstBaselineOffsetFromTop) < 1)
         if markerSize > contentSize {
           #expect(content.minY > marker.minY)
         } else {
@@ -133,42 +118,37 @@
     }
 
     @Test("A list opening with a list lines its marker up with the inner first line")
-    func nestedBaseline() throws {
-      let frames = Frames()
-      let screen = host(
-        MarkdownGutterLayout(gutter: .baselineMarker, spacing: 8) {
-          Tracked(name: "outer", frames: frames) { Text("1.").font(.system(size: 10)) }
-          MarkdownGutterLayout(gutter: .baselineMarker, spacing: 8) {
-            Text("a.").font(.system(size: 30))
-            Tracked(name: "inner", frames: frames) { Text("Body").font(.system(size: 30)) }
-          }
-        })
+    func nestedBaseline() {
+      let label = marker("Body", size: 30)
+      let child = MarkdownGutterLayout(
+        gutter: .baselineMarker, spacing: 8, marker: marker("a.", size: 30), content: label,
+        baseline: label.firstBaselineOffsetFromTop)
+      let layout = MarkdownGutterLayout(
+        gutter: .baselineMarker, spacing: 8, marker: marker("1.", size: 10), content: child,
+        baseline: label.firstBaselineOffsetFromTop)
+      let screen = host(layout)
       defer { screen.close() }
-      let outer = try #require(frames.byName["outer"])
-      let inner = try #require(frames.byName["inner"])
+      let outer = layout.marker.frame
+      let inner = label.convert(label.bounds, to: layout)
       #expect(outer.minY > inner.minY)
     }
 
     @Test("A width too narrow for the gutter still gives the content a size")
-    func narrow() throws {
-      let frames = Frames()
-      let screen = transcriptScreen(
-        MarkdownGutterLayout(gutter: .baselineMarker, spacing: 8) {
-          Text("1.").frame(minWidth: 22)
-          Tracked(name: "content", frames: frames) { Text("Body") }
-        }
-        .frame(width: 10)
-        .coordinateSpace(.named("root")), width: 400, height: 300)
+    func narrow() {
+      let layout = MarkdownGutterLayout(
+        gutter: .baselineMarker, spacing: 8, marker: marker("1.", size: 20),
+        content: marker("Body", size: 14))
+      let screen = transcriptScreen(layout, width: 10, height: 300)
       defer { screen.close() }
-      let content = try #require(frames.byName["content"])
-      #expect(content.width >= 0)
+      #expect(layout.body.frame.width == 0)
+      #expect(layout.body.frame.height.isFinite)
     }
 
-    @Test("Without its two pieces the layout takes no room")
-    func wrongCount() {
-      let screen = host(MarkdownGutterLayout(gutter: .fullHeightRule, spacing: 8) { Text("Only") })
-      defer { screen.close() }
-      #expect(screen.host.fittingSize.width >= 0)
+    @Test("An empty body occupies no vertical space")
+    func emptyBody() {
+      let layout = MarkdownGutterLayout(
+        gutter: .fullHeightRule, spacing: 8, marker: NSView(), content: NativeSlot(frame: .zero))
+      #expect(layout.contentSizeThatFits(width: 400).height == 0)
     }
   }
 #endif

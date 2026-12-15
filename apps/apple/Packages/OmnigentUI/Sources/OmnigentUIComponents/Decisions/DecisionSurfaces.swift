@@ -1,4 +1,12 @@
-public import SwiftUI
+import Foundation
+public import Observation
+public import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 // One decision surface at a time. A pending request is answered from its inline card while that
 // card is on screen, and from the dock otherwise; the dock then shows it as one summary line.
@@ -106,82 +114,88 @@ public final class DecisionSurfaces {
   #endif
 }
 
-extension View {
-  /// Gives `target`'s Approve the emphasis, and Command-Return when it shows on `surface` and
-  /// the draft does not own the shortcut.
-  func decisionApproveShortcut(
-    _ target: DecisionShortcutTarget?, on surface: DecisionSurface, owner: CommandReturnOwner?
-  ) -> some View {
-    decisionApproveShortcut(
-      target?.cardID, isLive: owner != .send && target?.surface == surface)
+extension NativeViewContext {
+  private enum SurfacesKey: NativeContextKey {
+    static let defaultValue: DecisionSurfaces? = nil
+  }
+  /// Coordinates inline and docked requests so only one surface handles each approval.
+  public var decisionSurfaces: DecisionSurfaces? {
+    get { self[SurfacesKey.self] }
+    set { self[SurfacesKey.self] = newValue }
   }
 
-  /// Tells the conversation's ``DecisionSurfaces`` whether this inline card is on screen.
-  func reportsInlineDecision(_ cardID: String, showsApprove: Bool) -> some View {
-    modifier(InlineDecisionReporter(cardID: cardID, showsApprove: showsApprove))
+  func decisionApproveShortcut(
+    _ target: DecisionShortcutTarget?, on surface: DecisionSurface, owner: CommandReturnOwner?
+  ) -> NativeViewContext {
+    decisionApproveShortcut(target?.cardID, isLive: owner != .send && target?.surface == surface)
   }
 }
 
-/// Reports whether its card is on screen rather than where it is: a resize's layout passes
-/// disagree by a point and a bottom-anchored scroll view moves its content by more, so positions
-/// flip within a frame, which SwiftUI logs as a cycling geometry action.
-private struct InlineDecisionReporter: ViewModifier {
-  let cardID: String
-  let showsApprove: Bool
-  @Environment(DecisionSurfaces.self) private var surfaces: DecisionSurfaces?
-  @Environment(\.transcriptTableViewport) private var tableViewport
-  @State private var isOnScreen = false
-  /// The card in its table cell, whose viewport the table reports apart.
-  @State private var cardInCell: CGRect?
+/// Compare in the table row’s coordinate system so scrolling needs no re-layout of the card.
+final class InlineDecisionReporter: NativeSlot {
+  private let cardID: String
+  private let showsApprove: Bool
+  private let surfaces: DecisionSurfaces?
+  private let viewport: TranscriptTableViewport?
+  private let observation = NativeObservation()
+  private var isOnScreen = false
 
-  func body(content: Content) -> some View {
-    if let surfaces, let tableViewport {
-      // Scrolling moves the table's cell, not the card in it: the viewport moves instead.
-      content
-        .onGeometryChange(for: CGRect.self) {
-          $0.frame(in: .named(TranscriptTableViewport.cellSpace))
-        } action: { frame in
-          cardInCell = frame
-          report(in: tableViewport.footer, to: surfaces)
-        }
-        .onChange(of: tableViewport.footer) { _, viewport in report(in: viewport, to: surfaces) }
-        .onChange(of: showsApprove) { _, approves in
-          surfaces.report(cardID, isOnScreen: isOnScreen, showsApprove: approves)
-        }
-        .onAppear { report(in: tableViewport.footer, to: surfaces) }
-        .onDisappear { surfaces.report(cardID, isOnScreen: false, showsApprove: showsApprove) }
-    } else if let surfaces {
-      content
-        .onGeometryChange(for: Bool.self) { [isOnScreen] proxy in
-          guard let viewport = proxy.bounds(of: .scrollView) else { return false }
-          let card = CGRect(origin: .zero, size: proxy.size)
-          return InlineDecisionVisibility.isOnScreen(
-            InlineDecisionPlacement(card: card, viewport: viewport), wasOnScreen: isOnScreen)
-        } action: { shows in
-          isOnScreen = shows
-          surfaces.report(cardID, isOnScreen: shows, showsApprove: showsApprove)
-        }
-        .onChange(of: showsApprove) { _, approves in
-          surfaces.report(cardID, isOnScreen: isOnScreen, showsApprove: approves)
-        }
-        .onAppear { surfaces.report(cardID, isOnScreen: isOnScreen, showsApprove: showsApprove) }
-        .onDisappear { surfaces.report(cardID, isOnScreen: false, showsApprove: showsApprove) }
-    } else {
-      content
+  init(_ card: NativeView, id: String, showsApprove: Bool, in context: NativeViewContext) {
+    cardID = id
+    self.showsApprove = showsApprove
+    surfaces = context.decisionSurfaces
+    viewport = context.transcriptTableViewport
+    super.init(frame: .zero)
+    content = card
+    attachmentDidChange = { [weak self] attached in
+      guard let self else { return }
+      if attached {
+        self.observation.observe { [weak self] in self?.report() }
+      } else {
+        self.observation.cancel()
+        self.publish(false)
+      }
     }
   }
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
 
-  /// Reports whether the card shows in `viewport`, the table's viewport in the card's cell.
-  private func report(in viewport: CGRect?, to surfaces: DecisionSurfaces) {
-    var shows = false
-    if let viewport, let card = cardInCell {
-      shows = InlineDecisionVisibility.isOnScreen(
-        InlineDecisionPlacement(
-          card: CGRect(origin: .zero, size: card.size),
-          viewport: viewport.offsetBy(dx: -card.minX, dy: -card.minY)),
-        wasOnScreen: isOnScreen)
+  override func arrange(in rect: CGRect) {
+    super.arrange(in: rect)
+    report()
+  }
+
+  private func report() {
+    guard contentIsAttached, surfaces != nil else { return }
+    let visible = viewport?.footer
+    var ancestor = contentParent
+    while let parent = ancestor {
+      if let visible, parent is TranscriptPieceSlot {
+        publish(
+          InlineDecisionVisibility.isOnScreen(
+            .init(card: convert(bounds, to: parent), viewport: visible), wasOnScreen: isOnScreen))
+        return
+      }
+      #if os(macOS)
+        let isScroll = parent is NSClipView
+      #else
+        let isScroll = parent is UIScrollView
+      #endif
+      if isScroll {
+        publish(
+          InlineDecisionVisibility.isOnScreen(
+            .init(card: convert(bounds, to: parent), viewport: parent.bounds),
+            wasOnScreen: isOnScreen))
+        return
+      }
+      ancestor = parent.contentParent
     }
-    isOnScreen = shows
-    surfaces.report(cardID, isOnScreen: shows, showsApprove: showsApprove)
+    publish(false)
+  }
+
+  private func publish(_ visible: Bool) {
+    guard visible != isOnScreen else { return }
+    isOnScreen = visible
+    surfaces?.report(cardID, isOnScreen: visible, showsApprove: showsApprove)
   }
 }

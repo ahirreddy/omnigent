@@ -1,5 +1,11 @@
+import OmnigentPlatform
 public import OmnigentWorkspaceUI
-import SwiftUI
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Prepares large workspace previews away from the UI thread. Cached groups contain only
 /// parsed source; images, links and actions resolve in the currently mounted workspace.
@@ -46,13 +52,10 @@ public actor WorkspaceMarkdownPreviews {
     let blocks = parse(source)
     guard !Task.isCancelled else { return nil }
     let groups = Self.groups(blocks)
-    let preview = WorkspaceMarkdownPreview(groups: groups.map(\.heading)) { group in
+    let preview = WorkspaceMarkdownPreview(groups: groups.map(\.heading)) { group, context in
       let item = groups[group.id]
-      return AnyView(
-        MarkdownBlocksView(blocks: item.blocks, precedingBlock: item.previous)
-          .readingProseStyle()
-          .tint(Theme.link)
-          .modifier(WorkspacePathLinking(paths: item.paths)))
+      return MarkdownBlocksView(blocks: item.blocks, precedingBlock: item.previous)
+        .makeView(in: context)
     }
     if entryLimit > 0, bytes.count <= byteLimit {
       while entries.count >= entryLimit || retainedBytes > byteLimit - bytes.count {

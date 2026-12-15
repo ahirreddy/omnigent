@@ -1,9 +1,9 @@
 #if os(macOS)
+  import OmnigentPlatform
   import AppKit
   import Foundation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentDesktop
@@ -12,51 +12,39 @@
   @MainActor
   @Suite("Settings tabs for a page", .serialized)
   struct SettingsTabsPageTests {
-    /// Lists the tabs as buttons over the shown tab's content, as a sidebar would.
-    private struct ListedPage: View {
-      let tabs: [SettingsTabItem]
-      @Binding var selection: String
-      let seen: Seen
-
-      var body: some View {
-        seen.tabs = tabs
-        return VStack {
-          ForEach(tabs) { tab in
-            Button(tab.title) { selection = tab.id }
-          }
-          tabs.first { $0.id == selection }?.content
-        }
-      }
-    }
-
     @MainActor
     private final class Seen {
       var tabs: [SettingsTabItem] = []
       var builds = 0
 
-      func content(_ title: String) -> Text {
+      func content(_ title: String) -> NSTextField {
         builds += 1
-        return Text(verbatim: title)
+        return NSTextField(labelWithString: title)
       }
     }
 
     init() { DesktopSideEffects.reset() }
+
+    private func select(_ tab: Int, in screen: OffscreenWindow<NSView>) throws {
+      let control = try #require(screen.allViews.compactMap { $0 as? NSSegmentedControl }.first)
+      let frame = control.convert(control.bounds, to: screen.host)
+      let width = frame.width / CGFloat(control.segmentCount)
+      try screen.click(CGPoint(x: frame.minX + width * (CGFloat(tab) + 0.5), y: frame.midY))
+    }
 
     @Test("a page gets every tab in order, with its icon, and shows the one that is clicked")
     func page() async throws {
       let fixture = try DesktopFixture()
       defer { fixture.cleanUp() }
       let seen = Seen()
-      let extra = SettingsTabItem("Extra", systemImage: "star", isWide: true) {
+      let extra = SettingsTabItem("Extra", systemImage: "star", isWide: true) { _ in
         seen.content("Extra content")
       }
-      let screen = OffscreenWindow(
-        OmnigentSettingsView(desktop: fixture.desktop, extraTabs: [extra]) {
-          Text(verbatim: "Browser section")
-        } page: { tabs, selection in
-          ListedPage(tabs: tabs, selection: selection, seen: seen)
-        },
-        width: 700, height: 900)
+      let settings = OmnigentSettingsView(desktop: fixture.desktop, extraTabs: [extra]) {
+        [DesktopSettingsSection(rows: [SettingsValueRow.content("Browser section")])]
+      }
+      seen.tabs = settings.tabs
+      let screen = OffscreenWindow(settings.makeView(), width: 700, height: 900)
       defer { screen.close() }
       await flush(screen)
       #expect(
@@ -70,11 +58,10 @@
 
       let expected = [
         (1, "A turn finishes"), (2, "Extra content"), (3, "Data directory"),
-        (4, "Reset Window Position"), (0, "New windows open on"),
+        (4, "Managed by your organization"), (0, "New windows open on"),
       ]
       for (tab, text) in expected {
-        // The tab buttons are the page's first controls, top to bottom.
-        try screen.click(screen.controlFrames[tab])
+        try select(tab, in: screen)
         await flush(screen)
         #expect(try screen.allText().contains(text), "\(text)")
         if tab == 2 { #expect(seen.builds > 0) }
@@ -86,20 +73,22 @@
       let fixture = try DesktopFixture()
       defer { fixture.cleanUp() }
       var tab = SettingsTabID.advanced
-      let binding = Binding(get: { tab }, set: { tab = $0 })
+      let binding = NativeValue(get: { tab }, set: { tab = $0 })
       let seen = Seen()
-      let screen = OffscreenWindow(
-        OmnigentSettingsView(desktop: fixture.desktop, selection: binding) {
-          seen.content("Browser section")
-        } page: { tabs, selection in
-          ListedPage(tabs: tabs, selection: selection, seen: seen)
-        },
-        width: 700, height: 900)
+      let settings = OmnigentSettingsView(desktop: fixture.desktop, selection: binding) {
+        [
+          DesktopSettingsSection(
+            content: NativeSettingsContent(
+              makeView: { seen.content("Browser section") },
+              update: { _, _ in }, height: { _, _ in 30 }))
+        ]
+      }
+      let screen = OffscreenWindow(settings.makeView(), width: 700, height: 900)
       defer { screen.close() }
       await flush(screen)
-      #expect(try screen.allText().contains("Reset Window Position"))
+      #expect(screen.allViews.contains { ($0 as? NSButton)?.title == "Reset Window Position" })
       #expect(seen.builds == 0)
-      try screen.click(screen.controlFrames[1])
+      try select(1, in: screen)
       #expect(tab == SettingsTabID.notifications)
     }
   }

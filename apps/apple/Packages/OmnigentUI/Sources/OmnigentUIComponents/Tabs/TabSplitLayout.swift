@@ -1,4 +1,5 @@
-import SwiftUI
+import CoreGraphics
+import Foundation
 
 /// Where the panes and the divider go for a width: the share, kept so both panes stay at least
 /// ``TabSplitState/minimumPaneWidth``, or either side of a hinge that leaves both that wide.
@@ -13,7 +14,7 @@ nonisolated struct TabSplitLayout: Equatable {
   ///   - width: A legacy two-column layout also preserves its minimum pane width.
   /// - Returns: The new fraction.
   static func adjusted(
-    _ fraction: Double, direction: AccessibilityAdjustmentDirection, width: CGFloat? = nil
+    _ fraction: Double, direction: AdjustmentStep, width: CGFloat? = nil
   ) -> Double {
     let step = direction == .increment ? adjustStep : -adjustStep
     guard let width else { return fraction + step }
@@ -53,14 +54,6 @@ nonisolated struct TabSplitLayout: Equatable {
   func pane(at position: CGFloat) -> TabPane? {
     if position < leading { return .leading }
     return position >= leading + gap ? .trailing : nil
-  }
-
-  /// The hinge's frame when it splits the content side by side.
-  static func hinge(in proxy: GeometryProxy) -> CGRect? {
-    #if os(iOS)
-      if #available(iOS 27.1, *) { return proxy.sideBySideHinge() }
-    #endif
-    return nil
   }
 
   /// The left pane's share for a divider dragged to `position`.

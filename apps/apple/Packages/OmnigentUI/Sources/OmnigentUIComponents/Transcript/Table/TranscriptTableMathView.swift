@@ -1,9 +1,8 @@
 #if os(macOS)
   import AppKit
   import OmnigentPlatform
-  import SwiftUI
 
-  /// A typeset display equation. The SwiftUI block handles uncached math and its selectable fallback.
+  /// Displays cached equations. MathBlockView handles typesetting and selectable fallback text.
   final class TranscriptTableMathView: NSImageView, TranscriptTableBlockSurface {
     struct Equation {
       let request: RichBlockRequest
@@ -12,7 +11,7 @@
       static func cached(
         _ block: MarkdownBlock, style: TranscriptTableTextStyle, keeping previous: Self? = nil
       ) -> Self? {
-        // ReadingProseStyle resolves custom Dynamic Type sizes inside the hosted block.
+        // Custom text sizes use the full Markdown block layout.
         guard case .math(let tex) = block, style.environment.values?.dynamicTypeSize == .large
         else {
           return nil

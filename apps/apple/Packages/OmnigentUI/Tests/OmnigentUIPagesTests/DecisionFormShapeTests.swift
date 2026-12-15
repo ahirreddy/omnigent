@@ -7,7 +7,7 @@ import Testing
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
 
   @testable import OmnigentUITestSupport
 #endif
@@ -162,9 +162,9 @@ struct DecisionFormShapeLogicTests {
   struct DecisionFormShapeCardTests {
     private let log = DecisionResponseLog()
 
-    private func open(_ card: DecisionCard) -> OffscreenWindow<DecisionCardScreen> {
+    private func open(_ card: DecisionCard) -> OffscreenWindow<NSView> {
       let screen = OffscreenWindow(
-        DecisionCardScreen(card: card, model: DecisionCardModel(), log: log))
+        DecisionCardScreen(card: card, model: DecisionCardModel(), log: log).makeView())
       screen.settle()
       return screen
     }

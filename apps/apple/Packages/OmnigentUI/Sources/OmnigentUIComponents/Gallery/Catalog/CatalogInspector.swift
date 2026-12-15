@@ -1,16 +1,22 @@
-import SwiftUI
+import Foundation
+import Observation
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
+#else
+  import UIKit
 #endif
 
 /// The gallery's global controls: appearance, palette, device, accessibility and export.
-struct CatalogInspector: View {
-  @Bindable var settings: CatalogSettings
-  let current: CatalogEntry?
-  let results: [CatalogEntry]
-  @State private var exportScope: ExportScope = .current
-  @State private var export = CatalogExportStatus.idle
+@Observable
+final class CatalogInspector {
+  let session: CatalogSession
+  private var settings: CatalogSettings { session.settings }
+  private var exportScope: ExportScope = .current
+  private var export = CatalogExportStatus.idle
+
+  init(session: CatalogSession) { self.session = session }
 
   enum ExportScope: String, CaseIterable, Identifiable {
     case current
@@ -28,90 +34,124 @@ struct CatalogInspector: View {
     }
   }
 
-  var body: some View {
-    Form {
-      Section("Appearance") {
-        Picker("Appearance", selection: $settings.appearance) {
-          ForEach(CatalogAppearance.allCases) { Text($0.title).tag($0) }
-        }
-        .pickerStyle(.segmented)
-        .accessibilityIdentifier("gallery-appearance")
-        Picker("Theme", selection: Bindable(settings.preferences).paletteID) {
-          ForEach(settings.preferences.themes) { theme in
-            HStack {
-              ThemeSwatch(theme: theme)
-              Text(theme.name)
-            }
-            .tag(theme.id)
-          }
-        }
-        .accessibilityIdentifier("gallery-theme")
-      }
-      Section("Device") {
-        Picker("Device", selection: $settings.device) {
-          ForEach(CatalogDevice.allCases) { device in
-            let size = CatalogScreen(device).size
-            Label(
-              "\(device.title)  \(Int(size.width))\u{00D7}\(Int(size.height))",
-              systemImage: device.systemImage
-            )
-            .tag(device)
-          }
-        }
-        .accessibilityIdentifier("gallery-device")
-        Toggle("Device frame", isOn: $settings.showsFrame)
-          .disabled(settings.device == .mac)
-          .accessibilityIdentifier("gallery-device-frame")
-        Toggle("Landscape", isOn: $settings.isLandscape)
-          .disabled(!settings.device.canRotate)
-          .accessibilityIdentifier("gallery-rotate")
-        Toggle("Unfolded", isOn: $settings.isUnfolded)
-          .disabled(!settings.device.canFold)
-          .accessibilityIdentifier("gallery-unfold")
-        Toggle("Fit pages to the window", isOn: $settings.fitsPages)
-        Toggle("Show every component state", isOn: $settings.showsAllStates)
-      }
-      Section("Accessibility") {
-        Picker("Text size", selection: $settings.dynamicType) {
-          ForEach(DynamicTypeSize.allCases, id: \.self) { size in
-            Text(CatalogTraits.name(size).uppercased()).tag(size)
-          }
-        }
-        .accessibilityIdentifier("gallery-dynamic-type")
-        Toggle("Increase contrast", isOn: $settings.increaseContrast)
-          .accessibilityIdentifier("gallery-contrast")
-        Toggle("Reduce transparency", isOn: $settings.reduceTransparency)
-          .accessibilityIdentifier("gallery-reduce-transparency")
-        Toggle("Reduce motion", isOn: $settings.reduceMotion)
-          .accessibilityIdentifier("gallery-reduce-motion")
-        Toggle("Right to left", isOn: $settings.rightToLeft)
-          .accessibilityIdentifier("gallery-rtl")
-      }
-      Section {
-        Picker("Export", selection: $exportScope) {
-          ForEach(ExportScope.allCases) { Text($0.title).tag($0) }
-        }
-        Button("Export PNGs\u{2026}", systemImage: "square.and.arrow.down.on.square") {
-          chooseDirectory()
-        }
-        .disabled(export.isRunning || entries.isEmpty)
-        .accessibilityIdentifier("gallery-export")
-        CatalogExportStatusView(status: export)
-      } header: {
-        Text("Snapshots")
-      } footer: {
-        Text(
-          "Light and dark at the current theme, accessibility and frame settings; pages on the "
-            + "Mac and the chosen device. Writes index.html and manifest.json beside the images.")
-      }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let sections = NativeStack(
+      spacing: 12, insets: .init(12),
+      views: [
+        appearance(in: context), devices(in: context), accessibility(in: context),
+        snapshots(in: context),
+      ])
+    return NativeScrollPane(content: sections)
+  }
+
+  private func appearance(in context: NativeViewContext) -> NativeView {
+    let schemes = CatalogAppearance.allCases
+    let selected = NativeValue<Int>(
+      get: { [settings] in schemes.firstIndex(of: settings.appearance) ?? 0 },
+      set: { [settings] index in settings.appearance = schemes[index] })
+    let mode = ContentSegments(
+      "Appearance", labels: schemes.map(\.title), selection: selected, in: context)
+    mode.content?.identify("gallery-appearance")
+    let prefs = settings.preferences
+    let theme = context.formChoice(
+      "Theme",
+      selection: NativeValue(get: { prefs.paletteID }, set: { prefs.paletteID = $0 }),
+      options: prefs.themes.map { ($0.id, $0.name) }, identifier: "gallery-theme")
+    let sample = ObservedContent {
+      ThemeSwatch(theme: prefs.theme).makeView(in: context)
     }
-    .formStyle(.grouped)
+    return context.formSection("Appearance", views: [mode, theme, sample])
+  }
+
+  private func devices(in context: NativeViewContext) -> NativeView {
+    let device = context.formChoice(
+      "Device", selection: binding(\.device),
+      options:
+        CatalogDevice.allCases.map { item in
+          let size = CatalogScreen(item).size
+          return (item, "\(item.title)  \(Int(size.width))×\(Int(size.height))")
+        }, identifier: "gallery-device")
+    let frame = ContentToggle(
+      "Device frame", isOn: binding(\.showsFrame), identifier: "gallery-device-frame", in: context)
+    let landscape = ContentToggle(
+      "Landscape", isOn: binding(\.isLandscape), identifier: "gallery-rotate", in: context)
+    let fold = ContentToggle(
+      "Unfolded", isOn: binding(\.isUnfolded), identifier: "gallery-unfold", in: context)
+    let posture = NativeStack(spacing: 10, views: [frame, landscape, fold])
+    let modes = ObservedContent(
+      reading: { [settings] in settings.device },
+      render: { device in
+        frame.setEnabled(device != .mac)
+        landscape.setEnabled(device.canRotate)
+        fold.setEnabled(device.canFold)
+        return posture
+      })
+    return context.formSection(
+      "Device",
+      views: [
+        device, modes,
+        ContentToggle("Fit pages to the window", isOn: binding(\.fitsPages), in: context),
+        ContentToggle("Show every component state", isOn: binding(\.showsAllStates), in: context),
+      ])
+  }
+
+  private func binding<Value>(_ key: ReferenceWritableKeyPath<CatalogSettings, Value>)
+    -> NativeValue<Value>
+  {
+    NativeValue(
+      get: { [settings] in settings[keyPath: key] },
+      set: { [settings] in settings[keyPath: key] = $0 })
+  }
+
+  private func accessibility(in context: NativeViewContext) -> NativeView {
+    context.formSection(
+      "Accessibility",
+      views: [
+        context.formChoice(
+          "Text size", selection: binding(\.dynamicType),
+          options: CatalogTextSize.allCases.map { ($0, CatalogTraits.name($0).uppercased()) },
+          identifier: "gallery-dynamic-type"),
+        ContentToggle(
+          "Increase contrast", isOn: binding(\.increaseContrast), identifier: "gallery-contrast",
+          in: context),
+        ContentToggle(
+          "Reduce transparency", isOn: binding(\.reduceTransparency),
+          identifier: "gallery-reduce-transparency", in: context),
+        ContentToggle(
+          "Reduce motion", isOn: binding(\.reduceMotion), identifier: "gallery-reduce-motion",
+          in: context),
+        ContentToggle(
+          "Right to left", isOn: binding(\.rightToLeft), identifier: "gallery-rtl", in: context),
+      ])
+  }
+
+  private func snapshots(in context: NativeViewContext) -> NativeView {
+    let choice = context.formChoice(
+      "Export", selection: NativeValue(get: { self.exportScope }, set: { self.exportScope = $0 }),
+      options: ExportScope.allCases.map { ($0, $0.title) })
+    let button = ContentAction(
+      "Export PNGs…", symbol: "square.and.arrow.down.on.square", in: context
+    ) { self.chooseDirectory() }
+    button.identify("gallery-export")
+    let controls = ObservedContent {
+      button.isEnabled = !self.export.isRunning && !self.entries.isEmpty
+      return button
+    }
+    let status = ObservedContent { self.export.makeView(in: context) }
+    return context.formSection(
+      "Snapshots",
+      views: [
+        choice, controls, status,
+        context.formDetail(
+          "Light and dark at the current theme, accessibility and frame settings; pages on the "
+            + "Mac and the chosen device. Writes index.html and manifest.json beside the images."),
+      ])
   }
 
   private var entries: [CatalogEntry] {
     switch exportScope {
-    case .current: current.map { [$0] } ?? []
-    case .results: results
+    case .current: session.entry.map { [$0] } ?? []
+    case .results: session.results
     case .everything: GalleryCatalog.entries
     }
   }
@@ -152,7 +192,7 @@ struct CatalogInspector: View {
     Task {
       do {
         let report = try await CatalogExporter.run(job) { done, total in
-          export = .running(done: done, total: total)
+          self.export = .running(done: done, total: total)
         }
         export = .finished(report)
       } catch {
@@ -175,63 +215,45 @@ enum CatalogExportStatus {
   }
 }
 
-private struct CatalogExportStatusView: View {
-  let status: CatalogExportStatus
-
-  var body: some View {
-    switch status {
-    case .idle:
-      EmptyView()
+extension CatalogExportStatus {
+  func makeView(in context: NativeViewContext) -> NativeView? {
+    switch self {
+    case .idle: return nil
     case .running(let done, let total):
-      ProgressView(value: Double(done), total: Double(max(total, 1))) {
-        Text("Rendering \(done) of \(total)")
-      }
+      #if os(macOS)
+        let progress = NSProgressIndicator()
+        progress.style = .bar
+        progress.isIndeterminate = false
+        progress.maxValue = Double(max(total, 1))
+        progress.doubleValue = Double(done)
+      #else
+        let progress = UIProgressView(progressViewStyle: .default)
+        progress.progress = Float(done) / Float(max(total, 1))
+      #endif
+      return NativeStack(
+        spacing: 4,
+        views: [
+          context.formDetail("Rendering \(done) of \(total)"), SizedContent(progress, height: 10),
+        ])
     case .finished(let report):
-      VStack(alignment: .leading, spacing: Theme.Spacing.extraSmall) {
-        Label("Wrote \(report.images.count) images", systemImage: "checkmark.circle")
-        Text(report.directory.path).font(.caption.monospaced()).textSelection(.enabled)
-        #if os(macOS)
-          Button("Open the Contact Sheet") { NSWorkspace.shared.open(report.index) }
-        #endif
-      }
+      let column = NativeStack(
+        spacing: Theme.Spacing.extraSmall,
+        views: [
+          contentCaption(
+            "Wrote \(report.images.count) images", symbol: "checkmark.circle", in: context),
+          reviewText(
+            report.directory.path, font: .monospacedSystemFont(ofSize: 12, weight: .regular)),
+        ])
+      #if os(macOS)
+        column.append(
+          ContentAction("Open the Contact Sheet", in: context) {
+            NSWorkspace.shared.open(report.index)
+          })
+      #endif
+      return column
     case .failed(let message):
-      Label(message, systemImage: "exclamationmark.triangle")
-        .foregroundStyle(Theme.failure)
-        .textSelection(.enabled)
+      return reviewText(
+        message, font: context.font(.body), color: Theme.failure.resolve(in: context))
     }
   }
 }
-
-#if os(macOS)
-  /// Opens a state in its own titled window, where its toolbar and sheets work as in the app.
-  enum CatalogWindows {
-    private static var open: [NSWindow] = []
-
-    static func open(
-      title: String, state: CatalogState, context: CatalogContext, traits: CatalogTraits,
-      layout: CatalogLayout
-    ) {
-      let content = state.make(context)
-        .themeCanvas()
-        .catalogTraits(traits)
-        .frame(minWidth: 320, minHeight: 240)
-      let controller = NSHostingController(rootView: AnyView(content))
-      controller.sceneBridgingOptions = .all
-      let window = NSWindow(contentViewController: controller)
-      window.title = title
-      window.styleMask.insert(.fullSizeContentView)
-      window.appearance = CatalogAppearanceName.appearance(for: traits)
-      window.isReleasedWhenClosed = false
-      window.setContentSize(CGSize(width: layout.width, height: layout.height ?? 720))
-      window.center()
-      open.append(window)
-      NotificationCenter.default.addObserver(
-        forName: NSWindow.willCloseNotification, object: window, queue: .main
-      ) { notification in
-        let closing = notification.object as? NSWindow
-        MainActor.assumeIsolated { open.removeAll { $0 === closing } }
-      }
-      window.makeKeyAndOrderFront(nil)
-    }
-  }
-#endif

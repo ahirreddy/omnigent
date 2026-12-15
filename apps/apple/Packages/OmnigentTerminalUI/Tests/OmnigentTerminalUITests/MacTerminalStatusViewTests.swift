@@ -1,7 +1,6 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
 
   @testable import OmnigentTerminalUI
@@ -11,7 +10,7 @@
     @Test(
       "Retry retains keyboard focus and uses the current action while the terminal stays clickable")
     func inputAndGeometry() throws {
-      let screen = OffscreenWindow(Color.clear, width: 280, height: 260)
+      let screen = OffscreenWindow(NSView(frame: .zero), width: 280, height: 260)
       defer { screen.close() }
       let surface = NSButton(frame: screen.host.bounds)
       let status = MacTerminalStatusView(frame: screen.host.bounds)
@@ -57,7 +56,7 @@
 
     @Test("A centered close status exposes the native action to accessibility")
     func closeStatusAccessibility() throws {
-      let screen = OffscreenWindow(Color.clear, width: 280, height: 260)
+      let screen = OffscreenWindow(NSView(frame: .zero), width: 280, height: 260)
       defer { screen.close() }
       let status = MacTerminalStatusView(frame: screen.host.bounds)
       screen.host.addSubview(status)
@@ -88,7 +87,7 @@
 
     @Test("A reconnect outlasts its grace period only while the same terminal remains disconnected")
     func reconnectGrace() async throws {
-      let screen = OffscreenWindow(Color.clear, width: 420, height: 240)
+      let screen = OffscreenWindow(NSView(frame: .zero), width: 420, height: 240)
       defer { screen.close() }
       let waiting = MacTerminalStatusView(frame: screen.host.bounds)
       let recovered = MacTerminalStatusView(frame: screen.host.bounds)

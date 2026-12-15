@@ -1,11 +1,55 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
+
+  /// One row outside the list, where hover and its buttons can be driven directly.
+  @MainActor
+  struct SessionRowTestHost {
+    let spy: SidebarSpy
+    let session: SessionSummary
+    var info = SessionRowInfo()
+    var isUnread = false
+    var attention = 0
+    var details: Set<SessionRowDetail> = [.updated]
+    var pinLimitReached = false
+    var isSelecting = false
+    var isChecked = false
+    var rename: InlineRename?
+    var standaloneSelection = false
+
+    func makeView(in context: NativeViewContext = .init()) -> NSView {
+      SessionRow(
+        session: session, info: info, isUnread: isUnread, attention: attention, details: details,
+        now: Date(timeIntervalSince1970: 3_600),
+        menu: SessionRowMenu(
+          session: session, isUnread: isUnread, isShared: info.isShared,
+          pinLimitReached: pinLimitReached, projects: [], actions: spy.sessionActions,
+          rename: { spy.calls.append("rename prompt") },
+          confirmDelete: { spy.calls.append("delete prompt") },
+          confirmLeave: { spy.calls.append("leave prompt") },
+          confirmStop: { spy.calls.append("stop prompt") }),
+        isSelecting: isSelecting, isChecked: isChecked, inlineRename: rename,
+        standaloneSelection: standaloneSelection
+      )
+      .makeView(in: context)
+    }
+  }
+
+  extension OffscreenWindow {
+    func hoverSessionControls() throws -> MacSidebarSessionControls {
+      let cell = try #require(allViews.compactMap { $0 as? MacSidebarSessionCell }.first)
+      cell.mouseEntered(with: NSEvent())
+      cell.layoutSubtreeIfNeeded()
+      let controls = try #require(cell.face.controls)
+      #expect(!controls.isHiddenOrHasHiddenAncestor)
+      return controls
+    }
+  }
 
   extension SidebarLiveTests {
     @Test("Hover controls keep their views and act on the session currently shown")
@@ -18,7 +62,7 @@
           session: session, isUnread: false, isShared: false, pinLimitReached: limit,
           projects: [], actions: spy.sessionActions, rename: {}, confirmDelete: {},
           confirmLeave: {}, confirmStop: {})
-        controls.show(menu, quickActions: quickActions, in: EnvironmentValues())
+        controls.show(menu, quickActions: quickActions, in: NativeViewContext())
       }
       let first = SessionSummary(id: "first", title: "First")
       show(first, limit: true)
@@ -43,7 +87,7 @@
       source.rows[sessionID]?.session.attention = .working
       await settle()
       let mark = try #require(cell.face.activity)
-      #expect(cell.hosted == nil && mark.marker == .working)
+      #expect(cell.subviews.first === cell.face && mark.marker == .working)
       #expect(cell.face.accessibilityLabel()?.contains("Running") == true)
       source.rows[sessionID]?.info.backgroundOnly = true
       await settle()
@@ -54,7 +98,7 @@
       source.rows[sessionID]?.session.attention = .needsYou
       source.rows[sessionID]?.requests = 1
       await settle()
-      #expect(cell.hosted == nil && cell.face.activity === mark)
+      #expect(cell.subviews.first === cell.face && cell.face.activity === mark)
       let one = mark.idealSize
       source.rows[sessionID]?.requests = 3
       await settle()
@@ -79,7 +123,7 @@
       var actions = spy.actions
       actions.live = source.live
       let screen = OffscreenWindow(
-        SidebarHarness(spy: spy, actions: actions).environment(\.usesAppKitSidebarRows, true),
+        SidebarHarness(spy: spy, actions: actions),
         width: 320, height: 600)
       defer { screen.close() }
       await screen.settleTasks()
@@ -89,7 +133,7 @@
       table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
       #expect(await screen.waitUntil { spy.selection == .session(session.id) })
       let badge = try #require(cell.face.sharingMark)
-      #expect(cell.hosted == nil && badge.image != nil && !badge.isHidden)
+      #expect(cell.subviews.first === cell.face && badge.image != nil && !badge.isHidden)
       let menu = try #require(cell.menu(for: NSEvent()))
       menu.update()
       #expect(menu.item(named: "Leave session…") != nil)
@@ -108,7 +152,7 @@
       controls.pin.performClick(nil)
       #expect(spy.calls.contains("pin shared true"))
       cell.mouseExited(with: NSEvent())
-      #expect(!badge.isHidden && cell.hosted == nil)
+      #expect(!badge.isHidden && cell.subviews.first === cell.face)
     }
 
     @Test("A native creator tooltip follows the current row and cancels when hover ends")
@@ -129,7 +173,7 @@
         return "Creator " + id
       }
       let screen = OffscreenWindow(
-        SidebarHarness(spy: spy, actions: actions).environment(\.usesAppKitSidebarRows, true),
+        SidebarHarness(spy: spy, actions: actions),
         width: 320, height: 600)
       defer { screen.close() }
       await screen.settleTasks()
@@ -155,7 +199,7 @@
         list: SessionListViewState(sessions: [SessionSummary(id: "beta", title: "Beta")]))
       let spy = SidebarSpy(state)
       let screen = OffscreenWindow(
-        SidebarHarness(spy: spy, actions: spy.actions).environment(\.usesAppKitSidebarRows, true),
+        SidebarHarness(spy: spy, actions: spy.actions),
         width: 340, height: 800)
       defer { screen.close() }
       let cell = try #require(screen.allViews.compactMap { $0 as? MacSidebarSessionCell }.first)
@@ -173,7 +217,7 @@
       let hovered = try #require(cell.face.controls)
       try screen.click(hovered.pin)
       #expect(spy.calls == ["pin beta true"])
-      #expect(cell.hosted == nil)
+      #expect(cell.subviews.first === cell.face)
     }
   }
 #endif

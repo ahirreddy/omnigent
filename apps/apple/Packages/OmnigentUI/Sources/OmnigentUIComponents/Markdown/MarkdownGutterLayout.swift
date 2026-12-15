@@ -1,86 +1,65 @@
-import SwiftUI
+import OmnigentPlatform
 
-/// A list marker or quote rule beside its content. An `HStack` probes nested content at several
-/// widths per level, so its cost multiplies with depth and a few nested lists hang the main
-/// thread; this asks each level for one size.
-struct MarkdownGutterLayout: Layout {
-  enum Gutter {
-    /// A marker sharing its first text baseline with the content.
-    case baselineMarker
-    /// A rule as tall as the content.
-    case fullHeightRule
-  }
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
+/// One width proposal per nesting level, even for a list of block quotes with wide tables.
+final class MarkdownGutterLayout: NativeLayoutView {
+  enum Gutter { case baselineMarker, fullHeightRule }
   let gutter: Gutter
   let spacing: CGFloat
+  let marker: NativeView
+  let body: NativeView
+  private let baseline: CGFloat?
 
-  private struct Arrangement {
-    let gutterProposal: ProposedViewSize
-    let contentProposal: ProposedViewSize
-    let gutterTop: CGFloat
-    let contentTop: CGFloat
-    let contentLeading: CGFloat
-    let contentBaseline: CGFloat?
-    let size: CGSize
-  }
-
-  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Void) -> CGSize {
-    arrangement(for: proposal, subviews).size
-  }
-
-  func placeSubviews(
-    in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Void
+  init(
+    gutter: Gutter, spacing: CGFloat, marker: NativeView, content: NativeView,
+    baseline: CGFloat? = nil
   ) {
-    let arranged = arrangement(for: proposal, subviews)
-    guard subviews.count == 2 else { return }
-    subviews[0].place(
-      at: CGPoint(x: bounds.minX, y: bounds.minY + arranged.gutterTop),
-      proposal: arranged.gutterProposal)
-    subviews[1].place(
-      at: CGPoint(x: bounds.minX + arranged.contentLeading, y: bounds.minY + arranged.contentTop),
-      proposal: arranged.contentProposal)
+    self.gutter = gutter
+    self.spacing = spacing
+    self.marker = marker
+    self.body = content
+    self.baseline = baseline
+    super.init(frame: .zero)
+    addSubview(marker)
+    addSubview(body)
   }
 
-  /// A list whose item opens with another list still lines its markers up on that first line.
-  func explicitAlignment(
-    of guide: VerticalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews,
-    cache: inout Void
-  ) -> CGFloat? {
-    guard guide == .firstTextBaseline else { return nil }
-    let arranged = arrangement(for: proposal, subviews)
-    return arranged.contentBaseline.map { bounds.minY + arranged.contentTop + $0 }
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    layoutContent(limit.width, placing: false)
   }
 
-  private func arrangement(for proposal: ProposedViewSize, _ subviews: Subviews) -> Arrangement {
-    guard subviews.count == 2 else {
-      return Arrangement(
-        gutterProposal: .unspecified, contentProposal: .unspecified, gutterTop: 0, contentTop: 0,
-        contentLeading: 0, contentBaseline: nil, size: .zero)
+  override func arrange(in rect: CGRect) {
+    _ = layoutContent(rect.width, placing: true)
+  }
+
+  private func layoutContent(_ width: CGFloat?, placing: Bool) -> CGSize {
+    let rule = gutter == .fullHeightRule
+    let mark = rule ? CGSize(width: 3, height: 0) : marker.contentSizeThatFits()
+    let leading = mark.width + spacing
+    let proposal = width.map { max(0, $0 - leading) }
+    let content = body.contentSizeThatFits(width: proposal)
+    #if os(macOS)
+      let start = marker.firstBaselineOffsetFromTop
+    #else
+      let start = (marker as? UILabel)?.font.ascender ?? 0
+    #endif
+    let offset = rule ? 0 : (baseline ?? start) - start
+    let height = max(max(0, offset) + mark.height, max(0, -offset) + content.height)
+    if placing, let width, let proposal {
+      marker.place(
+        in: CGRect(
+          x: isLayoutRightToLeft ? width - mark.width : 0,
+          y: max(0, offset), width: mark.width, height: rule ? height : mark.height))
+      body.place(
+        in: CGRect(
+          x: isLayoutRightToLeft ? 0 : leading, y: max(0, -offset),
+          width: proposal, height: content.height))
     }
-    let gutterWidth = subviews[0].sizeThatFits(.unspecified).width
-    let contentLeading = gutterWidth + spacing
-    let contentProposal = ProposedViewSize(
-      width: proposal.width.map { max($0 - contentLeading, 0) }, height: nil)
-    let content = subviews[1].dimensions(in: contentProposal)
-    let contentBaseline = content[.firstTextBaseline]
-    let width = contentLeading + content.width
-    switch gutter {
-    case .fullHeightRule:
-      return Arrangement(
-        gutterProposal: ProposedViewSize(width: gutterWidth, height: content.height),
-        contentProposal: contentProposal, gutterTop: 0, contentTop: 0,
-        contentLeading: contentLeading, contentBaseline: contentBaseline,
-        size: CGSize(width: width, height: content.height))
-    case .baselineMarker:
-      let marker = subviews[0].dimensions(in: .unspecified)
-      let gutterBaseline = marker[.firstTextBaseline]
-      let gutterTop = max(contentBaseline - gutterBaseline, 0)
-      let contentTop = max(gutterBaseline - contentBaseline, 0)
-      let height = max(gutterTop + marker.height, contentTop + content.height)
-      return Arrangement(
-        gutterProposal: .unspecified, contentProposal: contentProposal, gutterTop: gutterTop,
-        contentTop: contentTop, contentLeading: contentLeading,
-        contentBaseline: contentBaseline, size: CGSize(width: width, height: height))
-    }
+    return CGSize(width: leading + content.width, height: height)
   }
 }

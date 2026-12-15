@@ -4,21 +4,19 @@
   import OmnigentCoreFFI
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentRemoteBrowser
 
   extension OffscreenWindow {
-    /// A popup button's menu, filled as for opening it but not opened.
     fileprivate func popupMenu(at index: Int) throws -> NSMenu {
       let popups = allViews.compactMap { $0 as? NSPopUpButton }
-      let menu = try #require(popups[index].menu)
-      let willShow = Selector(("popUpButtonCell:willShowMenu:"))
-      if let delegate = menu.delegate as? NSObject, delegate.responds(to: willShow) {
-        _ = unsafe delegate.perform(willShow, with: popups[index].cell, with: menu)
-      }
-      return menu
+      return try #require(popups.indices.contains(index) ? popups[index].menu : nil)
+    }
+
+    fileprivate func button(_ title: String) throws -> NSButton {
+      let buttons = allViews.compactMap { $0 as? NSButton }
+      return try #require(buttons.first { $0.title == title })
     }
 
     fileprivate func editableField(at index: Int = 0) throws -> NSTextField {
@@ -37,12 +35,6 @@
       (activeWindow.firstResponder as? NSText)?.selectAll(nil)
       try type(text)
       try press(keyCode: 48, characters: "\t")
-      settle()
-    }
-
-    /// Clicks the middle of a frame.
-    fileprivate func click(frame: CGRect) throws {
-      try click(CGPoint(x: frame.midX, y: frame.midY))
       settle()
     }
 
@@ -132,7 +124,7 @@
   @MainActor
   @Suite("The remote tab's viewport menu", .serialized)
   struct RemoteViewportMenuTests {
-    private func menuScreen(_ hosted: HostedStore) -> OffscreenWindow<RemoteViewportMenu> {
+    private func menuScreen(_ hosted: HostedStore) -> OffscreenWindow<NSView> {
       let screen = OffscreenWindow(RemoteViewportMenu(store: hosted.store), width: 500, height: 400)
       screen.settle()
       return screen
@@ -150,6 +142,7 @@
       #expect(hosted.store.viewportMode == .fitWindow)
       let preset = RemoteViewportMode.presets[0]
       try screen.choose(preset.label, in: try screen.popupMenu(at: 0))
+      await letTasksRun()
       screen.settle()
       #expect(hosted.store.viewportMode == .fixed(preset))
       let current = try screen.popupMenu(at: 0)
@@ -183,18 +176,18 @@
       #expect(screen.window.attachedSheet != nil)
       #expect(screen.sizeFields == ["1,000", "500"])
 
-      // A disabled button isn't listed, so find Apply while it's enabled.
-      let apply = try #require(screen.controlFrames.last)
+      let apply = try screen.button("Apply")
+      #expect(apply.isEnabled)
       try screen.enter("10", inSizeField: 0)
-      #expect(screen.controlFrames.last != apply)
-      try screen.click(frame: apply)
+      #expect(!apply.isEnabled)
+      try screen.click(apply)
       #expect(screen.window.attachedSheet != nil)
       #expect(hosted.store.viewportMode == .keep)
 
       try screen.enter("1600", inSizeField: 0)
-      let toggle = screen.controlFrames[3]
-      try screen.click(CGPoint(x: toggle.midX, y: toggle.midY))
-      try screen.click(frame: apply)
+      #expect(apply.isEnabled)
+      try screen.click(try screen.button("Sharp Text (2× pixels)"))
+      try screen.click(apply)
       screen.settle(0.3)
       #expect(screen.window.attachedSheet == nil)
       #expect(
@@ -216,8 +209,7 @@
         try screen.choose("Custom Size…", in: try screen.popupMenu(at: 0))
         screen.settle(0.3)
         #expect(screen.sizeFields == expected)
-        let cancel = try #require(screen.controlFrames.dropLast().last)
-        try screen.click(frame: cancel)
+        try screen.click(try screen.button("Cancel"))
         screen.settle(0.3)
         #expect(screen.window.attachedSheet == nil)
         #expect(hosted.store.viewportMode == mode)
@@ -296,9 +288,9 @@
     func tabsButton() async {
       let hosted = HostedStore()
       defer { hosted.finish() }
-      let page = OffscreenPage {
-        RemoteBrowserTabView(store: hosted.store) { Text("Tabs") }
-      }
+      let controller = RemoteBrowserTabController(
+        store: hosted.store, tabsButton: NSTextField(labelWithString: "Tabs"))
+      let page = OffscreenPage { controller.view }
       defer { page.close() }
       #expect(await page.draw() > 0)
     }

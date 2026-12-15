@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -14,14 +14,14 @@
     private func menu(
       _ tab: TabItemState, spy: TabSpy, actions: TabActions? = nil, canCloseToRight: Bool = true,
       isSplit: Bool = false, numberedPanes: [TabItemState] = []
-    ) throws -> (screen: OffscreenWindow<AnyView>, menu: NSMenu?) {
-      let view = TabItemView(
-        tab: tab, isSelected: true, width: 224, actions: actions ?? spy.actions,
-        canCloseToRight: canCloseToRight, isSplit: isSplit, numberedPanes: numberedPanes
-      )
-      .frame(width: 300, height: 40)
-      let screen = OffscreenWindow(AnyView(view), width: 300, height: 40)
-      return (screen, try screen.contextMenu(at: CGPoint(x: 60, y: 20)))
+    ) throws -> (screen: OffscreenWindow<NSView>, menu: NSMenu?) {
+      let tabs = canCloseToRight ? [tab, TabFixture.tab("neighbor")] : [tab]
+      let section = TabStripSection(
+        tabs: tabs, numberedPanes: numberedPanes, activeID: tab.id, isFocused: true,
+        isSplit: isSplit, isInTitlebar: false, actions: actions ?? spy.actions, drag: nil,
+        dragChanged: { _, _, _, _ in }, dragEnded: { _, _ in }, moveDroppedTab: { _, _ in false })
+      let screen = OffscreenWindow(section.makeView(), width: 320, height: 40)
+      return (screen, try screen.contextMenu(at: CGPoint(x: tab.isPinned ? 20 : 60, y: 20)))
     }
 
     private func enabled(_ title: String, in menu: NSMenu) throws -> Bool {
@@ -170,12 +170,10 @@
     @Test("A secondary click on the tab is taken and shows the tab's own menu")
     func takesTheToolbarsClick() async throws {
       let spy = TabSpy()
-      let view = TabItemView(
-        tab: TabFixture.tab("one"), isSelected: true, width: 224, actions: spy.actions,
-        canCloseToRight: true, isInTitlebar: true
-      )
-      .frame(width: 300, height: 40)
-      let screen = OffscreenWindow(AnyView(view), width: 300, height: 40)
+      let state = TabsState(tabs: [TabFixture.tab("one")], selectedID: "one")
+      let view = TabStrip(
+        state: state, actions: spy.actions, isInTitlebar: true, includesControls: false)
+      let screen = OffscreenWindow(view.makeView(), width: 300, height: 40)
       defer { screen.close() }
       let clicks = try #require(
         screen.allViews.compactMap { $0 as? TitlebarMenuClickView }.first)
@@ -215,12 +213,10 @@
       "A Control-click and a right click on a titlebar tab open its menu; a plain click selects")
     func clicksThroughTheApp() async throws {
       let spy = TabSpy()
-      let view = TabItemView(
-        tab: TabFixture.tab("one"), isSelected: false, width: 224, actions: spy.actions,
-        canCloseToRight: true, isInTitlebar: true
-      )
-      .frame(width: 300, height: 40)
-      let screen = OffscreenWindow(AnyView(view), width: 300, height: 40)
+      let state = TabsState(tabs: [TabFixture.tab("one")], selectedID: nil)
+      let view = TabStrip(
+        state: state, actions: spy.actions, isInTitlebar: true, includesControls: false)
+      let screen = OffscreenWindow(view.makeView(), width: 300, height: 40)
       defer { screen.close() }
       let clicks = try #require(
         screen.allViews.compactMap { $0 as? TitlebarMenuClickView }.first)
@@ -245,14 +241,12 @@
       #expect(spy.calls == ["select one", "close one"])
     }
 
-    @Test("A tab outside the titlebar leaves the click to SwiftUI's menu")
+    @Test("A tab outside the titlebar uses the button's own menu")
     func onlyInTheTitlebar() {
-      let view = TabItemView(
-        tab: TabFixture.tab("one"), isSelected: true, width: 224, actions: TabSpy().actions,
-        canCloseToRight: true
-      )
-      .frame(width: 300, height: 40)
-      let screen = OffscreenWindow(AnyView(view), width: 300, height: 40)
+      let state = TabsState(tabs: [TabFixture.tab("one")], selectedID: "one")
+      let view = TabStrip(
+        state: state, actions: TabSpy().actions, isInTitlebar: false, includesControls: false)
+      let screen = OffscreenWindow(view.makeView(), width: 300, height: 40)
       defer { screen.close() }
       #expect(!screen.allViews.contains { $0 is TitlebarMenuClickView })
     }
@@ -316,9 +310,9 @@
   @Suite("Tabs: the overview menu", .serialized)
   @MainActor
   struct TabsOverviewMenuTests {
-    private func controls(_ state: TabsState, _ actions: TabActions) -> OffscreenWindow<AnyView> {
+    private func controls(_ state: TabsState, _ actions: TabActions) -> OffscreenWindow<NSView> {
       OffscreenWindow(
-        AnyView(TabStripControls(state: state, actions: actions).frame(width: 300, height: 400)),
+        TabStripControls(state: state, actions: actions).makeView(),
         width: 300, height: 400)
     }
 

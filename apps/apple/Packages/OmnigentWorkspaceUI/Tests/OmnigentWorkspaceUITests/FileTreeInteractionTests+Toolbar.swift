@@ -1,7 +1,6 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
 
   @testable import OmnigentWorkspaceUI
@@ -65,9 +64,11 @@
     func filterDirection() async throws {
       let source = ListedSource(FileTreeViewTests.tree)
       let model = await tree(source)
-      let screen = OffscreenWindow(
-        FileTreeView(model: model, source: source, actions: .none)
-          .environment(\.layoutDirection, .rightToLeft), width: 300, height: 320)
+      let tree = FileTreeView(model: model, source: source, actions: .none)
+      let root = tree.makeView()
+      root.userInterfaceLayoutDirection = .rightToLeft
+      tree.update(root)
+      let screen = OffscreenWindow(root, width: 300, height: 320)
       defer { screen.close() }
       let field = try #require(
         screen.allViews.compactMap { $0 as? NSTextField }.first {

@@ -1,8 +1,9 @@
+import OmnigentPlatform
+
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
-  /// Selectable Markdown inside an expanded message to another session.
+  /// Selectable Markdown inside a message to another session or a side question.
   final class MacSentMessageBody: NSView {
     private var warning: NSTextField?
     private var runs: [TranscriptTableTextRun] = []
@@ -31,15 +32,22 @@
       style: TranscriptTableTextStyle,
       width: CGFloat
     ) {
+      show(message.body, error: message.error, pieces: pieces, style: style, width: width)
+    }
+
+    func show(
+      _ source: String, error: String? = nil, pieces: [MessageTextPiece],
+      style: TranscriptTableTextStyle, width: CGFloat
+    ) {
       guard let values = style.environment.values, let textStyle = style.style else { return }
-      if let error = message.error {
+      if let error {
         let label = warning ?? NSTextField(wrappingLabelWithString: "")
         if warning == nil {
           warning = label
           addSubview(label)
         }
         label.stringValue = error
-        label.font = Font.caption.resolve(in: values.fontResolutionContext).ctFont as NSFont
+        label.font = values.font(.caption1)
         label.textColor = .secondaryLabelColor
       } else {
         warning?.removeFromSuperview()
@@ -53,7 +61,7 @@
         switch piece.content {
         case .text(let blocks):
           let document = MessageTextBlocksView.document(
-            source: .init(text: message.body, piece: piece.id), blocks: blocks, linked: [],
+            source: .init(text: source, piece: piece.id), blocks: blocks, linked: [],
             style: textStyle, links: nil)
           if let old, old.document === document {
             run = old

@@ -1,5 +1,5 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
 import Testing
 
 @testable import OmnigentUIComponents
@@ -74,8 +74,8 @@ struct ProjectBoardViewTests {
     let drop = { (lane: ProjectBoardLane) in
       ProjectBoardLaneDrop(
         lane: lane, state: PreviewData.boardState, actions: Self.actions(calls),
-        dragging: Binding(get: { dragging }, set: { dragging = $0 }),
-        targeted: Binding(get: { targeted }, set: { targeted = $0 }))
+        dragging: NativeValue(get: { dragging }, set: { dragging = $0 }),
+        targeted: NativeValue(get: { targeted }, set: { targeted = $0 }))
     }
     #expect(drop(.done).card("board_unread") != nil)
     #expect(drop(.working).card("board_unread") == nil, "Working follows live status")
@@ -110,7 +110,7 @@ struct ProjectBoardViewTests {
     private func screen(
       _ state: ProjectBoardViewState = PreviewData.boardState, calls: Calls,
       width: CGFloat = 1_440, height: CGFloat = 820, sources: PagePaletteSources? = nil
-    ) -> OffscreenWindow<some View> {
+    ) -> OffscreenWindow<NSView> {
       SystemSideEffects.reset()
       var projectActions = SidebarActions(sessions: SessionListActions())
       projectActions.openProjectSettings = { calls.log.append("settings \($0.id)") }
@@ -118,10 +118,12 @@ struct ProjectBoardViewTests {
       projectActions.deleteProject = { calls.log.append("delete \($0.id)") }
       let view = ProjectBoardView(
         state: state, actions: Self.actions(calls), projectActions: projectActions,
-        composer: { Text("Floating composer").padding().background(.background) },
-        quickView: { Text("Chat of \($0)") })
+        composer: { NSTextField(labelWithString: "Floating composer") },
+        quickView: { NSTextField(labelWithString: "Chat of \($0)") })
+      var context = NativeViewContext()
+      context.pagePaletteSources = sources
       return OffscreenWindow(
-        view.onPreferenceChange(PagePalettePreference.self) { sources?.visible = $0 },
+        view.makeView(in: context),
         width: width, height: height, appearance: .aqua)
     }
 

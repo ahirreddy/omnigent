@@ -3,7 +3,6 @@
   import Foundation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentWorkspaceUI
@@ -17,10 +16,11 @@
       .option, .command, .numericPad, .function,
     ]
 
-    private func hosted(_ diff: FileDiff) -> OffscreenWindow<DiffViewerView> {
+    private func hosted(_ diff: FileDiff) -> OffscreenWindow<NSView> {
       OffscreenWindow(
         DiffViewerView(
-          diff: diff, mode: .unified, source: SampleWorkspaceDataSource(), actions: .none),
+          diff: diff, mode: .unified, source: SampleWorkspaceDataSource(), actions: .none
+        ).makeView(),
         width: 900, height: 420)
     }
 

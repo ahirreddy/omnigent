@@ -3,27 +3,11 @@
   import Foundation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import Observation
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentWorkspaceUI
-
-  /// Holds the panel's selected comment, as the viewer does.
-  private struct PanelHost: View {
-    let review: FileReviewContext
-    let close: () -> Void
-    @State private var selected: String?
-
-    init(review: FileReviewContext, close: @escaping () -> Void, selected: String?) {
-      self.review = review
-      self.close = close
-      _selected = State(initialValue: selected)
-    }
-
-    var body: some View {
-      FileCommentsPanel(review: review, selectedID: $selected, close: close)
-    }
-  }
 
   /// The comments panel: Open and Sent, Address All, and each comment's actions.
   @MainActor
@@ -31,18 +15,30 @@
   struct CommentsPanelTests {
     private func hosted(
       _ review: FileReviewContext, selected: String? = nil, close: @escaping () -> Void = {}
-    ) -> OffscreenWindow<PanelHost> {
-      OffscreenWindow(
-        PanelHost(review: review, close: close, selected: selected), width: 340, height: 520)
+    ) -> OffscreenWindow<NSView> {
+      var selection = selected
+      let binding = NativeValue(get: { selection }, set: { selection = $0 })
+      return OffscreenWindow(
+        FileCommentsPanel(review: review, selectedID: binding, close: close).makeView(),
+        width: 340, height: 520)
     }
 
     private static let open = ReviewFixtures.comment("open-one")
     private static let sent = ReviewFixtures.comment(
       "sent-one", body: "Already sent", isOpen: false)
 
-    /// Address All, Hide, then each comment's actions.
-    private func buttons(_ screen: OffscreenWindow<PanelHost>) -> [NSButton] {
-      screen.appKitButtons
+    /// The panel close control and the visible card actions.
+    private func buttons(_ screen: OffscreenWindow<NSView>) -> [NSButton] {
+      screen.appKitButtons.filter {
+        $0.accessibilityIdentifier() != "workspace.comments.addressAll"
+      }
+    }
+
+    private func addressAll(_ screen: OffscreenWindow<NSView>) throws -> NSButton {
+      try #require(
+        screen.appKitButtons.first {
+          $0.accessibilityIdentifier() == "workspace.comments.addressAll"
+        })
     }
 
     @Test("Open and Sent split the comments and each counts its own")
@@ -54,7 +50,6 @@
       #expect(!openText.contains("Already sent"), "read: \(openText)")
       let picker = try #require(screen.segmentedPickers.first)
       try screen.clickSegment(1, of: picker)
-      // A lazy stack keeps the old card's text in the tree, hidden: its actions tell the tabs apart.
       #expect(await settle(screen) { buttons(screen).count == 3 }, "Hide, Reopen and Delete")
       let sentText = try shownString(screen)
       #expect(sentText.contains("Already sent"), "read: \(sentText)")
@@ -92,8 +87,7 @@
       let spy = ReviewSpy()
       let screen = hosted(ReviewFixtures.context(comments: [Self.open], spy: spy))
       defer { screen.close() }
-      let addressAll = try #require(screen.controlFrames.first)
-      try screen.click(CGPoint(x: addressAll.midX, y: addressAll.midY))
+      try screen.click(try addressAll(screen))
       #expect(await settle(screen) { spy.sentAll == 1 })
     }
 
@@ -103,34 +97,33 @@
       spy.failure = WorkspaceFailure(.server, message: "Agent unavailable")
       let screen = hosted(ReviewFixtures.context(comments: [Self.open], spy: spy))
       defer { screen.close() }
-      let addressAll = try #require(screen.controlFrames.first)
-      try screen.click(CGPoint(x: addressAll.midX, y: addressAll.midY))
+      try screen.click(try addressAll(screen))
       await flush(screen)
       let read = try shownString(screen)
       #expect(read.contains("Agent unavailable"), "read: \(read)")
     }
-
-    /// Where Address All sits: a disabled bordered button isn't among the controls.
-    private static let addressAllPoint = CGPoint(x: 255, y: 20)
 
     @Test("Address All does nothing without open comments or a send hook")
     func addressAllOff() async throws {
       let spy = ReviewSpy()
       let none = hosted(ReviewFixtures.context(comments: [Self.sent], spy: spy))
       defer { none.close() }
-      try none.click(Self.addressAllPoint)
+      #expect(try !addressAll(none).isEnabled)
+      try none.click(try addressAll(none))
       await flush(none)
       var review = ReviewFixtures.context(comments: [Self.open], spy: spy)
       review.sendAll = nil
       let noHook = hosted(review)
       defer { noHook.close() }
-      try noHook.click(Self.addressAllPoint)
+      #expect(try !addressAll(noHook).isEnabled)
+      try noHook.click(try addressAll(noHook))
       await flush(noHook)
       #expect(spy.sentAll == 0)
       let working = hosted(ReviewFixtures.context(comments: [Self.open], spy: spy))
       defer { working.close() }
-      try working.click(Self.addressAllPoint)
-      #expect(await settle(working) { spy.sentAll == 1 }, "the same point reaches it when it's on")
+      #expect(try addressAll(working).isEnabled)
+      try working.click(try addressAll(working))
+      #expect(await settle(working) { spy.sentAll == 1 })
     }
 
     @Test("the close button hides the panel")
@@ -168,7 +161,7 @@
     }
 
     /// Opens the editor on the only comment, returning its field.
-    private func startEditing(_ screen: OffscreenWindow<PanelHost>) async throws -> NSTextField {
+    private func startEditing(_ screen: OffscreenWindow<NSView>) async throws -> NSTextField {
       try screen.click(buttons(screen)[1])
       await flush(screen)
       return try #require(
@@ -185,9 +178,8 @@
       try screen.click(field)
       try screen.type(" please  ")
       await flush(screen)
-      // Save and Cancel end the list.
-      let save = try #require(screen.controlFrames.dropLast().last)
-      try screen.click(CGPoint(x: save.midX, y: save.midY))
+      let save = try #require(buttons(screen).first { $0.title == "Save" })
+      try screen.click(save)
       #expect(await settle(screen) { spy.updates.count == 1 })
       #expect(spy.updates.first?.id == "open-one")
       #expect(spy.updates.first?.open == nil)
@@ -201,10 +193,10 @@
       let screen = hosted(ReviewFixtures.context(comments: [Self.open], spy: spy))
       defer { screen.close() }
       let field = try await startEditing(screen)
-      #expect(buttons(screen).count == 1, "the actions give way to the editor")
+      #expect(buttons(screen).count == 3, "Hide, Save and Cancel")
       #expect(field.stringValue == "Check this")
-      let cancel = try #require(screen.controlFrames.last)
-      try screen.click(CGPoint(x: cancel.midX, y: cancel.midY))
+      let cancel = try #require(buttons(screen).first { $0.title == "Cancel" })
+      try screen.click(cancel)
       #expect(await settle(screen) { buttons(screen).count == 4 }, "the card's actions are back")
       #expect(spy.updates.isEmpty)
     }
@@ -269,8 +261,10 @@
     @Test("selecting a sent comment from outside switches to Sent")
     func selectionSwitchesTab() async throws {
       let box = SelectionBox()
+      let review = ReviewFixtures.context(comments: [Self.open, Self.sent])
+      let binding = NativeValue(get: { box.selected }, set: { box.selected = $0 })
       let screen = OffscreenWindow(
-        BoxedPanel(box: box, review: ReviewFixtures.context(comments: [Self.open, Self.sent])),
+        FileCommentsPanel(review: review, selectedID: binding, close: {}).makeView(),
         width: 340, height: 520)
       defer { screen.close() }
       box.selected = "sent-one"
@@ -302,12 +296,4 @@
     var selected: String?
   }
 
-  private struct BoxedPanel: View {
-    @Bindable var box: SelectionBox
-    let review: FileReviewContext
-
-    var body: some View {
-      FileCommentsPanel(review: review, selectedID: $box.selected, close: {})
-    }
-  }
 #endif

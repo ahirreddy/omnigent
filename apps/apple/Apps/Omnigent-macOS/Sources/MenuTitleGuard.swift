@@ -2,11 +2,11 @@ import AppKit
 import ObjectiveC
 
 /// A toolbar too narrow for its items lists the clipped ones in an overflow menu, which AppKit
-/// validates on every key press and can title from a SwiftUI item that has no label. A nil menu
+/// validates on every key press and can title from an item that has no label. A nil menu
 /// item title throws, and the throw reaching the run loop quits the app; the guard titles such
 /// an item with an empty string instead.
 ///
-/// The replacement is nonisolated for the same reason as ``ToolbarSwapGuard``'s.
+/// The replacement is nonisolated for calls inside AppKit's animation blocks.
 enum MenuTitleGuard {
   nonisolated(unsafe) private static var isInstalled = false
 

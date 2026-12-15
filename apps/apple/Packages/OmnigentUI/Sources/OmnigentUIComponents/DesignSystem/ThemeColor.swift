@@ -1,8 +1,14 @@
-public import SwiftUI
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// A theme color resolved at render time from the environment's theme and color scheme, so a
 /// theme switch restyles everything live.
-nonisolated public struct ThemeColor: ShapeStyle, Hashable, Sendable {
+nonisolated public struct ThemeColor: Hashable, Sendable {
   enum Role: Hashable, Sendable {
     case accent
     case controlTint
@@ -34,7 +40,7 @@ nonisolated public struct ThemeColor: ShapeStyle, Hashable, Sendable {
     case onAccent
     case primary
     case secondary
-    case fixed(Color)
+    case fixed(NativeColor)
   }
 
   let role: Role
@@ -108,7 +114,7 @@ nonisolated public struct ThemeColor: ShapeStyle, Hashable, Sendable {
   /// A fixed system color that does not change with the theme.
   /// - Parameter color: The color.
   /// - Returns: The style.
-  public static func system(_ color: Color) -> Self { Self(role: .fixed(color)) }
+  public static func system(_ color: NativeColor) -> Self { Self(role: .fixed(color)) }
 
   /// The same color at `opacity` times its alpha.
   /// - Parameter opacity: 0 to 1.
@@ -122,36 +128,38 @@ nonisolated public struct ThemeColor: ShapeStyle, Hashable, Sendable {
   /// Resolves against the environment's theme and scheme.
   /// - Parameter environment: The environment.
   /// - Returns: The color.
-  public func resolve(in environment: EnvironmentValues) -> Color {
+  @MainActor public func resolve(in environment: NativeViewContext) -> NativeColor {
     let base =
       surface(environment) ?? brand(environment)
       ?? status(environment.colorScheme == .dark) ?? fallback
-    return alpha == 1 ? base : base.opacity(alpha)
+    let resolved = base.resolved(in: environment)
+    return alpha == 1 ? resolved : resolved.applyingOpacity(alpha)
   }
 
-  private func surface(_ environment: EnvironmentValues) -> Color? {
+  @MainActor private func surface(_ environment: NativeViewContext) -> NativeColor? {
     let dark = environment.colorScheme == .dark
     let increased = environment.colorSchemeContrast == .increased
     let palette = environment.omnigentTheme.palette(for: environment.colorScheme)
     switch role {
     case .surface:
-      let canvas = palette.canvas ?? (dark ? Color(white: 0.08) : .white)
-      return canvas.mix(with: dark ? .white : .black, by: dark ? 0.06 : 0.025)
-    case .border: return Color.primary.opacity(increased ? 0.5 : 0.14)
-    case .hover: return Color.primary.opacity(increased ? 0.12 : 0.05)
-    case .focus: return Color.primary.opacity(increased ? 0.6 : 0.3)
+      let canvas = palette.canvas ?? (dark ? NativeColor(white: 0.08, alpha: 1) : .white)
+      return SRGB(canvas).mixed(with: dark ? .white : .black, by: dark ? 0.06 : 0.025).color
+    case .border: return NativeColor.primaryText.applyingOpacity(increased ? 0.5 : 0.14)
+    case .hover: return NativeColor.primaryText.applyingOpacity(increased ? 0.12 : 0.05)
+    case .focus: return NativeColor.primaryText.applyingOpacity(increased ? 0.6 : 0.3)
     case .rowSelection:
-      return palette.accent.opacity(ThemeContrast.roles(in: environment).rowSelectionOpacity)
+      return palette.accent.applyingOpacity(
+        ThemeContrast.roles(in: environment).rowSelectionOpacity)
     case .codeSurface:
-      let canvas = palette.canvas ?? (dark ? Color(white: 0.08) : .white)
-      return canvas.mix(with: .black, by: dark ? 0.18 : 0.035)
+      let canvas = palette.canvas ?? (dark ? NativeColor(white: 0.08, alpha: 1) : .white)
+      return SRGB(canvas).mixed(with: .black, by: dark ? 0.18 : 0.035).color
     case .onAccent: return ThemeContrast.roles(in: environment).onPrimary.color
     case .mutedText: return ThemeContrast.roles(in: environment).mutedText.color
     default: return nil
     }
   }
 
-  private func brand(_ environment: EnvironmentValues) -> Color? {
+  @MainActor private func brand(_ environment: NativeViewContext) -> NativeColor? {
     let palette = environment.omnigentTheme.palette(for: environment.colorScheme)
     switch role {
     case .accent: return ThemeContrast.roles(in: environment).primaryFill.color
@@ -160,15 +168,16 @@ nonisolated public struct ThemeColor: ShapeStyle, Hashable, Sendable {
     case .attention: return ThemeContrast.roles(in: environment).attention.color
     case .attentionFill:
       let roles = ThemeContrast.roles(in: environment)
-      return roles.attention.color.opacity(roles.capsuleOpacity)
+      return roles.attention.color.applyingOpacity(roles.capsuleOpacity)
     case .link: return palette.link
     case .selection: return palette.selection
-    case .userBubble: return Color.primary.opacity(environment.colorScheme == .dark ? 0.1 : 0.06)
+    case .userBubble:
+      return NativeColor.primaryText.applyingOpacity(environment.colorScheme == .dark ? 0.1 : 0.06)
     default: return nil
     }
   }
 
-  private static let statusPairs: [Role: (light: Color, dark: Color)] = [
+  private static let statusPairs: [Role: (light: NativeColor, dark: NativeColor)] = [
     .success: StatusColors.success, .warning: StatusColors.warning, .info: StatusColors.info,
     .failure: StatusColors.destructive, .diffAdded: StatusColors.diffAdded,
     .diffRemoved: StatusColors.diffRemoved, .approval: StatusColors.approval,
@@ -176,15 +185,15 @@ nonisolated public struct ThemeColor: ShapeStyle, Hashable, Sendable {
     .prPurple: StatusColors.prPurple,
   ]
 
-  private func status(_ dark: Bool) -> Color? {
+  private func status(_ dark: Bool) -> NativeColor? {
     Self.statusPairs[role].map { dark ? $0.dark : $0.light }
   }
 
-  private var fallback: Color {
+  private var fallback: NativeColor {
     switch role {
-    case .primary: Color.primary
+    case .primary: NativeColor.primaryText
     case .fixed(let color): color
-    default: Color.secondary
+    default: NativeColor.secondaryText
     }
   }
 }

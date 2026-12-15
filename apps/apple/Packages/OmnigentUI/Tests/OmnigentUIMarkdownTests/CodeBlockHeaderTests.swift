@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -10,9 +10,10 @@
   @MainActor
   @Suite("Code block headers", .serialized)
   struct CodeBlockHeaderTests {
-    private func header(language: String?, width: CGFloat) -> OffscreenWindow<CodeBlockView> {
+    private func header(language: String?, width: CGFloat) -> OffscreenWindow<NSView> {
       OffscreenWindow(
-        CodeBlockView(code: "let answer = 42", language: language), width: width, height: 200)
+        CodeBlockView(code: "let answer = 42", language: language).makeView(in: .init()),
+        width: width, height: 200)
     }
 
     @Test("the header names the language and the copy control on one line")
@@ -55,20 +56,20 @@
       #expect(tallest <= Theme.Control.target + 1, "\(controls)")
     }
 
-    @Test("Expanded tool output keeps selection, scrolls both axes and copies the newest result")
+    @Test("A bounded code block keeps selection, scrolls both axes and copies the newest result")
     func boundedToolOutput() throws {
       let domain = UUID().uuidString
       let defaults = try #require(UserDefaults(suiteName: domain))
       defer { defaults.removePersistentDomain(forName: domain) }
       defaults.set(true, forKey: codeBlockWordWrapKey)
-      func result(_ text: String) -> some View {
-        ToolFieldsBody(input: [], output: text)
-          .defaultAppStorage(defaults)
-          .frame(maxHeight: .infinity, alignment: .top)
+      let context = NativeViewContext().setting(\.settingsDefaults, defaults)
+      func result(_ text: String) -> CodeBlockView {
+        CodeBlockView(code: text, language: nil, maxLines: 30)
       }
       let first = "🐈\t" + String(repeating: "long line ", count: 45)
       let output = ([first] + (1...72).map { "line \($0)" }).joined(separator: "\n")
-      let screen = OffscreenWindow(result(output), width: 280, height: 700)
+      let view = result(output).makeView(in: context)
+      let screen = OffscreenWindow(NativeStack(views: [view]), width: 280, height: 700)
       defer { screen.close() }
       let panel = try #require(
         screen.allViews.compactMap { $0 as? MacCodeBlock.Panel }.first)
@@ -89,7 +90,7 @@
       let selection = NSRange(location: 0, length: 2)
       text.setSelectedRange(selection)
       let updated = output + "\u{301}\ncomplete"
-      screen.host.rootView = result(updated)
+      result(updated).update(view, in: context)
       screen.settle()
       #expect(screen.allViews.contains(panel) && text.string == updated)
       #expect(text.selectedRange() == selection)
@@ -98,15 +99,17 @@
       try screen.click(header.copyButton)
       #expect(SystemSideEffects.pasteboard.string(forType: .string) == updated)
       #expect(header.copyButton.accessibilityLabel() == "Copied")
-      screen.host.rootView = result("different\nresult")
+      result("different\nresult").update(view, in: context)
       screen.settle()
       #expect(text.selectedRange().length == 0 && text.string == "different\nresult")
     }
 
     @Test("A short bounded block fits its source, including a final empty line")
     func boundedHeight() throws {
+      let view = CodeBlockView(code: "let x = 1", language: "swift", maxLines: 12).makeView(
+        in: .init())
       let screen = OffscreenWindow(
-        CodeBlockView(code: "let x = 1", language: "swift", maxLines: 12),
+        view,
         width: 150, height: 500)
       defer { screen.close() }
       let panel = try #require(
@@ -118,7 +121,7 @@
       let laidOut = container.containerSize
       _ = panel.height(for: 60)
       #expect(container.containerSize == laidOut)
-      screen.host.rootView = CodeBlockView(code: "let x = 1\n", language: "swift", maxLines: 12)
+      CodeBlockView(code: "let x = 1\n", language: "swift", maxLines: 12).update(view, in: .init())
       screen.settle()
       #expect(panel.height(for: 150) > firstHeight)
       #expect(panel.textView.string == "let x = 1\n")
@@ -131,10 +134,9 @@
       defer { defaults.removePersistentDomain(forName: domain) }
       defaults.set(true, forKey: codeBlockWordWrapKey)
       func size(_ code: String) -> CGSize {
-        let view = CodeBlockView(code: code, language: "swift").defaultAppStorage(defaults)
-        let host = NSHostingView(rootView: view.fixedSize())
-        host.layoutSubtreeIfNeeded()
-        return host.fittingSize
+        let context = NativeViewContext().setting(\.settingsDefaults, defaults)
+        return CodeBlockView(code: code, language: "swift").makeView(in: context)
+          .contentSizeThatFits()
       }
       let short = size("let x = 1")
       let wide = size(String(repeating: "let result = 42 ", count: 12))
@@ -153,7 +155,7 @@
       let code = #"{"answer":42}"#
       let screen = OffscreenWindow(
         CodeBlockView(code: code, language: "json", maxLines: 30)
-          .environment(\.layoutDirection, .rightToLeft), width: 400, height: 120)
+          .makeView(in: .init().setting(\.layoutDirection, .rightToLeft)), width: 400, height: 120)
       defer { screen.close() }
       screen.settle()
       let panel = try #require(

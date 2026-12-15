@@ -3,24 +3,11 @@
   import Observation
   import OmnigentViewTesting
   import QuartzCore
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
-
-  /// The table transcript in a pane whose width and tab visibility a test changes.
-  private struct ResizedTableHost: View {
-    let conversation: LiveConversation
-    let width: PaneWidth
-    let tab: TabVisibility
-
-    var body: some View {
-      TableTranscriptHost(conversation: conversation, actions: ConversationActions())
-        .modifier(HiddenTabContent(isHidden: tab.isHidden))
-        .frame(width: width.value)
-    }
-  }
 
   /// Where the table transcript keeps its reader through a new width, a hidden tab and the bars
   /// over it.
@@ -50,7 +37,10 @@
       -> (TranscriptScrollDriver, TranscriptTableController)
     {
       let window = transcriptScreen(
-        ResizedTableHost(conversation: session(), width: width, tab: tab),
+        { context in
+          KeptTranscriptView(
+            conversation: session(), width: width, tab: tab, table: true, in: context)
+        },
         width: Self.wide + 100, height: Self.height)
       try await letOpeningEnd(window)
       let driver = TranscriptScrollDriver(screen: window)
@@ -82,7 +72,7 @@
       for next in [Self.narrow, Self.wide, Self.narrow + 120] {
         let anchor = try #require(controller.middleAnchor())
         width.value = next
-        window.settle()
+        try await letTasksRun(window)
         #expect(abs(controller.model.width - next) < 1)
         #expect(try drift(of: anchor, controller) < 2, "at \(next)")
         #expect(!controller.follow.follows)
@@ -97,13 +87,13 @@
       defer { window.close() }
       driver.move(to: controller.minimumOffset)
       width.value = Self.narrow
-      window.settle()
+      try await letTasksRun(window)
       #expect(abs(driver.offset - controller.minimumOffset) < 1)
 
       controller.jumpToLatest()
       window.settle()
       width.value = Self.wide
-      window.settle()
+      try await letTasksRun(window)
       #expect(abs(driver.offset - driver.maximumOffset) < 1)
       #expect(controller.follow.follows)
     }
@@ -120,10 +110,10 @@
       let hiding = HangTrace.tallies()
 
       tab.isHidden = true
-      window.settle()
+      try await letTasksRun(window)
       for next in [Self.narrow, Self.narrow + 100, Self.narrow + 200] {
         width.value = next
-        window.settle()
+        try await letTasksRun(window)
       }
       window.run(for: TranscriptTableController.prefetchDelay + 0.3)
       #expect(abs(controller.model.width - Self.wide) < 1)
@@ -132,7 +122,7 @@
 
       let showing = HangTrace.tallies()
       tab.isHidden = false
-      window.settle()
+      try await letTasksRun(window)
       #expect(abs(controller.model.width - (Self.narrow + 200)) < 1)
       #expect(HangTrace.tallies().count("transcript width", since: showing) == 1)
       #expect(try drift(of: anchor, controller) < 2)
@@ -146,7 +136,7 @@
       let scrollView = try #require(driver.scrollView as? TranscriptTableScrollView)
       #expect(scrollView.layer?.mask == nil)
 
-      controller.setInsets(EdgeInsets(top: 30, leading: 0, bottom: 120, trailing: 0))
+      controller.setInsets(ContentInsets(top: 30, leading: 0, bottom: 120, trailing: 0))
       window.settle()
       let mask = try #require(scrollView.layer?.mask as? CAGradientLayer)
       let height = Double(scrollView.bounds.height)
@@ -157,7 +147,7 @@
       #expect(zip(locations, expected).allSatisfy { abs($0 - $1) < 0.001 }, "\(locations)")
       #expect(mask.colors?.count == 4)
 
-      controller.setInsets(EdgeInsets())
+      controller.setInsets(ContentInsets())
       window.settle()
       #expect(scrollView.layer?.mask == nil)
     }

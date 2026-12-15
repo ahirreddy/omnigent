@@ -2,25 +2,9 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentBrowser
-
-  /// Shows Clear Browsing Data as a tab does: in a sheet, which Cancel closes.
-  private struct ClearDataSheetHost: View {
-    let environment: BrowserEnvironment
-    let profileID: UUID
-    @State private var isOpen = true
-
-    var body: some View {
-      Text("Page")
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .sheet(isPresented: $isOpen) {
-          BrowserClearDataView(environment: environment, profileID: profileID)
-        }
-    }
-  }
 
   extension OffscreenWindow {
     /// The button of this title in the sheet that is up, or else in the window.
@@ -75,9 +59,9 @@
     func cancel() async throws {
       let fixture = try TabFixture()
       let history = try seededHistory(fixture)
-      let screen = OffscreenWindow(
-        ClearDataSheetHost(environment: fixture.environment, profileID: fixture.model.profileID),
-        width: 520, height: 480)
+      let controller = BrowserTabController(model: fixture.model, environment: fixture.environment)
+      let screen = OffscreenWindow(controller: controller, width: 600, height: 500)
+      controller.presentSheet(.clearData)
       defer { screen.close() }
       await screen.letSheetSettle()
       try #require(screen.hasSheet)
@@ -92,29 +76,28 @@
     }
   }
 
-  /// The bookmark manager's Rename, as a real alert with its field and buttons.
+  /// The bookmark manager's Rename, with its title field and buttons.
   @MainActor
   @Suite("Bookmark Rename, answered", .serialized)
   struct BookmarkRenameAnswerTests {
-    private typealias Screen = OffscreenWindow<BrowserBookmarksManagerView>
+    private typealias Screen = OffscreenWindow<NSView>
 
     /// The manager with one bookmark, "Alpha", and Rename chosen from its row's menu.
     private func renaming(_ store: BrowserBookmarkStore) async throws -> Screen {
       SystemSideEffects.install()
       SystemSideEffects.reset()
-      SystemSideEffects.showAlertSheets()
       try store.add(url: try testURL("https://a.example/"), title: "Alpha")
       let screen = OffscreenWindow(
         BrowserBookmarksManagerView(store: store, open: { _, _ in }), width: 600, height: 480)
       await screen.catchUp()
       let row = try #require(screen.rowPoints.dropFirst().first)
-      let menu = try #require(try screen.rowMenu(at: row))
+      let menu = try #require(try screen.contextMenu(at: row))
       try screen.choose("Rename\u{2026}", in: menu)
       await screen.letSheetSettle()
       return screen
     }
 
-    /// Types `title` over the alert's field.
+    /// Types `title` over the sheet's field.
     private func type(_ title: String, in screen: Screen) throws {
       let field = try #require(screen.fields.first)
       #expect(field.stringValue == "Alpha")
@@ -131,7 +114,7 @@
         screen.close()
         SystemSideEffects.reset()
       }
-      try #require(screen.hasSheet, "Rename opens as an alert sheet")
+      try #require(screen.hasSheet, "Rename opens as a sheet")
       try type("Beta", in: screen)
       await screen.catchUp()
       try screen.click(try screen.titledButton("Save"))
@@ -148,7 +131,7 @@
         screen.close()
         SystemSideEffects.reset()
       }
-      try #require(screen.hasSheet, "Rename opens as an alert sheet")
+      try #require(screen.hasSheet, "Rename opens as a sheet")
       try type("Beta", in: screen)
       await screen.catchUp()
       try screen.click(try screen.titledButton("Cancel"))
@@ -172,7 +155,7 @@
       defer { screen.close() }
       await screen.catchUp()
       // The second row's Edit, after the first row's Edit and Delete and its own Make Default.
-      try screen.clickDrawnButton(at: 3)
+      try screen.clickButton(at: 3)
       await screen.letSheetSettle()
       try #require(screen.hasSheet)
       try screen.focusField()
@@ -180,7 +163,7 @@
       try screen.type("Renamed")
       await screen.catchUp()
       // Cancel, then Save, end the editor.
-      try screen.clickDrawnButton(at: screen.drawnButtons.count - 2)
+      try screen.clickButton(at: screen.buttons.count - 2)
       await screen.letSheetSettle()
       #expect(!screen.hasSheet)
       #expect(store.profile(id: second.id)?.name == "Second")
@@ -199,13 +182,13 @@
       SystemSideEffects.reset()
       // The confirmation's second button is Cancel.
       SystemSideEffects.answer(alert: .alertSecondButtonReturn)
-      try screen.clickDrawnButton(at: 4)
+      try screen.clickButton(at: 4)
       await screen.letSheetSettle()
       #expect(SystemSideEffects.record.alertMessages == ["Delete Second?"])
       #expect(store.profile(id: second.id)?.name == "Second")
       #expect(fixture.provider.engines[.system]?.deleted.isEmpty ?? true)
       // Cancelled, the question is asked afresh the next time.
-      try screen.clickDrawnButton(at: 4)
+      try screen.clickButton(at: 4)
       await screen.letSheetSettle()
       #expect(SystemSideEffects.record.alertMessages == ["Delete Second?", "Delete Second?"])
       #expect(store.profiles.count == 2)

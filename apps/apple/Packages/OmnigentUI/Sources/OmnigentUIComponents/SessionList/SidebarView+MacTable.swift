@@ -1,11 +1,13 @@
+import OmnigentPlatform
+
 #if os(macOS)
-  import SwiftUI
+  import Foundation
 
   extension SidebarView {
     func sidebarTable(
-      behavior: SidebarBehavior, selection: Binding<SidebarDestination?>,
-      gridsExpanded: Binding<Bool>, sessionInputs: MacSidebarSessionInputs
-    ) -> some View {
+      behavior: SidebarBehavior, selection: NativeValue<SidebarDestination?>,
+      gridsExpanded: NativeValue<Bool>, sessionInputs: MacSidebarSessionInputs
+    ) -> MacSidebarTable {
       MacSidebarTable(
         makeOutline: { layouts in
           let groups = layouts.groups.snapshot(state, behavior: behavior)
@@ -16,8 +18,8 @@
     }
 
     private func tableOutline(
-      _ groups: MacSidebarGroups.Snapshot, gridsExpanded: Binding<Bool>,
-      layouts: MacSidebarSectionLayouts
+      _ groups: SidebarGroups.Snapshot, gridsExpanded: NativeValue<Bool>,
+      layouts: SidebarSectionLayouts
     ) -> MacSidebarOutline {
       layouts.update(state, setCollapsed: actions.setFamilyCollapsed)
       var rows = MacSidebarOutline()
@@ -43,76 +45,47 @@
               session: {
                 let place = rowPlace(session, in: section, layout: layout)
                 return tableSession(session, place: place)
-              },
-              content: {
-                AnyView(row(session, place: rowPlace(session, in: section, layout: layout)))
               })
           })
       }
       let paging = pagingControls(groups.sections)
       let commands = paging.commands(palette: openCommandPalette)
       if commands.search != nil || commands.nextPage != nil {
-        rows.append([.init(id: .paging, paging: commands) { AnyView(paging) }])
+        rows.append([.init(id: .paging, paging: commands)])
       }
-      if SidebarEmptyState.content(state: state, searchText: searchText) != .nothing {
-        rows.append([
-          .init(id: .empty) {
-            AnyView(
-              SidebarEmptyState(
-                state: state, searchText: searchText, setQuickFilter: actions.setQuickFilter))
-          }
-        ])
+      let empty = SidebarEmptyState.content(state: state, searchText: searchText)
+      if let placeholder = MacSidebarPlaceholder(empty, setQuickFilter: actions.setQuickFilter) {
+        rows.append([.init(id: .empty, placeholder: placeholder)])
       }
       return rows
     }
 
-    private func tableSession(
-      _ summary: SessionSummary, place: SidebarRowPlace, box: SidebarBoxPart? = nil
-    )
-      -> MacSidebarSessionSource
-    {
-      let selected =
-        selection == state.destination(of: summary) || state.gridSessions.contains(summary.id)
-      let snapshot = state.rowContent(summary)
-      let drag = rowDrag(summary, family: place.family)
-      return MacSidebarSessionSource(
-        selected: selected, drag: drag, box: box,
-        snapshot: snapshot, live: actions.live,
-        row: { content in
-          sessionRow(content.current(live: nil, showsDraft: !selected), place: place)
-        },
-        drop: { item, zone in
-          !isBulkSelecting
-            && dropHandler.rowDrop(item, on: summary, zone: zone, target: place.target)
-        })
-    }
-
     private func projectTableRows(index: SidebarFamilies.Index) -> [MacSidebarTable.Row] {
       guard !state.projects.isEmpty else {
-        return [.init(id: .noProjects, notice: .noProjects) { AnyView(EmptyView()) }]
+        return [.init(id: .noProjects, notice: .noProjects)]
       }
       let expanded = expandedProjects
       let selected = selection
       return state.projects.flatMap { project in
-        // Closed, offscreen folders need neither their sessions nor their family layout.
-        let folder = expanded.contains(project.id) ? projectGroup(project, index: index) : nil
-        let composes = folder?.isComposing ?? composing(in: project)
+        let listed = listedProject(
+          project, index: index, expanded: expanded.contains(project.id))
         let opensBoard = self.opensBoard(project)
-        let entries = folder?.entries ?? ProjectFolderEntry.collapsed(isComposing: composes)
-        return entries.map { entry in
+        let folder = listed.folder
+        return listed.entries.map { entry in
           var row = entry.tableRow(
             project: project, opensBoard: opensBoard, destination: state.destination(of:)
-          ) {
-            AnyView((folder ?? projectGroup(project, index: index)).showing(entry))
+          )
+          if case .composing = entry {
+            row.notice = .composing(project.id, listed.entries.count > 2 ? .middle : .bottom)
           }
           if case .folder = entry {
             let closed: MacSidebarProjectRow.Closed? =
               folder == nil
               ? .init(
-                id: project.id, composes: composes, opensBoard: opensBoard,
+                id: project.id, composes: composing(in: project), opensBoard: opensBoard,
                 selected: selected == .project(project.id)) : nil
             row.projectFolder = .init(closed: closed) {
-              (folder ?? projectGroup(project, index: index)).nativeHeader
+              listed.resolve().nativeHeader
             }
           }
           if case .notice = entry, let folder {
@@ -130,7 +103,7 @@
       }
     }
 
-    private func appendGrids(to rows: inout MacSidebarOutline, expanded: Binding<Bool>) {
+    private func appendGrids(to rows: inout MacSidebarOutline, expanded: NativeValue<Bool>) {
       guard !state.grids.isEmpty else { return }
       rows.append([
         .init(
@@ -143,24 +116,25 @@
         row: { grid in
           .init(
             id: .grid(grid.id), destination: .grid(grid.id), title: grid.title,
-            navigation: MacSidebarNavigationSource(
+            navigation: SidebarNavigationSource(
               .grid(grid), state: state, selection: selection, actions: actions)
-          ) { AnyView(gridRow(grid)) }
+          )
         })
     }
 
     private var navigationTableRows: [MacSidebarTable.Row] {
       let items = SidebarNavigationItem.rows(
-        state, gadgets: openGadgets != nil, filters: actions.setQuickFilter != nil)
+        state, gadgets: gadgets, filters: actions.setQuickFilter != nil)
       return items.map { item in
-        MacSidebarTable.Row(
-          id: .navigation(item), destination: item.destination, title: item.title,
-          navigation: MacSidebarNavigationSource(
-            item, state: state, selection: selection, actions: actions)
-        ) {
-          AnyView(
-            SidebarNavigationRow(item: item, state: state, selection: selection, actions: actions))
+        if item == .pagesFailure, let failure = state.pagesFailure {
+          return MacSidebarTable.Row(
+            id: .navigation(item), placeholder: .init(failure: failure, retry: actions.retryPages))
         }
+        return MacSidebarTable.Row(
+          id: .navigation(item), destination: item.destination, title: item.title,
+          navigation: SidebarNavigationSource(
+            item, state: state, selection: selection, actions: actions, gadgets: gadgets)
+        )
       }
     }
 

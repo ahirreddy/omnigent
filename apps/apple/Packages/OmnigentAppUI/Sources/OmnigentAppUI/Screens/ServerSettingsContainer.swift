@@ -1,24 +1,37 @@
 public import Foundation
+import Observation
 import OmnigentCoreFFI
+public import OmnigentPlatform
 public import OmnigentStores
 public import OmnigentUIComponents
-public import SwiftUI
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// Settings > Servers: the server settings of each signed-in server, with a server picker. Each
 /// server's ``ServerSettingsStore`` lives while the Mac's Settings page (or the iPhone and iPad
 /// Settings screen) shows it. Links and menus pick the server and pane through
 /// ``SettingsNavigator``.
-public struct ServerSettingsContainer: View {
+public struct ServerSettingsContainer {
   private let connections: @MainActor () -> [ConnectionStore]
   private let opener: ExternalURLOpener
   private let openSession: (@MainActor (URL, String) -> Void)?
   private let navigator: SettingsNavigator
-  private let leadingSections: AnyView?
-  @State private var servers: [ConnectionStore] = []
-  @State private var selected: String?
-  @State private var pane: ServerSettingsPane?
-  @State private var stores: [SettingsSearchAccount: ServerSettingsStore] = [:]
-  @State private var openFailure: String?
+  private let leadingSections: NativeView?
+  var pushPane: (@MainActor (ServerSettingsPane) -> Void)?
+
+  @Observable fileprivate final class Fields {
+    var selected: String?
+    var pane: ServerSettingsPane?
+    var openFailure: String?
+    var reload = 0
+    @ObservationIgnored var stores: [SettingsSearchAccount: ServerSettingsStore] = [:]
+  }
+
+  private var fields = Fields()
 
   /// Creates the settings.
   /// - Parameters:
@@ -32,7 +45,7 @@ public struct ServerSettingsContainer: View {
       SupervisionConnections.shared.connections
     },
     opener: ExternalURLOpener = .system, navigator: SettingsNavigator = SettingsNavigator(),
-    openSession: (@MainActor (URL, String) -> Void)? = nil, leadingSections: AnyView? = nil
+    openSession: (@MainActor (URL, String) -> Void)? = nil, leadingSections: NativeView? = nil
   ) {
     self.connections = connections
     self.opener = opener
@@ -41,70 +54,138 @@ public struct ServerSettingsContainer: View {
     self.leadingSections = leadingSections
   }
 
-  /// The settings.
-  public var body: some View {
-    let connection = servers.first { $0.supervisedServerURL == selected }
-    let account = SettingsSearchAccount(connection)
-    let store = account.flatMap { stores[$0] }
-    var state = ServerSettingsAdapter.state(
-      store, servers: servers.map(Self.choice),
-      projects: connection?.sessionList.projects ?? [],
-      advisor: connection?.pages?.feeds.advisor)
-    if let openFailure { state.errorMessage = openFailure }
-    return ServerSettingsView(
-      state: state, selectedServer: $selected, selectedPane: $pane,
-      actions: store.map { wiring($0, connection: connection).actions() }
-        ?? ServerSettingsActions(),
-      leadingSections: leadingSections,
-      hostedPane: { pane in
-        Self.hostedPane(
-          pane, connection: connection, info: store?.info.value, navigator: navigator)
-      }
-    )
-    .id(store.map(ObjectIdentifier.init))
-    .onAppear {
-      refresh()
-      showRequest()
-    }
-    .onChange(of: selected) { refresh() }
-    .onChange(of: navigator.serverRequest) { showRequest() }
-    .onChange(of: store?.info.value.map(ServerSettingsAdapter.panes)) { _, panes in
-      if let account, let panes {
-        navigator.recordServerPanes(panes, for: account)
-      }
-    }
-    .onChange(of: account, initial: true) { _, account in
-      guard let account else { return }
-      navigator.settingsServerURL = account.serverURL
-      if let info = stores[account]?.info.value {
-        navigator.recordServerPanes(ServerSettingsAdapter.panes(info), for: account)
-      } else if stores[account] == nil {
-        refresh()
+  /// The selected server and its panes share the same stores while the page is mounted.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let view = Mounted(frame: .zero)
+    update(view, in: context)
+    return view
+  }
+
+  /// Updates the server panes while preserving edits to the mounted fields.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    guard let view = view as? Mounted else { return }
+    var source = self
+    source.fields = view.fields
+    view.show(source, in: context)
+  }
+
+  private final class Mounted: NativeSlot {
+    let fields = Fields()
+    private let changes = NativeObservation()
+    private var account: SettingsSearchAccount?
+    #if os(iOS)
+      var source: ServerSettingsView?
+      weak var detail: NativeView?
+      var pane: ServerSettingsPane?
+    #endif
+
+    func show(_ container: ServerSettingsContainer, in context: NativeViewContext) {
+      changes.observe { [weak self] in
+        guard let self else { return }
+        let servers = container.connections()
+        let connection = container.selectedConnection(servers)
+        let account = SettingsSearchAccount(connection)
+        let configuration = container.configuration(
+          connection: connection, servers: servers, account: account, in: context)
+        if let content, self.account == account {
+          configuration.update(content, in: context)
+        } else {
+          self.account = account
+          content = configuration.makeView(in: context)
+        }
+        #if os(iOS)
+          self.source = configuration
+          if let detail, let pane {
+            configuration.updatePane(pane, view: detail, in: context)
+          }
+        #endif
       }
     }
   }
 
-  /// Harnesses and Custom Agents run over the connection's own stores. As on the web, agents
-  /// list only with `agent_detail` and open for editing only with `agent_config_edit` too.
-  private static func hostedPane(
-    _ pane: ServerSettingsPane, connection: ConnectionStore?, info: ServerSettingsInfo?,
-    navigator: SettingsNavigator
-  ) -> AnyView? {
-    guard let connection else { return nil }
-    switch pane {
-    case .harnesses:
-      return AnyView(
-        HarnessesSettingsView(connection: connection, navigator: navigator)
-          .id(ObjectIdentifier(connection)))
-    case .customAgents:
-      return AnyView(
-        CustomAgentsSettingsView(
-          connection: connection, isSupported: info?.agentDetail ?? false,
-          canEdit: (info?.agentDetail ?? false) && (info?.agentConfigEdit ?? false)
-        )
-        .id(ObjectIdentifier(connection)))
-    default: return nil
+  #if os(iOS)
+    /// A pushed page follows the root's server selection and all updates from the same store.
+    static func pushed(
+      _ pane: ServerSettingsPane, from root: NativeView, in context: NativeViewContext
+    ) -> NativeView? {
+      guard let root = root as? Mounted, let source = root.source else { return nil }
+      let detail = source.makePane(pane, in: context)
+      root.pane = pane
+      root.detail = detail
+      return detail
     }
+  #endif
+
+  private func selectedConnection(_ servers: [ConnectionStore]) -> ConnectionStore? {
+    _ = fields.reload
+    let ids = servers.compactMap(\.supervisedServerURL)
+    if let request = navigator.takeServerRequest() {
+      if let match = Self.server(request.url, in: ids), fields.selected != match {
+        fields.selected = match
+      }
+      fields.pane = request.pane
+    }
+    if fields.selected.map(ids.contains) != true {
+      let next = Self.server(navigator.settingsServerURL, in: ids) ?? ids.first
+      if fields.selected != next { fields.selected = next }
+    }
+    let accounts = Set(servers.compactMap(SettingsSearchAccount.init))
+    fields.stores = fields.stores.filter { accounts.contains($0.key) }
+    return servers.first { $0.supervisedServerURL == fields.selected }
+  }
+
+  private struct AgentAccess: Equatable {
+    let available: Bool
+    let editable: Bool
+  }
+
+  private func configuration(
+    connection: ConnectionStore?, servers: [ConnectionStore], account: SettingsSearchAccount?,
+    in context: NativeViewContext
+  ) -> ServerSettingsView {
+    if let account {
+      if fields.stores[account] == nil { fields.stores[account] = connection?.serverSettings() }
+      if navigator.settingsServerURL != account.serverURL {
+        navigator.settingsServerURL = account.serverURL
+      }
+    }
+    let store = account.flatMap { fields.stores[$0] }
+    if let account, let info = store?.info.value {
+      navigator.recordServerPanes(ServerSettingsAdapter.panes(info), for: account)
+    }
+    var state = ServerSettingsAdapter.state(
+      store, servers: servers.map(Self.choice),
+      projects: connection?.sessionList.projects ?? [],
+      advisor: connection?.pages?.feeds.advisor)
+    if let failure = fields.openFailure { state.errorMessage = failure }
+    let selected = NativeValue.constant(fields)
+    return ServerSettingsView(
+      state: state, selectedServer: selected.selected, selectedPane: selected.pane,
+      actions: store.map { wiring($0, connection: connection).actions() }
+        ?? ServerSettingsActions(),
+      leadingSections: leadingSections, pushPane: pushPane,
+      hostedPane: { pane in
+        guard let connection else { return nil }
+        switch pane {
+        case .harnesses:
+          return HarnessesSettingsView(connection: connection, navigator: navigator).makeView(
+            in: context)
+        case .customAgents:
+          return ObservedContent(
+            reading: {
+              let info = store?.info.value
+              return AgentAccess(
+                available: info?.agentDetail == true, editable: info?.agentConfigEdit == true)
+            },
+            render: { access in
+              CustomAgentsSettingsView(
+                connection: connection, isSupported: access.available,
+                canEdit: access.available && access.editable
+              ).makeView(in: context)
+            })
+        default: return nil
+        }
+      })
   }
 
   private static func choice(_ connection: ConnectionStore) -> ServerChoice {
@@ -113,32 +194,6 @@ public struct ServerSettingsContainer: View {
       connection.connectedServer?.serverName
       ?? URL(string: url)?.host(percentEncoded: false) ?? url
     return ServerChoice(id: url, name: name, url: url)
-  }
-
-  /// Rereads the signed-in servers and makes a store for the selected one.
-  private func refresh() {
-    servers = connections()
-    let ids = servers.compactMap(\.supervisedServerURL)
-    if selected.map(ids.contains) != true {
-      selected = Self.server(navigator.settingsServerURL, in: ids) ?? ids.first
-    }
-    let accounts = Set(servers.compactMap(SettingsSearchAccount.init))
-    stores = stores.filter { accounts.contains($0.key) }
-    guard let connection = servers.first(where: { $0.supervisedServerURL == selected }),
-      let account = SettingsSearchAccount(connection), stores[account] == nil,
-      let store = connection.serverSettings()
-    else { return }
-    stores[account] = store
-  }
-
-  /// Shows the server and pane another window asked for.
-  private func showRequest() {
-    guard let request = navigator.takeServerRequest() else { return }
-    servers = connections()
-    let ids = servers.compactMap(\.supervisedServerURL)
-    if let match = Self.server(request.url, in: ids), selected != match { selected = match }
-    if pane != request.pane { pane = request.pane }
-    refresh()
   }
 
   /// The signed-in server `url` names, ignoring case and a trailing slash.
@@ -152,7 +207,7 @@ public struct ServerSettingsContainer: View {
     -> ServerSettingsWiring
   {
     var open: (@MainActor (String) -> Void)?
-    if let openSession, let selected, let url = URL(string: selected) {
+    if let openSession, let selected = fields.selected, let url = URL(string: selected) {
       open = { openSession(url, $0) }
     }
     return ServerSettingsWiring(
@@ -164,7 +219,7 @@ public struct ServerSettingsContainer: View {
   private func signOut(_ connection: ConnectionStore) {
     #if os(iOS)
       if PhoneRelayPairingController.shared.disconnectPairedSession(connection) {
-        refresh()
+        fields.reload += 1
         return
       }
     #endif
@@ -173,7 +228,7 @@ public struct ServerSettingsContainer: View {
     }
     Task {
       await connection.signOut()
-      refresh()
+      fields.reload += 1
     }
   }
 
@@ -181,10 +236,10 @@ public struct ServerSettingsContainer: View {
   /// with the browser's own session.
   private func openWebSettings(_ pane: ServerSettingsPane) {
     let section = pane == .mcp ? "mcp" : "integrations"
-    guard let selected, var url = URL(string: selected) else { return }
+    guard let selected = fields.selected, var url = URL(string: selected) else { return }
     url.append(path: "settings/\(section)")
     Task {
-      openFailure = await opener.open(url) ? nil : "Could not open \(url.absoluteString)."
+      fields.openFailure = await opener.open(url) ? nil : "Could not open \(url.absoluteString)."
     }
   }
 }

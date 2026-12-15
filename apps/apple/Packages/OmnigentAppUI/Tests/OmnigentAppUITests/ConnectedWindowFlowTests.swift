@@ -2,13 +2,13 @@ import AppKit
 import Foundation
 import OmnigentAuthUI
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentServices
 import OmnigentStores
 import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
 import OmnigentViewTextReading
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -19,7 +19,7 @@ import Testing
 struct ConnectedWindowFlowTests {
   struct Mounted {
     let view: ConnectedServerView
-    let screen: OffscreenWindow<ConnectedServerView>
+    let screen: OffscreenWindow<NSView>
     let session: ServerSession
     let selection: WindowSelection
     let model: SidebarModel
@@ -34,7 +34,7 @@ struct ConnectedWindowFlowTests {
     let view = ConnectedServerView(
       session: session, selection: selection.binding, sidebar: model,
       opener: ExternalURLOpener { _ in true }, openInNewWindow: nil, serverSwitching: nil)
-    let screen = OffscreenWindow(view, width: 1200, height: 800)
+    let screen = OffscreenWindow(view.makeView(in: .init()), width: 1200, height: 800)
     try await pause(screen, .milliseconds(200))
     return Mounted(view: view, screen: screen, session: session, selection: selection, model: model)
   }
@@ -55,7 +55,8 @@ struct ConnectedWindowFlowTests {
       !server.requests("GET", "/v1/hosts/mac/filesystem").isEmpty
     }
     try await pause(mounted.screen, .milliseconds(150))
-    let composer = try #require(mounted.screen.allViews.first { $0 is NSTextView })
+    let composer = try #require(
+      mounted.screen.allViews.first { ($0 as? NSTextView)?.isEditable == true })
     try mounted.screen.click(composer)
     try mounted.screen.type("hello")
     try mounted.screen.press(keyCode: 36, characters: "\r")
@@ -262,25 +263,22 @@ struct ConnectedWindowFlowTests {
 func titledWindow(
   _ session: ServerSession, selection: WindowSelection = WindowSelection(),
   tabContext: TabWindowContext = TabWindowContext(), preferences: UserDefaults = .standard
-) async throws -> OffscreenWindow<AppWindowRoot> {
+) async throws -> OffscreenWindow<NSView> {
   let root = AppWindowRoot(
     session: session, selection: selection, tabContext: tabContext, preferences: preferences)
-  return try await titled(root, width: 900, height: 600)
+  return try await titled(root.makeView(), width: 900, height: 600)
 }
 
 /// A window with a titlebar over `root`, so its toolbar and title have somewhere to go.
 @MainActor
-func titled<Root: View>(_ root: Root, width: CGFloat, height: CGFloat) async throws
-  -> OffscreenWindow<Root>
+func titled(_ root: NSView, width: CGFloat, height: CGFloat) async throws
+  -> OffscreenWindow<NSView>
 {
-  // Re-hosted after a borderless start: built titled from the start, the split view's
-  // separator item in the toolbar stays hidden, unlike the app's window.
   let screen = OffscreenWindow(root, width: width, height: height)
   let frame = screen.window.frame
   screen.window.contentView = nil
   screen.window.styleMask = [.titled, .resizable, .fullSizeContentView]
   screen.window.setFrame(frame, display: false)
-  screen.host.sceneBridgingOptions = [.toolbars, .title]
   screen.window.contentView = screen.host
   await screen.settleTasks(limit: .milliseconds(300))
   return screen

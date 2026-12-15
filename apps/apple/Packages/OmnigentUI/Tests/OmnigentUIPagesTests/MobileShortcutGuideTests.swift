@@ -1,6 +1,5 @@
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
   import UIKit
 
@@ -13,9 +12,9 @@
       "The shortcut sheet reuses cells and reflects the current capabilities",
       arguments: [false, true])
     func capabilities(regular: Bool) async throws {
-      let host = UIHostingController(rootView: KeyboardShortcutsSheet(terminalSplit: true))
+      let host = KeyboardShortcutsSheet(terminalSplit: true)
       let screen = try InProcessWindow(
-        controller: host, width: regular ? 900 : 393, height: 640,
+        view: host, width: regular ? 900 : 393, height: 640,
         horizontalSizeClass: regular ? .regular : .compact)
       defer { screen.close() }
       await screen.settle()
@@ -51,7 +50,7 @@
       table.scrollToRow(at: send, at: .top, animated: false)
       await screen.settle()
       #expect(!visible.isDisjoint(with: table.visibleCells.map(ObjectIdentifier.init)))
-      host.rootView = KeyboardShortcutsSheet(nestedAgents: true, terminalSplit: true)
+      host.update(nestedAgents: true, terminalSplit: true)
       await screen.settle()
       #expect(table.numberOfRows(inSection: general) == groups[general].rows.count + 1)
       #expect(screen.views(UITableView.self).contains { $0 === table })
@@ -64,7 +63,7 @@
 
     @Test("Accessibility-sized key combinations stack under their labels")
     func largeType() async throws {
-      let screen = try InProcessWindow(KeyboardShortcutsSheet(), width: 320, height: 640)
+      let screen = try InProcessWindow(view: KeyboardShortcutsSheet(), width: 320, height: 640)
       defer { screen.close() }
       await screen.settle()
       let table = try #require(

@@ -1,4 +1,11 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// The focused conversation's pickers use the same choices and callbacks as its composer.
 struct SessionHarnessMenus {
@@ -33,132 +40,124 @@ struct SessionHarnessMenus {
   }
 }
 
-extension EnvironmentValues {
-  @Entry var usesPhonePortraitComposer = false
-  @Entry var showsModelInSessionToolbar = false
-  @Entry var showsApprovalsInSessionToolbar = false
+extension NativeViewContext {
+  var usesPhonePortraitComposer: Bool {
+    get { self[UsesPhonePortraitComposerOption.self] }
+    set { self[UsesPhonePortraitComposerOption.self] = newValue }
+  }
+
+  private enum UsesPhonePortraitComposerOption: NativeContextKey {
+    static let defaultValue: Bool = false
+  }
+  var showsModelInSessionToolbar: Bool {
+    get { self[ShowsModelInSessionToolbarOption.self] }
+    set { self[ShowsModelInSessionToolbarOption.self] = newValue }
+  }
+
+  private enum ShowsModelInSessionToolbarOption: NativeContextKey {
+    static let defaultValue: Bool = false
+  }
+  var showsApprovalsInSessionToolbar: Bool {
+    get { self[ShowsApprovalsInSessionToolbarOption.self] }
+    set { self[ShowsApprovalsInSessionToolbarOption.self] = newValue }
+  }
+
+  private enum ShowsApprovalsInSessionToolbarOption: NativeContextKey {
+    static let defaultValue: Bool = false
+  }
 
   var usesVerticalSessionToolbar: Bool {
-    #if os(iOS)
-      if #available(iOS 27.1, *) { return hasDeviceHinge && toolbarVerticalEdge != nil }
-    #endif
-    return false
+    get { self[VerticalToolbar.self] }
+    set { self[VerticalToolbar.self] = newValue }
+  }
+
+  private enum VerticalToolbar: NativeContextKey {
+    static let defaultValue = false
   }
 }
 
 #if os(iOS)
-  struct PhoneInspectorToggle: View {
-    @Binding var isPresented: Bool
+  struct PhoneInspectorToggle {
+    @NativeValue var isPresented: Bool
 
-    var body: some View {
-      Button {
-        isPresented.toggle()
-      } label: {
-        Label(
-          isPresented ? "Close right sidebar" : "Open right sidebar",
-          systemImage: "sidebar.trailing")
-      }
-      .symbolVariant(isPresented ? .fill : .none)
-      .keyboardShortcut(AppShortcuts.rightPanel)
-      .accessibilityIdentifier("toggle-inspector")
+    var title: String { isPresented ? "Close right sidebar" : "Open right sidebar" }
+
+    func makeView(in context: NativeViewContext) -> NativeView {
+      let action = ContentAction(
+        title, symbol: isPresented ? "sidebar.trailing.fill" : "sidebar.trailing",
+        iconOnly: true, in: context
+      ) { isPresented.toggle() }
+      return action.named("toggle-inspector")
+    }
+
+    var menuEntry: TabMenuEntry {
+      .action(
+        .init(title: title, symbol: "sidebar.trailing", identifier: "toggle-inspector") {
+          isPresented.toggle()
+        })
     }
   }
 
-  @available(iOS 27.1, *)
-  struct SessionHarnessToolbar: ToolbarContent {
+  struct SessionHarnessToolbar {
     let menus: SessionHarnessMenus
     let sessionID: String
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.displayScale) private var scale
 
-    var body: some ToolbarContent {
-      if let menu = menus.configuration, menus.offersModel {
-        ToolbarItem(placement: .topBarTrailing) {
-          menu.modelToolbarButton(scheme: scheme, scale: scale).id(sessionID)
+    func makeView(in context: NativeViewContext) -> NativeView {
+      let column = NativeStack(.vertical, spacing: 6, alignment: .center)
+      if let menu = menus.configuration {
+        let configuration = menu.configuration
+        if menus.offersModel {
+          let button = contentMenu("Model", symbol: "cpu", in: context) {
+            menu.availableChoices(menu.agentChoices + menu.modelChoices)
+          }
+          if let harness = configuration.harness ?? configuration.selectedAgent?.harness,
+            let image = AgentHarnessImageKey(
+              identifier: harness, scheme: context.colorScheme,
+              scale: context.displayScale
+            ).image()
+          {
+            button.configuration?.image = image.withRenderingMode(.alwaysOriginal)
+          }
+          button.isEnabled = !configuration.isApplying
+          button.accessibilityValue = configuration.modelTitle
+          column.append(button.named("session-toolbar-model"))
         }
-        .axisBehavior(.verticalPreferred)
-        .visibilityPriority(.high)
-      }
-      if let menu = menus.configuration, menus.offersEffort {
-        ToolbarItem(placement: .topBarTrailing) { menu.effortToolbarButton.id(sessionID) }
-          .axisBehavior(.verticalPreferred)
-          .visibilityPriority(.high)
+        if menus.offersEffort {
+          let button = contentMenu(
+            "Reasoning effort", symbol: "gauge.with.dots.needle.67percent",
+            in: context
+          ) { menu.availableChoices(menu.effortChoices) }
+          button.isEnabled = !configuration.isApplying
+          button.accessibilityValue = configuration.effortTitle ?? configuration.defaultEffortTitle
+          column.append(button.named("session-toolbar-effort"))
+        }
       }
       if let approval = menus.approval {
-        ToolbarItem(placement: .topBarTrailing) { approval.toolbarButton.id(sessionID) }
-          .axisBehavior(.verticalPreferred)
-          .visibilityPriority(.high)
+        let button = contentMenu(
+          "Approval mode", symbol: approval.modes.selected?.risk.systemImage ?? "shield",
+          in: context
+        ) { approval.toolbarEntries }
+        if approval.modes.selected?.risk == .fullAccess { button.tintColor = .systemOrange }
+        button.accessibilityValue = approval.modes.selected?.label ?? "Not reported"
+        column.append(button.named("session-toolbar-approvals"))
       }
+      return column
     }
-
-  }
-
-  extension ConfigurationMenu {
-    fileprivate func modelToolbarButton(scheme: ColorScheme, scale: CGFloat) -> some View {
-      Menu {
-        availableChoices {
-          agentChoices
-          modelChoices
-        }
-      } label: {
-        Label {
-          Text("Model")
-        } icon: {
-          modelImage(scheme: scheme, scale: scale)
-        }
-      }
-      .disabled(configuration.isApplying)
-      .accessibilityLabel("Model")
-      .accessibilityValue(configuration.modelTitle)
-      .accessibilityIdentifier("session-toolbar-model")
-    }
-
-    private func modelImage(scheme: ColorScheme, scale: CGFloat) -> Image {
-      if let harness = configuration.harness ?? configuration.selectedAgent?.harness,
-        let image = AgentHarnessImageKey(identifier: harness, scheme: scheme, scale: scale).image()
-      {
-        return Image(uiImage: image).renderingMode(.original)
-      }
-      return Image(systemName: "cpu")
-    }
-
-    fileprivate var effortToolbarButton: some View {
-      Menu {
-        availableChoices { effortChoices }
-      } label: {
-        Label("Reasoning effort", systemImage: "gauge.with.dots.needle.67percent")
-      }
-      .disabled(configuration.isApplying)
-      .accessibilityValue(configuration.effortTitle ?? configuration.defaultEffortTitle)
-      .accessibilityIdentifier("session-toolbar-effort")
-    }
-
   }
 
   extension NativeApprovalMenu {
-    var toolbarButton: some View {
-      let selection = Binding<String?>(
-        get: { modes.selectedID }, set: { id in if let id { choose(id) } })
-      return Menu {
-        Picker(modes.title, selection: selection) {
-          ForEach(options) { option in
-            Label {
-              Text(option.label)
-              if let detail = option.detail { Text(detail) }
-            } icon: {
-              Image(systemName: option.risk.systemImage)
-            }
-            .tag(Optional(option.id))
-            .disabled(!canSelect(option))
-            .accessibilityIdentifier("composer-approval-mode-\(option.id)")
-          }
-        }.pickerStyle(.inline)
-      } label: {
-        Label("Approval mode", systemImage: modes.selected?.risk.systemImage ?? "shield")
+    var toolbarEntries: [TabMenuEntry] {
+      options.map { option in
+        .action(
+          .init(
+            title: option.label,
+            symbol: modes.selectedID == option.id ? "checkmark" : option.risk.systemImage,
+            identifier: "composer-approval-mode-\(option.id)", help: option.detail,
+            enabled: canSelect(option)
+          ) {
+            choose(option.id)
+          })
       }
-      .tint(modes.selected?.risk == .fullAccess ? .orange : nil)
-      .accessibilityValue(modes.selected?.label ?? "Not reported")
-      .accessibilityIdentifier("session-toolbar-approvals")
     }
   }
 #endif

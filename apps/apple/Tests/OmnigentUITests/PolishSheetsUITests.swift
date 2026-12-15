@@ -92,8 +92,7 @@ final class PolishSheetsUITests: XCTestCase {
     // The focused composer shows the agent and model picker; it is disabled while applying.
     let pickers = app.descendants(matching: .any).matching(identifier: "composer-configuration")
     XCTAssertTrue(pickers.firstMatch.waitForExistence(timeout: 15), "no model picker")
-    // Kept-alive tabs hold other composers; tap the one on screen. A UIKit menu is a
-    // collection view whose rows drop SwiftUI identifiers.
+    // Kept-alive tabs retain other composers. Track the visible picker and its menu collection.
     let onScreen =
       pickers.allElementsBoundByIndex.first(where: \.isHittable) ?? pickers.firstMatch
     let closed = app.collectionViews.count

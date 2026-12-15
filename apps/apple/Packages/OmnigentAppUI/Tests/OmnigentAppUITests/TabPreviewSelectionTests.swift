@@ -1,5 +1,5 @@
 #if os(iOS)
-  import SwiftUI
+  import UIKit
   import Testing
 
   @testable import OmnigentAppUI
@@ -13,7 +13,10 @@
       let tabs = groups.group("chat")
       let tab = tabs.open(.newTab)
       let picture = try #require(
-        ImageRenderer(content: Color.blue.frame(width: 2, height: 2)).cgImage)
+        UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).image { context in
+          UIColor.blue.setFill()
+          context.fill(context.format.bounds)
+        }.cgImage)
       groups.previews.store(picture, for: tab.id)
       let before = tabs.snapshot
       var after = before
@@ -35,7 +38,10 @@
       let tabs = try #require(groups.current)
       let tab = tabs.open(.newTab)
       let picture = try #require(
-        ImageRenderer(content: Color.red.frame(width: 3, height: 2)).cgImage)
+        UIGraphicsImageRenderer(size: CGSize(width: 3, height: 2)).image { context in
+          UIColor.red.setFill()
+          context.fill(context.format.bounds)
+        }.cgImage)
       first.store(picture, for: tab.id)
       tabs.select(position: 0)
       #expect(first.image(for: tab.id) != nil)

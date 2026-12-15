@@ -1,8 +1,8 @@
 #if os(macOS)
   import AppKit
   import Observation
+  import OmnigentPlatform
   import OmnigentViewTesting
-  import SwiftUI
 
   @testable import OmnigentUIComponents
 
@@ -10,7 +10,10 @@
   @MainActor
   @Observable
   final class PaneWidth {
-    var value: CGFloat
+    var value: CGFloat {
+      didSet { resize?(value) }
+    }
+    @ObservationIgnored fileprivate var resize: ((CGFloat) -> Void)?
 
     init(_ value: CGFloat) {
       self.value = value
@@ -18,23 +21,39 @@
   }
 
   /// The transcript in a pane whose width changes under it.
-  struct ResizedTranscriptHost: View {
+  @MainActor
+  struct ResizedTranscriptHost {
     let conversation: LiveConversation
     let width: PaneWidth
     var actions = ConversationActions()
-    /// Runs when the transcript's scroll view comes to its top, inside that layout pass.
-    var atTop: @MainActor () -> Void = {}
+    var duringResize: @MainActor () -> Void = {}
 
-    var body: some View {
-      LiveTranscriptHost(conversation: conversation, actions: actions)
-        // Over a bar, as the transcript is over the composer in the app.
-        .safeAreaBar(edge: .bottom, spacing: 0) { Color.clear.frame(height: 68) }
-        .onScrollGeometryChange(for: Bool.self) { geometry in
-          geometry.contentOffset.y <= ScrollEdgeWatch.reach
-        } action: { _, isAtTop in
-          if isAtTop { atTop() }
-        }
-        .frame(width: width.value)
+    func makeView(in context: NativeViewContext = .init()) -> NSView {
+      let pane = VariableWidthTranscript(frame: .zero)
+      pane.addSubview(
+        LiveTranscriptHost(conversation: conversation, actions: actions).makeView(in: context))
+      pane.duringResize = duringResize
+      // A native split view can lay out multiple widths before the run loop commits a frame.
+      pane.targetWidth = width.value
+      width.resize = { [weak pane] changedWidth in
+        pane?.targetWidth = changedWidth
+        pane?.requestLayout()
+      }
+      return pane
+    }
+  }
+
+  private final class VariableWidthTranscript: NativeLayoutView {
+    var targetWidth: CGFloat = 0
+    var duringResize: @MainActor () -> Void = {}
+
+    override func arrange(in rect: CGRect) {
+      guard let transcript = subviews.first else { return }
+      let resized = transcript.frame.width != targetWidth && !transcript.frame.isEmpty
+      transcript.place(
+        in: CGRect(
+          x: rect.minX, y: rect.minY, width: targetWidth, height: max(0, rect.height - 68)))
+      if resized { duringResize() }
     }
   }
 
@@ -85,7 +104,7 @@
 
   /// Records the transcript at each frame Core Animation commits. It commits its transaction
   /// from a main run loop observer of order 2 000 000, before the loop waits or exits, with
-  /// AppKit's layout and SwiftUI's update inside it; an observer after that one reads what the
+  /// the window layout inside it; an observer after that one reads what the
   /// frame went out with, whatever a layout pass passed through on the way.
   @MainActor
   final class CommittedFrames {
@@ -96,10 +115,11 @@
     /// The frame before anything recorded.
     let settled: CommittedFrame
     private var frames: [CommittedFrame] = []
+    private var initial: CommittedFrame?
 
     /// Reads `transcript` where the window has more than one conversation, and the window's
     /// tallest scroll view otherwise.
-    init(_ screen: OffscreenWindow<AnyView>, transcript: NSScrollView? = nil) throws {
+    init(_ screen: OffscreenWindow<NSView>, transcript: NSScrollView? = nil) throws {
       guard let scrollView = transcript ?? TranscriptScrollDriver(screen: screen).scrollView else {
         throw OffscreenWindowError.notFound("transcript scroll view")
       }
@@ -109,7 +129,25 @@
 
     /// The frames committed while `drive` runs, each once however many loops it stayed for.
     func recording(_ drive: () throws -> Void) rethrows -> [CommittedFrame] {
+      let observer = startRecording()
+      defer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes) }
+      try drive()
+      return frames
+    }
+
+    /// Also lets changes observed on the main actor reach the next display pass.
+    func recordingAsync(_ drive: @MainActor () async throws -> Void) async rethrows
+      -> [CommittedFrame]
+    {
+      let observer = startRecording()
+      defer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes) }
+      try await drive()
+      return frames
+    }
+
+    private func startRecording() -> CFRunLoopObserver? {
       frames = []
+      initial = Self.read(scrollView)
       // A loop that `RunLoop.run(until:)` ends after one source exits without waiting.
       let activities = CFRunLoopActivity.beforeWaiting.rawValue | CFRunLoopActivity.exit.rawValue
       let observer = CFRunLoopObserverCreateWithHandler(
@@ -118,14 +156,12 @@
         MainActor.assumeIsolated { self?.committed() }
       }
       CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
-      defer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes) }
-      try drive()
-      return frames
+      return observer
     }
 
     private func committed() {
       let frame = Self.read(scrollView)
-      if frame != frames.last ?? settled { frames.append(frame) }
+      if frame != frames.last ?? initial { frames.append(frame) }
     }
 
     /// The scroll view as it is now. Rows that left the viewport can keep their views, so only
@@ -165,7 +201,7 @@
   }
 
   extension CommittedFrames {
-    /// A TextKit message's paragraphs as SwiftUI's renderer draws them, one text each: its
+    /// A TextKit message's paragraphs as the renderer draws them, one text each: its
     /// plain text and the bounds of its lines, in `container`'s coordinates.
     static func paragraphs(of text: MessageTextKitView, in container: NSView?)
       -> [CommittedFrame.Line]

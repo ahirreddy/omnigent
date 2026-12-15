@@ -1,6 +1,5 @@
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
   import UIKit
   @testable import OmnigentWorkspaceUI
@@ -32,8 +31,8 @@
       }.joined(separator: "\r\n")
       var viewer = CodeTextView(
         preview: TextPreview(text: text, lineCount: 500, language: .swift), markedLine: nil)
-      let host = UIHostingController(rootView: viewer)
-      let screen = try InProcessWindow(controller: host, width: CGFloat(width), height: 320)
+      let host = viewer.makeView()
+      let screen = try InProcessWindow(view: host, width: CGFloat(width), height: 320)
       defer { screen.close() }
       await screen.settle()
       let list = try #require(screen.views(MobileSourceList.self).first)
@@ -48,7 +47,7 @@
       #expect(list.visibleCells.count <= preparedRows + 2)
       #expect(screen.views(UITextView.self).isEmpty)
       viewer = CodeTextView(preview: viewer.preview, markedLine: 321)
-      host.rootView = viewer
+      viewer.update(host)
       await screen.settle()
       let index = IndexPath(item: 320, section: 0)
       let attributes = try #require(list.layoutAttributesForItem(at: index))
@@ -62,11 +61,11 @@
           $0.accessibilityIdentifier == "workspace.code.line.321"
         })
       let top = list.bounds.minY
-      host.view.frame.size.width = CGFloat(width == 430 ? 940 : 430)
+      host.frame.size.width = CGFloat(width == 430 ? 940 : 430)
       await screen.settle()
       #expect(abs(list.bounds.minY - top) <= 1 / list.traitCollection.displayScale)
       viewer = CodeTextView(preview: TextPreview(text: "new file\n", lineCount: 1), markedLine: nil)
-      host.rootView = viewer
+      viewer.update(host)
       await screen.settle()
       #expect(list.numberOfItems(inSection: 0) == 1)
       #expect(list.contentOffset == .zero)
@@ -85,7 +84,7 @@
       let viewer = CodeTextView(
         preview: .init(text: text, lineCount: 2, language: .swift), markedLine: 2,
         path: "Source.swift", review: review, showComment: { shown.append($0) })
-      let screen = try InProcessWindow(viewer, width: 430, height: 320)
+      let screen = try InProcessWindow(view: viewer.makeView(), width: 430, height: 320)
       defer { screen.close() }
       await screen.settle()
       let list = try #require(screen.views(MobileSourceList.self).first)

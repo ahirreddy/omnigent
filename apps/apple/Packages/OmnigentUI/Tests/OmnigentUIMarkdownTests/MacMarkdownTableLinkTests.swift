@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -16,7 +16,7 @@
       var table = MarkdownTable(
         header: ["File", "Status"], rows: [["First", "Starting"]],
         alignments: [.leading, .trailing])
-      var environment = EnvironmentValues()
+      var environment = NativeViewContext()
       let code = MessageCodeFont()
       cells.show(table, style: MessageTextStyle(environment: environment, code: code))
       let first = try #require(cells.subviews.first as? NSTextField)
@@ -64,8 +64,8 @@
         header: ["Context", "Reference"],
         rows: [[AttributedString(String(repeating: "context ", count: 16)), text]],
         alignments: [.leading, .leading])
-      let linked = LinkedTextScreen(
-        MarkdownTableBlock(table: table, measurement: MacMarkdownTable.Measurement()), width: 280)
+      let block = MarkdownTableBlock(table: table, measurement: MacMarkdownTable.Measurement())
+      let linked = LinkedTextScreen({ block.makeView(in: $0) }, width: 280)
       let screen = linked.screen
       defer { screen.close() }
       let grid = try #require(screen.allViews.compactMap { $0 as? MacMarkdownTable.Scroll }.first)

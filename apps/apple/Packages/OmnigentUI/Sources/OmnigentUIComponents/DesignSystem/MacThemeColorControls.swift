@@ -1,24 +1,27 @@
 #if os(macOS)
   import AppKit
   import OmnigentPlatform
-  import SwiftUI
 
-  struct MacThemeColorControls: NSViewRepresentable {
+  struct MacThemeColorControls: NativeControlConfiguration {
     let theme: OmnigentTheme
     let choices: [OmnigentTheme]
     let description: String
-    @Binding var selection: String
-    @Binding var systemAccent: Bool
-    @Binding var accent: Color
-    @Binding var tint: Color
-    @Binding var contrast: Double
-    @Binding var translucent: Bool
+    @NativeValue var selection: String
+    @NativeValue var systemAccent: Bool
+    @NativeValue var accent: NativeColor
+    @NativeValue var tint: NativeColor
+    @NativeValue var contrast: Double
+    @NativeValue var translucent: Bool
 
-    func makeNSView(context: Context) -> Controls { Controls() }
-    func updateNSView(_ view: Controls, context: Context) {
+    typealias Coordinator = Void
+    typealias Control = Controls
+    func makeControl(context: Context) -> Controls { Controls() }
+    func refresh(_ view: Controls, context: Context) {
       view.apply(self, in: context.environment)
     }
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Controls, context: Context) -> CGSize? {
+    func measure(_ proposal: ControlSizeLimit, control nsView: Controls, context: Context)
+      -> CGSize?
+    {
       guard let width = proposal.width, width.isFinite else { return nil }
       return CGSize(width: width, height: nsView.height(at: width))
     }
@@ -65,7 +68,7 @@
       }
       required init?(coder: NSCoder) { nil }
 
-      func apply(_ next: MacThemeColorControls, in environment: EnvironmentValues) {
+      func apply(_ next: MacThemeColorControls, in environment: NativeViewContext) {
         let nextRTL = environment.layoutDirection == .rightToLeft
         if locale != environment.locale || rtl != nextRTL || next.description != model?.description
         {
@@ -101,7 +104,7 @@
             detail: "Lets the canvas show through the conversation and workspace rails.",
             identifier: "settings.translucent-sidebar", isOn: next.$translucent), in: environment)
         for (well, color) in [(accent, next.accent), (tint, next.tint)] {
-          let resolved = NSColor(Color(color.resolve(in: environment)))
+          let resolved = color.resolved(in: environment)
           if well.color != resolved { well.color = resolved }
         }
         let contrast = max(0, min(100, next.contrast))
@@ -120,9 +123,9 @@
       }
       @objc private func changeColor(_ well: NSColorWell) {
         if well === accent {
-          model?.accent = Color(well.color)
+          model?.accent = well.color
         } else {
-          model?.tint = Color(well.color)
+          model?.tint = well.color
         }
       }
       @objc private func changeContrast() { model?.contrast = slider.doubleValue }

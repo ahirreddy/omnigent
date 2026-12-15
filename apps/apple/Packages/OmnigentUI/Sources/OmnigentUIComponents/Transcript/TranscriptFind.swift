@@ -1,4 +1,12 @@
-public import SwiftUI
+import Foundation
+public import Observation
+public import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Find controls for the conversation with keyboard focus.
 @MainActor @Observable public final class TranscriptFind {
@@ -19,7 +27,7 @@ public import SwiftUI
   }
 
   /// Step to another matching row, wrapping at the ends.
-  /// - Parameter forward: Move to the next match instead of the previous match.
+  /// - Parameter forward: Move to the nextMatch match instead of the previous match.
   public func step(forward: Bool) {
     guard isPresented else {
       show()
@@ -69,41 +77,46 @@ public import SwiftUI
   }
 }
 
-extension FocusedValues {
+extension NativeViewContext {
   /// The transcript or composer currently handling Edit > Find.
-  @Entry public var transcriptFind: TranscriptFind?
-}
+  public var transcriptFind: TranscriptFind? {
+    get { self[TranscriptFindOption.self] }
+    set { self[TranscriptFindOption.self] = newValue }
+  }
 
-/// Keeps the rows unobserved by Find until the user opens it.
-struct TranscriptFindPresentation: ViewModifier {
-  let state: ConversationViewState
-  let liveRows: LiveTranscriptRows?
-  let loadOlder: (() -> Void)?
-  let showsTerminal: Bool
-  @Environment(\.isActiveTabPane) private var active
-  @Environment(\.isTabContentHidden) private var hidden
-  @State private var find = TranscriptFind()
-
-  func body(content: Content) -> some View {
-    content
-      .safeAreaInset(edge: .top, spacing: 0) {
-        if find.isPresented, !hidden, !showsTerminal {
-          TranscriptFindBar(find: find, state: state, liveRows: liveRows, loadOlder: loadOlder)
-        }
-      }
-      .focusedValue(\.transcriptFind, active && !hidden && !showsTerminal ? find : nil)
+  private enum TranscriptFindOption: NativeContextKey {
+    static let defaultValue: TranscriptFind? = nil
   }
 }
 
-struct TranscriptFindBar: View {
-  @Bindable var find: TranscriptFind
+struct TranscriptFindBar {
+  let find: TranscriptFind
   let state: ConversationViewState
   let liveRows: LiveTranscriptRows?
   let loadOlder: (() -> Void)?
-  @Environment(\.transcriptFocus) private var focus
-  @State private var lastPageStart: String?
-  @State private var isSearching = false
-  @State private var submittedQuery = ""
+
+  func makeView(in context: NativeViewContext) -> NativeView {
+    FindRegion(self, in: context)
+  }
+
+  func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? FindRegion)?.apply(self, in: context)
+  }
+}
+
+private final class FindRegion: NativeSlot {
+  private var input: TranscriptFindBar
+  private var context: NativeViewContext
+  private let observation = NativeObservation()
+  private let field = NativeSlot(frame: .zero)
+  private let result = NativeSlot(frame: .zero)
+  private let previous: ContentAction
+  private let nextMatch: ContentAction
+  private var search: Task<Void, Never>?
+  private var request: Request?
+  private var lastPageStart: String?
+  private var navigation: Int
+  private var focusToken: Int?
 
   private struct Request: Equatable {
     var sessionID: String
@@ -114,74 +127,143 @@ struct TranscriptFindBar: View {
     var loadingHistory: Bool
   }
 
-  var body: some View {
-    let snapshot = liveRows?.read() ?? (rows: state.rows, revision: state.revision)
-    let request = Request(
-      sessionID: state.header.id, query: submittedQuery, revision: snapshot.revision,
-      historyReads: state.historyReads, hasMoreHistory: state.hasMoreHistory,
-      loadingHistory: state.isLoadingHistory)
-    return HStack {
-      #if os(macOS)
-        MacSearchField(
-          text: $find.query, placeholder: "Find in Conversation",
-          identifier: "transcript-find-query",
-          focusOnInsertion: true, dismiss: { find.close() }, focusToken: find.focusRequest,
-          submit: { find.step(forward: true) })
-      #else
-        TextField("Find in Conversation", text: $find.query).onSubmit { find.step(forward: true) }
-      #endif
-      if !find.query.isEmpty {
-        if isSearching || state.isLoadingHistory {
-          ProgressView().controlSize(.mini).accessibilityLabel("Searching")
-        }
-        if let selected = find.selected, let index = find.matches.firstIndex(of: selected) {
-          Text("\(index + 1) of \(find.matches.count)").monospacedDigit()
-        } else if !isSearching, !state.isLoadingHistory {
-          Text(state.hasMoreHistory ? "No loaded matches" : "No matches")
-        }
-      }
-      Group {
-        Button("Previous Match", systemImage: "chevron.up") { find.step(forward: false) }
-        Button("Next Match", systemImage: "chevron.down") { find.step(forward: true) }
-      }
-      .labelStyle(.iconOnly).disabled(find.matches.isEmpty)
-      Button("Done") { find.close() }
+  init(_ input: TranscriptFindBar, in context: NativeViewContext) {
+    self.input = input
+    self.context = context
+    let find = input.find
+    navigation = find.navigationRequest
+    previous = ContentAction("Previous Match", symbol: "chevron.up", iconOnly: true, in: context) {
+      find.step(forward: false)
     }
-    .controlSize(.small).padding(.horizontal, 10).padding(.vertical, 5).background(.bar)
-    .onChange(of: find.navigationRequest) {
-      if let id = find.selected { focus?.focus(id, in: state.header.id) }
+    nextMatch = ContentAction("Next Match", symbol: "chevron.down", iconOnly: true, in: context) {
+      find.step(forward: true)
     }
-    .task(id: find.query) {
-      let text = find.query
-      if !text.isEmpty {
-        do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
-      }
-      lastPageStart = nil
-      submittedQuery = text
+    super.init(frame: .zero)
+    let line = NativeStack(
+      .horizontal, spacing: 6, insets: .init(horizontal: 10, vertical: 5), alignment: .center)
+    line.append(field, share: 1)
+    line.append(result)
+    line.append(previous)
+    line.append(nextMatch)
+    line.append(ContentAction("Done", in: context) { find.close() })
+    content = line
+    attachmentDidChange = { [weak self] mounted in
+      guard let self else { return }
+      if mounted { self.watch() } else { self.stop() }
     }
+    refreshField()
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  func apply(_ input: TranscriptFindBar, in context: NativeViewContext) {
+    self.input = input
+    self.context = context
+    if contentIsAttached { watch() }
+  }
+
+  private func refreshField() {
+    let find = input.find
+    let text = NativeValue(get: { find.query }, set: { find.query = $0 })
     #if os(macOS)
-      .onExitCommand { find.close() }
+      field.mount(
+        MacSearchField(
+          text: text, placeholder: "Find in Conversation", identifier: "transcript-find-query",
+          focusOnInsertion: true, dismiss: { find.close() }, focusToken: find.focusRequest,
+          submit: { find.step(forward: true) }), in: context)
+    #else
+      if field.content == nil {
+        let editor = ContentField("Find in Conversation", text: text, in: context)
+        editor.identifyEditor("transcript-find-query")
+        editor.onSubmit = { find.step(forward: true) }
+        field.content = editor
+      }
+      if focusToken != find.focusRequest {
+        focusToken = find.focusRequest
+        (field.content as? ContentField)?.focusWhenShown()
+      }
     #endif
-    .task(id: request) {
-      guard !request.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-        find.accept([], for: request.query)
-        isSearching = false
+  }
+
+  private func stop() {
+    observation.cancel()
+    search?.cancel()
+    search = nil
+    request = nil
+  }
+
+  private func watch() {
+    observation.observe { [weak self] in
+      guard let self else { return }
+      let find = input.find
+      guard find.isPresented else {
+        stop()
         return
       }
-      isSearching = true
-      let search = Task.detached(priority: .userInitiated) {
-        TranscriptFind.matchingRows(snapshot.rows, query: request.query)
+      refreshField()
+      let state = input.liveRows?.applyingHistory(to: input.state) ?? input.state
+      let snapshot = input.liveRows?.read() ?? (rows: state.rows, revision: state.revision)
+      let updated = Request(
+        sessionID: state.header.id, query: find.query, revision: snapshot.revision,
+        historyReads: state.historyReads, hasMoreHistory: state.hasMoreHistory,
+        loadingHistory: state.isLoadingHistory)
+      if request != updated { start(updated, rows: snapshot.rows) }
+      if navigation != find.navigationRequest {
+        navigation = find.navigationRequest
+        if let selected = find.selected {
+          context.transcriptFocus?.focus(selected, in: state.header.id)
+        }
+      }
+      updateResult()
+    }
+  }
+
+  private func updateResult() {
+    let find = input.find
+    previous.isEnabled = !find.matches.isEmpty
+    nextMatch.isEnabled = previous.isEnabled
+    if find.query.isEmpty {
+      result.content = nil
+    } else if search != nil || request?.loadingHistory == true {
+      result.content = LoadingCaptionView(title: "Searching")
+    } else if let selected = find.selected, let index = find.matches.firstIndex(of: selected) {
+      result.content = context.formDetail("\(index + 1) of \(find.matches.count)")
+    } else {
+      result.content = context.formDetail(
+        request?.hasMoreHistory == true ? "No loaded matches" : "No matches")
+    }
+  }
+
+  private func start(_ updated: Request, rows: [Row]) {
+    search?.cancel()
+    search = nil
+    let changed = request?.query != updated.query || request?.sessionID != updated.sessionID
+    if changed { lastPageStart = nil }
+    request = updated
+    guard !updated.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      input.find.accept([], for: updated.query)
+      return
+    }
+    search = Task { [weak self] in
+      if changed {
+        do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+      }
+      let worker = Task.detached(priority: .userInitiated) {
+        TranscriptFind.matchingRows(rows, query: updated.query)
       }
       let matches = await withTaskCancellationHandler {
-        await search.value
+        await worker.value
       } onCancel: {
-        search.cancel()
+        worker.cancel()
       }
-      guard !Task.isCancelled, find.query == request.query else { return }
-      isSearching = false
-      find.accept(matches, for: request.query)
-      if state.hasMoreHistory, !state.isLoadingHistory, let start = snapshot.rows.first?.id,
-        lastPageStart != start, let loadOlder
+      guard !Task.isCancelled, let self, request == updated, input.find.query == updated.query
+      else { return }
+      search = nil
+      input.find.accept(matches, for: updated.query)
+      updateResult()
+      if updated.hasMoreHistory, !updated.loadingHistory, let start = rows.first?.id,
+        lastPageStart != start, let loadOlder = input.loadOlder
       {
         lastPageStart = start
         loadOlder()

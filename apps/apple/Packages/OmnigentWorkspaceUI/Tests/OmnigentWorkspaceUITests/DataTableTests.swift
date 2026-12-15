@@ -6,8 +6,8 @@ import Testing
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
+  import OmnigentPlatform
   import OmnigentViewTextReading
-  import SwiftUI
 #endif
 
 /// The table preview of `.csv` and `.tsv` files, as the web's `DataTablePreview` sorts, filters,
@@ -146,9 +146,10 @@ struct DataTableTests {
   }
 
   #if os(macOS)
-    private func viewer(_ file: WorkspaceFile) -> OffscreenWindow<FileViewerView> {
+    private func viewer(_ file: WorkspaceFile) -> OffscreenWindow<NSView> {
       OffscreenWindow(
-        FileViewerView(file: file, source: SampleWorkspaceDataSource()), width: 800, height: 500)
+        FileViewerView(file: file, source: SampleWorkspaceDataSource()).makeView(), width: 800,
+        height: 500)
     }
 
     @Test("a data file opens on a system table with its summary, and keeps Source")
@@ -163,7 +164,9 @@ struct DataTableTests {
       #expect(screen.allViews.contains { $0 is NSTableView })
       #expect(try screen.shows("4 rows \u{00B7} 2 columns"))
       #expect(try screen.shows("Zoe"))
-      #expect(try screen.shows("Source"), "the Preview and Source picker shows")
+      let picker = try #require(screen.segmentedPickers.first)
+      #expect(
+        (0..<picker.segmentCount).map { picker.label(forSegment: $0) } == ["Preview", "Source"])
     }
 
     @Test("a data file in another encoding shows its table, and Source says it can't")
@@ -184,22 +187,81 @@ struct DataTableTests {
 
     @Test("the Find menu's actions open the table's find bar and step through its matches")
     func findBar() throws {
-      let box = FindBox()
-      let screen = OffscreenWindow(FindReader(box: box), width: 700, height: 400)
+      let screen = OffscreenWindow(
+        DataTableView(table: Self.table).makeView(), width: 700, height: 400)
       defer { screen.close() }
       let table = try #require(screen.allViews.compactMap { $0 as? NSTableView }.first)
       _ = screen.window.makeFirstResponder(table)
       screen.settle()
-      let find = try #require(box.actions, "the table offers Find while it has the keyboard")
+      let find = try #require(
+        DataTableFindActions.active(in: screen.window),
+        "the table offers Find while it has the keyboard")
       find.show()
       screen.settle()
       try screen.type("le")
       screen.settle()
       #expect(try screen.shows("1 of 2"))
-      find.next()
+      let active = try #require(DataTableFindActions.active(in: screen.window))
+      active.next()
       screen.settle()
       #expect(try screen.shows("2 of 2"))
       #expect(table.selectedRowIndexes == IndexSet(integer: 3), "the row found now is selected")
+    }
+
+    @Test("A native filter follows its column through sorting and removal")
+    func filterControls() throws {
+      let screen = OffscreenWindow(
+        DataTableView(table: Self.table).makeView(), width: 760, height: 420)
+      defer { screen.close() }
+      let filter = try #require(
+        screen.allViews.compactMap { $0 as? WorkspaceMenuButton }.first {
+          $0.accessibilityIdentifier() == "workspace.table.add-filter"
+        })
+      filter.commands().first?.perform()
+      screen.settle()
+      try screen.type("lee")
+      screen.settle()
+      let table = try #require(screen.allViews.compactMap { $0 as? DataGridTable }.first)
+      #expect(table.numberOfRows == 2)
+      #expect(filter.commands().first?.enabled == false)
+      let heading = try #require(table.tableColumns.last)
+      table.delegate?.tableView?(table, didClick: heading)
+      #expect(try screen.shows("2 matching"))
+      let commands = try #require(table.commands?(0, heading))
+      #expect(commands.map(\.title) == ["Copy Cell", "Copy Row"])
+      let remove = try #require(
+        screen.allViews.compactMap { $0 as? WorkspaceButton }.first {
+          $0.accessibilityLabel() == "Remove the filter on name"
+        })
+      remove.performClick(nil)
+      screen.settle()
+      #expect(table.numberOfRows == 4)
+      #expect(filter.commands().first?.enabled == true)
+    }
+
+    @Test("Workbook sheets have their own table state and missing sheets keep Download")
+    func nativeSheets() throws {
+      let sheets = [
+        SpreadsheetSheet(id: 0, name: "People", table: Self.table),
+        SpreadsheetSheet(id: 1, name: "Empty", table: nil),
+      ]
+      var saved = false
+      let view = SpreadsheetView(preview: .sheets(sheets)) { saved = true }
+      let screen = OffscreenWindow(view.makeView(), width: 760, height: 420)
+      defer { screen.close() }
+      let selector = try #require(screen.allViews.compactMap { $0 as? WorkspaceSegments }.first)
+      selector.choose?(1)
+      screen.settle()
+      #expect(try screen.shows("Empty Sheet"))
+      let download = try #require(
+        screen.allViews.compactMap { $0 as? WorkspaceButton }.first {
+          $0.accessibilityIdentifier() == "workspace.spreadsheet.download"
+        })
+      download.performClick(nil)
+      #expect(saved)
+      selector.choose?(0)
+      screen.settle()
+      #expect(try screen.shows("Zoe"))
     }
 
     @Test("a data file with no rows says so")
@@ -213,22 +275,3 @@ struct DataTableTests {
     }
   #endif
 }
-
-#if os(macOS)
-  /// What the table offers the Find menu, kept for a test to call.
-  @MainActor
-  private final class FindBox {
-    var actions: DataTableFindActions?
-  }
-
-  /// The table, reading what it publishes for the Find menu as a window does.
-  private struct FindReader: View {
-    let box: FindBox
-    @FocusedValue(\.dataTableFind) private var find
-
-    var body: some View {
-      DataTableView(table: DataTableTests.table)
-        .onChange(of: find != nil, initial: true) { box.actions = find }
-    }
-  }
-#endif

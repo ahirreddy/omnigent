@@ -1,5 +1,6 @@
+import Foundation
 import Observation
-import SwiftUI
+import OmnigentPlatform
 
 /// The reader's open and closed choices for the transcript's folds, by the id of what each
 /// fold opens. The table transcript keeps them here: its cells are reused for other rows, and a
@@ -17,6 +18,12 @@ final class TranscriptDisclosures {
     var isExpanded: Bool?
   }
 
+  private enum ReasoningTime {
+    case started(Date)
+    case finished(TimeInterval)
+  }
+
+  @ObservationIgnored private var reasoning: [String: ReasoningTime] = [:]
   @ObservationIgnored private var choices: [String: Choice] = [:]
   /// Told after the reader opens or closes a fold, which changes its row's height.
   @ObservationIgnored var changed: () -> Void = {}
@@ -35,58 +42,66 @@ final class TranscriptDisclosures {
     choices[key]?.isExpanded
   }
 
-  /// Forgets every choice: another session opened.
+  /// A thought can start inside a Worked fold and finish in a different cell.
+  /// Only rows observed while streaming acquire a duration.
+  func reasoningDuration(_ row: Row) -> TimeInterval? {
+    switch (row.isStreaming, reasoning[row.id]) {
+    case (true, .started): return nil
+    case (true, _):
+      choices["reasoning-\(row.id)"]?.isExpanded = nil
+      reasoning[row.id] = .started(Date())
+      return nil
+    case (false, .started(let start)):
+      let duration = Date().timeIntervalSince(start)
+      reasoning[row.id] = .finished(duration)
+      return duration
+    case (false, .finished(let duration)): return duration
+    case (false, nil): return nil
+    }
+  }
+
+  /// Forgets every choice and timer when another session opens.
   func reset() {
     choices = [:]
+    reasoning = [:]
   }
 }
 
-extension EnvironmentValues {
+extension NativeViewContext {
   /// Where the transcript keeps its folds' choices; `nil` keeps each in its view's state.
-  @Entry var transcriptDisclosures: TranscriptDisclosures?
+  var transcriptDisclosures: TranscriptDisclosures? {
+    get { self[TranscriptDisclosuresOption.self] }
+    set { self[TranscriptDisclosuresOption.self] = newValue }
+  }
+
+  private enum TranscriptDisclosuresOption: NativeContextKey {
+    static let defaultValue: TranscriptDisclosures? = nil
+  }
 }
 
-/// A fold's open state: in the transcript's ``TranscriptDisclosures`` when it keeps them, else
-/// in the view's own state. Its value is itself, to read and set by the fold's key.
-@MainActor
-@propertyWrapper
-struct RowDisclosure: DynamicProperty {
-  @Environment(\.transcriptDisclosures) private var store
-  // swiftlint:disable:next discouraged_optional_boolean
-  @State private var local: Bool?
-
-  init() {}
-
-  var wrappedValue: Self { self }
-
-  /// The reader's choice for the fold `key`; `nil` before they made one.
-  func choice(_ key: String) -> Bool? {  // swiftlint:disable:this discouraged_optional_boolean
-    if let store { return store.choice(key).isExpanded }
-    return local
+/// Shares the transcript’s disclosure store, or owns one for a standalone detail.
+@MainActor struct RowDisclosure {
+  let store: TranscriptDisclosures
+  init(_ context: NativeViewContext = .init()) {
+    store = context.transcriptDisclosures ?? TranscriptDisclosures()
   }
 
-  /// Records the reader's choice for the fold `key`.
-  func choose(_ isExpanded: Bool, for key: String) {
-    if let store {
-      store.choice(key).isExpanded = isExpanded
-      store.changed()
-    } else {
-      local = isExpanded
-    }
+  func isExpanded(_ key: String, default fallback: Bool = false) -> Bool {
+    store.choice(key).isExpanded ?? fallback
   }
 
-  /// Forgets the reader's choice for the fold `key`, which follows its row again.
+  func choose(_ expanded: Bool, for key: String) {
+    store.choice(key).isExpanded = expanded
+    store.changed()
+  }
+
   func forget(_ key: String) {
-    if let store {
-      store.choice(key).isExpanded = nil
-      store.changed()
-    } else {
-      local = nil
-    }
+    store.choice(key).isExpanded = nil
+    store.changed()
   }
 
   /// A binding to the fold `key`'s open state, closed until the reader opens it.
-  func binding(_ key: String) -> Binding<Bool> {
-    Binding(get: { choice(key) ?? false }, set: { choose($0, for: key) })
+  func binding(_ key: String) -> NativeValue<Bool> {
+    NativeValue(get: { isExpanded(key) }, set: { choose($0, for: key) })
   }
 }

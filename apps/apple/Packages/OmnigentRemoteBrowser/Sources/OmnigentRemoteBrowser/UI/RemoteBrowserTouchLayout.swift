@@ -1,256 +1,347 @@
 #if os(iOS)
+  import OmnigentBrowser
   import OmnigentCoreFFI
-  import SwiftUI
+  import UIKit
+  import OmnigentPlatform
 
-  /// The remote tab on iPhone and iPad, laid out like Safari. On iPhone (compact width) the app's
-  /// navigation bar steps aside: a floating address pill at the top (the page menu, the domain,
-  /// reload) and a floating toolbar at the bottom (back, forward, share, take over or hand back,
-  /// the tab overview), both Liquid Glass over the page, which runs under the toolbar and the
-  /// home indicator. Scrolling the page down collapses the pill to the domain and hides the
-  /// toolbar, as Safari does. On iPad the app's tab strip stays and one bar under it holds
-  /// everything, like Safari's iPad toolbar. The status bar area takes the page's top colour.
-  struct RemoteBrowserTouchLayout: View {
-    let store: RemoteBrowserStore
-    let reopen: (@MainActor (String) -> Void)?
-    let showSessions: (@MainActor () -> Void)?
-    let tabsButton: AnyView?
+  /// The phone splits its controls between a floating address pill and a bottom toolbar.
+  /// Regular-width tabs put all the controls on one row above the page.
+  final class RemoteBrowserTouchLayout {
+    private let store: RemoteBrowserStore
+    private let showSessions: (@MainActor () -> Void)?
+    private let tabsButton: UIView?
+    private let bar = UIView()
+    private let pill: RemoteAddressPill
+    private let collapsed = UIButton()
+    private let cancel = UIButton(configuration: .glass())
+    private let toolbar = RemoteGlass()
+    private let buttons: RemoteTouchButtons
+    private let handoff = RemoteTouchBanner()
+    private let notice = RemoteTouchBanner()
+    private let observation = NativeObservation()
+    private let menuObservation = NativeObservation()
+    private let scrollObservation = NativeObservation()
+    private var collapse = RemoteChromeCollapse()
+    private var state: State?
+    private var sizeClass = UIUserInterfaceSizeClass.unspecified
+    private weak var page: RemoteBrowserPage?
 
-    @State private var collapse = RemoteChromeCollapse()
-    @State private var editingAddress = false
-    @State private var editingCustomSize = false
-    @State private var showsVideoSettings = false
-    @State private var dismissedHandoff: String?
-    @State private var bottomInset: CGFloat = 0
-    @Environment(\.horizontalSizeClass) private var sizeClass
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-      VStack(spacing: 0) {
-        topBar
-          .environment(\.colorScheme, barScheme)
-        page
-      }
-      .background { band.ignoresSafeArea() }
-      .onGeometryChange(for: CGFloat.self) {
-        $0.safeAreaInsets.bottom
-      } action: {
-        bottomInset = $0
-      }
-      .toolbarVisibility(isPhone ? .hidden : .automatic, for: .navigationBar)
-      .animation(barAnimation, value: isCollapsed)
-      .animation(barAnimation, value: editingAddress)
-      .animation(barAnimation, value: hidesToolbar)
-      .onChange(of: store.snapshot.scroll) { _, metrics in
-        // The page's own scrolls while the agent drives would toggle the bars under the user.
-        guard let metrics, store.canSendInput else { return }
-        collapse.scrolled(metrics)
-      }
-      .onChange(of: store.navigation.url) { collapse.expand() }
-      .sheet(isPresented: $showsVideoSettings) {
-        RemoteStreamSettingsView(store: store)
-          .presentationDetents([.medium, .large])
-      }
-      .remoteCustomSizeSheet(store: store, isPresented: $editingCustomSize)
+    var presenter: UIViewController? {
+      get { buttons.presenter }
+      set { buttons.presenter = newValue }
     }
 
-    private var isPhone: Bool { sizeClass == .compact }
-    private var isCollapsed: Bool { isPhone && collapse.isCollapsed && !editingAddress }
-    private var status: RemoteControlStatus {
-      RemoteControlStatus(connection: store.snapshot.connection, control: store.snapshot.control)
-    }
+    private struct State: Equatable {
+      let url: String
+      let color: RemoteEdgeColor?
+      let keyboard: Bool
+      let notice: String?
+      let status: RemoteControlStatus
 
-    /// The bottom toolbar steps aside while the page scrolls down, while the address is edited,
-    /// and while the page's own field has the keyboard.
-    private var hidesToolbar: Bool {
-      isCollapsed || editingAddress
-        || (store.canSendInput && store.snapshot.textInput.mode != .none)
-    }
-
-    private var barAnimation: Animation {
-      reduceMotion ? .easeInOut(duration: 0.2) : .smooth(duration: 0.35)
-    }
-
-    // MARK: Top
-
-    /// The page's top colour behind the status bar and the pill, else the system background.
-    private var band: Color {
-      store.edgeColor.map { Color(red: $0.red, green: $0.green, blue: $0.blue) }
-        ?? Color(uiColor: .systemBackground)
-    }
-
-    /// Light or dark bar content to read on the band.
-    private var barScheme: ColorScheme {
-      guard let color = store.edgeColor else { return systemScheme }
-      return color.isDark ? .dark : .light
-    }
-
-    @Environment(\.colorScheme) private var systemScheme
-
-    @ViewBuilder private var topBar: some View {
-      if isCollapsed {
-        Button {
-          collapse.expand()
-        } label: {
-          RemoteDomainLabel(store: store)
-            .font(.footnote.weight(.semibold))
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 6)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityHint("Shows the address bar and toolbar")
-        .accessibilityIdentifier("remote-browser.addressBar.collapsed")
-        .transition(.opacity)
-      } else {
-        GlassEffectContainer(spacing: 8) {
-          HStack(spacing: 8) {
-            if !isPhone, !editingAddress { navigationButtons }
-            RemoteAddressPill(store: store, editing: $editingAddress) {
-              RemotePageMenu(
-                store: store, showSessions: isPhone ? showSessions : nil,
-                editingCustomSize: $editingCustomSize,
-                showVideoSettings: { showsVideoSettings = true })
-            }
-            if editingAddress {
-              Button("Cancel") { editingAddress = false }
-                .buttonStyle(.glass)
-                .controlSize(.large)
-                .accessibilityIdentifier("remote-browser.address.cancel")
-                .transition(.opacity)
-            } else if !isPhone {
-              HStack(spacing: 8) {
-                RemoteShareButton(store: store)
-                RemoteControlButton(store: store)
-              }
-              .environment(\.remoteBarItemsFill, false)
-              .buttonStyle(.glass)
-              .buttonBorderShape(.circle)
-              .controlSize(.large)
-              .labelStyle(.iconOnly)
-            }
-          }
-        }
-        .padding(.horizontal, isPhone ? 16 : 20)
-        .padding(.top, 4)
-        .padding(.bottom, 8)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("remote-browser.addressBar")
-        .transition(.opacity)
+      init(store: RemoteBrowserStore) {
+        url = store.navigation.url
+        color = store.edgeColor
+        keyboard = store.canSendInput && store.snapshot.textInput.mode != .none
+        notice = store.notice
+        status = store.controlStatus
       }
     }
 
-    /// Back and forward as glass circles (iPad).
-    private var navigationButtons: some View {
-      HStack(spacing: 8) {
-        RemoteBackButton(store: store)
-        RemoteForwardButton(store: store)
+    init(store: RemoteBrowserStore, showSessions: (@MainActor () -> Void)?, tabsButton: UIView?) {
+      self.store = store
+      self.showSessions = showSessions
+      self.tabsButton = tabsButton
+      pill = RemoteAddressPill(store: store)
+      buttons = RemoteTouchButtons(store: store)
+    }
+
+    func install(in page: RemoteBrowserPage) {
+      self.page = page
+      page.backgroundColor = .systemBackground
+      bar.accessibilityIdentifier = "remote-browser.addressBar"
+      collapsed.accessibilityIdentifier = "remote-browser.addressBar.collapsed"
+      collapsed.accessibilityHint = "Shows the address bar and toolbar"
+      collapsed.addAction(
+        UIAction { [weak self] _ in
+          self?.collapse.expand()
+          self?.transition()
+        }, for: .primaryActionTriggered)
+      pill.editingChanged = { [weak self] in self?.transition() }
+      cancel.configuration?.title = "Cancel"
+      cancel.accessibilityIdentifier = "remote-browser.address.cancel"
+      cancel.addTarget(
+        pill, action: #selector(RemoteAddressPill.cancelEditing), for: .primaryActionTriggered)
+      toolbar.accessibilityIdentifier = "remote-browser.toolbar"
+      handoff.accessibilityIdentifier = "remote-browser.handoff"
+      notice.accessibilityIdentifier = "remote-browser.notice"
+      for view in [bar, collapsed, notice, handoff, toolbar] as [UIView] { page.addSubview(view) }
+      bar.addSubview(pill)
+      bar.addSubview(cancel)
+      if let tabsButton { toolbar.contentView.addSubview(tabsButton) }
+      observe()
+    }
+
+    private func observe() {
+      observation.bind { [store] in
+        State(store: store)
+      } update: { [weak self] in
+        self?.update($0)
       }
-      .environment(\.remoteBarItemsFill, false)
-      .buttonStyle(.glass)
-      .buttonBorderShape(.circle)
-      .controlSize(.large)
-      .labelStyle(.iconOnly)
-    }
-
-    // MARK: Page
-
-    private var page: some View {
-      RemoteBrowserSurface(store: store)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.background)
-        .overlay { RemoteBrowserStatusOverlay(store: store, reopen: reopen) }
-        // The page runs under the toolbar and the home indicator, as in Safari.
-        .ignoresSafeArea(.container, edges: .bottom)
-        .overlay(alignment: .top) {
-          if !isPhone { handoffBanner.padding(.top, 8) }
-        }
-        .overlay(alignment: .bottom) {
-          VStack(spacing: 8) {
-            notice
-            if isPhone {
-              handoffBanner
-              if !hidesToolbar { toolbar.transition(toolbarTransition) }
-            }
-          }
-          .padding(.bottom, bottomInset > 0 ? 0 : 8)
-        }
-    }
-
-    private var toolbarTransition: AnyTransition {
-      reduceMotion
-        ? AnyTransition(OpacityTransition())
-        : AnyTransition(MoveTransition(edge: .bottom).combined(with: OpacityTransition()))
-    }
-
-    /// Safari's bottom toolbar, with Omnigent's control and tab overview in place of Bookmarks
-    /// and Tabs.
-    private var toolbar: some View {
-      HStack(spacing: 0) {
-        RemoteBackButton(store: store)
-        RemoteForwardButton(store: store)
-        RemoteShareButton(store: store)
-        RemoteControlButton(store: store)
-        if let tabsButton {
-          tabsButton.frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
+      menuObservation.bind { [store] in
+        RemotePageMenu.State(store: store)
+      } update: { [weak self] _ in
+        self?.updateMenu()
       }
-      .buttonStyle(.plain)
-      .labelStyle(.iconOnly)
-      .font(.title3)
-      .frame(height: 50)
-      .padding(.horizontal, 6)
-      .glassEffect(.regular.interactive(), in: .capsule)
-      .padding(.horizontal, 24)
-      .accessibilityElement(children: .contain)
-      .accessibilityIdentifier("remote-browser.toolbar")
-    }
-
-    @ViewBuilder private var notice: some View {
-      if let notice = store.notice {
-        Label(notice, systemImage: "exclamationmark.bubble")
-          .font(.callout)
-          .padding(.horizontal, 12)
-          .padding(.vertical, 6)
-          .glassEffect(.regular, in: .capsule)
-          .padding(.horizontal, 12)
-          .accessibilityIdentifier("remote-browser.notice")
+      scrollObservation.bind { [store] in
+        store.snapshot.scroll
+      } update: { [weak self] metrics in
+        // A scroll from the agent must not take the controls out from under the user.
+        guard let self, let metrics, store.canSendInput, collapse.scrolled(metrics) else { return }
+        transition()
       }
     }
 
-    /// The agent asking for the user (a sign-in, a CAPTCHA): a slim banner with Take Over until
-    /// the user takes over or dismisses it; the control button keeps the pink.
-    @ViewBuilder private var handoffBanner: some View {
-      if case .agentNeedsYou(let reason) = status.kind, dismissedHandoff != reason {
-        HStack(spacing: 10) {
-          Image(systemName: "hand.raised.fill")
-            .foregroundStyle(.pink)
-            .accessibilityHidden(true)
-          Text("Agent needs you: \(reason)")
-            .font(.callout)
-            .lineLimit(2)
-            .frame(maxWidth: .infinity, alignment: .leading)
-          if status.canTakeOver {
-            Button("Take Over") { store.takeControl() }
-              .buttonStyle(.glassProminent)
-              .tint(.pink)
-              .accessibilityIdentifier("remote-browser.handoff.takeOver")
-          }
-          Button("Dismiss", systemImage: "xmark") { dismissedHandoff = reason }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-        }
-        .padding(.leading, 14)
-        .padding(.trailing, 10)
-        .padding(.vertical, 8)
-        .glassEffect(.regular, in: .capsule)
-        .padding(.horizontal, 16)
-        .frame(maxWidth: 560)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("remote-browser.handoff")
-        .transition(.opacity)
+    private func updateMenu() {
+      guard sizeClass != .unspecified else { return }
+      pill.menu.menu = RemotePageMenu(
+        store: store, showSessions: sizeClass == .compact ? showSessions : nil,
+        editCustomSize: { [weak self] in self?.presentCustomSize() },
+        showVideoSettings: { [weak self] in self?.presentVideoSettings() }
+      ).makeMenu()
+    }
+
+    private func presentCustomSize() {
+      let form = RemoteCustomSizeSheet(initial: store.customSizeInitial) { [store] in
+        store.viewportMode = .fixed($0)
+      }
+      presenter?.present(UINavigationController(rootViewController: form), animated: true)
+    }
+
+    private func presentVideoSettings() {
+      let settings = RemoteStreamSettingsView(store: store)
+      let sheet = UIViewController()
+      settings.done = { [weak sheet] in sheet?.dismiss(animated: true) }
+      sheet.view = settings
+      sheet.sheetPresentationController?.detents = [.medium(), .large()]
+      presenter?.present(sheet, animated: true)
+    }
+
+    private func update(_ next: State) {
+      if state?.color != next.color {
+        let color = next.color
+        page?.backgroundColor =
+          color.map { UIColor(red: $0.red, green: $0.green, blue: $0.blue, alpha: 1) }
+          ?? .systemBackground
+        let style = color.map { $0.isDark ? UIUserInterfaceStyle.dark : .light } ?? .unspecified
+        bar.overrideUserInterfaceStyle = style
+        collapsed.overrideUserInterfaceStyle = style
+      }
+      var animate = state?.keyboard != next.keyboard && state != nil
+      if state?.url != next.url {
+        let address = RemoteAddressDisplay(url: next.url)
+        collapsed.configuration = address.buttonConfiguration(collapsed: true)
+        collapsed.accessibilityValue = address.isSecure ? "Secure" : nil
+        if collapse.expand() { animate = true }
+      }
+      if state?.status != next.status { handoff.setHandoff(next.status, store: store) }
+      if state == nil || state?.notice != next.notice { notice.setNotice(next.notice) }
+      state = next
+      page?.setNeedsLayout()
+      if animate { transition() }
+    }
+
+    private func transition() {
+      guard let page else { return }
+      page.setNeedsLayout()
+      let reduced = unsafe UIAccessibility.isReduceMotionEnabled
+      UIView.animate(
+        withDuration: reduced ? 0.2 : 0.35, delay: 0,
+        options: [.allowUserInteraction, .beginFromCurrentState, .curveEaseInOut]
+      ) {
+        page.layoutIfNeeded()
+      }
+    }
+
+    func layout(in page: RemoteBrowserPage) {
+      let compact = page.traitCollection.horizontalSizeClass == .compact
+      if sizeClass != page.traitCollection.horizontalSizeClass {
+        sizeClass = page.traitCollection.horizontalSizeClass
+        buttons.install(in: compact ? toolbar.contentView : bar, glass: !compact)
+        updateMenu()
+      }
+      let safe = page.bounds.inset(by: page.safeAreaInsets)
+      let folded = compact && collapse.isCollapsed && !pill.editing
+      let top = safe.minY + (folded ? 32 : 60)
+      let rect = CGRect(
+        x: 0, y: top, width: page.bounds.width, height: max(0, page.bounds.height - top))
+      if page.surface.frame != rect { page.surface.frame = rect }
+      page.status.frame = rect
+      collapsed.frame = CGRect(x: safe.minX, y: safe.minY, width: safe.width, height: 32)
+      show(collapsed, when: folded)
+      show(bar, when: !folded)
+      layoutBar(safe, compact: compact)
+      let visible = compact && !folded && !pill.editing && state?.keyboard != true
+      var bottom = safe.maxY - (page.safeAreaInsets.bottom > 0 ? 0 : 8)
+      layoutToolbar(safe, bottom: bottom, visible: visible)
+      if visible { bottom -= 58 }
+      if !handoff.isHidden {
+        let size = handoff.sizeThatFits(
+          CGSize(width: min(560, max(0, safe.width - 32)), height: 96))
+        let origin = CGPoint(
+          x: safe.midX - size.width / 2, y: compact ? bottom - size.height : top + 8)
+        handoff.frame = CGRect(origin: origin, size: size)
+        if compact { bottom -= size.height + 8 }
+      }
+      if !notice.isHidden {
+        let size = notice.sizeThatFits(CGSize(width: max(0, safe.width - 24), height: 100))
+        notice.frame = CGRect(
+          x: safe.midX - size.width / 2, y: bottom - size.height, width: size.width,
+          height: size.height)
+      }
+    }
+
+    private func show(_ view: UIView, when visible: Bool) {
+      let target: CGFloat = visible ? 1 : 0
+      guard view.alpha != target else { return }
+      let duration = UIView.inheritedAnimationDuration
+      guard duration > 0 else {
+        view.alpha = target
+        view.isHidden = !visible
+        return
+      }
+      if visible { view.isHidden = false }
+      UIView.animate(
+        withDuration: duration, delay: 0,
+        options: [.allowUserInteraction, .beginFromCurrentState]
+      ) {
+        view.alpha = target
+      } completion: { _ in
+        view.isHidden = view.alpha == 0
+      }
+    }
+
+    private func layoutBar(_ safe: CGRect, compact: Bool) {
+      let editing = pill.editing
+      let inset: CGFloat = compact ? 16 : 20
+      let extra: CGFloat = editing ? ceil(cancel.sizeThatFits(safe.size).width) + 8 : 0
+      let side: CGFloat = !compact && !editing ? 104 : 0
+      let width = min(720, max(0, safe.width - 2 * (inset + side) - extra))
+      let total = width + 2 * side + extra
+      bar.frame = CGRect(x: safe.midX - total / 2, y: safe.minY + 4, width: total, height: 48)
+      let rtl = bar.effectiveUserInterfaceLayoutDirection == .rightToLeft
+      pill.frame = CGRect(x: side + (rtl ? extra : 0), y: 0, width: width, height: 48)
+      show(cancel, when: editing)
+      cancel.frame = CGRect(x: rtl ? 0 : width + 8, y: 2, width: max(0, extra - 8), height: 44)
+      guard !compact else { return }
+      for (index, button) in buttons.buttons.enumerated() {
+        let position = rtl ? 3 - index : index
+        let offset = CGFloat(position) * 52 + (position < 2 ? 0 : width + 8)
+        button.frame = CGRect(x: offset, y: 2, width: 44, height: 44)
+        show(button, when: !editing)
+      }
+    }
+
+    private func layoutToolbar(_ safe: CGRect, bottom: CGFloat, visible: Bool) {
+      show(toolbar, when: visible)
+      guard sizeClass == .compact else { return }
+      let offset: CGFloat = unsafe visible || UIAccessibility.isReduceMotionEnabled ? 0 : 62
+      toolbar.frame = CGRect(
+        x: safe.minX + 24, y: bottom - 50 + offset, width: max(0, safe.width - 48), height: 50)
+      var controls: [UIView] = buttons.buttons
+      if let tabsButton { controls.append(tabsButton) }
+      if toolbar.effectiveUserInterfaceLayoutDirection == .rightToLeft { controls.reverse() }
+      let width = max(0, toolbar.bounds.width - 12) / CGFloat(controls.count)
+      for (index, view) in controls.enumerated() {
+        view.frame = CGRect(x: 6 + CGFloat(index) * width, y: 0, width: width, height: 50)
+        show(view, when: true)
       }
     }
   }
 
+  final class RemoteTouchBanner: UIView {
+    private let glass = RemoteGlass(interactive: false)
+    private let stack = UIStackView()
+    private let icon = UIImageView()
+    private let label = UILabel()
+    private let take = UIButton(configuration: .prominentGlass())
+    private let dismiss = UIButton()
+    private var reason: String?
+    private var dismissed: String?
+    private weak var store: RemoteBrowserStore?
+
+    init() {
+      super.init(frame: .zero)
+      addSubview(glass)
+      stack.alignment = .center
+      stack.spacing = 10
+      stack.isLayoutMarginsRelativeArrangement = true
+      stack.directionalLayoutMargins = .init(top: 6, leading: 14, bottom: 6, trailing: 12)
+      for child in [icon, label, take, dismiss] as [UIView] { stack.addArrangedSubview(child) }
+      glass.contentView.addSubview(stack)
+      label.font = .preferredFont(forTextStyle: .callout)
+      label.adjustsFontForContentSizeCategory = true
+      label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+      take.configuration?.title = "Take Over"
+      take.tintColor = .systemPink
+      take.accessibilityIdentifier = "remote-browser.handoff.takeOver"
+      take.addAction(
+        UIAction { [weak self] _ in self?.store?.takeControl() }, for: .primaryActionTriggered)
+      dismiss.remoteButton("Dismiss", icon: "xmark", id: "handoff.dismiss")
+      dismiss.configuration?.baseForegroundColor = .secondaryLabel
+      let dismissWidth = dismiss.widthAnchor.constraint(equalToConstant: 36)
+      dismissWidth.priority = .defaultHigh
+      dismissWidth.isActive = true
+      dismiss.heightAnchor.constraint(equalToConstant: 36).isActive = true
+      dismiss.addAction(
+        UIAction { [weak self] _ in
+          guard let self else { return }
+          dismissed = reason
+          isHidden = true
+          superview?.setNeedsLayout()
+        }, for: .primaryActionTriggered)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    override func sizeThatFits(_ size: CGSize) -> CGSize {
+      let width = min(
+        size.width, stack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width)
+      let fit = stack.systemLayoutSizeFitting(
+        CGSize(width: width, height: size.height),
+        withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
+      return CGSize(width: width, height: min(size.height, ceil(fit.height)))
+    }
+
+    override func layoutSubviews() {
+      super.layoutSubviews()
+      glass.frame = bounds
+      stack.frame = bounds
+    }
+
+    func setNotice(_ message: String?) {
+      isHidden = message == nil
+      label.text = message
+      label.numberOfLines = 0
+      icon.image = UIImage(systemName: "exclamationmark.bubble")
+      icon.tintColor = .label
+      take.isHidden = true
+      dismiss.isHidden = true
+    }
+
+    func setHandoff(_ status: RemoteControlStatus, store: RemoteBrowserStore) {
+      guard case .agentNeedsYou(let reason) = status.kind, reason != dismissed else {
+        isHidden = true
+        return
+      }
+      self.reason = reason
+      self.store = store
+      label.text = status.message
+      label.numberOfLines = 2
+      icon.image = UIImage(systemName: "hand.raised.fill")
+      icon.tintColor = .systemPink
+      take.isHidden = !status.canTakeOver
+      isHidden = false
+    }
+  }
 #endif

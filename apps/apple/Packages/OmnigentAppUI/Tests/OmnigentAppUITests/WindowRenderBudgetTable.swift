@@ -4,7 +4,6 @@ import OmnigentCoreFFI
 import OmnigentTestSupport
 import OmnigentViewTesting
 import OmnigentViewTextReading
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -13,12 +12,10 @@ import Testing
 
 #if DEBUG
   nonisolated extension WindowInteraction {
-    /// The budget table: every interaction the window is held to.
     static let all: [WindowInteraction] =
       sessionRows + edits + chat + navigation + kept + pages + sidebar + layout
       + preferences + chrome
 
-    /// The server's news about one session.
     private static let sessionRows: [WindowInteraction] = [
       WindowInteraction(
         name: "another session's row",
@@ -149,7 +146,6 @@ import Testing
         }),
     ]
 
-    /// The shown chat's own work.
     private static let chat: [WindowInteraction] = [
       WindowInteraction(
         name: "a streamed delta",
@@ -204,16 +200,12 @@ import Testing
         }),
     ]
 
-    /// A session that opens in the detail: its chat, the strip and the sidebar's rows, whose
-    /// list reads the selection. The window, the shell and the sidebar's scope stay as they are.
-    /// The window's session chrome renders for the session that shows, and again as its
-    /// conversation opens.
+    /// Opening a session refreshes its detail, strip, chrome and sidebar selection.
     private static let sessionSwitch = [
       "chrome": 2, "composer": 3, "detail": 1, "rows": 2, "screen": 2, "session row": 4,
       "strip": 1, "tab": 1, "tab controls": 1, "transcript": 2,
     ]
 
-    /// Moving between tabs and sessions.
     private static let navigation: [WindowInteraction] = [
       WindowInteraction(
         name: "a tab switch",
@@ -335,7 +327,6 @@ import Testing
         }),
     ]
 
-    /// The sidebar's own controls.
     private static let sidebar: [WindowInteraction] = [
       WindowInteraction(
         name: "sidebar search text",

@@ -1,22 +1,26 @@
+import OmnigentPlatform
+
 #if os(iOS)
   import Observation
-  import SwiftUI
   import UIKit
 
-  /// A text row's links: workspace paths its message cites link once their folders'
-  /// listings show them, and links open as in the row's SwiftUI markdown.
+  /// Resolve workspace paths from folder listings for a text row.
   extension TranscriptCollectionMessageActions {
     // MARK: Links
 
-    /// Opens a link as the row's SwiftUI markdown would: a workspace file in the app when the
-    /// session has links, anything else through the transcript's own action.
+    /// Open workspace files in the session and forward other links to the transcript.
     func openLink(_ url: URL) {
-      guard let values = style.environment.values else { return }
+      style.environment.openLink(url)
+    }
+  }
+
+  extension TranscriptTableEnvironment {
+    func openLink(_ url: URL) {
+      guard let values else { return }
       let action =
         values.workspaceFileLinks?.openURLAction(fallback: values.openURL) ?? values.openURL
       action(url)
     }
-
   }
 
   extension TranscriptCollectionTextView {
@@ -57,8 +61,7 @@
       linkCheck = nil
     }
 
-    /// Lists the folders of the paths the shown message cites, as a SwiftUI row's task does
-    /// while it is on screen.
+    /// Resolve only the folders cited by the visible message.
     func startLinkCheck() {
       guard linkCheck == nil, window != nil, let message, !message.split.cited.isEmpty,
         let links = style.environment.values?.workspaceFileLinks

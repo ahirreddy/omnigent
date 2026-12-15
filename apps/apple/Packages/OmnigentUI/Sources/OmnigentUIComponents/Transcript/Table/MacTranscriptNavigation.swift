@@ -1,32 +1,38 @@
+import OmnigentPlatform
+
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
   /// The table's transient navigation buttons share their reveal and follow rules with the stack.
-  struct MacTranscriptNavigation: NSViewRepresentable {
+  struct MacTranscriptNavigation {
+    let rail: TurnRail
     let model: TranscriptTablePill
     let feed: TranscriptScrollFeed
+    let keys: TranscriptTableKeys
+    let step: (TranscriptNavigation.Direction) -> Void
     let hasMoreHistory: Bool
     let isLoading: Bool
     let first: () -> Void
     let latest: () -> Void
-    @State private var tracker = ScrollTopTracker()
+    let tracker: ScrollTopTracker
 
-    func makeNSView(context: Context) -> Buttons { Buttons(frame: .zero) }
-
-    func updateNSView(_ view: Buttons, context: Context) {
+    func apply(_ view: Buttons, in environment: NativeViewContext) {
+      view.turns.mount(rail, in: view, environment: environment)
       feed.offsetChanged = tracker.scrolled
       feed.scrollPhaseChanged = tracker.phaseChanged
       view.hover = tracker.hover
+      view.step = keys.hasUserMessages && environment.isEnabled ? step : nil
       view.first = first
       view.latest = latest
       view.show(
         top: tracker.isShown(hasMoreHistory: hasMoreHistory), loading: isLoading, pill: model.pill,
-        environment: context.environment)
+        environment: environment)
     }
 
     final class Buttons: NSView {
+      let turns = TurnRailSurface(frame: .zero)
       var hover: ((Bool) -> Void)?
+      var step: ((TranscriptNavigation.Direction) -> Void)?
       var first: (() -> Void)?
       var latest: (() -> Void)?
       private var band: NSTrackingArea?
@@ -39,10 +45,29 @@
       private var showsTop = false
       override var isFlipped: Bool { true }
 
+      override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if let step, !isHiddenOrHasHiddenAncestor, !visibleRect.isEmpty,
+          event.modifierFlags.intersection([.command, .option, .control, .shift]) == [
+            .command, .option,
+          ]
+        {
+          switch event.specialKey {
+          case .upArrow:
+            step(.previous)
+            return true
+          case .downArrow:
+            step(.next)
+            return true
+          default: break
+          }
+        }
+        return super.performKeyEquivalent(with: event)
+      }
+
       override func updateTrackingAreas() {
         super.updateTrackingAreas()
         let rect = NSRect(
-          x: 0, y: 0, width: bounds.width, height: min(bounds.height, JumpToTopReveal.band))
+          x: 0, y: 0, width: bounds.width, height: min(bounds.height, ScrollTopReveal.band))
         guard band?.rect != rect else { return }
         if let band { removeTrackingArea(band) }
         let area = NSTrackingArea(
@@ -55,7 +80,7 @@
       override func mouseExited(with event: NSEvent) { hover?(false) }
 
       func show(
-        top: Bool, loading: Bool, pill: TranscriptFollow.Pill, environment: EnvironmentValues
+        top: Bool, loading: Bool, pill: TranscriptFollow.Pill, environment: NativeViewContext
       ) {
         showFirst(top, loading: loading, environment: environment)
         showLatest(pill, environment: environment)
@@ -63,7 +88,7 @@
         displayed = pill
       }
 
-      private func showFirst(_ top: Bool, loading: Bool, environment: EnvironmentValues) {
+      private func showFirst(_ top: Bool, loading: Bool, environment: NativeViewContext) {
         let locale = environment.locale
         if top, topButton == nil {
           let button = makeButton(
@@ -117,14 +142,14 @@
         button.imagePosition = spins ? .noImage : .imageOnly
       }
 
-      private func showLatest(_ pill: TranscriptFollow.Pill, environment: EnvironmentValues) {
+      private func showLatest(_ pill: TranscriptFollow.Pill, environment: NativeViewContext) {
         let locale = environment.locale
         if pill.isShown, latestButton == nil {
           latestButton = makeButton(
             "jump-to-latest", symbol: "arrow.down", action: #selector(goLatest))
         }
         if let button = latestButton {
-          let color = NSColor(Theme.running.resolve(in: environment))
+          let color = Theme.running.resolve(in: environment)
           if displayed != pill || language != locale || color != tint {
             let label = String(localized: "Jump to latest message", locale: locale)
             let value = pill.hasUnseenOutput ? String(localized: "New output", locale: locale) : ""
@@ -162,6 +187,7 @@
 
       override func layout() {
         super.layout()
+        turns.frame = bounds
         if let topButton {
           topButton.frame = NSRect(
             x: (bounds.width - 28) / 2, y: Theme.Spacing.small, width: 28, height: 28)
@@ -185,7 +211,7 @@
         if let latestButton, !latestButton.isHidden, latestButton.frame.contains(point) {
           return latestButton
         }
-        return nil
+        return turns.hitTest(point)
       }
 
       @objc private func goFirst() { first?() }

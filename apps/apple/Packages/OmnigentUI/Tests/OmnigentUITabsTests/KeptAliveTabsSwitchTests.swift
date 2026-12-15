@@ -2,7 +2,7 @@
   import AppKit
   import Observation
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -25,99 +25,102 @@
   private final class TabRenders {
     var counts: [String: Int] = [:]
     var labels: [String: String] = [:]
+    var pauses: [String: Int] = [:]
   }
 
-  private struct CountedTab: View {
+  private let items = ["a", "b"].map(SwitchedTab.init(id:))
+
+  @MainActor
+  private func countedTabs(_ switcher: TabSwitcher, _ renders: TabRenders) -> NSView {
+    ObservedTabControl {
+      let label = switcher.label
+      @MainActor func render(_ tab: SwitchedTab) -> String {
+        renders.counts[tab.id, default: 0] += 1
+        renders.labels[tab.id] = label
+        return label
+      }
+      return KeptAliveTabs(
+        items, shownID: switcher.shown,
+        updateContent: { view, tab, context in
+          guard !context.isTabContentHidden else {
+            renders.pauses[tab.id, default: 0] += 1
+            return
+          }
+          (view as? NSTextField)?.stringValue = render(tab)
+        }, content: { tab, _ in NSTextField(labelWithString: render(tab)) })
+    }
+  }
+
+  @MainActor
+  private func hostedTabs(_ switcher: TabSwitcher, views: [String: NSView]) -> NSView {
+    ObservedTabControl {
+      KeptAliveTabs(items, shownID: switcher.shown) { tab, _ in
+        let stack = NativeStack(.vertical, views: [NSTextField(labelWithString: "Tab \(tab.id)")])
+        if let view = views[tab.id] { stack.append(view, share: 1) }
+        stack.append(NSTextField(string: ""))
+        return stack
+      }
+    }
+  }
+
+  /// Each tab retains its own editor and inspector state while receiving new snapshots.
+  @MainActor
+  private struct ConversationTab: Identifiable {
     let id: String
-    let label: String
-    let renders: TabRenders
-
-    var body: some View {
-      renders.counts[id, default: 0] += 1
-      renders.labels[id] = label
-      return Text(label)
-    }
-  }
-
-  private struct CountedTabs: View {
-    let switcher: TabSwitcher
-    let renders: TabRenders
-
-    var body: some View {
-      KeptAliveTabs(["a", "b"].map(SwitchedTab.init(id:)), shownID: switcher.shown) { tab in
-        CountedTab(id: tab.id, label: switcher.label, renders: renders)
-      }
-    }
-  }
-
-  /// An AppKit view inside a tab, as a conversation's text, scroll and glass views are.
-  private struct HostedView: NSViewRepresentable {
-    let view: NSView
-
-    func makeNSView(context: Context) -> NSView { view }
-
-    func updateNSView(_ view: NSView, context: Context) {}
-  }
-
-  private struct HostedViewTabs: View {
-    let switcher: TabSwitcher
-    let views: [String: NSView]
-
-    var body: some View {
-      KeptAliveTabs(["a", "b"].map(SwitchedTab.init(id:)), shownID: switcher.shown) { tab in
-        VStack {
-          Text("Tab \(tab.id)")
-          if let view = views[tab.id] { HostedView(view: view) }
-          TextField("Message", text: .constant(""))
-        }
-      }
-    }
-  }
-
-  /// A conversation with its own state, as the app's container gives it. `pass` differs on every
-  /// render of the window, as the app's closures do, so each one hands the tab new values.
-  private struct ConversationTab: View {
     let rows: [Row]
-    let pass: Int
-    @State private var showsInspector = false
-    @State private var mode = SessionViewMode.chat
-    @State private var fork: ForkViewState?
-    @State private var draft = ""
+    let showsInspector = NativeValue.local(false)
+    let mode = NativeValue.local(SessionViewMode.chat)
+    let fork = NativeValue<ForkViewState?>.local(nil)
+    let draft = ComposerDraft(.local(""))
 
-    var body: some View {
+    func screen() -> ConversationScreen {
       ConversationScreen(
         state: ConversationViewState(header: TranscriptFixture.header, rows: rows),
-        composer: ComposerViewState(), draft: ComposerDraft($draft),
-        showsInspector: $showsInspector, mode: $mode, fork: $fork,
+        composer: ComposerViewState(), draft: draft,
+        showsInspector: showsInspector, mode: mode, fork: fork,
         actions: ConversationActions(), composerActions: ComposerActions(send: {}),
-        // The revision counts changes of the rows, and these never change.
-        liveRows: LiveTranscriptRows { (rows: rows, revision: UInt64(rows.count)) }
-      ) {
-        EmptyView()
-      }
+        liveRows: LiveTranscriptRows { (rows: rows, revision: UInt64(rows.count)) },
+        terminal: { _ in NSView() })
     }
   }
 
-  /// How often the window rendered.
+  /// Changes the visible tab synchronously so the entire update is inside the measured pass.
   @MainActor
-  private final class WindowPasses {
-    var count = 0
-  }
+  private final class ConversationTabs: NativeLayoutView {
+    private let tabs: [ConversationTab]
+    private let context: NativeViewContext
+    private var surface: NSView?
+    var shown = "a" { didSet { refresh() } }
+    var width: CGFloat? { didSet { requestLayout() } }
 
-  private struct ConversationTabs: View {
-    let switcher: TabSwitcher
-    let rows: [String: [Row]]
-    let passes: WindowPasses
-    /// The pane's width, where a test resizes it; the window's otherwise.
-    var width: PaneWidth?
+    init(tabs: [ConversationTab], in context: NativeViewContext = .init()) {
+      self.context = context
+      self.tabs = tabs
+      super.init(frame: .zero)
+      refresh()
+    }
 
-    var body: some View {
-      passes.count += 1
-      let pass = passes.count
-      return KeptAliveTabs(["a", "b"].map(SwitchedTab.init(id:)), shownID: switcher.shown) { tab in
-        ConversationTab(rows: rows[tab.id] ?? [], pass: pass)
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override func arrange(in rect: CGRect) {
+      surface?.place(
+        in: CGRect(x: rect.minX, y: rect.minY, width: width ?? rect.width, height: rect.height))
+    }
+
+    private func refresh() {
+      let model = KeptAliveTabs(
+        tabs, shownID: shown,
+        updateContent: { view, tab, context in
+          tab.screen().update(view, in: context)
+        }, content: { tab, context in tab.screen().makeView(in: context) })
+      if let surface {
+        model.update(surface, in: context)
+      } else {
+        let view = model.makeView(in: context)
+        surface = view
+        addSubview(view)
       }
-      .frame(width: width?.value)
     }
   }
 
@@ -142,18 +145,18 @@
     }
 
     @Test("A switch leaves every AppKit view of both tabs where it was")
-    func switchingMovesNoAppKitView() {
+    func switchingMovesNoAppKitView() async {
       let switcher = TabSwitcher()
       let views = ["a": NSView(), "b": NSView()]
-      let window = OffscreenWindow(HostedViewTabs(switcher: switcher, views: views))
+      let window = OffscreenWindow(hostedTabs(switcher, views: views))
       defer { window.close() }
-      window.settle()
+      await window.settleTasks()
       let before = window.allViews
       let placed = views.mapValues(ancestors(of:))
       #expect(placed.values.allSatisfy { !$0.isEmpty }, "both tabs' views are in the window")
 
       switcher.shown = "b"
-      window.settle()
+      await window.settleTasks()
 
       let after = window.allViews
       #expect(Set(after.map(ObjectIdentifier.init)) == Set(before.map(ObjectIdentifier.init)))
@@ -161,36 +164,36 @@
     }
 
     @Test("The tab that hides takes no new values; the one that shows takes the latest")
-    func switchingRendersOnlyTheShownTab() {
+    func switchingRendersOnlyTheShownTab() async {
       let switcher = TabSwitcher()
       let renders = TabRenders()
-      let window = OffscreenWindow(CountedTabs(switcher: switcher, renders: renders))
+      let window = OffscreenWindow(countedTabs(switcher, renders))
       defer { window.close() }
-      window.settle()
+      await window.settleTasks()
       #expect(renders.counts == ["a": 1, "b": 1])
 
       // The switch comes with new values for every tab, as the window's own re-render does.
       switcher.label = "second"
       switcher.shown = "b"
-      window.settle()
+      await window.settleTasks()
       #expect(renders.counts == ["a": 1, "b": 2], "the tab that hides does not follow")
       #expect(renders.labels == ["a": "first", "b": "second"])
 
       switcher.label = "third"
-      window.settle()
+      await window.settleTasks()
       #expect(renders.counts == ["a": 1, "b": 3], "a hidden tab does not follow the window")
 
       switcher.shown = "a"
-      window.settle()
+      await window.settleTasks()
       #expect(renders.counts == ["a": 2, "b": 3])
+      #expect(renders.pauses == ["a": 1, "b": 1])
       #expect(renders.labels["a"] == "third", "showing again takes what it missed")
     }
 
-    /// The views a conversation scrolls and types in, in the tab drawn at no opacity.
-    private func hiddenScrollAndTextViews(_ window: OffscreenWindow<AnyView>) -> [NSView] {
-      let drawn = Set(window.drawnViews.map(ObjectIdentifier.init))
+    /// The views a conversation scrolls and types in while its tab is hidden.
+    private func hiddenScrollAndTextViews(_ window: OffscreenWindow<NSView>) -> [NSView] {
       return window.allViews.filter { view in
-        (view is NSScrollView || view is NSTextView) && !drawn.contains(ObjectIdentifier(view))
+        (view is NSScrollView || view is NSTextView) && view.isHiddenOrHasHiddenAncestor
       }
     }
 
@@ -198,16 +201,15 @@
     /// lays out its scroll view, composer and rows for nobody.
     @Test("A resize behind another tab moves nothing in the hidden conversation until it shows")
     func resizingLeavesTheHiddenConversation() async throws {
-      let switcher = TabSwitcher()
-      let width = PaneWidth(900)
-      let rows = ["a": TranscriptFixture.turns(6), "b": TranscriptFixture.turns(40)]
-      let window = transcriptScreen(
-        ConversationTabs(switcher: switcher, rows: rows, passes: WindowPasses(), width: width),
-        width: 900, height: 600)
+      let tabs = ConversationTabs(tabs: [
+        ConversationTab(id: "a", rows: TranscriptFixture.turns(6)),
+        ConversationTab(id: "b", rows: TranscriptFixture.turns(40)),
+      ])
+      let window = transcriptScreen(tabs, width: 900, height: 600)
       defer { window.close() }
       try await letTasksRun(window, milliseconds: 300)
       for shown in ["b", "a"] {
-        switcher.shown = shown
+        tabs.shown = shown
         try await letTasksRun(window, milliseconds: 300)
       }
       let hidden = hiddenScrollAndTextViews(window)
@@ -217,14 +219,14 @@
       #expect(transcript.frame.width == 900)
 
       for narrower in [860, 820] as [CGFloat] {
-        width.value = narrower
+        tabs.width = narrower
         window.settle(0.1)
       }
       #expect(hidden.map(\.frame.size) == sizes)
 
       let recorder = try CommittedFrames(window, transcript: transcript)
       let frames = recorder.recording {
-        switcher.shown = "b"
+        tabs.shown = "b"
         commitFrames(for: 0.5)
       }
       // The frame that shows it has it at the pane's width, on its last row.
@@ -237,21 +239,21 @@
     #if DEBUG
       @Test("A switch renders the conversation that shows once and the one that hides not at all")
       func switchingDoesNotRenderTheHiddenConversation() async throws {
-        let switcher = TabSwitcher()
-        let rows = ["a": TranscriptFixture.turns(6), "b": TranscriptFixture.turns(4)]
-        let window = transcriptScreen(
-          ConversationTabs(switcher: switcher, rows: rows, passes: WindowPasses()), width: 900,
-          height: 600)
+        let tabs = ConversationTabs(tabs: [
+          ConversationTab(id: "a", rows: TranscriptFixture.turns(6)),
+          ConversationTab(id: "b", rows: TranscriptFixture.turns(4)),
+        ])
+        let window = transcriptScreen(tabs, width: 900, height: 600)
         defer { window.close() }
         try await letTasksRun(window, milliseconds: 300)
         // Each conversation has shown once, so the measured switch is between settled tabs.
         for shown in ["b", "a"] {
-          switcher.shown = shown
+          tabs.shown = shown
           try await letTasksRun(window, milliseconds: 300)
         }
 
         let renders = RenderTally.recording {
-          switcher.shown = "b"
+          tabs.shown = "b"
           window.settle()
         }
         #expect(renders["screen"] == 1)

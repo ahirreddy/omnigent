@@ -1,8 +1,8 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
 
 /// Keeps the transcript's environment values stable across updates, as ``FocusedActionsRelay``
-/// does for focused values: a new `ConversationActions` or `OpenURLAction` in the environment
+/// does for focused values: a new `ConversationActions` or `link handler` in the environment
 /// would re-render every row that reads it on every streamed delta.
 @MainActor
 final class TranscriptEnvironmentRelay {
@@ -10,10 +10,16 @@ final class TranscriptEnvironmentRelay {
   private var openLink: (@MainActor (URL) -> Void)?
 
   /// Opens links through the latest actions' `openURL`, or the system when there is none.
-  private(set) lazy var openURL = OpenURLAction { [weak self] url in
-    guard let open = self?.openLink else { return .systemAction }
+  private(set) lazy var openURL: @MainActor (URL) -> Void = { [weak self] url in
+    let open = self?.openLink ?? NativeViewContext().openURL
     open(url)
-    return .handled
+  }
+
+  func context(in base: NativeViewContext) -> NativeViewContext {
+    var context = base
+    context.conversationActions = actions
+    context.openURL = openURL
+    return context
   }
 
   /// How many times new actions were published.
@@ -30,24 +36,5 @@ final class TranscriptEnvironmentRelay {
     openLink = actions.openURL
     self.actions = relay.publish(actions) ?? actions
     return self.actions
-  }
-}
-
-/// Puts the transcript's actions, link opener and scroll state in its rows' environment. Its
-/// inputs are references and the relay's publication count, so a transcript render that
-/// publishes nothing new writes nothing: written in the transcript's body, these made every
-/// selectable text in the rows resolve again and update its AppKit view on each render.
-struct TranscriptEnvironment: ViewModifier {
-  let relay: TranscriptEnvironmentRelay
-  /// Changes when the relay publishes new actions.
-  let publications: Int
-  /// The stack's scroll state; the table transcript has none.
-  let scroll: TranscriptScrollState?
-
-  func body(content: Content) -> some View {
-    content
-      .environment(\.conversationActions, relay.actions)
-      .environment(\.openURL, relay.openURL)
-      .environment(\.transcriptScrollState, scroll)
   }
 }

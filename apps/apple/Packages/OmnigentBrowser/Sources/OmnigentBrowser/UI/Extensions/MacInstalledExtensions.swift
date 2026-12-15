@@ -1,41 +1,31 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
-  struct MacInstalledExtensions: NSViewRepresentable {
+  struct MacInstalledExtensions {
     let items: [BrowserExtension]
     let showDetails: (BrowserExtension) -> Void
     let remove: (BrowserExtension) -> Void
     let setEnabled: (String, Bool) -> Void
 
-    func makeNSView(context: Context) -> Controls { Controls() }
-    func updateNSView(_ view: Controls, context: Context) {
-      view.apply(self, in: context.environment)
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Controls, context: Context) -> CGSize? {
-      guard let width = proposal.width, width.isFinite else { return nil }
-      return CGSize(width: width, height: nsView.height(at: width))
-    }
-
     final class Controls: NSView {
       private(set) var settings: MacInstalledExtensions?
       private var locale: Locale?
-      private var direction: LayoutDirection?
+      private var direction = false
       private var enabled = true
       private var entries: [String: MacExtensionEntry] = [:]
       private var ordered: [MacExtensionEntry] = []
       override var isFlipped: Bool { true }
 
-      func apply(_ model: MacInstalledExtensions, in environment: EnvironmentValues) {
+      func apply(_ model: MacInstalledExtensions, in environment: NativeViewContext) {
         let previous = settings
         settings = model
         guard
           previous?.items != model.items || locale != environment.locale
-            || direction != environment.layoutDirection || enabled != environment.isEnabled
+            || direction != environment.isRightToLeft || enabled != environment.isEnabled
         else { return }
         locale = environment.locale
-        direction = environment.layoutDirection
+        direction = environment.isRightToLeft
         enabled = environment.isEnabled
         var retained: [String: MacExtensionEntry] = [:]
         ordered = model.items.map { item in

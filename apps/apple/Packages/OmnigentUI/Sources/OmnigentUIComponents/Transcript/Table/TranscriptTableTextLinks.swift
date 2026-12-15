@@ -1,15 +1,12 @@
 #if os(macOS)
   import AppKit
   import Observation
-  import SwiftUI
+  import OmnigentPlatform
 
-  /// A text cell's workspace links, as ``WorkspacePathLinking`` gives a SwiftUI row them: the
-  /// paths a message cites link once their folders' listings show them, and in-app file links
-  /// open in the app.
+  /// A message’s workspace citations become links once the session checks their folders.
   extension TranscriptTableTextCell {
-    /// The URLs of the paths `message` cites, in order, as ``MessageTextMarkdownView`` links
-    /// them; empty while none is known to exist, so the text is the one built ahead. Reading
-    /// the listings here shows the row again once one changes.
+    /// Returns link destinations in citation order. An empty result lets the row reuse its
+    /// prebuilt text. Changes to the observed listings refresh the row.
     func linkedPaths(of message: TranscriptTableTextMessage, links: WorkspaceFileLinks?)
       -> [URL?]
     {
@@ -46,8 +43,7 @@
       linkCheck = nil
     }
 
-    /// Lists the folders of the paths the shown message cites, as a SwiftUI row's task does
-    /// while it is on screen; a listing already made or under way isn't asked again.
+    /// Check cited folders while this message is visible, reusing pending and cached listings.
     private func startLinkCheck() {
       guard linkCheck == nil, unsafe window != nil, let message, !message.row.isStreaming,
         !message.split.cited.isEmpty,
@@ -62,9 +58,8 @@
       if unsafe window == nil { stopLinkCheck() } else { startLinkCheck() }
     }
 
-    /// Opens a link as the row's SwiftUI markdown would: a workspace file in the app when the
-    /// session has links, anything else through the transcript's own action.
-    static func openURL(in values: EnvironmentValues) -> @MainActor (URL) -> Void {
+    /// Route workspace files through the session and other links through the transcript.
+    static func openURL(in values: NativeViewContext) -> @MainActor (URL) -> Void {
       let action =
         values.workspaceFileLinks?.openURLAction(fallback: values.openURL) ?? values.openURL
       return { url in action(url) }

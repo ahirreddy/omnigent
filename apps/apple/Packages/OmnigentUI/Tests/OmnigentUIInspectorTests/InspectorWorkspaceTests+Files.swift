@@ -3,7 +3,7 @@
   import OmnigentViewTesting
   import OmnigentViewTextReading
   import OmnigentWorkspaceUI
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
@@ -16,10 +16,10 @@
       let otherTree = FileTreeModel(source: source)
       await firstTree.loadRoot()
       await otherTree.loadRoot()
-      func make(_ host: WorkspaceHost, tree: FileTreeModel) -> OffscreenWindow<AnyView> {
+      func make(_ host: WorkspaceHost, tree: FileTreeModel) -> OffscreenWindow<NSView> {
         workspacePanel(host) { _ in
           var slots = WorkspaceSlots.filled
-          slots.files = AnyView(FileTreeView(model: tree, source: source, actions: .none))
+          slots.files = FileTreeView(model: tree, source: source, actions: .none).makeView()
           return slots
         }
       }
@@ -51,25 +51,47 @@
     @Test("A retained Files host receives fresh slot content and independent environment changes")
     func filesEnvironment() throws {
       let host = WorkspaceHost()
-      let slots: (WorkspaceHost) -> WorkspaceSlots = { host in
-        var slots = WorkspaceSlots.filled
-        slots.files = AnyView(PanelLocaleLabel(revision: host.calls.count))
-        return slots
+      func panel(in context: NativeViewContext) -> WorkspacePanelHarness {
+        WorkspacePanelHarness(host: host, state: .inspectorSample) { host in
+          var slots = WorkspaceSlots.filled
+          slots.files = NSTextField(
+            labelWithString: "\(context.locale.identifier)-\(host.calls.count)")
+          return slots
+        }
       }
-      func panel(_ locale: String) -> AnyView {
-        AnyView(
-          WorkspacePanelHarness(host: host, state: .inspectorSample, slots: slots)
-            .environment(\.locale, Locale(identifier: locale)))
-      }
-      let screen = OffscreenWindow(panel("en_US"), width: 430, height: 500)
+      var context = NativeViewContext()
+      context.locale = Locale(identifier: "en_US")
+      let surface = panel(in: context).makeView(in: context)
+      let screen = OffscreenWindow(surface, width: 430, height: 500)
       defer { screen.close() }
       #expect(try screen.shows("en_US-0"))
       host.calls.append("fresh")
       screen.settle()
       #expect(try screen.shows("en_US-1"))
-      screen.host.rootView = panel("fr_CA")
+      context.locale = Locale(identifier: "fr_CA")
+      surface.show(panel(in: context), in: context)
       screen.settle()
       #expect(try screen.shows("fr_CA-1"))
+    }
+
+    private func fileSlots(tree: FileTreeModel, source: SampleWorkspaceDataSource) -> (
+      WorkspaceHost
+    ) -> WorkspaceSlots {
+      let treeView = FileTreeView(model: tree, source: source, actions: .none)
+      var files: NSView?
+      return { host in
+        var slots = WorkspaceSlots.filled
+        slots.showsWorkspaceFiles = !host.calls.contains("hide files")
+        if !slots.showsWorkspaceFiles {
+          files = nil
+        } else if let files {
+          treeView.update(files)
+        } else {
+          files = treeView.makeView()
+        }
+        slots.files = files
+        return slots
+      }
     }
 
     @Test(
@@ -80,12 +102,7 @@
       let tree = FileTreeModel(source: source)
       await tree.loadRoot()
       let host = WorkspaceHost()
-      let slots: (WorkspaceHost) -> WorkspaceSlots = { host in
-        var slots = WorkspaceSlots.filled
-        slots.showsWorkspaceFiles = !host.calls.contains("hide files")
-        slots.files = AnyView(FileTreeView(model: tree, source: source, actions: .none))
-        return slots
-      }
+      let slots = fileSlots(tree: tree, source: source)
       let screen = workspacePanel(host, slots: slots)
       defer { screen.close() }
       let first = try #require(screen.workspaceFilesTable)
@@ -131,7 +148,7 @@
       let host = WorkspaceHost()
       let slots: (WorkspaceHost) -> WorkspaceSlots = { _ in
         var slots = WorkspaceSlots.filled
-        slots.files = AnyView(FileTreeView(model: tree, source: source, actions: .none))
+        slots.files = FileTreeView(model: tree, source: source, actions: .none).makeView()
         return slots
       }
       let screen = workspacePanel(host, slots: slots)
@@ -142,7 +159,8 @@
       let next = ConversationViewState(
         header: SessionHeader(id: "next", title: "Another session", status: .idle), rows: [],
         decisions: [], sections: [])
-      screen.host.rootView = AnyView(WorkspacePanelHarness(host: host, state: next, slots: slots))
+      let surface = try #require(screen.allViews.compactMap { $0 as? WorkspacePanelSurface }.first)
+      surface.show(WorkspacePanelHarness(host: host, state: next, slots: slots), in: .init())
       host.tab = .files
       await screen.settleTasks()
       let replacement = try #require(screen.workspaceFilesTable)
@@ -157,10 +175,5 @@
         $0.accessibilityIdentifier() == "workspace.tree" && !$0.isHiddenOrHasHiddenAncestor
       }
     }
-  }
-  private struct PanelLocaleLabel: View {
-    @Environment(\.locale) var locale
-    let revision: Int
-    var body: some View { Text(verbatim: "\(locale.identifier)-\(revision)") }
   }
 #endif

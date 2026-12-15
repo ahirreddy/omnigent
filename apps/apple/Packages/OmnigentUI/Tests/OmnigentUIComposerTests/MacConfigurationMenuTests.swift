@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -16,13 +16,14 @@
         configuration: ComposerSamples.codexConfiguration, actions: ComposerActionLog().actions,
         isCompact: true)
       func target(width: CGFloat) throws -> CGSize {
-        let window = OffscreenWindow(
-          menu.environment(\.composerLayoutStyle, .card).frame(width: width, alignment: .leading),
-          width: 400, height: 100)
+        let context = NativeViewContext().setting(\.composerLayoutStyle, .card)
+        let strip = NativeStack(alignment: .start, views: [menu.makeView(in: context)])
+        let window = OffscreenWindow(strip, width: width, height: 100)
         defer { window.close() }
-        return try window.withAccessibilityTree {
-          try window.accessibilityFrame("composer-configuration").size
-        }
+        let button = try #require(
+          window.allViews.compactMap { $0 as? MacConfigurationButton }.first)
+        #expect(button.accessibilityIdentifier() == "composer-configuration")
+        return button.bounds.size
       }
       let narrow = try target(width: 85)
       let medium = try target(width: 120)
@@ -38,20 +39,64 @@
       let naturalWidth =
         label.intrinsicContentSize.width + Theme.Spacing.small
         + effort.intrinsicContentSize.width + Theme.Spacing.extraSmall * 2
-      let regular = OffscreenWindow(
-        ConfigurationMenu(
-          configuration: ComposerSamples.codexConfiguration, actions: ComposerActionLog().actions
-        )
-        .environment(\.composerLayoutStyle, .card), width: 400, height: 100)
+      let full = ConfigurationMenu(
+        configuration: ComposerSamples.codexConfiguration, actions: ComposerActionLog().actions)
+      let controls = NativeStack(
+        alignment: .start,
+        views: [
+          full.makeView(in: NativeViewContext().setting(\.composerLayoutStyle, .card))
+        ])
+      let regular = OffscreenWindow(controls, width: 400, height: 100)
       defer { regular.close() }
+      let button = try #require(regular.allViews.compactMap { $0 as? MacConfigurationButton }.first)
+      #expect(button.bounds.width == ceil(naturalWidth))
       try regular.withAccessibilityTree {
-        let size = try regular.accessibilityFrame("composer-configuration").size
-        #expect(size.width == naturalWidth)
+        let frame = try regular.accessibilityFrame("composer-configuration")
+        #expect(frame.contains(button.convert(button.bounds, to: regular.host)))
       }
     }
 
+    @Test(
+      "Activity updates keep Chat and CLI controls and route their actions to the current owner",
+      arguments: [false, true])
+    func activityUpdates(cli: Bool) async throws {
+      let old = ComposerActionLog()
+      let current = ComposerActionLog()
+      let draft = NativeValue.local("editing")
+      let context = NativeViewContext()
+      var state = ComposerSamples.idle
+      func source(_ log: ComposerActionLog) -> ComposerView {
+        var composer = ComposerView(draft: draft, state: state, actions: log.actions)
+        composer.isCLI = cli
+        return composer
+      }
+      let root = source(old).makeView(in: context)
+      let screen = OffscreenWindow(root)
+      defer { screen.close() }
+      let model = try #require(screen.allViews.compactMap { $0 as? MacConfigurationButton }.first)
+      let saved = try #require(model.items?.actions.selectModel)
+      let requests = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "composer-pull-requests"
+        })
+      let editor = try #require(screen.textView)
+      draft.value = "still editing"
+      await screen.settleTasks()
+      state.tray?.contextFraction = 0.85
+      state.tray?.pullRequestStatus = .running
+      source(current).update(root, in: context)
+      await screen.settleTasks()
+      #expect(screen.allViews.contains { $0 === model })
+      #expect(screen.allViews.contains { $0 === requests })
+      #expect(screen.textView === editor && editor.string == "still editing")
+      saved("full")
+      requests.performClick(nil)
+      #expect(old.events.isEmpty)
+      #expect(current.events == ["model:full", "pullRequests"])
+    }
+
     @Test("The session's configuration menu follows the live catalog and keeps the draft")
-    func liveSessionCatalog() throws {
+    func liveSessionCatalog() async throws {
       let log = ComposerActionLog()
       let model = ComposerScreenModel(draft: "still editing", state: ComposerSamples.idle)
       let screen = openComposer(model, log.actions)
@@ -63,7 +108,7 @@
       #expect(button.accessibilityRole() == .popUpButton)
       let editor = try #require(screen.textView)
       model.state.configuration?.isApplying = true
-      screen.settle()
+      await screen.settleTasks()
       #expect(!button.isEnabled)
       #expect(!button.accessibilityPerformShowMenu())
       #expect(button.subviews.contains { $0 is NSProgressIndicator })
@@ -75,7 +120,7 @@
         ModelOption(id: "full", displayName: "Full"),
       ]
       model.state.configuration?.selectedModelId = "light"
-      screen.settle()
+      await screen.settleTasks()
       #expect(button.isEnabled)
       #expect(button.accessibilityLabel()?.contains("Light") == true)
       let target = try screen.withAccessibilityTree {

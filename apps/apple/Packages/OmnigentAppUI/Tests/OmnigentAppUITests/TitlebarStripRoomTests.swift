@@ -1,7 +1,6 @@
 import AppKit
 import Foundation
 import OmnigentViewTesting
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -13,13 +12,14 @@ import Testing
 @MainActor
 @Suite("The tab strip's room beside a chat", .serialized, .timeLimit(.minutes(1)))
 struct TitlebarStripRoomTests {
-  private typealias Screen = OffscreenWindow<AppWindowRoot>
+  private typealias Screen = OffscreenWindow<NSView>
 
   private static let sessionID = "demo-design"
 
-  /// The strip's toolbar item, the widest in the toolbar.
+  /// The strip's toolbar item, measured after layout.
   private func stripWidth(_ screen: Screen) -> CGFloat {
-    screen.window.toolbar?.items.compactMap(\.view).map(\.frame.width).max() ?? 0
+    screen.window.toolbar?.visibleItems?.first { $0.itemIdentifier.rawValue == "workspace.tabs" }?
+      .view?.frame.width ?? 0
   }
 
   /// The detail column, right of the sidebar.
@@ -35,12 +35,6 @@ struct TitlebarStripRoomTests {
       detailWidth: try detailWidth(screen), isSidebarHidden: false, trailingItems: items)
   }
 
-  /// The toolbar's session controls on screen, by label.
-  private func sessionControls(_ screen: Screen) -> [String] {
-    let labels = (screen.window.toolbar?.visibleItems ?? []).map(\.label)
-    return labels.filter { ["View", "Session", "Share", "Right panel"].contains($0) }
-  }
-
   @Test("Links opened beside a chat leave the strip the room it had beside the session's controls")
   func pagesBesideAChat() async throws {
     let session = try await connectedDemo()
@@ -53,7 +47,7 @@ struct TitlebarStripRoomTests {
     try await pause(screen, .milliseconds(400))
     let besideTheChatsItems = stripWidth(screen)
     try #require(besideTheChatsItems < (try strip(beside: 0, in: screen)), "the chat has items")
-    let controls = sessionControls(screen)
+    let controls = screen.sessionToolbarLabels
     try #require(controls.contains("Right panel"), "the session's controls: \(controls)")
 
     let tabs = WindowTabs(session: session, context: context, showAll: {}, fail: { _ in })
@@ -68,7 +62,7 @@ struct TitlebarStripRoomTests {
     // The pages' pane has the focus: the session's controls stay, and the strip beside them.
     try await pause(screen, .milliseconds(400))
     #expect(stripWidth(screen) == besideTheChatsItems, "the strip keeps its room")
-    #expect(sessionControls(screen) == controls, "the session's controls stay over a page")
+    #expect(screen.sessionToolbarLabels == controls, "the session's controls stay over a page")
     let folded = screen.window.toolbar?.items.filter { !$0.isVisible } ?? []
     #expect(folded.isEmpty, "no toolbar item is folded away")
 
@@ -76,6 +70,6 @@ struct TitlebarStripRoomTests {
     group.focus(.leading)
     try await pause(screen, .milliseconds(400))
     #expect(stripWidth(screen) == besideTheChatsItems)
-    #expect(sessionControls(screen) == controls)
+    #expect(screen.sessionToolbarLabels == controls)
   }
 }

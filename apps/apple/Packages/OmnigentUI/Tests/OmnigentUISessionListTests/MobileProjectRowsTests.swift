@@ -1,13 +1,23 @@
 #if os(iOS) && DEBUG
   import Foundation
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   import UIKit
 
   @testable import OmnigentUIComponents
 
   extension MobileSessionRowTests {
+    private func projectWindow(
+      _ sidebar: SidebarView, defaults: UserDefaults, width: Int
+    ) throws -> InProcessWindow {
+      var context = NativeViewContext()
+      context.settingsDefaults = defaults
+      return try InProcessWindow(
+        view: sidebar.makeView(in: context), width: CGFloat(width), height: 600,
+        horizontalSizeClass: width == 393 ? .compact : .regular)
+    }
+
     @Test(
       "Offscreen project headers defer their folder model at phone and tablet widths",
       arguments: [393, 1024])
@@ -24,15 +34,10 @@
       let sidebar = SidebarView(
         state: .init(list: .init(sessions: sessions), projects: projects),
         selection: .constant(nil), searchText: .constant(""), actions: .init(sessions: .init())
-      ).defaultAppStorage(defaults)
-      let host = UIHostingController(rootView: sidebar)
+      )
       var result: Result<InProcessWindow, any Error>?
       let builds = RenderTally.recording {
-        result = Result {
-          try InProcessWindow(
-            controller: host, width: CGFloat(width), height: 600,
-            horizontalSizeClass: width == 393 ? .compact : .regular)
-        }
+        result = Result { try projectWindow(sidebar, defaults: defaults, width: width) }
       }
       let screen = try #require(result).get()
       defer { screen.close() }
@@ -78,12 +83,10 @@
       defer { defaults.removePersistentDomain(forName: suite) }
       let sidebar = SidebarView(
         state: .init(list: .init(sessions: sessions), projects: [project]),
-        selection: Binding(get: { live.selection }, set: { live.selection = $0 }),
+        selection: NativeValue(get: { live.selection }, set: { live.selection = $0 }),
         searchText: .constant(""), actions: actions
-      ).defaultAppStorage(defaults)
-      let screen = try InProcessWindow(
-        controller: UIHostingController(rootView: sidebar), width: CGFloat(width), height: 600,
-        horizontalSizeClass: width == 393 ? .compact : .regular)
+      )
+      let screen = try projectWindow(sidebar, defaults: defaults, width: width)
       defer { screen.close() }
       await screen.settle()
       func checkUpdate(_ count: Int) async {

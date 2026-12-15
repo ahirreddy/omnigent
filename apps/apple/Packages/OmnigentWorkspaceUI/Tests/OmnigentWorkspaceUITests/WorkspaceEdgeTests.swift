@@ -3,7 +3,6 @@
   import Foundation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentWorkspaceUI
@@ -113,9 +112,31 @@
       #expect(source.requests == ["search needle"])
     }
 
+  }
+
+  extension WorkspaceEdgeTests {
+    @Test("a document can keep its viewer preferences separate from the main app")
+    func documentPreferences() async throws {
+      let suite = "document-\(UUID())"
+      let defaults = try #require(UserDefaults(suiteName: suite))
+      defer { defaults.removePersistentDomain(forName: suite) }
+      let key = "workspace.fileViewMode"
+      defaults.set("edit", forKey: key)
+      let model = WorkspaceBrowserModel(source: SampleWorkspaceDataSource())
+      await model.open(.file(path: path, line: nil))
+      let page = WorkspaceDocumentView(model: model, actions: editing(), defaults: defaults)
+      let screen = OffscreenWindow(page.makeView(), width: 900, height: 480)
+      defer { screen.close() }
+      let picker = try #require(screen.segmentedPickers.first)
+      #expect(picker.selectedSegment == 1)
+      try screen.clickSegment(0, of: picker)
+      #expect(defaults.string(forKey: key) == "source")
+      #expect(UserDefaults.standard.string(forKey: key) == nil)
+    }
+
     /// A document showing `path` with one comment and its panel open.
     private func documentWithComment() async throws
-      -> (SampleWorkspaceDataSource, OffscreenWindow<WorkspaceDocumentView>)
+      -> (SampleWorkspaceDataSource, OffscreenWindow<NSView>)
     {
       let source = SampleWorkspaceDataSource()
       let model = WorkspaceBrowserModel(source: source)
@@ -126,7 +147,7 @@
       let id = try #require(model.comments[path]?.value?.first?.id)
       await model.open(.file(path: path, line: nil), commentID: id)
       let screen = OffscreenWindow(
-        WorkspaceDocumentView(model: model, actions: editing()), width: 900, height: 480)
+        WorkspaceDocumentView(model: model, actions: editing()).makeView(), width: 900, height: 480)
       #expect(await settle(screen) { screen.appKitButtons.contains(where: \.hasDestructiveAction) })
       return (source, screen)
     }
@@ -164,21 +185,23 @@
         FileViewerView(
           file: Self.file, source: SampleWorkspaceDataSource(), actions: editing(),
           editor: ReviewFixtures.editor(),
-          review: ReviewFixtures.context(comments: [ReviewFixtures.comment("one")])),
+          review: ReviewFixtures.context(comments: [ReviewFixtures.comment("one")])
+        ).makeView(),
         width: width, height: 500)
       defer { screen.close() }
       await flush(screen)
       #expect(!UserDefaults.standard.bool(forKey: "workspace.showsComments"))
-      let originalButtons = Set(screen.appKitButtons)
       let mark = try #require(
         screen.appKitButtons.first { $0.accessibilityIdentifier() == "workspace.code.comment.1" })
       mark.performClick(nil)
       await flush(screen)
       #expect(UserDefaults.standard.bool(forKey: "workspace.showsComments"))
       #expect(try shownString(screen).contains("Check this"))
-      // Hide is the first button inside the newly opened comments panel.
-      let hide = try #require(screen.appKitButtons.first { !originalButtons.contains($0) })
-      _ = hide.accessibilityPerformPress()
+      let hide = try #require(
+        screen.appKitButtons.first {
+          $0.accessibilityIdentifier() == "workspace.comments.close"
+        })
+      try screen.click(hide)
       #expect(
         await settle(screen) { !UserDefaults.standard.bool(forKey: "workspace.showsComments") })
     }
@@ -194,7 +217,7 @@
         preview: TextPreview(text: "first second", lineCount: 1), markedLine: nil,
         review: ReviewFixtures.context(comments: [first, second], canComment: false),
         showComment: { selected.append($0) })
-      let screen = OffscreenWindow(view, width: 320, height: 100)
+      let screen = OffscreenWindow(view.makeView(), width: 320, height: 100)
       defer { screen.close() }
       await flush(screen)
       let mark = try #require(
@@ -221,7 +244,8 @@
       editor.text = "new pond\n"
       let screen = OffscreenWindow(
         FileViewerView(
-          file: Self.file, source: SampleWorkspaceDataSource(), actions: editing(), editor: editor),
+          file: Self.file, source: SampleWorkspaceDataSource(), actions: editing(), editor: editor
+        ).makeView(),
         width: 900, height: 400)
       defer { screen.close() }
       #expect(try shownString(screen).contains("new pond"))
@@ -237,7 +261,8 @@
       await model.loadRoot()
       await model.expand("empty")
       let screen = OffscreenWindow(
-        FileTreeView(model: model, source: source, actions: .none), width: 320, height: 200)
+        FileTreeView(model: model, source: source, actions: .none).makeView(), width: 320,
+        height: 200)
       defer { screen.close() }
       #expect(try screen.shows("Empty folder"))
     }
@@ -251,7 +276,8 @@
       }
       let model = ContentSearchModel(source: source)
       let screen = OffscreenWindow(
-        ContentSearchPanel(model: model, source: source, actions: .none, onOpen: { _ in }),
+        ContentSearchPanel(model: model, source: source, actions: .none, onOpen: { _ in })
+          .makeView(),
         width: 360, height: 480)
       defer { screen.close() }
       model.query.query = "needle"

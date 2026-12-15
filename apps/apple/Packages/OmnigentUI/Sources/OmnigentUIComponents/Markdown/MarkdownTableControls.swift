@@ -1,9 +1,9 @@
-import SwiftUI
+import OmnigentPlatform
 
 /// The actions above the grid, shared with the expanded table.
 struct MarkdownTableControls {
   let table: MarkdownTable
-  @Binding var isExpanded: Bool
+  @NativeValue var isExpanded: Bool
 
   var size: CGSize {
     let last: MarkdownTableControl = isExpanded ? .download : .expand
@@ -15,12 +15,14 @@ struct MarkdownTableControls {
 #if os(macOS)
   import AppKit
 
-  extension MarkdownTableControls: NSViewRepresentable {
-    func makeNSView(context: Context) -> MessageTableControlsView {
+  extension MarkdownTableControls: NativeControlConfiguration {
+    typealias Coordinator = Void
+    typealias Control = MessageTableControlsView
+    func makeControl(context: Context) -> MessageTableControlsView {
       MessageTableControlsView(environment: nil)
     }
 
-    func updateNSView(_ view: MessageTableControlsView, context: Context) {
+    func refresh(_ view: MessageTableControlsView, context: Context) {
       view.table = table
       view.onExpand = { [weak view, values = context.environment] in
         if view?.presentNativeTable(in: values) != true { isExpanded = true }
@@ -29,30 +31,34 @@ struct MarkdownTableControls {
       view.showsExpand = !isExpanded
     }
 
-    func sizeThatFits(
-      _ proposal: ProposedViewSize, nsView: MessageTableControlsView, context: Context
+    func measure(
+      _ proposal: ControlSizeLimit, control nsView: MessageTableControlsView, context: Context
     ) -> CGSize? { size }
   }
 #else
   import UIKit
 
-  extension MarkdownTableControls: UIViewRepresentable {
-    func makeUIView(context: Context) -> MessageTextTableControls {
+  extension MarkdownTableControls: NativeControlConfiguration {
+    typealias Coordinator = Void
+    typealias Control = MessageTextTableControls
+    func makeControl(context: Context) -> MessageTextTableControls {
       MessageTextTableControls(
         table: table, environment: nil,
         size: context.environment.typeRamp.body, tint: .secondaryLabel)
     }
 
-    func updateUIView(_ view: MessageTextTableControls, context: Context) {
+    func refresh(_ view: MessageTextTableControls, context: Context) {
       view.table = table
-      view.onExpand = { isExpanded = true }
+      view.onExpand = { [weak view, values = context.environment] in
+        if let view, view.window != nil { view.presentTable(in: values) } else { isExpanded = true }
+      }
       view.showsExpand = !isExpanded
       view.direction = context.environment.layoutDirection
       view.updateSymbols(size: context.environment.typeRamp.body, tint: .secondaryLabel)
     }
 
-    func sizeThatFits(
-      _ proposal: ProposedViewSize, uiView: MessageTextTableControls, context: Context
+    func measure(
+      _ proposal: ControlSizeLimit, control uiView: MessageTextTableControls, context: Context
     ) -> CGSize? {
       CGSize(width: min(size.width, proposal.width ?? size.width), height: size.height)
     }

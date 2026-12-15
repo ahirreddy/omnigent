@@ -1,8 +1,8 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
-  struct MobileSearchResultsTable: UIViewControllerRepresentable {
+  struct MobileSearchResultsTable {
     let result: ContentSearchResult
     let model: ContentSearchModel
     let selection: String?
@@ -11,23 +11,11 @@
     let pathMenu: (String) -> PathMenu
     let open: (ContentMatch) -> Void
 
-    func makeUIViewController(context: Context) -> MobileSearchController {
-      MobileSearchController(style: .plain)
-    }
-
-    func updateUIViewController(_ controller: MobileSearchController, context: Context) {
-      let direction: UISemanticContentAttribute =
-        context.environment.layoutDirection == .rightToLeft ? .forceRightToLeft : .forceLeftToRight
-      if controller.view.semanticContentAttribute != direction {
-        controller.view.semanticContentAttribute = direction
-      }
-      controller.update(self, scheme: context.environment.colorScheme)
-    }
   }
 
   final class MobileSearchController: MobileWorkspaceTableController {
     private var page: MobileSearchResultsTable?
-    private var scheme: ColorScheme = .light
+    private var scheme: InterfaceScheme = .light
     private var locations: [String: IndexPath] = [:]
     private var files: [ContentSearchFile] { page?.result.files ?? [] }
 
@@ -48,7 +36,7 @@
       clearsSelectionOnViewWillAppear = false
     }
 
-    func update(_ next: MobileSearchResultsTable, scheme: ColorScheme) {
+    func update(_ next: MobileSearchResultsTable, scheme: InterfaceScheme) {
       loadViewIfNeeded()
       let was = page
       let changed = was?.result.files != next.result.files

@@ -1,4 +1,10 @@
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// A sent prompt's leading command or skill, tinted as the web's bubble tints it: the
 /// composer's rule (``ComposerTokens/command(in:commands:)``) over the session's commands. Not
@@ -26,7 +32,7 @@ nonisolated enum PromptCommand {
   }
 
   /// `text` with each marked run in `color`.
-  static func tinted(_ text: AttributedString, color: Color) -> AttributedString {
+  static func tinted(_ text: AttributedString, color: NativeColor) -> AttributedString {
     guard text.runs[PromptCommandAttribute.self].contains(where: { $0.0 == true }) else {
       return text
     }
@@ -44,7 +50,14 @@ nonisolated enum PromptCommandAttribute: AttributedStringKey {
   static let name = "omnigent.promptCommand"
 }
 
-extension EnvironmentValues {
+extension NativeViewContext {
   /// The session's commands and skills, for tinting a sent prompt's leading command.
-  @Entry var promptCommands: [SlashCommand] = []
+  var promptCommands: [SlashCommand] {
+    get { self[PromptCommandsOption.self] }
+    set { self[PromptCommandsOption.self] = newValue }
+  }
+
+  private enum PromptCommandsOption: NativeContextKey {
+    static let defaultValue: [SlashCommand] = []
+  }
 }

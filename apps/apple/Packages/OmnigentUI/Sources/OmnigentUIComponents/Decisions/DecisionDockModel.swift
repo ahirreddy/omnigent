@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 /// The dock's choices, kept out of the view so they can be tested.
 struct DecisionDockModel {

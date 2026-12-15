@@ -2,12 +2,15 @@ public import Foundation
 public import OSLog
 public import OmnigentAppUI
 public import OmnigentBrowser
+public import OmnigentPlatform
 public import OmnigentStores
 import OmnigentUIComponents
-public import SwiftUI
 
 #if os(macOS)
-  import AppKit
+  public import AppKit
+  import OmnigentTerminalUI
+#else
+  public import UIKit
 #endif
 
 /// The app's browser tabs over `OmnigentBrowser`: one `BrowserTabModel` per tab, app-wide. Pages
@@ -71,8 +74,8 @@ public final class BrowserTabHost: BrowserTabHosting {
   /// See ``BrowserTabHosting``.
   public func content(
     for id: UUID, restoring state: Data?, navigation: BrowserTabNavigation?,
-    onChange: @escaping @MainActor () -> Void
-  ) -> AnyView {
+    in context: NativeViewContext = .init(), onChange: @escaping @MainActor () -> Void
+  ) -> NativeView {
     let model: BrowserTabModel
     if let existing = models[id] {
       model = existing
@@ -82,23 +85,26 @@ public final class BrowserTabHost: BrowserTabHosting {
       } catch {
         logger.error(
           "A browser tab could not be restored: \(String(describing: error), privacy: .public)")
-        return AnyView(
-          ContentUnavailableView(
-            "Page Not Restored", systemImage: "exclamationmark.triangle",
-            description: Text("The saved page could not be read: \(String(describing: error))")))
+        return NativeStack(
+          spacing: 8, insets: .init(16),
+          views: [
+            context.formHeading("Page Not Restored"),
+            contentCaption(
+              "The saved page could not be read: \(String(describing: error))",
+              symbol: "exclamationmark.triangle", in: context, selectable: true),
+          ])
       }
     }
-    let page = BrowserTabContentView(
+    let controller = BrowserTabController(
       model: model, environment: environment, keyboardShortcuts: keyboardShortcuts,
-      showSessions: navigation?.showSessions, tabsButton: navigation?.tabsButton
-    )
-    .modifier(BrowserPaneCommands())
-    .onChange(of: model.restoreRevision) { onChange() }
-    #if os(macOS)
-      return AnyView(page.modifier(BrowserPageFocus(model: model)))
-    #else
-      return AnyView(page)
-    #endif
+      showSessions: navigation?.showSessions, tabsButton: navigation?.tabsButton(context))
+    return BrowserHostPage(controller, in: context, onChange: onChange)
+  }
+
+  /// Updates pane visibility and command routing while keeping the browser's page alive.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? BrowserHostPage)?.update(in: context)
+    (view as? AgentBrowserMirror)?.update(in: context)
   }
 
   /// See ``BrowserTabHosting``.
@@ -119,7 +125,7 @@ public final class BrowserTabHost: BrowserTabHosting {
     let error = model.pageError.map { !$0.isCancellation } ?? false
     // The profile dot only tells profiles apart, so it shows once there is more than one.
     let profileColor =
-      environment.profiles.profiles.count > 1 ? model.profile?.color.color : nil
+      environment.profiles.profiles.count > 1 ? model.profile?.color.platformColor : nil
     return BrowserTabStatus(
       title: model.displayTitle, url: model.url, isLoading: model.isLoading,
       isAudible: model.isAudible || model.isMuted, hasError: error,
@@ -157,9 +163,11 @@ public final class BrowserTabHost: BrowserTabHosting {
   }
 
   /// See ``BrowserTabHosting``.
-  public func agentContent(for sessionID: String) -> AnyView? {
+  public func agentContent(for sessionID: String, in context: NativeViewContext = .init())
+    -> NativeView?
+  {
     guard let agent, let tab = agent.activeTab(conversationID: sessionID) else { return nil }
-    return AnyView(AgentBrowserMirror(tab: tab))
+    return AgentBrowserMirror(tab: tab, in: context)
   }
 
   /// See ``BrowserTabHosting``.
@@ -289,27 +297,98 @@ public final class BrowserTabHost: BrowserTabHosting {
   }
 }
 
-private struct BrowserPaneCommands: ViewModifier {
-  @Environment(\.isActiveTabPane) private var active
-  @Environment(\.isTabContentHidden) private var hidden
+extension NativeViewContext {
+  /// Resolved when the menu is used so a hidden or closed tab cannot receive a command.
+  public var activeBrowserTab: BrowserTabController? { self[ActiveBrowser.self]?() }
 
-  func body(content: Content) -> some View {
-    content.environment(\.browserTabCommandsActive, active && !hidden)
+  fileprivate enum ActiveBrowser: NativeContextKey {
+    static let defaultValue: (@MainActor () -> BrowserTabController?)? = nil
+  }
+}
+
+private struct BrowserPageControl: NativeControlConfiguration {
+  typealias Control = BrowserTabController
+  typealias Coordinator = Void
+  let controller: BrowserTabController
+
+  func makeControl(context: Context) -> BrowserTabController {
+    refresh(controller, context: context)
+    return controller
+  }
+
+  func refresh(_ control: BrowserTabController, context: Context) {
+    let values = context.environment
+    control.commandsActive = values.isActiveTabPane && !values.isTabContentHidden
+  }
+}
+
+private final class BrowserHostPage: NativeLayoutView {
+  private let page: BoundControl<BrowserPageControl>
+  private let revision = NativeObservation()
+  private let title = NativeObservation()
+  #if os(macOS)
+    private let focus = PageFocusView()
+    private let target = NativeObservation()
+  #endif
+
+  init(
+    _ controller: BrowserTabController, in context: NativeViewContext,
+    onChange: @escaping @MainActor () -> Void
+  ) {
+    page = BrowserPageControl(controller: controller).makeView(in: context)
+    super.init(frame: .zero)
+    addSubview(page)
+    #if os(macOS)
+      addSubview(focus)
+    #endif
+    let model = controller.model
+    var last = model.restoreRevision
+    revision.bind {
+      model.restoreRevision
+    } update: { next in
+      if next != last {
+        last = next
+        onChange()
+      }
+    }
+    update(in: context)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  func update(in context: NativeViewContext) {
+    let controller = page.control
+    page.apply(page.configuration, in: context)
+    let model = controller.model
+    #if os(macOS)
+      target.bind {
+        BrowserPageFocus.keyboardView(of: model)
+      } update: { [weak self] keyboard in
+        self?.focus.update(
+          target: keyboard, isShown: !context.isTabContentHidden, isActive: context.isActiveTabPane)
+      }
+    #endif
+    title.cancel()
+    guard controller.commandsActive else { return }
+    var output = context
+    output[NativeViewContext.ActiveBrowser.self] = { [weak self, weak controller] in
+      guard let controller, self?.contentIsAttached == true, controller.commandsActive,
+        !controller.model.isClosed
+      else { return nil }
+      return controller
+    }
+    output.workspaceCommands?(output)
+    title.bind {
+      model.displayTitle
+    } update: { name in
+      context.sessionTitle?(name, "")
+    }
   }
 }
 
 #if os(macOS)
-  /// Puts the keyboard in a browser page when its tab shows in the focused pane, so typing
-  /// reaches what the page has focused without a click.
-  struct BrowserPageFocus: ViewModifier {
-    let model: BrowserTabModel
-
-    func body(content: Content) -> some View {
-      content.modifier(TabPageKeyboardFocus(view: Self.keyboardView(of: model)))
-    }
-
-    /// The view that takes typing for the page; `nil` before the page is built, and on a new
-    /// tab's empty page, where the address field takes the keyboard.
+  enum BrowserPageFocus {
     static func keyboardView(of model: BrowserTabModel) -> NSView? {
       model.showsEmptyPage ? nil : model.tab?.keyboardView
     }

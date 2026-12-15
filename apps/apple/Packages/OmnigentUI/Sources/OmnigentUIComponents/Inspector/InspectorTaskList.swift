@@ -1,40 +1,10 @@
-import SwiftUI
+import OmnigentPlatform
 
-struct LoadedTaskList: View {
-  let list: TaskListState
-  let content: TasksPanelContent
-  @State private var jump: TaskListJump?
-  @State private var expanded: Set<String> = []
-
-  var body: some View {
-    let source = InspectorTaskList(
-      list: list, content: content,
-      rows: InspectorTaskRows(
-        list.rows, expanded: expanded, showsWorkflows: content.workflowRun?.descendants != nil),
-      jump: jump, expanded: expanded, select: { jump = TaskListJump(id: $0) },
-      toggle: { id in if !expanded.insert(id).inserted { expanded.remove(id) } })
-    Group {
-      #if os(macOS)
-        MacInspectorTaskList(source: source)
-      #else
-        MobileInspectorTaskList(source: source)
-      #endif
-    }
-    .onChange(of: list.rows.map(\.id)) { _, ids in expanded.formIntersection(ids) }
-    .task(id: content.taskToShow) {
-      if let step = content.taskToShow {
-        content.shown()
-        jump = TaskListJump(id: step)
-      }
-    }
-    .task(id: jump) {
-      guard jump != nil else { return }
-      do { try await Task.sleep(for: Theme.Timing.pause(.milliseconds(1_400))) } catch { return }
-      jump = nil
-    }
-    .task(id: list.updatedAt) { await content.loadWorkflowRun?() }
-  }
-}
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 struct InspectorTaskList {
   let list: TaskListState
@@ -44,6 +14,8 @@ struct InspectorTaskList {
   let expanded: Set<String>
   let select: (String) -> Void
   let toggle: (String) -> Void
+  var openGraph: () -> Void = {}
+  var saveWorkflow: () -> Void = {}
 
   func showInChat(_ id: String) {
     if let marker = rows.tasks[id]?.markerRowID { content.showInChat(marker) }
@@ -53,36 +25,35 @@ struct InspectorTaskList {
     guard let row = rows.task(id, offering: action) else { return }
     content.perform(action, row)
   }
+}
 
-  @ViewBuilder func slot(_ id: InspectorTaskRows.ID) -> some View {
-    switch id {
-    case .header:
-      TasksHeader(list: list, content: content, select: select)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, Theme.Spacing.medium)
-        .padding(.top, Theme.Spacing.medium)
-        .padding(.bottom, Theme.Spacing.large)
-    case .history(let id):
-      if let row = rows.tasks[id] {
-        TaskHistoryView(row: row)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.leading, 30)
-          .padding(.horizontal, Theme.Spacing.medium)
-          .padding(.bottom, Theme.Spacing.small)
-      }
-    case .workflows:
-      if let run = content.workflowRun, let descendants = run.descendants {
-        VStack(alignment: .leading, spacing: Theme.Spacing.large) {
-          Divider()
-          WorkflowDescendantsList(
-            run: run, descendants: descendants, actions: content.workflowRunActions
-          )
-          .accessibilityElement(children: .contain)
-          .accessibilityLabel("Workflow runs")
-          .accessibilityIdentifier("tasks-descendant-runs")
-        }.padding(Theme.Spacing.medium)
-      }
-    case .task: EmptyView()
+/// Both task tables embed the same expandable list of workflow runs.
+final class WorkflowTaskSlot: NativeSlot {
+  private let body = NativeStack(spacing: Theme.Spacing.large, insets: .init(Theme.Spacing.medium))
+  private let rows = NativeSlot(frame: .zero)
+  private var runID: String?
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    body.append(contentDivider())
+    body.append(rows)
+    rows.identify("tasks-descendant-runs")
+    rows.describeContent("Workflow runs")
+    content = body
+  }
+
+  func show(_ source: InspectorTaskList, in context: NativeViewContext) {
+    guard let run = source.content.workflowRun, let descendants = run.descendants else {
+      rows.content = nil
+      return
+    }
+    let list = WorkflowDescendantsList(
+      run: run, descendants: descendants, actions: source.content.workflowRunActions)
+    if let view = rows.content, run.id == runID {
+      list.update(view, in: context)
+    } else {
+      runID = run.id
+      rows.content = list.makeView(in: context)
     }
   }
 }

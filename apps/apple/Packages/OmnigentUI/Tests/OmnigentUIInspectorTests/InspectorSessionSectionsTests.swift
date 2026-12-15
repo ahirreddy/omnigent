@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -150,30 +150,27 @@
           header: SessionHeader(id: "parent", title: "Parent"), rows: [],
           sections: [EventSection(id: "child-a", title: "Tester", summary: "Starting")]))
       let opened = EditedValue<[String]>([])
-      struct Contents: View {
-        let model: EditedValue<ConversationViewState>
-        let opened: EditedValue<[String]>
-        var body: some View {
-          var actions = ConversationActions()
-          actions.openSession = { opened.value.append($0) }
-          return SessionInspectorView(state: model.value, actions: actions)
-        }
+      func inspector() -> SessionInspectorView {
+        var actions = ConversationActions()
+        actions.openSession = { opened.value.append($0) }
+        return SessionInspectorView(state: model.value, actions: actions)
       }
-      let screen = OffscreenWindow(Contents(model: model, opened: opened), width: 360, height: 420)
+      let view = inspector().makeView()
+      let screen = OffscreenWindow(view, width: 360, height: 420)
       defer { screen.close() }
       await screen.settleTasks()
-      func button() throws -> MacInspectorResourceButton {
-        try #require(
-          screen.allViews.compactMap { $0 as? MacInspectorResourceButton }.first {
-            $0.accessibilityIdentifier() == "inspector-section-child-a"
-          })
+      func button() -> MacInspectorResourceButton? {
+        screen.allViews.compactMap { $0 as? MacInspectorResourceButton }.first {
+          $0.accessibilityIdentifier() == "inspector-section-child-a"
+        }
       }
-      let original = try button()
+      let original = try #require(button())
       #expect(screen.window.makeFirstResponder(original))
       model.value.sections[0].summary = "Ready"
       model.value.sections[0].sessionId = "session-a"
+      inspector().update(view, in: .init())
       await screen.settleTasks()
-      #expect(try button() === original)
+      #expect(button() === original)
       #expect(screen.window.firstResponder === original)
       #expect(original.accessibilityLabel() == "Tester, Ready")
       try screen.press(keyCode: 124, characters: "\u{F703}")
@@ -227,16 +224,35 @@
           id: "a", role: .tool, activity: Activity(kind: .command, title: "Started"),
           isActivityOnly: true),
         Row(
-          id: "b", role: .tool, activity: Activity(kind: .command, title: "Stopped"),
+          id: "b", role: .tool,
+          activity: Activity(
+            kind: .clientTask, title: "Stopped", status: "completed",
+            details: [DetailSection(id: "d", title: "Log", text: "Task finished")]),
           isActivityOnly: true),
         Row(id: "c", role: .user, text: "Hi"),
       ])
       defer { screen.close() }
-      #expect(try screen.shows("Lifecycle history (2)"))
+      let history = try #require(
+        screen.allViews.compactMap { $0 as? MacPressButton }.first {
+          $0.accessibilityIdentifier() == "inspector-lifecycle"
+        })
+      #expect(history.title == "Lifecycle history (2)")
       #expect(try !screen.shows("Started"))
-      try screen.clickControl(at: screen.controlFrames.count - 1)
+      try screen.click(history)
       screen.settle(0.1)
-      #expect(try screen.shows("Started"))
+      let cells = screen.allViews.compactMap { $0 as? MacInspectorResourceCell }
+      #expect(cells.map { $0.accessibilityIdentifier() } == ["activity-b", "activity-a"])
+      #expect(cells.last?.accessibilityLabel() == "Started")
+      let button = try #require(cells.first?.button)
+      #expect(button.accessibilityIdentifier() == "activity-toggle-b")
+      #expect(button.accessibilityLabel() == "Stopped, Completed")
+      try screen.click(button)
+      screen.settle(0.1)
+      #expect(button.accessibilityLabel()?.contains("Nothing runs on this device.") == true)
+      #expect(try screen.shows("Task finished"))
+      try screen.click(button)
+      screen.settle(0.1)
+      #expect(try !screen.shows("Task finished"))
     }
   }
 #endif

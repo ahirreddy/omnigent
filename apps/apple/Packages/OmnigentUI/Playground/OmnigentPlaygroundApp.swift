@@ -1,10 +1,11 @@
-import OmnigentRemoteBrowser
+import Foundation
+import OmnigentPlatform
 import OmnigentUIComponents
-import OmnigentWorkspaceUI
-import SwiftUI
 
 #if os(macOS)
   import AppKit
+#else
+  import UIKit
 #endif
 
 /// The component playground: the full Omnigent layout with sample data in a real window, with the
@@ -21,12 +22,17 @@ import SwiftUI
 /// `--export-gallery <dir>` writes every gallery entry to PNGs and quits; see
 /// `GalleryLaunchOptions` and `docs/gallery.md`.
 @main
-struct OmnigentPlaygroundApp: App {
-  #if os(macOS)
-    @NSApplicationDelegateAdaptor(PlaygroundAppDelegate.self) private var appDelegate
-  #endif
-  @State private var model = Self.initialModel()
-  private var gallery: GalleryLaunchOptions { Self.gallery }
+enum OmnigentPlaygroundApp {
+  static func main() {
+    #if os(macOS)
+      let app = NSApplication.shared
+      let delegate = PlaygroundAppDelegate()
+      app.delegate = delegate
+      withExtendedLifetime(delegate) { app.run() }
+    #else
+    #endif
+  }
+
   /// Parsed once: the delegate starts an export before any window exists.
   static let gallery = galleryOptions()
 
@@ -42,7 +48,7 @@ struct OmnigentPlaygroundApp: App {
     }
   }
 
-  private static func initialModel() -> PlaygroundModel {
+  static func initialModel() -> PlaygroundModel {
     let environment = ProcessInfo.processInfo.environment
     let model = PlaygroundModel(
       scenario: environment["OMNIGENT_PLAYGROUND_SCENARIO"]
@@ -61,86 +67,9 @@ struct OmnigentPlaygroundApp: App {
     return model
   }
 
-  var body: some Scene {
-    WindowGroup("Omnigent Playground") {
-      Group {
-        if gallery.exports {
-          Text("Exporting the gallery\u{2026}").padding(24)
-        } else if gallery.showsGallery {
-          GalleryCatalogView(options: gallery)
-        } else {
-          PlaygroundView(model: model, slots: PlaygroundWorkspace.slots)
-        }
-      }
-      // The tabs scenario and the gallery's tab flow show a remote browser on the fixture host.
-      .environment(\.remoteBrowserPreview, AnyView(RemoteBrowserFixtureTab()))
-      #if os(macOS)
-        .frame(minWidth: 900, minHeight: 600)
-        .task { await PlaygroundSnapshot.writeIfRequested() }
-      #endif
-    }
-    #if os(macOS)
-      .defaultSize(width: 1_440, height: 900)
-    #endif
-    .commands {
-      OmnigentSessionCommands()
-      // The playground's own controls live here, so the window's toolbar row matches the app.
-      CommandMenu("Playground") {
-        OpenGalleryButton()
-        Divider()
-        Section("Scenario") {
-          let scenarios = Array(PlaygroundScenario.allCases.enumerated())
-          ForEach(scenarios, id: \.element) { index, scenario in
-            if index < 9 {
-              Button(scenario.title) { model.scenario = scenario }
-                .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
-            } else {
-              Button(scenario.title) { model.scenario = scenario }
-            }
-          }
-        }
-        Divider()
-        Picker("Theme", selection: Bindable(model.preferences).paletteID) {
-          ForEach(model.preferences.themes) { theme in Text(theme.name).tag(theme.id) }
-        }
-        Picker("Appearance", selection: Bindable(model.preferences).mode) {
-          ForEach(AppearancePreference.allCases) { preference in
-            Text(preference.title).tag(preference)
-          }
-        }
-        Picker("Transcript Style", selection: Bindable(model.preferences.transcript).style) {
-          ForEach(TranscriptStyle.allCases) { Text($0.title).tag($0) }
-        }
-        Picker(
-          "Output Rendering", selection: Bindable(model.preferences.transcript).outputRendering
-        ) {
-          ForEach(OutputRendering.allCases) { Text($0.title).tag($0) }
-        }
-      }
-    }
-    #if os(macOS)
-      Window("Gallery", id: OpenGalleryButton.windowID) {
-        GalleryCatalogView()
-      }
-      .defaultSize(width: 1_500, height: 960)
-    #endif
-  }
 }
 
-/// Opens the component gallery in its own window.
-struct OpenGalleryButton: View {
-  static let windowID = "gallery"
-  @Environment(\.openWindow) private var openWindow
-
-  var body: some View {
-    Button("Open Gallery") { openWindow(id: Self.windowID) }
-      .keyboardShortcut("g", modifiers: [.command, .shift])
-  }
-}
-
-/// Writes the gallery to PNGs, prints where, and quits: 0 on success, 1 on failure. It runs
-/// from the app delegate, so it does not wait for a window (launch arguments with values can
-/// keep SwiftUI from opening one).
+/// Starts an export without opening a playground window.
 enum GalleryExportRunner {
   static func run(_ options: GalleryLaunchOptions) async -> Never {
     do {
@@ -161,68 +90,64 @@ enum GalleryExportRunner {
   }
 }
 
-/// Real Files, Changes and Search content from `OmnigentWorkspaceUI`, on its sample data
-/// source; opened files and diffs show as the panel's tabs.
-enum PlaygroundWorkspace {
-  static let browser = WorkspaceBrowserModel(source: SampleWorkspaceDataSource())
-
-  static var slots: WorkspaceSlots {
-    WorkspaceSlots(
-      files: AnyView(
-        FileTreeView(model: browser.tree, source: browser.source, actions: .none)
-          .task { await WorkspaceGallery.prepare(browser.tree) }),
-      changes: AnyView(
-        ChangedFilesList(model: browser.changes, source: browser.source, actions: .none) { file in
-          Task { await browser.open(.diff(path: file.path)) }
-        }
-        .task { await browser.changes.reload() }),
-      search: AnyView(
-        ContentSearchPanel(
-          model: browser.search, source: browser.source, actions: .none, onOpen: openMatch)),
-      documents: documents)
-  }
-
-  private static func openMatch(_ match: ContentMatch) {
-    Task { await browser.open(.file(path: match.path, line: match.line)) }
-  }
-
-  private static var documents: InspectorDocuments {
-    let browser = browser
-    return InspectorDocuments(
-      tabs: browser.openDocuments.map { document in
-        InspectorDocumentTab(
-          id: document.tabID, title: WorkspacePaths.name(of: document.path),
-          detail: document.path, systemImage: "doc.text")
-      },
-      selected: browser.document?.tabID,
-      select: { id in
-        guard let document = browser.openDocuments.first(where: { $0.tabID == id }) else { return }
-        Task { await browser.open(document) }
-      },
-      close: { id in
-        guard let document = browser.openDocuments.first(where: { $0.tabID == id }) else { return }
-        Task { await browser.close(document) }
-      },
-      showPanel: { browser.hideDocument() },
-      content: AnyView(WorkspaceDocumentView(model: browser)))
-  }
-}
-
 #if os(macOS)
-  /// A command-line executable has no bundle, so it must ask to be a regular, frontmost app.
   final class PlaygroundAppDelegate: NSObject, NSApplicationDelegate {
+    private var main: PlaygroundWindow?
+    private var gallery: PlaygroundWindow?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
-      if OmnigentPlaygroundApp.gallery.exports {
-        Task { await GalleryExportRunner.run(OmnigentPlaygroundApp.gallery) }
+      let options = OmnigentPlaygroundApp.gallery
+      if options.exports {
+        Task { await GalleryExportRunner.run(options) }
         return
       }
-      NSApplication.shared.setActivationPolicy(.regular)
-      NSApplication.shared.activate()
+      let app = NSApplication.shared
+      app.setActivationPolicy(.regular)
+      let model = OmnigentPlaygroundApp.initialModel()
+      PlaygroundMenu(model: model, openGallery: { [weak self] in self?.openGallery() }).install()
+      main = PlaygroundWindow(model: model, gallery: options.showsGallery ? options : nil)
+      main?.showWindow(nil)
+      app.activate()
+      Task { await PlaygroundSnapshot.writeIfRequested() }
+    }
+
+    private func openGallery() {
+      if gallery == nil {
+        gallery = PlaygroundWindow(model: nil, gallery: GalleryLaunchOptions())
+      }
+      gallery?.showWindow(nil)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
       true
     }
+  }
+
+  private final class PlaygroundWindow: NSWindowController, MacWorkspaceCommandProvider {
+    var workspaceCommandValues: NativeViewContext?
+
+    init(model: PlaygroundModel?, gallery: GalleryLaunchOptions?) {
+      let size = model == nil ? CGSize(width: 1500, height: 960) : CGSize(width: 1440, height: 900)
+      let window = NSWindow(
+        contentRect: CGRect(origin: .zero, size: size),
+        styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered,
+        defer: false)
+      window.title = model == nil ? "Gallery" : "Omnigent Playground"
+      window.contentMinSize = CGSize(width: 900, height: 600)
+      window.isReleasedWhenClosed = false
+      super.init(window: window)
+      let root = PlaygroundSurface(model: model, gallery: gallery)
+      root.commands = { [weak self] in self?.workspaceCommandValues = $0 }
+      let controller = NSViewController()
+      controller.view = root
+      window.contentViewController = controller
+      window.setContentSize(size)
+      window.center()
+      root.refresh()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
   }
 
   /// Writes the key window to `OMNIGENT_PLAYGROUND_SNAPSHOT` after it has drawn.

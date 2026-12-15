@@ -1,5 +1,11 @@
 import Foundation
-public import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// One existing git worktree offered on a new session.
 nonisolated public struct NewSessionWorktreeOption: Hashable, Sendable, Identifiable {
@@ -121,279 +127,253 @@ nonisolated public struct NewSessionOptions: Hashable, Sendable {
   }
 }
 
-/// The start options' actions. `nil` hides the control.
-public struct NewSessionOptionActions {
-  /// Choose a folder (absolute path).
-  public var selectFolder: (@MainActor (String) -> Void)?
-  /// Read a host folder for the browser: `nil` reads the home folder.
-  public var browse: (@MainActor (String?) async -> Result<FolderListing, FolderBrowseError>)?
-  /// Choose where in the repository the session works.
-  public var selectWorktree: (@MainActor (NewSessionWorktreeChoice) -> Void)?
-  /// Validate a new branch name.
-  public var isValidBranch: (@MainActor (String) -> Bool)?
-  /// Edit the sandbox repositories.
-  public var repositories: SandboxRepositoriesActions?
-  /// Choose the sandbox profile.
-  public var profiles: SandboxProfilesActions?
-  /// Open the harness setup sheet from the not-ready notice.
-  public var setUpHarness: (@MainActor () -> Void)?
-  /// Open Connect a Host from the no-host notice.
-  public var connectHost: (@MainActor () -> Void)?
-  /// Choose the project by name (`nil` for none).
-  public var selectProject: (@MainActor (String?) -> Void)?
-  /// Name the session.
-  public var setName: (@MainActor (String) -> Void)?
-  /// The MCPs menu's toggles and retry.
-  public var mcpServices: McpLaunchActions?
-
-  /// Creates actions.
-  /// - Parameters:
-  ///   - selectFolder: Choose a folder.
-  ///   - browse: Read a host folder.
-  ///   - selectWorktree: Choose a worktree.
-  ///   - isValidBranch: Branch validation.
-  ///   - repositories: Sandbox repositories.
-  ///   - profiles: Sandbox profile.
-  ///   - setUpHarness: Open the harness setup sheet.
-  public init(
-    selectFolder: (@MainActor (String) -> Void)? = nil,
-    browse: (@MainActor (String?) async -> Result<FolderListing, FolderBrowseError>)? = nil,
-    selectWorktree: (@MainActor (NewSessionWorktreeChoice) -> Void)? = nil,
-    isValidBranch: (@MainActor (String) -> Bool)? = nil,
-    repositories: SandboxRepositoriesActions? = nil,
-    profiles: SandboxProfilesActions? = nil,
-    setUpHarness: (@MainActor () -> Void)? = nil
-  ) {
-    self.selectFolder = selectFolder
-    self.browse = browse
-    self.selectWorktree = selectWorktree
-    self.isValidBranch = isValidBranch
-    self.repositories = repositories
-    self.profiles = profiles
-    self.setUpHarness = setUpHarness
-  }
-}
-
-/// As wide as its label when that fits; a long folder or branch truncates inside the window.
-private struct ChipWidth: ViewModifier {
-  func body(content: Content) -> some View {
-    ViewThatFits(in: .horizontal) {
-      content.fixedSize()
-      content.lineLimit(1).truncationMode(.middle)
-    }
-  }
-}
-
-/// The folder, worktree and repository chips under the new-session composer.
-struct NewSessionOptionsBar: View {
+struct NewSessionOptionsBar {
   let options: NewSessionOptions
   let actions: NewSessionOptionActions
 
-  @State private var isBrowsing = false
-  @State private var isChoosingRepositories = false
-  @State private var isNamingBranch = false
-  @State private var branch = ""
-  @State private var base = ""
+  func makeView(in context: NativeViewContext) -> NativeView { LaunchOptions(self, in: context) }
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      if options.needsHost {
-        hostNoticeRow
+  func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? LaunchOptions)?.refresh(self, in: context)
+  }
+}
+
+/// Retains the name field and any open picker while catalog changes arrive.
+private final class LaunchOptions: NativeSlot {
+  private var options: NewSessionOptions
+  private var actions: NewSessionOptionActions
+  private var context: NativeViewContext
+  private let notices = NativeSlot(frame: .zero)
+  private let choices = FlowLayout(spacing: Theme.Spacing.small)
+  private let chips = FlowLayout(spacing: Theme.Spacing.small)
+  private let name: ContentField
+  private let branch = NativeValue.local("")
+  private let base = NativeValue.local("")
+  private weak var repositories: NativeView?
+  private weak var profiles: NativeView?
+  private var pickerContext: NativeViewContext?
+
+  init(_ value: NewSessionOptionsBar, in context: NativeViewContext) {
+    self.context = context
+    options = value.options
+    actions = value.actions
+    name = ContentField("Name (optional)", value: options.name, in: context) { _ in }
+    super.init(frame: .zero)
+    name.field.identify("new-session-name")
+    name.field.describeContent("Session name, optional")
+    choices.addSubview(chips)
+    choices.addSubview(SizedContent(name, width: 170))
+    content = NativeStack(.vertical, spacing: Theme.Spacing.small, views: [notices, choices])
+    identify("new-session-options")
+    refresh(value, in: context, initial: true)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  func refresh(_ next: NewSessionOptionsBar, in context: NativeViewContext, initial: Bool = false) {
+    let previous = options
+    actions = next.actions
+    options = next.options
+    self.context = context
+    name.update(value: options.name) { [weak self] value in self?.actions.setName?(value) }
+    name.setEditable(context.isEnabled)
+    name.contentParent?.isHidden = actions.setName == nil
+    if let pickerContext {
+      if let repositories, let changes = actions.repositories {
+        SandboxRepositoriesEditor(state: options.repositories, actions: changes).update(
+          repositories, in: pickerContext)
       }
-      if let notice = options.harnessNotice {
-        harnessNoticeRow(notice)
-      }
-      HStack(spacing: Theme.Spacing.small) {
-        if options.isSandbox {
-          repositoriesChip
-          if let profiles = options.profiles, let profileActions = actions.profiles {
-            SandboxProfilePicker(state: profiles, actions: profileActions)
-          }
-        } else {
-          folderMenu
-          if options.offersWorktrees, actions.selectWorktree != nil {
-            worktreeMenu
-          }
-        }
-        if let selectProject = actions.selectProject,
-          !options.projects.isEmpty || options.project != nil
-        {
-          NewSessionProjectMenu(
-            project: options.project, projects: options.projects, select: selectProject)
-        }
-        McpLaunchMenu(state: options.mcpServices, actions: actions.mcpServices)
-        if options.isPlanMode {
-          Label("Plan mode", systemImage: "doc.text")
-            .accessibilityIdentifier("new-session-plan-mode")
-        }
-        if let setName = actions.setName {
-          nameField(setName)
-        }
-        Spacer(minLength: 0)
+      if let profiles, let state = options.profiles, let changes = actions.profiles {
+        SandboxProfileList(state: state, actions: changes, close: pickerContext.dismiss).update(
+          profiles, in: pickerContext)
       }
     }
-    .font(.callout)
-    .menuStyle(.button)
-    .buttonStyle(.borderless)
-    // The chips are settings, not links: neutral as the composer's, never system blue.
-    .tint(.secondary)
-    .sheet(isPresented: $isBrowsing) {
+    var prior = previous
+    prior.name = options.name
+    if initial || prior != options || chips.subviews.isEmpty || previous.name == options.name {
+      updateChips()
+      updateNotices()
+      invalidateMeasurement()
+    }
+  }
+
+  private func updateChips() {
+    for view in chips.subviews { view.removeFromSuperview() }
+    if options.isSandbox {
+      if let repositories = actions.repositories {
+        let label = options.repositories.label(name: repositories.repoName)
+        let button = ContentAction(
+          label, symbol: "arrow.triangle.branch", in: context,
+          action: { [weak self] in self?.openRepositories()
+          })
+        button.explain(options.repositories.problem ?? "Repositories cloned into the sandbox")
+        button.describeContent("Sandbox repositories, \(label)")
+        if options.repositories.problem != nil {
+          #if os(macOS)
+            button.contentTintColor = Theme.warning.resolve(in: context)
+          #else
+            button.tintColor = Theme.warning.resolve(in: context)
+          #endif
+        }
+        chips.addSubview(button.named("new-session-repositories"))
+      }
+      if let profiles = options.profiles, let changes = actions.profiles {
+        let picker = SandboxProfilePicker(state: profiles, actions: changes)
+        chips.addSubview(
+          picker.button(in: context) { [weak self] view, sheet in
+            self?.profiles = view
+            self?.pickerContext = sheet
+          })
+      }
+    } else {
+      chips.addSubview(folderMenu())
+      if options.offersWorktrees, actions.selectWorktree != nil { chips.addSubview(worktreeMenu()) }
+    }
+    if actions.selectProject != nil, !options.projects.isEmpty || options.project != nil {
+      let menu = NewSessionProjectMenu(
+        project: options.project, projects: options.projects,
+        select: { [weak self] in
+          self?.actions.selectProject?($0)
+        })
+      chips.addSubview(menu.makeView(in: context))
+    }
+    if options.mcpServices != nil, actions.mcpServices != nil {
+      chips.addSubview(
+        McpLaunchMenu(state: options.mcpServices, actions: actions.mcpServices).makeView(
+          in: context))
+    }
+    if options.isPlanMode {
+      chips.addSubview(
+        contentCaption("Plan mode", symbol: "doc.text", in: context).named("new-session-plan-mode"))
+    }
+  }
+
+  private func updateNotices() {
+    let messages = NativeStack(.vertical, spacing: Theme.Spacing.small)
+    if options.needsHost {
+      messages.append(
+        notice(
+          "No host is connected, so agents can't run yet.", title: "Connect a Host…",
+          identifier: "new-session-connect-host", action: actions.connectHost
+        ).named("new-session-host-notice"))
+    }
+    if let text = options.harnessNotice {
+      messages.append(
+        notice(
+          text, title: "Set Up \(options.setUpName ?? "Agent")…",
+          identifier: "new-session-harness-setup",
+          action: actions.setUpHarness
+        ).named("new-session-harness-notice"))
+    }
+    notices.isHidden = messages.subviews.isEmpty
+    notices.content = messages
+  }
+
+  private func notice(
+    _ text: String, title: String, identifier: String, action: (@MainActor () -> Void)?
+  ) -> NativeView {
+    let label = contentCaption(
+      text, symbol: "exclamationmark.triangle.fill", in: context,
+      color: Theme.warning.resolve(in: context))
+    if let action {
+      return ContentPair(label, ContentAction(title, in: context, action: action).named(identifier))
+    }
+    return label
+  }
+
+  private func folderMenu() -> NativeView {
+    let title = options.folder.map { URL(filePath: $0).lastPathComponent } ?? "Choose folder"
+    let menu = contentMenu(title, symbol: "folder", iconOnly: false, in: context) { [weak self] in
+      guard let self else { return [] }
+      var items: [TabMenuEntry] = []
       if let browse = actions.browse {
-        FolderBrowserView(
-          initialPath: options.folder, load: browse,
-          choose: { path in
-            actions.selectFolder?(path)
-            isBrowsing = false
-          },
-          cancel: { isBrowsing = false })
+        items.append(
+          .action(
+            .init(
+              title: "Browse Folders…", symbol: "folder.badge.gearshape",
+              identifier: "new-session-browse-folders"
+            ) { [weak self] in
+              guard let self else { return }
+              context.presentSheet("Choose a Folder", showsDone: false) { sheet in
+                FolderBrowserView(
+                  initialPath: options.folder, load: browse,
+                  choose: { [weak self] path in
+                    self?.actions.selectFolder?(path)
+                    sheet.dismiss()
+                  }, cancel: sheet.dismiss
+                ).makeView(in: sheet)
+              }
+            }))
       }
+      if !items.isEmpty && !options.offeredFolders.isEmpty { items.append(.divider) }
+      for folder in options.offeredFolders {
+        items.append(
+          .action(.init(title: folder) { [weak self] in self?.actions.selectFolder?(folder) }))
+      }
+      return items
     }
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("new-session-options")
+    menu.explain(options.folder ?? "Choose the folder the session works in")
+    menu.describeContent("Folder, \(options.folder ?? "none")")
+    return menu.named("new-session-folder")
   }
 
-  /// The session's name, for those who want to choose it; left empty, the first message names it.
-  private func nameField(_ setName: @escaping @MainActor (String) -> Void) -> some View {
-    HStack(spacing: Theme.Spacing.extraSmall) {
-      Image(systemName: "pencil").foregroundStyle(.secondary).accessibilityHidden(true)
-      TextField(
-        "Name (optional)", text: Binding(get: { options.name }, set: { setName($0) })
-      )
-      .textFieldStyle(.plain)
-      .frame(width: Self.nameWidth)
-      .accessibilityLabel("Session name, optional")
-      .accessibilityIdentifier("new-session-name")
+  private func worktreeMenu() -> NativeView {
+    let menu = contentMenu(
+      options.worktreeTitle, symbol: "arrow.triangle.branch", iconOnly: false, in: context
+    ) { [weak self] in
+      guard let self else { return [] }
+      var items: [TabMenuEntry] = [
+        .action(
+          .init(title: "No worktree") { [weak self] in self?.actions.selectWorktree?(.none) }),
+        .action(
+          .init(title: "New Worktree…", symbol: "plus") { [weak self] in self?.openBranch() }),
+      ]
+      if !options.worktrees.isEmpty { items.append(.divider) }
+      for tree in options.worktrees {
+        let label = tree.branch ?? URL(filePath: tree.path).lastPathComponent
+        items.append(
+          .action(
+            .init(title: label) { [weak self] in self?.actions.selectWorktree?(.existing(tree)) }))
+      }
+      return items
     }
+    menu.explain("Work in the folder, a new worktree branch, or an existing worktree")
+    return menu.named("new-session-worktree")
   }
 
-  private static let nameWidth: CGFloat = 170
-
-  /// The amber line for a server with nowhere to run agents, and the way to fix it.
-  private var hostNoticeRow: some View {
-    HStack(spacing: Theme.Spacing.small) {
-      Label(
-        "No host is connected, so agents can't run yet.",
-        systemImage: "exclamationmark.triangle.fill"
-      )
-      .foregroundStyle(Theme.warning)
-      if let connect = actions.connectHost {
-        Button("Connect a Host\u{2026}", action: connect)
-          .buttonStyle(.bordered)
-          .controlSize(.small)
-          .tint(Theme.warning)
-          .accessibilityIdentifier("new-session-connect-host")
-      }
+  private func openBranch() {
+    if case .new(let current, let initial) = options.worktree {
+      branch.value = current
+      base.value = initial
+    } else if base.value.isEmpty {
+      base.value = options.defaultBaseBranch.trimmingCharacters(in: .whitespaces)
     }
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("new-session-host-notice")
+    context.presentSheet(
+      "New Worktree", size: CGSize(width: 380, height: 320), showsDone: false,
+      content: { sheet in
+        NewWorktreeBranchForm(
+          branch: branch, base: base, isValidBranch: actions.isValidBranch,
+          use: { [weak self] choice in
+            self?.actions.selectWorktree?(choice)
+            sheet.dismiss()
+          }, cancel: sheet.dismiss
+        )
+        .makeView(in: sheet)
+      })
   }
 
-  /// The web's amber "not ready" line with its Set Up button.
-  private func harnessNoticeRow(_ notice: String) -> some View {
-    HStack(spacing: Theme.Spacing.small) {
-      Label(notice, systemImage: "exclamationmark.triangle.fill")
-        .foregroundStyle(Theme.warning)
-      if let setUp = actions.setUpHarness {
-        Button("Set Up \(options.setUpName ?? "Agent")\u{2026}", action: setUp)
-          .buttonStyle(.bordered)
-          .controlSize(.small)
-          .tint(Theme.warning)
-          .accessibilityIdentifier("new-session-harness-setup")
-      }
-    }
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("new-session-harness-notice")
-  }
-
-  private var folderMenu: some View {
-    Menu {
-      // First, so a host with many folders cannot scroll it out of the menu.
-      if actions.browse != nil {
-        Button("Browse Folders\u{2026}", systemImage: "folder.badge.gearshape") {
-          isBrowsing = true
-        }
-        .accessibilityIdentifier("new-session-browse-folders")
-      }
-      if !options.offeredFolders.isEmpty {
-        Section("Folders") {
-          ForEach(options.offeredFolders, id: \.self) { path in
-            Button(path) { actions.selectFolder?(path) }
-          }
-        }
-      }
-    } label: {
-      Label(
-        options.folder.map { URL(filePath: $0).lastPathComponent } ?? "Choose folder",
-        systemImage: "folder")
-    }
-    .modifier(ChipWidth())
-    .help(options.folder ?? "Choose the folder the session works in")
-    .accessibilityLabel("Folder, \(options.folder ?? "none")")
-    .accessibilityIdentifier("new-session-folder")
-  }
-
-  private var worktreeMenu: some View {
-    Menu {
-      Button("No worktree") { actions.selectWorktree?(.none) }
-      Button("New Worktree\u{2026}", systemImage: "plus") {
-        if case .new(let current, let currentBase) = options.worktree {
-          branch = current
-          base = currentBase
-        } else if base.isEmpty {
-          base = options.defaultBaseBranch.trimmingCharacters(in: .whitespaces)
-        }
-        isNamingBranch = true
-      }
-      if !options.worktrees.isEmpty {
-        Section("Existing worktrees") {
-          ForEach(options.worktrees) { option in
-            Button(option.branch ?? URL(filePath: option.path).lastPathComponent) {
-              actions.selectWorktree?(.existing(option))
-            }
-          }
-        }
-      }
-    } label: {
-      Label(options.worktreeTitle, systemImage: "arrow.triangle.branch")
-    }
-    .modifier(ChipWidth())
-    .help("Work in the folder, a new worktree branch, or an existing worktree")
-    .accessibilityIdentifier("new-session-worktree")
-    .popover(isPresented: $isNamingBranch) { branchForm }
-  }
-
-  private var branchForm: some View {
-    NewWorktreeBranchForm(
-      branch: $branch, base: $base, isValidBranch: actions.isValidBranch,
-      use: { choice in
-        actions.selectWorktree?(choice)
-        isNamingBranch = false
-      },
-      cancel: { isNamingBranch = false })
-  }
-
-  /// The web's repository chip: the chosen repositories, opening the picker.
-  @ViewBuilder private var repositoriesChip: some View {
-    if let repositoryActions = actions.repositories {
-      let label = options.repositories.label(name: repositoryActions.repoName)
-      Button {
-        isChoosingRepositories = true
-      } label: {
-        Label(label, systemImage: "arrow.triangle.branch")
-      }
-      .modifier(ChipWidth())
-      .foregroundStyle(options.repositories.problem == nil ? .primary : Theme.warning)
-      .help(options.repositories.problem ?? "Repositories cloned into the sandbox")
-      .accessibilityLabel("Sandbox repositories, \(label)")
-      .accessibilityIdentifier("new-session-repositories")
-      .popover(isPresented: $isChoosingRepositories) {
-        VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-          Text("Repositories (optional)").font(.headline)
-          SandboxRepositoriesEditor(state: options.repositories, actions: repositoryActions)
-        }
-        .padding()
-        .frame(width: 400)
-      }
-    }
+  private func openRepositories() {
+    guard let changes = actions.repositories else { return }
+    context.presentSheet(
+      "Repositories (optional)", size: CGSize(width: 460, height: 420),
+      content: { sheet in
+        pickerContext = sheet
+        let editor = SandboxRepositoriesEditor(state: options.repositories, actions: changes)
+          .makeView(in: sheet)
+        repositories = editor
+        return NativeScrollPane(
+          content: NativeStack(.vertical, insets: .init(Theme.Spacing.large), views: [editor]))
+      })
   }
 }

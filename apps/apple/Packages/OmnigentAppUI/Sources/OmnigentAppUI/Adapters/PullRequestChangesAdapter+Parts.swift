@@ -1,9 +1,15 @@
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
 import OmnigentWorkspaceUI
-import SwiftUI
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// The Changes tab's notices, find bar, commits and the comments no file shows.
 extension PullRequestChangesAdapter {
@@ -113,10 +119,11 @@ extension PullRequestChangesAdapter {
   /// diff can't show.
   static func unavailableSection(
     _ panel: SessionPanelStore, files: [StackedDiffFile],
-    permissions: ReviewThreadsAdapter.Permissions
-  ) -> AnyView? {
+    permissions: ReviewThreadsAdapter.Permissions, in environment: NativeViewContext = .init()
+  ) -> WorkspaceReviewSlot? {
     guard panel.isReviewing, let info = panel.detail.value else { return nil }
-    let context = ReviewThreadsAdapter.placement(panel, info: info, permissions: permissions)
+    let context = ReviewThreadsAdapter.placement(
+      panel, info: info, permissions: permissions, in: environment)
     let known = { (path: String) in
       files.contains { $0.path == path || $0.previousPath == path || $0.diff?.oldPath == path }
     }
@@ -132,7 +139,7 @@ extension PullRequestChangesAdapter {
     let groups = paths.map { path in
       group(path, threads: threads, comments: comments, panel: panel, context: context)
     }
-    return AnyView(PullRequestUnavailableCommentsView(groups: groups))
+    return PullRequestUnavailableCommentsView(groups: groups).reviewSlot(in: environment)
   }
 
   private static func group(
@@ -143,15 +150,13 @@ extension PullRequestChangesAdapter {
     let hasEarlier =
       threads.contains { $0.path == path && $0.outdated }
       || comments.contains { $0.path == path && panel.isEarlier($0) }
-    let actions: AnyView? =
+    let actions: NativeView? =
       hasEarlier
-      ? AnyView(
-        Button(isShown ? "Hide earlier comments" : "Show earlier comments") {
-          panel.setEarlierCommentsShown(path, !isShown)
-        }
-        .buttonStyle(.borderless)
-        .font(.caption))
-      : nil
+      ? ContentAction(
+        isShown ? "Hide earlier comments" : "Show earlier comments", in: context.environment
+      ) {
+        panel.setEarlierCommentsShown(path, !isShown)
+      } : nil
     let shownThreads = threads.filter { $0.path == path && (!$0.outdated || isShown) }
       .map { thread in
         ReviewThreadsAdapter.withContext(
@@ -164,9 +169,9 @@ extension PullRequestChangesAdapter {
       .map { ReviewThreadsAdapter.localState($0, earlier: panel.isEarlier($0), context: context) }
     return PullRequestUnavailableComments(
       path: path, actions: actions,
-      comments: AnyView(
-        PullRequestReviewThreadsView(
-          threads: shownThreads, localComments: shownLocal, actions: context.actions,
-          localActions: context.localActions)))
+      comments: PullRequestReviewThreadsView(
+        threads: shownThreads, localComments: shownLocal, actions: context.actions,
+        localActions: context.localActions
+      ).makeView(in: context.environment))
   }
 }

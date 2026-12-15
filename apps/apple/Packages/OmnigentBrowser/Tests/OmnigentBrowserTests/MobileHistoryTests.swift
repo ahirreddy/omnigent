@@ -1,6 +1,5 @@
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
   import UIKit
 
@@ -26,15 +25,16 @@
       environment.onOpenTab = { newTab, _ in child = newTab }
       model.activate()
       let screen = try InProcessWindow(
-        MobileBrowserHistorySheet(
-          store: store,
-          open: { url, newTab in
-            if newTab {
-              environment.openTab(url: url, profileID: profile.id, opener: model)
-            } else {
-              model.load(url)
-            }
-          }, clearData: { cleared += 1 }, dismiss: { dismissals += 1 }))
+        controller: BrowserHistoryController(
+          sheet: MobileBrowserHistorySheet(
+            store: store,
+            open: { url, newTab in
+              if newTab {
+                environment.openTab(url: url, profileID: profile.id, opener: model)
+              } else {
+                model.load(url)
+              }
+            }, clearData: { cleared += 1 }, dismiss: { dismissals += 1 })))
       defer { screen.close() }
       await screen.settle()
       let table = try #require(screen.views(MobileHistoryTable.self).first)
@@ -55,10 +55,14 @@
       #expect(!store.visits.contains { $0.id == id })
       #expect(!remove.isEnabled)
       #expect(other.visits.map(\.title) == ["Other profile"])
+      try clearData(in: screen)
+      #expect(cleared == 1)
+    }
+
+    private func clearData(in screen: InProcessWindow) throws {
       let clear = try #require(
         screen.views(UIButton.self).first { $0.accessibilityIdentifier == "browser.history.clear" })
       clear.sendActions(for: .primaryActionTriggered)
-      #expect(cleared == 1)
     }
 
     private func openNewTabFromMovedVisit(
@@ -94,7 +98,9 @@
       let title = "A long visit title that wraps across multiple lines in large text"
       store.recordVisit(url: url, title: title)
       let screen = try InProcessWindow(
-        MobileBrowserHistorySheet(store: store, open: { _, _ in }, clearData: nil, dismiss: {}),
+        controller: BrowserHistoryController(
+          sheet: MobileBrowserHistorySheet(
+            store: store, open: { _, _ in }, clearData: nil, dismiss: {})),
         width: 320)
       defer { screen.close() }
       await screen.settle()

@@ -1,13 +1,15 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
-  struct MacRemoteHostSummary: NSViewRepresentable {
+  struct MacRemoteHostSummary: NativeControlConfiguration {
     let summary: RemoteHostSummary
 
-    func makeNSView(context: Context) -> HostSummaryField { HostSummaryField() }
-    func updateNSView(_ view: HostSummaryField, context: Context) { view.update(summary) }
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: HostSummaryField, context: Context)
+    typealias Coordinator = Void
+    typealias Control = HostSummaryField
+    func makeControl(context: Context) -> HostSummaryField { HostSummaryField() }
+    func refresh(_ view: HostSummaryField, context: Context) { view.update(summary) }
+    func measure(_ proposal: ControlSizeLimit, control nsView: HostSummaryField, context: Context)
       -> CGSize?
     {
       nsView.measured(width: proposal.width)

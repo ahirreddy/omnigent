@@ -1,7 +1,7 @@
 #if os(iOS)
   import Observation
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   import UIKit
 
@@ -11,7 +11,7 @@
   extension TranscriptCollectionScrollingTests {
     @Test("Native message navigation keeps the arrow order and steps through user messages")
     func mobileMessageControls() async throws {
-      let screen = try await collectionScreen(collectionSession(turns: 40), renderer: .textKit)
+      let screen = try await collectionScreen(collectionSession(turns: 40))
       defer { screen.window.close() }
       await screen.drag(to: screen.controller.maximumOffset / 2)
       let stepper = try #require(
@@ -26,8 +26,12 @@
       let ordered = try #require(navigation.accessibilityElements as? [UIButton])
       #expect(
         ordered.map(\.accessibilityLabel) == [
-          "Previous user message", "Next user message", "Jump to latest message",
+          "Jump to the first message", "Previous user message", "Next user message",
+          "Jump to latest message",
         ])
+      let first = try #require(ordered.first)
+      #expect(first.accessibilityIdentifier == "transcript-jump-top")
+      #expect(first.frame.midX == navigation.bounds.midX)
       let space = CGPoint(x: stepper.frame.midX, y: stepper.frame.minY + earlier.frame.maxY + 1)
       #expect(navigation.hitTest(space, with: nil) == nil)
       let before = screen.offset
@@ -43,7 +47,7 @@
     @Test("A cached hosted row refreshes its environment on measurement and scrollback")
     func cachedRowEnvironment() throws {
       let source = TranscriptTableEnvironment()
-      var values = EnvironmentValues()
+      var values = NativeViewContext()
       source.values = values
       let row = TranscriptCollectionRowEnvironment(source)
       let events = HostLog()
@@ -67,9 +71,8 @@
 
       observe("cached")
       let opened = HostLog()
-      values.openURL = OpenURLAction { url in
+      values.openURL = { url in
         opened.add(url.absoluteString)
-        return .handled
       }
       source.values = values
       #expect(events.entries == ["visible"])
@@ -88,14 +91,14 @@
       current.openURL(url)
       #expect(opened.entries == [url.absoluteString])
       observe("returned")
-      values.dynamicTypeSize = .accessibility4
+      values.dynamicTypeSize = .init(.accessibilityExtraExtraLarge)
       source.values = values
       #expect(events.entries == ["visible", "cached", "measured", "returned"])
     }
 
     @Test("An isolated locale change reaches the already mounted transcript cells")
     func cellLocale() async throws {
-      let screen = try await collectionScreen(collectionSession(), renderer: .textKit)
+      let screen = try await collectionScreen(collectionSession())
       defer { screen.window.close() }
       let controller = screen.controller
       let current = screen.surroundings.locale
@@ -119,7 +122,7 @@
       let updates = TranscriptTableUpdates(controller: controller)
       let window = try InProcessWindow(view: controller.collectionView)
       defer { window.close() }
-      updates.update(content, environment: EnvironmentValues())
+      updates.update(content, environment: NativeViewContext())
       pacer.hold()
       source.append(TranscriptFixture.user("second"))
       await window.settle()
@@ -208,7 +211,7 @@
       button.sendActions(for: .primaryActionTriggered)
       #expect(log.entries.count == before + 1)
       let size = view.idealHeight(at: controller.model.width)
-      screen.surroundings.typeSize = .accessibility5
+      screen.surroundings.typeSize = .init(.accessibilityExtraExtraExtraLarge)
       await screen.settle()
       #expect(view.idealHeight(at: controller.model.width) > size)
       conversation.state.hasMoreHistory = false
@@ -258,7 +261,7 @@
         indicator.isAccessibilityElement
           && indicator.accessibilityLabel == EmptyTranscriptView.loadingTitle)
       #expect(indicator.isAnimating)
-      for typeSize in [DynamicTypeSize.large, .accessibility5] {
+      for typeSize in [InterfaceTextSize.large, .init(.accessibilityExtraExtraExtraLarge)] {
         screen.surroundings.typeSize = typeSize
         await screen.settle()
         let width = controller.model.width

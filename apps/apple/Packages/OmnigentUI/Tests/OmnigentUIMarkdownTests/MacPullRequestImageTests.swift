@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -14,7 +14,7 @@
     private let address =
       "https://github.com/user-attachments/assets/12345678-aaaa-bbbb-cccc-123456789abc"
 
-    private func photo(in screen: OffscreenWindow<AnyView>) -> MacChatImageView? {
+    private func photo(in screen: OffscreenWindow<NSView>) -> MacChatImageView? {
       screen.allViews.compactMap { $0 as? MacChatImageView }.first { $0.photo != nil }
     }
 
@@ -34,11 +34,13 @@
         })
       var state = PullRequestFixture.detail
       state.body = "Before\n\n![A chart](\(address))\n\nAfter"
-      let screen = transcriptScreen(
+      let page = PullRequestImagePage(reader: reader, cache: ScopedImageCache())
+      defer { page.update(reader: nil) }
+      let screen = transcriptScreen { context in
         PullRequestDescriptionSection(
           state: state, extras: PullRequestSpy().extras, draft: .constant(nil)
-        )
-        .modifier(PullRequestImagePage(reader: reader, cache: ScopedImageCache())))
+        ).makeView(in: page.context(context))
+      }
       defer { screen.close() }
       #expect(try await screen.waitUntil { try screen.shows("Try Again") })
       let retry = try #require(
@@ -63,7 +65,7 @@
     }
 
     private func checkSaving(
-      _ image: MacChatImageView, bytes: Data, screen: OffscreenWindow<AnyView>,
+      _ image: MacChatImageView, bytes: Data, screen: OffscreenWindow<NSView>,
       expiresAtPanel: EditedValue<Int>
     ) async throws {
       let destination = FileManager.default.temporaryDirectory.appendingPathComponent(
@@ -110,15 +112,15 @@
       let comment = PullRequestCommentRow(
         id: "comment", author: "Reader", date: nil,
         body: "Before\n\n![A chart](\(address))\n\nAfter", url: nil)
-      func card(_ reader: PullRequestImageReader) -> AnyView {
-        AnyView(
-          PullRequestCommentCard(comment: comment, providerName: "Provider", hue: nil, open: nil)
-            .modifier(PullRequestImagePage(reader: reader, cache: cache)))
-      }
-      let screen = OffscreenWindow(card(old), width: 500, height: 420)
+      let page = PullRequestImagePage(reader: old, cache: cache)
+      let card = PullRequestCommentCard(
+        comment: comment, providerName: "Provider", hue: nil, open: nil)
+      let root = NativeSlot(content: card.makeView(in: page.context(.init())))
+      let screen = OffscreenWindow(root, width: 500, height: 420)
       defer { screen.close() }
       #expect(await screen.waitUntil { pending != nil })
-      screen.host.rootView = card(next)
+      page.update(reader: next)
+      root.content = card.makeView(in: page.context(.init()))
       #expect(try await screen.waitUntil { try screen.shows("Try Again") })
       pending?.resume()
       pending = nil

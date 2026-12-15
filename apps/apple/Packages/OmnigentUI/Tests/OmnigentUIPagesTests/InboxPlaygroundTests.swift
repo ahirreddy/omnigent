@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -20,7 +20,7 @@
     @Test("Return opens the selected request in its sheet, and Back returns")
     func openAndBack() throws {
       SystemSideEffects.reset()
-      let screen = OffscreenWindow(InboxTriagePlayground(), width: 900, height: 900)
+      let screen = OffscreenWindow(InboxTriagePlayground().makeView(), width: 900, height: 900)
       defer { screen.close() }
       try screen.press(keyCode: 36, characters: "\r")
       #expect(MainLoop.settle(until: { screen.window.attachedSheet != nil }))
@@ -31,7 +31,7 @@
     @Test("E answers the selected request in place, and the session needs you until all are")
     func approveInPlace() throws {
       SystemSideEffects.reset()
-      let screen = OffscreenWindow(InboxTriagePlayground(), width: 900, height: 900)
+      let screen = OffscreenWindow(InboxTriagePlayground().makeView(), width: 900, height: 900)
       defer { screen.close() }
       let items = InboxTriageSamples.state.items
       let answered = DecisionResponse.approve.summary

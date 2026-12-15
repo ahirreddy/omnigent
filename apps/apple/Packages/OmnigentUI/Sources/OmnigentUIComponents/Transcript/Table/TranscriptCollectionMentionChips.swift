@@ -1,28 +1,32 @@
 #if os(iOS)
   import CoreText
-  import SwiftUI
   import UIKit
 
   extension TranscriptTableTextMessage {
-    /// One accessory strip before the selectable text of a settled prompt.
-    var promptAccessory: TranscriptTableAccessory? {
-      guard role == .user, !row.isStreaming, row.awaitingAgentSince == nil,
-        !decoration.showsActions,
-        avatar == nil, belowBubble == nil, promptFold == nil, entries.count == 2,
-        case .accessory(let accessory) = entries[0], case .piece(let piece) = entries[1],
-        case .text = piece.content
+    /// A single attachment strip before a prompt or after an answer.
+    var messageAccessory: TranscriptTableAccessory? {
+      guard !row.isStreaming, entries.count >= 2 else { return nil }
+      let prompt = role == .user
+      if prompt {
+        guard !decoration.showsActions, supportsPromptStatus,
+          entries.count == (promptFold == nil ? 2 : 3)
+        else { return nil }
+      } else {
+        guard entries.count == (row.interrupted ? 3 : 2) else { return nil }
+      }
+      guard case .accessory(let accessory) = entries[prompt ? 0 : 1],
+        case .piece(let piece) = entries[prompt ? 1 : 0], case .text = piece.content
       else { return nil }
       switch accessory {
-      case .mentions(let paths) where !paths.isEmpty: return accessory
-      case .attachments(let files) where !files.isEmpty && files.allSatisfy({ $0.kind != .image }):
-        return accessory
+      case .mentions(let paths) where prompt && !paths.isEmpty: return accessory
+      case .attachments(let files) where !files.isEmpty: return accessory
       default: return nil
       }
     }
 
   }
 
-  struct TranscriptCollectionPromptLayout: Equatable {
+  struct TranscriptCollectionStripLayout: Equatable {
     let size: CGSize
     let frames: [CGRect]
 
@@ -80,7 +84,7 @@
     required init?(coder: NSCoder) { nil }
 
     func show(
-      _ paths: [UserPrompt.Mention], layout: TranscriptCollectionPromptLayout, font: UIFont,
+      _ paths: [UserPrompt.Mention], layout: TranscriptCollectionStripLayout, font: UIFont,
       locale: Locale, mirrored: Bool
     ) {
       var label = UserPrompt.attachedPathLabel(paths)
@@ -120,7 +124,7 @@
       func show(_ path: UserPrompt.Mention, font: UIFont, mirrored: Bool) {
         layer.cornerRadius = bounds.height / 2
         let edge = Theme.Spacing.small
-        icon.image = TranscriptCollectionPromptLayout.symbol(path, font: font)
+        icon.image = TranscriptCollectionStripLayout.symbol(path, font: font)
         let size = icon.image?.size ?? .zero
         let iconWidth = min(size.width, max(0, bounds.width - 2 * edge))
         let iconX = mirrored ? bounds.width - edge - iconWidth : edge
@@ -141,7 +145,7 @@
     func placeMentions(
       _ message: TranscriptTableTextMessage, frames: TranscriptCollectionTextFrames
     ) {
-      guard case .mentions(let paths) = message.promptAccessory, let frame = frames.promptStrip,
+      guard case .mentions(let paths) = message.messageAccessory, let frame = frames.strip,
         let chips = frames.stripLayout
       else {
         clearMentions()

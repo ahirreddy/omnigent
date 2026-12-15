@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -34,7 +34,7 @@
     @Test("Streaming formats a closed paragraph once and rebuilds it after a rewrite")
     func streamingFormattedPrefix() throws {
       let palette = MessageTextPalette(
-        MessageTextStyle(environment: EnvironmentValues(), code: MessageCodeFont()))
+        MessageTextStyle(environment: NativeViewContext(), code: MessageCodeFont()))
       let renderer = MessageTextStreamBuilder(palette: palette)
       let intro = "# Heading\n\nRead [this](https://example.org).\n\n"
       let samples = [
@@ -86,7 +86,7 @@
     @Test("Closing more blocks preserves their origin and rewriting a closed link replaces it")
     func formattedPrefixOrigin() {
       let palette = MessageTextPalette(
-        MessageTextStyle(environment: EnvironmentValues(), code: MessageCodeFont()))
+        MessageTextStyle(environment: NativeViewContext(), code: MessageCodeFont()))
       let renderer = MessageTextStreamBuilder(palette: palette)
       let source = "Read [this](https://example.org/first).\n\nSecond"
       let original = renderer.document(MarkdownParser.parse(source))
@@ -170,10 +170,20 @@
         ConversationViewState(
           header: TranscriptFixture.header, rows: [streamingAnswer("")]))
       let screen = transcriptScreen(
-        TextCellTableHost(conversation: conversation), width: textCellWidth, height: 900)
+        { context in
+          TableTranscriptHost(conversation: conversation, actions: ConversationActions()).makeView(
+            in: context)
+        }, width: textCellWidth, height: 900)
       defer { screen.close() }
       try await letTasksRun(screen)
       let controller = try tableController(of: screen)
+      let preparing = try textCell("a-stream-native", in: screen)
+      let status = try #require(preparing.accessoryViews.first as? TranscriptRespondingView)
+      let glyph = try #require(status.subviews.first { $0 is LoopingLayerHost })
+      #expect(glyph.frame.size == TypingIndicator.size)
+      #expect(preparing.runs.isEmpty && status.accessory == .preparing)
+      #expect(status.accessibilityLabel() == "Preparing a reply")
+      #expect(status.frame.minY == 0 && status.lineHeight > 0)
       let grid = "| File | Status |\n| --- | --- |\n| source | Ready |"
       for (text, expected) in [
         ("Sending text", TranscriptTableCellKind.text(.answer)),
@@ -188,12 +198,26 @@
         let index = try #require(controller.model.index(of: answer.id))
         let realized = try #require(controller.realizedCell(at: index))
         #expect(realized.kind == expected)
+        if text == "Sending text" {
+          #expect(realized === preparing && preparing.accessoryViews.first === status)
+          #expect(status.accessibilityLabel() == "Responding")
+          #expect(glyph.frame.size == LiveIndicator.size)
+          #expect(preparing.texts.first?.textView.string == text)
+        }
         if text == grid {
           let cell = try #require(realized as? TranscriptTableTextCell)
           #expect(cell.runs.count == 1 && cell.runs.first?.view is TranscriptTableGridView)
         }
         #expect(controller.model.height(at: index) == realized.idealHeight)
       }
+    }
+
+    private func streamingGridScreen(_ conversation: LiveConversation) -> OffscreenWindow<NSView> {
+      transcriptScreen(
+        { context in
+          TableTranscriptHost(conversation: conversation, actions: ConversationActions()).makeView(
+            in: context)
+        }, width: 520, height: 820)
     }
 
     @Test(
@@ -204,8 +228,7 @@
       let conversation = LiveConversation(
         ConversationViewState(
           header: TranscriptFixture.header, rows: [streamingAnswer(introduction)]))
-      let screen = transcriptScreen(
-        TextCellTableHost(conversation: conversation), width: 520, height: 820)
+      let screen = streamingGridScreen(conversation)
       defer { screen.close() }
       try await letTasksRun(screen)
       let cell = try textCell("a-stream-native", in: screen)

@@ -1,122 +1,188 @@
 #if os(macOS)
-  internal import SwiftUI
-  internal import os
+  import AppKit
+  import OmnigentPlatform
+  import os
 
-  /// One toolbar button per loaded extension with a popup, as in Chrome's toolbar.
-  struct BrowserExtensionButtons: View {
-    let model: BrowserTabModel
-    let environment: BrowserEnvironment
+  /// Toolbar buttons share the same popup route as extension keyboard commands.
+  final class BrowserExtensionButtons: NativeLayoutView, NSPopoverDelegate {
+    private let model: BrowserTabModel
+    private let environment: BrowserEnvironment
+    private let installed = NativeObservation()
+    private let requests = NativeObservation()
+    private var buttons: [BrowserButton] = []
+    private var items: [BrowserExtension] = []
+    private var popover: NSPopover?
+    private var presented: String?
 
-    var body: some View {
-      ForEach(model.toolbarExtensions) { item in
-        BrowserExtensionActionButton(item: item, model: model, environment: environment)
+    init(model: BrowserTabModel, environment: BrowserEnvironment) {
+      self.model = model
+      self.environment = environment
+      super.init(frame: .zero)
+      installed.bind {
+        model.toolbarExtensions
+      } update: { [weak self] in
+        self?.render($0)
+      }
+      attachmentDidChange = { [weak self] mounted in self?.attach(mounted) }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    private func attach(_ mounted: Bool) {
+      guard mounted else {
+        requests.cancel()
+        close()
+        return
+      }
+      let current = model.extensionPopupRequest
+      requests.bind { [model] in
+        model.extensionPopupRequest
+      } update: { [weak self] request in
+        guard let request, request != current else { return }
+        self?.show(request.extensionID)
+      }
+    }
+
+    private func render(_ next: [BrowserExtension]) {
+      close()
+      for button in buttons { button.removeFromSuperview() }
+      items = next
+      buttons = next.map { item in
+        let button = BrowserButton(
+          item.manifest?.actionTitle ?? item.name, icon: "puzzlepiece.extension",
+          identifier: "browser.extension.\(item.id)", style: .plain)
+        if let image = BrowserExtensionIcon.image(at: item.iconURL) {
+          image.size = CGSize(width: 16, height: 16)
+          button.image = image
+        }
+        button.pressed = { [weak self] in
+          guard let self else { return }
+          if presented == item.id { close() } else { show(item.id) }
+        }
+        addSubview(button)
+        return button
+      }
+      isHidden = items.isEmpty
+      invalidateMeasurement()
+    }
+
+    private func show(_ id: String) {
+      guard window != nil, presented != id, let index = items.firstIndex(where: { $0.id == id })
+      else { return }
+      close()
+      let button = buttons[index]
+      let popup = BrowserExtensionPopup(item: items[index], model: model, environment: environment)
+      let popover = NSPopover()
+      popover.contentViewController = popup
+      popover.behavior = .transient
+      popover.delegate = self
+      self.popover = popover
+      presented = id
+      popup.close = { [weak popover] in popover?.close() }
+      popover.show(relativeTo: button.bounds, of: button, preferredEdge: .maxY)
+    }
+
+    func popoverDidClose(_ notification: Notification) { close() }
+
+    private func close() {
+      guard let popover else { return }
+      self.popover = nil
+      presented = nil
+      popover.delegate = nil
+      (popover.contentViewController as? BrowserExtensionPopup)?.finish()
+      popover.close()
+    }
+
+    override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+      CGSize(width: CGFloat(buttons.count) * 26, height: 30)
+    }
+
+    override func arrange(in rect: CGRect) {
+      let width = rect.width / CGFloat(max(buttons.count, 1))
+      for (index, button) in buttons.enumerated() {
+        let position = isLayoutRightToLeft ? buttons.count - 1 - index : index
+        button.frame = CGRect(x: CGFloat(position) * width, y: 4, width: width, height: 22)
       }
     }
   }
 
-  /// An extension's action: its icon, opening its popup in a popover. Its `_execute_action`
-  /// shortcut opens the same popover through `BrowserTabModel.extensionPopupRequest`.
-  struct BrowserExtensionActionButton: View {
-    let item: BrowserExtension
-    let model: BrowserTabModel
-    let environment: BrowserEnvironment
-    @State private var showing = false
+  /// The extension page lives only for the popover's lifetime.
+  final class BrowserExtensionPopup: NSViewController {
+    private let item: BrowserExtension
+    private let model: BrowserTabModel
+    private let environment: BrowserEnvironment
+    private let observation = NativeObservation()
+    private var tab: (any BrowserTab)?
+    private var measurement: Task<Void, Never>?
+    var close: (() -> Void)?
 
-    var body: some View {
-      Button {
-        showing.toggle()
-      } label: {
-        Label {
-          Text(item.manifest?.actionTitle ?? item.name)
-        } icon: {
-          BrowserExtensionIcon(url: item.iconURL, size: 16)
-        }
-      }
-      .help(item.manifest?.actionTitle ?? item.name)
-      .popover(isPresented: $showing, arrowEdge: .bottom) {
-        BrowserExtensionPopup(item: item, model: model, environment: environment) {
-          showing = false
-        }
-      }
-      .onChange(of: model.extensionPopupRequest) { _, request in
-        if request?.extensionID == item.id { showing = true }
-      }
-      .accessibilityIdentifier("browser.extension.\(item.id)")
-    }
-  }
-
-  /// The extension's popup page in a Chromium tab of the page's profile, sized to its content
-  /// within Chrome's limits. The tab closes with the popover, or when the page closes itself.
-  struct BrowserExtensionPopup: View {
-    let item: BrowserExtension
-    let model: BrowserTabModel
-    let environment: BrowserEnvironment
-    let close: () -> Void
-    @State private var tab: (any BrowserTab)?
-    @State private var size = CGSize(width: 320, height: 200)
-    @State private var error: BrowserError?
-
-    /// Chrome's bounds for a popup.
     static let minimum = CGSize(width: 25, height: 25)
     static let maximum = CGSize(width: 800, height: 600)
 
-    var body: some View {
-      Group {
-        if let tab {
-          BrowserTabContent(tab: tab)
-        } else if let error {
-          Text(error.localizedDescription).padding().foregroundStyle(.secondary)
-        } else {
-          ProgressView()
-        }
-      }
-      .frame(width: size.width, height: size.height)
-      .task { await open() }
-      .onChange(of: tab?.state.isClosed ?? false) { _, closed in
-        if closed { close() }
-      }
-      .onDisappear {
-        tab?.close()
-        tab = nil
-      }
-      .accessibilityIdentifier("browser.extensionPopup")
+    init(item: BrowserExtension, model: BrowserTabModel, environment: BrowserEnvironment) {
+      self.item = item
+      self.model = model
+      self.environment = environment
+      super.init(nibName: nil, bundle: nil)
+      preferredContentSize = CGSize(width: 320, height: 200)
     }
 
-    private func open() async {
-      guard tab == nil, let url = item.popupURL else { return }
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override func loadView() {
+      let panel = NativeLayoutView(frame: CGRect(origin: .zero, size: preferredContentSize))
+      panel.identify("browser.extensionPopup")
+      view = panel
+      guard let url = item.popupURL else { return }
       do throws(BrowserError) {
         let engine = try environment.provider.engine(for: .chromium)
         let popup = try engine.makeTab(profile: model.browserProfile, initialURL: url)
         popup.delegate = environment.presenter
         tab = popup
-        await fit(popup)
+        panel.addSubview(BrowserPageContainer(page: popup.platformView))
+        observation.observe { [weak self] in
+          guard let self else { return }
+          if popup.state.isClosed {
+            close?()
+            return
+          }
+          if measurement == nil && !popup.state.isLoading && popup.state.url != nil {
+            measurement = Task { [weak self] in await self?.fit(popup) }
+          }
+        }
       } catch {
-        self.error = error
+        let label = BrowserLabel.browserLabel(error.localizedDescription, secondary: true, lines: 0)
+        label.alignment = .center
+        panel.addSubview(label)
       }
     }
 
-    /// Measures the page's preferred size once it has loaded, twice: the second pass sees the
-    /// layout at the first size.
+    func finish() {
+      observation.cancel()
+      measurement?.cancel()
+      measurement = nil
+      if let tab, !tab.state.isClosed { tab.close() }
+      tab = nil
+    }
+
+    /// A second measurement accounts for the page reflowing at its new width.
     private func fit(_ popup: any BrowserTab) async {
-      for _ in 0..<50 where popup.state.isLoading || popup.state.url == nil {
-        do {
-          try await Task.sleep(for: .milliseconds(100))
-        } catch {
-          return  // The popover went away.
-        }
-      }
       for _ in 0..<2 {
         do throws(BrowserError) {
+          guard !Task.isCancelled else { return }
           let value = try await popup.evaluateJavaScript(Self.measure)
-          guard case .array(let sides) = value, sides.count == 2,
+          guard !Task.isCancelled, case .array(let sides) = value, sides.count == 2,
             case .number(let width) = sides[0], case .number(let height) = sides[1]
           else { return }
-          size = CGSize(
+          guard width.isFinite, height.isFinite else { return }
+          preferredContentSize = CGSize(
             width: min(max(width, Self.minimum.width), Self.maximum.width),
             height: min(max(height, Self.minimum.height), Self.maximum.height))
         } catch {
           Logger.tabs.error(
-            "Sizing \(item.name, privacy: .public)'s popup failed: \(error.localizedDescription, privacy: .public)"
+            "Sizing \(self.item.name, privacy: .public)'s popup failed: \(error.localizedDescription, privacy: .public)"
           )
           return
         }

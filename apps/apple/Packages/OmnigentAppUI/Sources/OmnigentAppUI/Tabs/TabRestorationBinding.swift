@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import OmnigentCoreFFI
 import OmnigentRemoteBrowser
 import OmnigentStores
@@ -28,6 +29,55 @@ struct TabRestorationBinding {
       let viewer = connection.savedListViewerID
     else { return nil }
     return Scope(server: server, viewerID: viewer, confirmedSingleUser: false)
+  }
+
+  /// The lifetime of the workspace, independent of selection, layout and view replacement.
+  func observe(navigation: WindowPageSelection? = nil) async {
+    guard !Task.isCancelled else { return }
+    async let activity: Void = observeActivity()
+    var bound: Scope?
+    let lifecycle = SessionTabsLifecycle(session: session)
+    var known = SessionPresence()
+    var live = session.openSessionIDs
+    var previousMissing: Set<String> = []
+    var previousPages: WindowPages?
+    let changes = Observations {
+      (
+        scope, session.connection.showsSessions, lifecycle.presence,
+        lifecycle.missingSessions, session.tabs.liveSessionIDs,
+        navigation?.selection, session.tabs.page
+      )
+    }
+    for await (_, _, latest, missing, _, _, _) in changes {
+      guard !Task.isCancelled else { return }
+      bind(&bound)
+      if bound != nil { navigation?.reconcile(with: session.tabs, previous: &previousPages) }
+      if latest != known { lifecycle.reconcile(latest, known: &known) }
+      if missing != previousMissing {
+        lifecycle.suspendMissing(missing)
+        previousMissing = missing
+      }
+      // Reopen restored streams in this turn, before the next server event can arrive.
+      let wanted = session.tabs.liveSessionIDs
+      if live != wanted {
+        live = wanted
+        session.keepOpen(wanted)
+      }
+    }
+    await activity
+  }
+
+  /// Keep status updates independent of the tab strip's visibility and rendering.
+  private func observeActivity() async {
+    let changes = Observations {
+      session.tabs.current.map { store in
+        (store, store.busyIDs(session: session, browser: context.browser))
+      }
+    }
+    for await change in changes {
+      guard !Task.isCancelled else { return }
+      if let (store, busy) = change { store.noteBusy(busy) }
+    }
   }
 
   func bind(_ bound: inout Scope?) {
@@ -99,7 +149,7 @@ struct TabRestorationBinding {
       connection.sessionList.isLoaded, !connection.isShowingSavedList, !connection.isOffline
     {
       persistence.reconcileUnavailable(
-        connection.sessionList.sessionsByID.mapValues(\.isArchived), server: server,
+        connection.sessionList.archivedByID, server: server,
         viewerID: viewer)
     }
     tabs.loadSaved = {

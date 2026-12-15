@@ -1,5 +1,5 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
 import Testing
 
 @testable import OmnigentUIComponents
@@ -87,9 +87,15 @@ struct AttachmentPreviewTests {
           Attachment(id: "b", kind: .file, title: "notes.pdf", reference: "file_2"),
         ])
       let rendered = try RenderSupport.render(
-        MessageRowView(row: row, decoration: MessageDecoration())
-          .environment(\.attachmentPreviews, previews).padding(),
-        width: 720, scheme: .light, layout: .regular)
+        width: 720, scheme: .light, layout: .regular
+      ) { context in
+        let message = MessageRowView(row: row, decoration: MessageDecoration())
+        return NativeStack(
+          insets: .init(16),
+          views: [
+            message.makeView(in: context.setting(\.attachmentPreviews, previews))
+          ])
+      }
       try RenderSupport.write(
         rendered, name: embedded ? "message-attachments-embedded" : "message-attachments")
       #expect(rendered.size.height > 120)

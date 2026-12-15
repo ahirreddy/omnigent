@@ -1,4 +1,4 @@
-import SwiftUI
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
@@ -55,7 +55,7 @@ final class ComposerEditorActionViews {
     for control in [chord, dictate, expand] { control.removeFromSuperview() }
   }
 
-  func update(_ controls: ComposerEditorActions, environment: EnvironmentValues) {
+  func update(_ controls: ComposerEditorActions, environment: NativeViewContext) {
     if let command = controls.dictate {
       var enabled = environment
       enabled.isEnabled = environment.isEnabled && controls.dictateEnabled

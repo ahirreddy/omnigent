@@ -1,62 +1,10 @@
-public import SwiftUI
+public import OmnigentPlatform
 
-/// Liquid Glass for custom controls that float over the transcript: the composer card, the jump
-/// pill, HUDs and transient lists. Content (transcript rows, code, approval payloads and the
-/// decision dock) stays on opaque surfaces, and system bars bring their own glass.
-///
-/// The glass takes a little of the theme's canvas, so it reads as part of the palette. Under
-/// Reduce Transparency it becomes the theme's opaque surface. Under Increase Contrast it is
-/// tinted nearly opaque and gains a border, so text on it keeps its contrast minimum whatever
-/// scrolls beneath.
-public struct GlassSurface<SurfaceShape: InsettableShape>: ViewModifier {
-  let shape: SurfaceShape
-  let isInteractive: Bool
-  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-  @Environment(\.colorSchemeContrast) private var contrast
-  @Environment(\.flattensGlass) private var flattensGlass
-  @Environment(\.self) private var environment
-
-  /// Creates the modifier.
-  /// - Parameters:
-  ///   - shape: The glass's shape.
-  ///   - isInteractive: Whether the glass responds to touch and pointer, as a control.
-  public init(shape: SurfaceShape, isInteractive: Bool = false) {
-    self.shape = shape
-    self.isInteractive = isInteractive
-  }
-
-  /// The glass, or the solid surface.
-  public func body(content: Content) -> some View {
-    let increased = contrast == .increased
-    if reduceTransparency {
-      content
-        .background(ThemeColor.surface, in: shape)
-        .overlay { border(lineWidth: increased ? 1.5 : 0.5) }
-    } else if flattensGlass {
-      content
-        .background {
-          let tint = GlassStyle.tintOpacity(increased: increased)
-          ZStack {
-            shape.fill(.regularMaterial)
-            shape.fill(ThemeColor.surface.opacity(tint))
-          }
-        }
-        .overlay { border(lineWidth: increased ? 1.5 : 0.5) }
-    } else {
-      content
-        .glassEffect(GlassStyle.glass(in: environment, isInteractive: isInteractive), in: shape)
-        .overlay {
-          if increased { border(lineWidth: 1.5) }
-        }
-    }
-  }
-
-  /// The outline drawn over the content. It takes no clicks: on a 1x display a capsule's stroke
-  /// hit-tests along its middle line, which swallowed clicks on the controls beneath.
-  private func border(lineWidth: CGFloat) -> some View {
-    shape.strokeBorder(ThemeColor.border, lineWidth: lineWidth).allowsHitTesting(false)
-  }
-}
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// The glass the components use, from the environment's theme and accessibility settings.
 nonisolated enum GlassStyle {
@@ -64,14 +12,6 @@ nonisolated enum GlassStyle {
   /// ``contrastBackgrounds(canvas:surface:foreground:increased:)`` checks text against the result.
   static func tintOpacity(increased: Bool) -> Double {
     increased ? 0.85 : 0.4
-  }
-
-  /// The regular glass with the theme's surface as its tint.
-  @MainActor static func glass(in environment: EnvironmentValues, isInteractive: Bool) -> Glass {
-    let increased = environment.colorSchemeContrast == .increased
-    let tint = ThemeColor.surface.resolve(in: environment).opacity(
-      tintOpacity(increased: increased))
-    return Glass.regular.tint(tint).interactive(isInteractive)
   }
 
   /// What text on tinted glass sits on: the tint over the bare canvas, and over dense content
@@ -89,35 +29,211 @@ nonisolated enum GlassStyle {
   static let denseContent = 0.25
 }
 
-extension View {
-  /// Liquid Glass in `shape`, themed, and solid under Reduce Transparency.
-  /// - Parameters:
-  ///   - shape: The glass's shape.
-  ///   - isInteractive: Whether it responds to touch and pointer, as a control.
-  /// - Returns: The view on glass.
-  public func glassSurface(
-    in shape: some InsettableShape = Capsule(), isInteractive: Bool = false
-  ) -> some View {
-    modifier(GlassSurface(shape: shape, isInteractive: isInteractive))
+extension NativeViewContext {
+  private enum FlatGlass: NativeContextKey {
+    static let defaultValue = false
   }
 
-  /// How glass appears and disappears: materializing, or at once under Reduce Motion.
-  /// - Returns: The view with its glass transition.
-  public func glassTransition() -> some View {
-    modifier(GlassTransition())
+  /// Draw a material when rendering without a window server.
+  public var flattensGlass: Bool {
+    get { self[FlatGlass.self] }
+    set { self[FlatGlass.self] = newValue }
   }
 }
 
-private struct GlassTransition: ViewModifier {
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-  func body(content: Content) -> some View {
-    content.glassEffectTransition(reduceMotion ? .identity : .materialize)
+/// A non-intercepting surface behind a native control or workspace.
+public final class ThemeBackdrop: NativeView {
+  /// The surface's role determines its material and placement of the theme gradient.
+  public enum Style: Equatable {
+    case canvas
+    case bar
+    case sidebar
+    case card(tint: ThemeColor? = nil, stroke: ThemeColor? = nil)
+    case glass(interactive: Bool = false)
   }
-}
 
-extension EnvironmentValues {
-  /// Draws ``GlassSurface`` as a material instead of Liquid Glass. Offscreen renders that bypass
-  /// the window server (`cacheDisplay`) draw neither glass nor the content inside it.
-  @Entry var flattensGlass = false
+  private struct Appearance: Equatable {
+    let style: Style
+    let palette: ThemePalette
+    let dark: Bool
+    let contrast: Bool
+    let solid: Bool
+    let flat: Bool
+    let radius: CGFloat
+  }
+
+  private var last: Appearance?
+  private var gradient: CAGradientLayer?
+  private var material: NativeView?
+  private var background: CALayer {
+    #if os(macOS)
+      guard let layer else { preconditionFailure("A backdrop must be layer-backed") }
+    #endif
+    return layer
+  }
+
+  /// Creates a backdrop ready to size with its parent.
+  public init(_ style: Style, in context: NativeViewContext, radius: CGFloat = 0) {
+    super.init(frame: .zero)
+    #if os(macOS)
+      wantsLayer = true
+      setAccessibilityElement(false)
+      autoresizingMask = [.width, .height]
+    #else
+      isUserInteractionEnabled = false
+      autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    #endif
+    configure(style, in: context, radius: radius)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  #if os(macOS)
+    public override var isFlipped: Bool { true }
+    public override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    public override func layout() {
+      super.layout()
+      resize()
+    }
+  #else
+    public override func layoutSubviews() {
+      super.layoutSubviews()
+      resize()
+    }
+  #endif
+
+  private func configureBackground(_ next: Appearance, in context: NativeViewContext) {
+    let palette = next.palette
+    if next.style == .sidebar {
+      let canvas = next.solid ? palette.canvas ?? ThemeColor.surface.resolve(in: context) : nil
+      background.backgroundColor = (palette.sidebarTint ?? canvas)?.cgColor
+      if let wash = palette.sidebarWash {
+        let tint = CAGradientLayer()
+        tint.colors = [NativeColor.clear.cgColor, wash.cgColor]
+        tint.locations = [0.35, 1]
+        gradient = tint
+        background.addSublayer(tint)
+      }
+    } else {
+      #if os(macOS)
+        let fallback = NSColor.windowBackgroundColor
+      #else
+        let fallback = UIColor.systemBackground
+      #endif
+      background.backgroundColor = (palette.canvas ?? fallback).resolved(in: context).cgColor
+      if next.style == .canvas && palette.canvasGlow && next.dark && !next.contrast && !next.solid {
+        let glow = CAGradientLayer()
+        glow.type = .radial
+        glow.colors = [
+          NativeColor.white.withAlphaComponent(0.06).cgColor,
+          NativeColor.white.withAlphaComponent(0).cgColor,
+        ]
+        glow.startPoint = CGPoint(x: 0.5, y: 0.5)
+        glow.endPoint = CGPoint(x: 1, y: 1)
+        gradient = glow
+        background.addSublayer(glow)
+      }
+    }
+  }
+
+  /// Updates only on changes to the visible appearance.
+  public func configure(_ style: Style, in context: NativeViewContext, radius: CGFloat = 0) {
+    let next = Appearance(
+      style: style, palette: context.omnigentTheme.palette(for: context.colorScheme),
+      dark: context.isDark, contrast: context.colorSchemeContrast == .increased,
+      solid: context.accessibilityReduceTransparency, flat: context.flattensGlass, radius: radius)
+    guard next != last else { return }
+    last = next
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    defer { CATransaction.commit() }
+    material?.removeFromSuperview()
+    material = nil
+    gradient?.removeFromSuperlayer()
+    gradient = nil
+    background.cornerRadius = radius
+    background.cornerCurve = .continuous
+    background.masksToBounds = true
+    background.borderWidth = 0
+    background.backgroundColor = nil
+    switch style {
+    case .bar, .canvas, .sidebar:
+      configureBackground(next, in: context)
+    case .card(let tint, let stroke):
+      let color = ThemeColor.surface.resolve(in: context)
+      if let tint {
+        background.backgroundColor =
+          SRGB(color).mixed(
+            with: SRGB(tint.resolve(in: context)), by: next.solid ? 0.04 : 0.05
+          ).color.cgColor
+      } else {
+        background.backgroundColor = color.cgColor
+      }
+      background.borderColor = (stroke ?? .border).resolve(in: context).cgColor
+      background.borderWidth = next.contrast ? 1.5 : 0.5
+    case .glass(let interactive):
+      let color = ThemeColor.surface.resolve(in: context)
+      if next.solid {
+        background.backgroundColor = color.cgColor
+      } else {
+        installGlass(next, color: color, interactive: interactive)
+      }
+      if next.contrast || next.flat || next.solid {
+        background.borderColor = ThemeColor.border.resolve(in: context).cgColor
+        background.borderWidth = next.contrast ? 1.5 : 0.5
+      }
+    }
+    resize()
+  }
+
+  private func installGlass(_ appearance: Appearance, color: NativeColor, interactive: Bool) {
+    let tint = color.applyingOpacity(GlassStyle.tintOpacity(increased: appearance.contrast))
+    #if os(macOS)
+      if appearance.flat {
+        let effect = NSVisualEffectView()
+        effect.material = .popover
+        effect.blendingMode = .withinWindow
+        effect.wantsLayer = true
+        effect.layer?.backgroundColor = tint.cgColor
+        material = effect
+      } else {
+        let effect = NSGlassEffectView()
+        effect.cornerRadius = appearance.radius
+        effect.tintColor = tint
+        if #available(macOS 27, *) { effect.effectIsInteractive = interactive }
+        material = effect
+      }
+    #else
+      if appearance.flat {
+        let effect = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
+        effect.contentView.backgroundColor = tint
+        material = effect
+      } else {
+        let glass = UIGlassEffect(style: .regular)
+        glass.tintColor = tint
+        glass.isInteractive = interactive
+        let effect = UIVisualEffectView(effect: glass)
+        effect.cornerConfiguration = .corners(radius: .fixed(appearance.radius))
+        material = effect
+      }
+    #endif
+    if let material { addSubview(material) }
+  }
+
+  private func resize() {
+    material?.frame = bounds
+    guard let gradient else { return }
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    if gradient.type == .radial {
+      let radius = max(bounds.width, bounds.height) * 0.56
+      gradient.frame = CGRect(
+        x: bounds.midX - radius, y: bounds.height * 0.46 - radius,
+        width: 2 * radius, height: 2 * radius)
+    } else {
+      gradient.frame = bounds
+    }
+    CATransaction.commit()
+  }
 }

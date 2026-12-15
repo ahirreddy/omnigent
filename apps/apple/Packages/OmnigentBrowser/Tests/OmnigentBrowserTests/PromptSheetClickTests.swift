@@ -1,31 +1,22 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
 
   @testable import OmnigentBrowser
-
-  /// A tab's page in a SwiftUI window, so its prompts open as sheets on a window that takes events.
-  private struct TabPage: NSViewRepresentable {
-    let page: NSView
-
-    func makeNSView(context: Context) -> NSView { page }
-    func updateNSView(_ view: NSView, context: Context) {}
-  }
 
   /// A presenter whose tab is in an offscreen window, with alerts opening as real sheets.
   @MainActor
   private struct SheetPage {
     let fixture: PresenterFixture
-    let screen: OffscreenWindow<TabPage>
+    let screen: OffscreenWindow<NSView>
 
     init(
       profile: BrowserProfile = .server("sheets"),
       credentials: any BrowserCredentialStore = InMemoryBrowserCredentialStore()
     ) throws {
       fixture = try PresenterFixture(profile: profile, credentials: credentials)
-      screen = OffscreenWindow(TabPage(page: fixture.tab.platformView), width: 600, height: 400)
+      screen = OffscreenWindow(fixture.tab.platformView, width: 600, height: 400)
       SystemSideEffects.showAlertSheets()
     }
 

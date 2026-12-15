@@ -1,7 +1,8 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+
+  @testable import OmnigentUIComponents
 
   /// Input a pointer or trackpad would cause, sent to a hosted view without moving the real pointer
   /// or starting a system drag.
@@ -26,7 +27,7 @@
       var pending = [root]
       var frames: [CGRect] = []
       while let view = pending.popLast() {
-        if String(describing: Swift.type(of: view)) == "KeyViewProxy" {
+        if let button = view as? NSButton, button.isEnabled, !button.isHiddenOrHasHiddenAncestor {
           frames.append(view.convert(view.bounds, to: nil))
         }
         pending.append(contentsOf: view.subviews)
@@ -113,7 +114,7 @@
     }
   }
 
-  /// A trackpad pinch as AppKit reports one; only an event like this reaches `MagnifyGesture`,
+  /// A trackpad pinch delivered to the native magnification recognizer,
   /// since AppKit won't build one for a window off every display.
   nonisolated final class PinchEventStub: NSEvent {
     nonisolated(unsafe) private var target: NSWindow?
@@ -121,9 +122,14 @@
     nonisolated(unsafe) private var pinchPhase: NSEvent.Phase = []
     nonisolated(unsafe) private var amount: CGFloat = 0
 
-    convenience init(window: NSWindow, location: NSPoint, phase: NSEvent.Phase, amount: CGFloat) {
+    nonisolated(unsafe) private var number = 0
+
+    @MainActor convenience init(
+      window: NSWindow, location: NSPoint, phase: NSEvent.Phase, amount: CGFloat
+    ) {
       self.init()
       unsafe target = window
+      unsafe number = window.windowNumber
       unsafe self.location = location
       unsafe pinchPhase = phase
       unsafe self.amount = amount
@@ -131,7 +137,7 @@
 
     override var type: NSEvent.EventType { .magnify }
     override var window: NSWindow? { unsafe target }
-    override var windowNumber: Int { unsafe target?.windowNumber ?? 0 }
+    override var windowNumber: Int { unsafe number }
     override var locationInWindow: NSPoint { unsafe location }
     override var phase: NSEvent.Phase { unsafe pinchPhase }
     override var magnification: CGFloat { unsafe amount }
@@ -169,7 +175,12 @@
         window: window, location: root.convert(point, to: nil), string: text)
       _ = destination.draggingEntered(info)
       settle(0.02)
-      _ = destination.draggingUpdated(info)
+      // Native sidebar cells accept on entry. NSView's default update requires a real drag session.
+      if !(destination is MacSidebarProjectCell || destination is MacSidebarSessionCell
+        || destination is MacSidebarHeadingCell)
+      {
+        _ = destination.draggingUpdated(info)
+      }
       settle(0.02)
       return (destination, info)
     }

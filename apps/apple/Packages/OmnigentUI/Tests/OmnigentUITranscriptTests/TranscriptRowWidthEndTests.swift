@@ -1,8 +1,8 @@
 import Foundation
-import SwiftUI
 import Testing
 
 @testable import OmnigentUIComponents
+@testable import OmnigentUITestSupport
 
 /// The transcript's end as its scroll geometry was last seen, and a follower's return to it.
 extension TranscriptRowWidthTests {
@@ -115,7 +115,7 @@ extension TranscriptRowWidthTests {
     end(state, reached: true)
     returnToRunLoop()
     #expect(scrolls.all.count == 4)
-    // SwiftUI computes a geometry away from the end, and runs no action for it.
+    // The viewport moves away from the end without reporting a change.
     _ = state.sees(end: .away)
     #expect(scrolls.all.count == 4)
     returnToRunLoop()

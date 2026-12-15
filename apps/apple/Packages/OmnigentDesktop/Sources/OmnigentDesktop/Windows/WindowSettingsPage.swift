@@ -1,5 +1,4 @@
-public import Foundation
-public import SwiftUI
+import Foundation
 
 /// A server window's Settings page, as Omnigent > Settings and the menu bar reach it.
 public struct WindowSettingsPage {
@@ -57,20 +56,5 @@ final class WindowSettingsPages {
 
   func showInNextWindow() {
     awaitsWindow = true
-  }
-}
-
-extension View {
-  /// Lets Omnigent > Settings and the menu bar show Settings in this server window. Apply it
-  /// beside `View.serverWindow(_:desktop:...)`, which forgets the page when the window closes.
-  /// - Parameters:
-  ///   - instance: The window's instance.
-  ///   - desktop: The shell services.
-  ///   - page: The window's Settings page.
-  /// - Returns: The configured view.
-  public func serverWindowSettings(
-    _ instance: UUID, desktop: DesktopController, page: WindowSettingsPage
-  ) -> some View {
-    onAppear { desktop.registry.setSettingsPage(for: instance, page) }
   }
 }

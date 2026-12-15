@@ -1,5 +1,5 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
   final class MobileTabStripMarks: UIView {
@@ -17,7 +17,7 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func show(_ status: TabStatus, environment: EnvironmentValues) {
+    func show(_ status: TabStatus, environment: NativeViewContext) {
       let isBusy = status == .running || status == .loading
       isHidden = status == .none
       if isBusy && !environment.accessibilityReduceMotion {
@@ -58,7 +58,7 @@
         glyph.image = UIImage(
           systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: 10))
         glyph.tintColor =
-          status == .failed ? UIColor(Theme.failure.resolve(in: environment)) : .secondaryLabel
+          status == .failed ? Theme.failure.resolve(in: environment) : .secondaryLabel
       }
       setNeedsLayout()
     }

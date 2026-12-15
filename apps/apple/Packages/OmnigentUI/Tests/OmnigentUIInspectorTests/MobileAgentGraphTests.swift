@@ -1,6 +1,6 @@
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   import UIKit
 
@@ -12,9 +12,9 @@
       var state = tree()
       var opened: [String] = []
       func graph() -> AgentTreeGraph { AgentTreeGraph(state: state, open: { opened.append($0) }) }
-      let host = UIHostingController(rootView: graph())
+      let host = graph().makeView()
       let window = try InProcessWindow(
-        controller: host, width: regular ? 800 : 340, height: 400,
+        view: host, width: regular ? 800 : 340, height: 400,
         horizontalSizeClass: regular ? .regular : .compact)
       defer { window.close() }
       await window.settle()
@@ -39,7 +39,7 @@
       state.nodes[state.nodes.count - 1].activity = .failed
       state.nodes[state.nodes.count - 1].statusLabel = "Failed"
       state.nodes[state.nodes.count - 1].statusDetail = "Check failed"
-      host.rootView = graph()
+      graph().update(host, in: .init())
       await window.settle()
       #expect(try button("worker-39", window: window) === last)
       #expect(last.accessibilityLabel == "Worker 39, Failed")
@@ -52,7 +52,7 @@
 
     @Test func disabledGraphStillAllowsNavigation() async throws {
       let window = try InProcessWindow(
-        AgentTreeGraph(state: tree(), open: nil), width: 400, height: 480)
+        view: AgentTreeGraph(state: tree(), open: nil).makeView(), width: 400, height: 480)
       defer { window.close() }
       await window.settle()
       let card = try button("worker-4", window: window)

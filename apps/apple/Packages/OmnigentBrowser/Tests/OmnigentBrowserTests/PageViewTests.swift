@@ -2,7 +2,6 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentBrowser
@@ -46,7 +45,7 @@
   @Suite("Page view, off screen", .serialized)
   struct PageViewTests {
     private func page(_ fixture: ControllerFixture, toolbar: Bool = false)
-      -> OffscreenWindow<BrowserView>
+      -> OffscreenWindow<NSView>
     {
       OffscreenWindow(
         BrowserView(controller: fixture.controller, showsToolbar: toolbar), width: 800, height: 500)
@@ -73,12 +72,12 @@
       fixture.presenter.tab(
         tab, didRequest: .certificateError(try fixture.certificate { answers.append($0) }))
       await screen.catchUp()
-      #expect(screen.drawnButtons.count == 2)
+      #expect(screen.buttons.count == 2)
       #expect(try screen.shows("Your connection is not private"))
       #expect(try screen.shows("bad.example may be impersonating the real site. Expired."))
       #expect(try screen.shows("Certificate: bad.example, issued by Nobody. Error -201."))
       #expect(try screen.shows("Proceed to bad.example (unsafe)"))
-      try screen.clickDrawnButton(at: 0)
+      try screen.clickButton(at: 0)
       await screen.catchUp()
       #expect(answers == [false])
       #expect(fixture.presenter.interstitial(for: tab) == nil)
@@ -86,7 +85,7 @@
       fixture.presenter.tab(
         tab, didRequest: .certificateError(try fixture.certificate { answers.append($0) }))
       await screen.catchUp()
-      try screen.clickDrawnButton(at: 1)
+      try screen.clickButton(at: 1)
       await screen.catchUp()
       #expect(answers == [false, true])
     }
@@ -101,12 +100,12 @@
       fixture.presenter.tab(
         tab, didRequest: .certificateError(try fixture.certificate(overridable: false)))
       await screen.catchUp()
-      #expect(screen.drawnButtons.count == 1)
+      #expect(screen.buttons.count == 1)
       fixture.presenter.resolveInterstitial(for: tab, proceed: false)
       fixture.presenter.allowsCertificateOverrides = false
       fixture.presenter.tab(tab, didRequest: .certificateError(try fixture.certificate()))
       await screen.catchUp()
-      #expect(screen.drawnButtons.count == 1)
+      #expect(screen.buttons.count == 1)
     }
 
     @Test("a blocked popup can be opened anyway or dismissed")
@@ -120,23 +119,23 @@
       let target = try testURL("https://popup.example/")
       tab.state.lastBlockedPopup = BrowserBlockedPopup(url: target, reason: "no gesture")
       await screen.catchUp()
-      #expect(screen.drawnButtons.count == 2)
+      #expect(screen.buttons.count == 2)
       #expect(try screen.shows("Popup blocked: https://popup.example/"))
-      try screen.clickDrawnButton(at: 0)
+      try screen.clickButton(at: 0)
       await screen.catchUp()
       #expect(tab.state.lastBlockedPopup == nil)
       #expect(fixture.provider.engines[.chromium]?.tabs.last?.state.url == target)
 
       tab.state.lastBlockedPopup = BrowserBlockedPopup(url: target, reason: "no gesture")
       await screen.catchUp()
-      try screen.clickDrawnButton(at: 1)
+      try screen.clickButton(at: 1)
       await screen.catchUp()
       #expect(tab.state.lastBlockedPopup == nil)
 
       // Nothing to open without an address, so only Dismiss is offered.
       tab.state.lastBlockedPopup = BrowserBlockedPopup(url: nil, reason: "no gesture")
       await screen.catchUp()
-      #expect(screen.drawnButtons.count == 1)
+      #expect(screen.buttons.count == 1)
     }
 
     @Test("an engine that won't start offers WebKit and a retry")
@@ -150,12 +149,12 @@
         Issue.record("expected the unavailable panel")
         return
       }
-      #expect(screen.drawnButtons.count == 2)
+      #expect(screen.buttons.count == 2)
       #expect(try screen.shows("Chromium is unavailable"))
       #expect(try screen.shows("Use System (WebKit)"))
 
       // Retry stays on the failed engine until it recovers.
-      try screen.clickDrawnButton(at: 1)
+      try screen.clickButton(at: 1)
       await screen.catchUp()
       guard case .engineUnavailable = fixture.controller.content else {
         Issue.record("retry should still fail")
@@ -163,7 +162,7 @@
       }
       #expect(fixture.provider.requests.filter { $0 == .chromium }.count >= 2)
 
-      try screen.clickDrawnButton(at: 0)
+      try screen.clickButton(at: 0)
       await screen.catchUp()
       #expect(fixture.controller.activeEngine == .system)
     }
@@ -175,9 +174,9 @@
       let screen = page(fixture)
       defer { screen.close() }
       await screen.catchUp()
-      #expect(screen.drawnButtons.count == 1)
+      #expect(screen.buttons.count == 1)
       fixture.provider.failures[.system] = nil
-      try screen.clickDrawnButton(at: 0)
+      try screen.clickButton(at: 0)
       await screen.catchUp()
       #expect(fixture.controller.activeEngine == .system)
     }
@@ -214,7 +213,7 @@
   @MainActor
   @Suite("Browser toolbar, off screen", .serialized)
   struct BrowserToolbarViewTests {
-    private func toolbar(_ fixture: ControllerFixture) -> OffscreenWindow<BrowserView> {
+    private func toolbar(_ fixture: ControllerFixture) -> OffscreenWindow<NSView> {
       OffscreenWindow(BrowserView(controller: fixture.controller), width: 800, height: 400)
     }
 
@@ -297,15 +296,18 @@
       let fixture = try ControllerFixture()
       fixture.provider.failures[.chromium] = .engineFailedToStart(.chromium, reason: "boom")
       let screen = OffscreenWindow(
-        Form {
-          BrowserEngineSettingsView(preferences: fixture.preferences, provider: fixture.provider)
-        }, width: 500, height: 200)
+        BrowserSettingsHost(
+          BrowserSettingsSections.engine(
+            preferences: fixture.preferences, provider: fixture.provider),
+          footer: BrowserSettingsSections.engineFooter(preferences: fixture.preferences)),
+        width: 500, height: 200)
       defer { screen.close() }
       await screen.catchUp()
       #expect(try screen.shows("boom"))
       #expect(try screen.shows("Default: Chromium. Open browser panes switch too."))
-      let menu = try screen.popupMenu()
-      try screen.choose(BrowserEngineKind.system.displayName, in: menu)
+      let picker = try #require(screen.allViews.compactMap { $0 as? NSPopUpButton }.first)
+      picker.selectItem(withTitle: BrowserEngineKind.system.displayName)
+      #expect(picker.sendAction(picker.action, to: picker.target))
       await screen.catchUp()
       #expect(fixture.preferences.engine == .system)
       #expect(try !screen.shows("boom"))

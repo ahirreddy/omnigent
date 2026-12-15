@@ -1,18 +1,20 @@
 #if canImport(UIKit)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
-  struct MobileAgentTreeList: UIViewControllerRepresentable {
+  struct MobileAgentTreeList: NativeControlConfiguration {
     let state: AgentTreeState
     let collapsed: Set<String>
     let open: (@MainActor (String) -> Void)?
     let toggle: @MainActor (String) -> Void
 
-    func makeUIViewController(context: Context) -> MobileAgentTreeController {
+    typealias Coordinator = Void
+    typealias Control = MobileAgentTreeController
+    func makeControl(context: Context) -> MobileAgentTreeController {
       MobileAgentTreeController(style: .plain)
     }
 
-    func updateUIViewController(_ controller: MobileAgentTreeController, context: Context) {
+    func refresh(_ controller: MobileAgentTreeController, context: Context) {
       controller.update(self, style: AgentTreeCellStyle(environment: context.environment))
     }
   }
@@ -20,7 +22,7 @@
   final class MobileAgentTreeController: UITableViewController {
     private var rows: [AgentTreeListRow.ID: AgentTreeListRow] = [:]
     private var displayed: MobileAgentTreeList?
-    private var style = AgentTreeCellStyle(environment: EnvironmentValues())
+    private var style = AgentTreeCellStyle(environment: NativeViewContext())
     private lazy var source = UITableViewDiffableDataSource<Int, AgentTreeListRow.ID>(
       tableView: tableView
     ) { [weak self] table, indexPath, id in
@@ -44,7 +46,7 @@
         var content = cell.defaultContentConfiguration()
         content.text = row.message
         content.textProperties.font = .preferredFont(forTextStyle: .caption1)
-        content.textProperties.color = row == .hint ? .secondaryLabel : UIColor(style.failure)
+        content.textProperties.color = row == .hint ? .secondaryLabel : style.failure
         if case .error = row {
           content.image = UIImage(systemName: "exclamationmark.triangle")
           content.imageProperties.tintColor = content.textProperties.color

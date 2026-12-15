@@ -1,11 +1,12 @@
 public import AppKit
 import Observation
+import OmnigentPlatform
 
 /// The menu bar icon follows service and unread state independently of workspace layout.
 @MainActor
 public final class OmnigentStatusItem: NSObject, NSPopoverDelegate {
   private let desktop: DesktopController
-  private let sessions: any MenuBarSessionSource
+  private let sessions: (any MenuBarSessionSource)?
   private let openWorkspace: (ServerWindowID) -> Void
   private let showSettings: () -> Void
   private var visibility: NSKeyValueObservation?
@@ -15,7 +16,7 @@ public final class OmnigentStatusItem: NSObject, NSPopoverDelegate {
 
   /// Installs the item when the user's menu bar preference is enabled.
   public init(
-    desktop: DesktopController, sessions: any MenuBarSessionSource,
+    desktop: DesktopController, sessions: (any MenuBarSessionSource)? = nil,
     openWorkspace: @escaping (ServerWindowID) -> Void, showSettings: @escaping () -> Void
   ) {
     self.desktop = desktop
@@ -36,9 +37,7 @@ public final class OmnigentStatusItem: NSObject, NSPopoverDelegate {
       guard desktop.localServerPreferences.showsMenuBarExtra else {
         return nil as MenuBarLabelState?
       }
-      return MenuBarLabelState(
-        isServerRunning: desktop.localServer.server.endpoint != nil,
-        unreadCount: sessions.unreadCount)
+      return OmnigentMenuBarLabel.state(for: desktop, sessions: sessions)
     } onChange: { [weak self] in
       Task { @MainActor in self?.observe() }
     }
@@ -53,13 +52,9 @@ public final class OmnigentStatusItem: NSObject, NSPopoverDelegate {
       item = nil
       return
     }
-    let button = (item ?? install()).button
-    button?.image = OmnigentMenuBarLabel.icon(isServerRunning: state.isServerRunning)
-    let count = state.unreadCount
-    button?.title = count > 0 ? count.formatted() : ""
-    button?.imagePosition = count > 0 ? .imageLeading : .imageOnly
-    button?.setAccessibilityLabel(
-      count > 0 ? String(localized: "Omnigent, \(count) need you") : "Omnigent")
+    if let button = (item ?? install()).button {
+      OmnigentMenuBarLabel.update(button, state: state)
+    }
   }
 
   private func install() -> NSStatusItem {
@@ -73,7 +68,7 @@ public final class OmnigentStatusItem: NSObject, NSPopoverDelegate {
     visibility = item.observe(\.isVisible, options: .new) { [weak self] _, _ in
       Task { @MainActor in
         guard let self, self.item?.isVisible == false else { return }
-        self.desktop.localServerPreferences.showsMenuBarExtra = false
+        Self.isInserted(self.desktop.localServerPreferences).value = false
       }
     }
     return item

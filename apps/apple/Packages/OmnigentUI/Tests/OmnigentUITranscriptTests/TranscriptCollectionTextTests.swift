@@ -1,6 +1,6 @@
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   import UIKit
 
@@ -67,7 +67,7 @@
       #expect(view.idealHeight(at: textRowWidth) >= label.frame.maxY + Theme.Spacing.row)
     }
 
-    @Test("Text rows draw settled answers and prompts; other messages stay SwiftUI's")
+    @Test("Text rows draw settled answers and prompts; other messages stay the reference")
     func whichRowsDraw() throws {
       let style = textRowStyle()
       func draws(_ message: Row, _ decoration: MessageDecoration = MessageDecoration()) -> Bool {
@@ -91,10 +91,18 @@
       #expect(!draws(TranscriptFixture.answer("middle", "First\n\n$$\nx\n$$\n\nLast")))
       var interrupted = TranscriptFixture.answer("i", "Partial")
       interrupted.interrupted = true
-      #expect(!draws(interrupted))
-      #expect(!draws(TranscriptFixture.user("long", String(repeating: "word ", count: 3_000))))
-      // Off, or in CLI style, every row is SwiftUI's.
-      let off = textRowStyle { $0.messageTextRenderer = .swiftUI }
+      #expect(draws(interrupted))
+      interrupted.id = "interrupted-with-file"
+      interrupted.attachments = [
+        Attachment(id: "output", kind: .file, title: "Notes", reference: "notes")
+      ]
+      #expect(draws(interrupted))
+      interrupted.id = "interrupted-with-image"
+      interrupted.attachments[0].kind = .image
+      #expect(draws(interrupted))
+      #expect(draws(TranscriptFixture.user("long", String(repeating: "word ", count: 3_000))))
+      // Plain output uses the general row layout.
+      let off = textRowStyle { $0.transcriptAppearance.outputRendering = .plain }
       #expect(off.message(for: textRow(TranscriptFixture.answer("a", "Text")), version: 0) == nil)
     }
 
@@ -102,7 +110,7 @@
     func dynamicType() throws {
       let answer = TranscriptFixture.answer("a-type", "A paragraph that wraps onto more lines.")
       let regular = textRowStyle()
-      let large = textRowStyle { $0.dynamicTypeSize = .accessibility2 }
+      let large = textRowStyle { $0.dynamicTypeSize = .init(.accessibilityLarge) }
       #expect(large.ramp.body > regular.ramp.body + 6)
       let message = try #require(regular.message(for: textRow(answer), version: 0))
       let small = try #require(regular.measuredHeight(of: message, width: textRowWidth))
@@ -149,24 +157,13 @@
 
     // MARK: In the collection
 
-    private struct Host: View {
-      let conversation: LiveConversation
-
-      var body: some View {
-        TableTranscriptView(
-          state: conversation.state, liveRows: nil, actions: ConversationActions(),
-          scrollToLatestRequest: conversation.scrollRequest
-        )
-        .environment(\.messageTextRenderer, .textKit)
-        .environment(\.layoutWidth, .compact)
-      }
-    }
-
     func screen(_ conversation: LiveConversation) async throws
       -> (InProcessWindow, TranscriptCollectionController)
     {
       let window = try InProcessWindow(
-        Host(conversation: conversation), width: textRowWidth, height: 852)
+        controller: CollectionHost(
+          conversation: conversation, surroundings: CollectionSurroundings(), actions: .init()),
+        width: textRowWidth, height: 852)
       await window.settle(.milliseconds(300))
       let list = try #require(
         window.views(UICollectionView.self).first { $0.delegate is TranscriptCollectionController })
@@ -272,7 +269,7 @@
       let panes: [(CGFloat, LayoutWidth)] = [(390, .compact), (690, .regular), (900, .regular)]
       for (width, layout) in panes {
         let leading: CGFloat = layout == .compact ? 8 : 16
-        for direction in [LayoutDirection.leftToRight, .rightToLeft] {
+        for direction in [InterfaceDirection.leftToRight, .rightToLeft] {
           let style = textRowStyle {
             $0.layoutWidth = layout
             $0.hingePosture = layout == .compact ? .closed : .fullyOpen
@@ -328,8 +325,16 @@
       #expect(!defaults.bool(forKey: codeBlockWordWrapKey))
       let hosted = try #require(controller.realizedHost(at: index) as? TranscriptCollectionRowHost)
       #expect(hosted.idealHeight(at: textRowWidth) < wrappedHeight)
-      let scroller = try #require(
-        window.views(UIScrollView.self).first { $0.contentSize.width > $0.bounds.width + 100 })
+      let prose = try #require(
+        window.views(MessageTextSelectionView.self).first { $0.isDescendant(of: hosted.rowView) })
+      #expect(prose.text == "A long line:")
+      let panel = try #require(
+        window.views(MobileBoundedCodeBlock.Panel.self).first {
+          $0.isDescendant(of: hosted.rowView)
+        })
+      #expect(panel.text.text == line)
+      let scroller = panel.sideways
+      #expect(scroller.contentSize.width > scroller.bounds.width + 100)
       scroller.setContentOffset(CGPoint(x: 100, y: 0), animated: false)
       #expect(scroller.contentOffset.x == 100)
       controller.show("u10", at: .top)

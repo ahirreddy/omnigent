@@ -1,17 +1,19 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
-  struct MobileRewindList: UIViewControllerRepresentable {
+  struct MobileRewindList: NativeControlConfiguration {
     let state: RewindPickerState
     let olderTitle: String?
     let actions: RewindPickerActions
 
-    func makeUIViewController(context: Context) -> UINavigationController {
+    typealias Coordinator = Void
+    typealias Control = UINavigationController
+    func makeControl(context: Context) -> UINavigationController {
       UINavigationController(rootViewController: Controller(style: .plain))
     }
 
-    func updateUIViewController(_ navigation: UINavigationController, context: Context) {
+    func refresh(_ navigation: UINavigationController, context: Context) {
       guard let controller = navigation.viewControllers.first as? Controller else { return }
       controller.show(self, environment: context.environment)
     }
@@ -41,7 +43,7 @@
         tableView.rowHeight = max(52, ceil(line) + 2 * Theme.Spacing.medium)
       }
 
-      func show(_ next: MobileRewindList, environment: EnvironmentValues) {
+      func show(_ next: MobileRewindList, environment: NativeViewContext) {
         loadViewIfNeeded()
         let previous = source
         let styleChanged = locale != environment.locale || enabled != environment.isEnabled

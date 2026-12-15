@@ -2,7 +2,7 @@
   import AppKit
   import Observation
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -20,15 +20,22 @@
     }
   }
 
-  private struct StreamedAnswerHost: View {
-    let answer: StreamedAnswer
-
-    var body: some View {
-      MessageMarkdown(text: answer.text, isStreaming: answer.isStreaming)
-        .environment(\.messageTextRenderer, .textKit)
-        .frame(width: 500, alignment: .topLeading)
-        .frame(maxHeight: .infinity, alignment: .top)
+  private final class StreamedAnswerHost: NativeSlot {
+    private let observation = NativeObservation()
+    init(answer: StreamedAnswer) {
+      super.init(frame: .zero)
+      observation.start {
+        MarkdownView(answer.text, isStreaming: answer.isStreaming)
+      } deliver: { [weak self] input in
+        if let view = self?.content {
+          input.update(view, in: .init())
+        } else {
+          self?.content = input.makeView(in: .init())
+        }
+      }
     }
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
   }
 
   /// A streaming answer in the TextKit renderer: its text view takes each update in place.
@@ -41,7 +48,7 @@
     }
 
     @Test("Each update lands in the same text view, which grows; settling keeps it")
-    func streams() throws {
+    func streams() async throws {
       let answer = StreamedAnswer("First paragraph")
       let screen = transcriptScreen(StreamedAnswerHost(answer: answer), width: 520, height: 700)
       defer { screen.close() }
@@ -51,16 +58,16 @@
       answer.text =
         "First paragraph.\n\nA second one, long enough to wrap: "
         + String(repeating: "more words ", count: 20)
-      screen.settle()
+      await screen.settleTasks()
       #expect(MessageTextFixture.contentViews(in: screen).first === view, "the same view")
       #expect(view.textView.string.hasPrefix("First paragraph.\nA second one"))
       #expect(view.frame.height > height, "the row grew: \(view.frame.height) from \(height)")
       answer.text += "\n\n```swift\nlet a = 1"
-      screen.settle()
+      await screen.settleTasks()
       #expect(try color(of: "let", in: view) == color(of: "a = 1", in: view), "still open")
       answer.text += "\n```"
       answer.isStreaming = false
-      screen.settle()
+      await screen.settleTasks()
       #expect(MessageTextFixture.contentViews(in: screen).first === view, "settling keeps it")
       #expect(!view.isStreaming)
       #expect(try color(of: "let", in: view) != color(of: "a = 1", in: view), "colored once closed")
@@ -159,7 +166,7 @@
     }
 
     @Test("A run before the streaming block keeps its layout while the answer streams on")
-    func earlierRunsKeepTheirLayout() throws {
+    func earlierRunsKeepTheirLayout() async throws {
       let answer = StreamedAnswer("Intro.\n\n$$\nx^2\n$$\n\nAfter")
       let screen = transcriptScreen(StreamedAnswerHost(answer: answer), width: 520, height: 700)
       defer { screen.close() }
@@ -168,7 +175,7 @@
       let intro = try #require(views.first)
       let passes = intro.layoutPasses
       answer.text += " and more"
-      screen.settle()
+      await screen.settleTasks()
       #expect(MessageTextFixture.contentViews(in: screen).last?.textView.string == "After and more")
       #expect(intro.layoutPasses == passes, "an unchanged run lays out nothing again")
     }

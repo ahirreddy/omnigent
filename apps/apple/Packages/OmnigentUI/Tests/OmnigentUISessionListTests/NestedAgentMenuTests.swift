@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -14,7 +14,7 @@
   @MainActor
   struct NestedAgentRowMenuTests {
     private func sidebar(_ state: SidebarViewState, offered: Bool = true) -> (
-      SidebarSpy, OffscreenWindow<SidebarHarness>
+      SidebarSpy, OffscreenWindow<NSView>
     ) {
       let spy = SidebarSpy(state)
       var actions = spy.actions
@@ -27,7 +27,7 @@
     }
 
     /// The menu of the sidebar's one session row.
-    private func sessionMenu(_ screen: OffscreenWindow<SidebarHarness>) throws -> NSMenu {
+    private func sessionMenu(_ screen: OffscreenWindow<NSView>) throws -> NSMenu {
       let list = try #require(screen.list)
       for row in 0..<list.numberOfRows {
         if let menu = try screen.menu(ofRow: row), menu.item(named: "Copy Session ID") != nil {
@@ -84,10 +84,9 @@
           confirmStop: {}),
         isSelecting: false, isChecked: false
       )
-      let screen = OffscreenWindow(row.frame(width: 280, height: 32), width: 280, height: 32)
+      let screen = OffscreenWindow(row.makeView(), width: 280, height: 32)
       defer { screen.close() }
-      try screen.hover(CGPoint(x: 140, y: 16))
-      let menu = try screen.openMenu(try #require(screen.popUps.first))
+      let menu = try #require(try screen.hoverSessionControls().actionMenu)
       #expect(menu.titles.first == "Add nested agent")
       try screen.choose("Add nested agent", in: menu)
       #expect(spy.calls == ["nested s"])
@@ -98,44 +97,18 @@
   @MainActor
   private final class NestedToolbarBox {
     var items: ConversationToolbarItems?
-  }
+    var commands: SessionCommandActions?
 
-  /// The Conversation menu as the menu bar builds it over what the window's conversation
-  /// publishes, so its key reaches the screen as it does in the app.
-  private struct NestedMenuBarStandIn: View {
-    @FocusedValue(\.sessionCommands) private var commands
-
-    var body: some View {
-      Menu("Menu bar") { ConversationMenuItems(actions: commands) }
-        .frame(width: 140, height: 28)
-    }
-  }
-
-  /// A conversation with the session's header menu and a stand-in menu bar over it.
-  private struct NestedConversationHost: View {
-    let state: ConversationViewState
-    let extras: ConversationExtras
-    let box: NestedToolbarBox
-    @State private var mode = SessionViewMode.chat
-    @State private var showsInspector = false
-    @State private var draft = ""
-
-    var body: some View {
-      VStack(spacing: 0) {
-        NestedMenuBarStandIn()
-        ConversationScreen(
-          state: state, composer: ComposerViewState(), draft: ComposerDraft($draft),
-          showsInspector: $showsInspector, mode: $mode, actions: ConversationActions(),
-          composerActions: ComposerActions(send: {}), extras: extras
-        ) {
-          Text("terminal")
-        }
-        .hostsConversationToolbar()
-        .backgroundPreferenceValue(ConversationToolbarKey.self) { items in
-          box.items = items
-          return Color.clear
-        }
-      }
+    func menu() -> NSMenu {
+      let commands = OmnigentCommands(context: { [weak self] in
+        var context = NativeViewContext()
+        context.sessionCommands = self?.commands
+        return context
+      })
+      let menu = commands.menu("Conversation", groups: [.conversation])
+      menu.delegate?.menuNeedsUpdate?(menu)
+      menu.update()
+      return menu
     }
   }
 
@@ -153,7 +126,7 @@
 
     private func screen(
       archived: Bool = false, shared: Bool = false, parent: String? = nil
-    ) async throws -> OffscreenWindow<AnyView> {
+    ) async throws -> OffscreenWindow<NSView> {
       var state = ConversationViewState(
         header: TranscriptFixture.header, rows: [TranscriptFixture.answer("a")])
       state.summary = SessionSummary(id: "session-1", title: "A session", isArchived: archived)
@@ -161,26 +134,34 @@
       var actions = SessionListActions()
       let log = log
       actions.addNestedAgent = { log.add("nested \($0.id)") }
+      let extras = ConversationExtras(
+        sessionActions: actions, menuContext: SessionMenuContext(isShared: shared))
       let window = transcriptScreen(
-        NestedConversationHost(
-          state: state,
-          extras: ConversationExtras(
-            sessionActions: actions, menuContext: SessionMenuContext(isShared: shared)),
-          box: box),
-        width: 900, height: 640)
+        { context in
+          var context = context
+          context.hostsConversationToolbar = true
+          context.workspaceCommands = { [box] in box.commands = $0?.sessionCommands }
+          context.publishConversationToolbar = { [box] in box.items = $0 }
+          return ConversationScreen(
+            state: state, composer: ComposerViewState(), draft: ComposerDraft(.local("")),
+            showsInspector: .local(false), mode: .local(.chat), actions: ConversationActions(),
+            composerActions: ComposerActions(send: {}), extras: extras,
+            terminal: { _ in NSTextField(labelWithString: "terminal") }
+          ).makeView(in: context)
+        }, width: 900, height: 640)
       try await letTasksRun(window, milliseconds: 200)
       return window
     }
 
     /// The stand-in menu bar's Add Nested Agent item.
-    private func menuItem(_ window: OffscreenWindow<AnyView>) throws -> NSMenuItem {
-      let menu = try window.menu(at: 0)
+    private func menuItem() throws -> NSMenuItem {
+      let menu = box.menu()
       return try #require(menu.items.first { $0.title == "Add Nested Agent" })
     }
 
     /// Presses Option-Command-A as the menu bar matches it, before any view sees the key.
-    private func pressShortcut(_ window: OffscreenWindow<AnyView>) async throws -> Bool {
-      let menu = try window.menu(at: 0)
+    private func pressShortcut(_ window: OffscreenWindow<NSView>) async throws -> Bool {
+      let menu = box.menu()
       let event = try #require(
         NSEvent.keyEvent(
           with: .keyDown, location: .zero, modifierFlags: [.command, .option],
@@ -197,10 +178,10 @@
       let window = try await screen()
       defer { window.close() }
       let items = try #require(box.items)
-      let menu = transcriptScreen(VStack { items.titleMenu }, height: 600)
-      defer { menu.close() }
-      #expect(try menu.shows("Add nested agent"))
-      try menu.clickControl(at: 0)
+      let menu = NSMenu()
+      MacTabMenu.append(items.titleMenu(), to: menu)
+      #expect(menu.items.first?.title == "Add nested agent")
+      try window.choose("Add nested agent", in: menu)
       #expect(log.entries == ["nested session-1"])
     }
 
@@ -210,9 +191,9 @@
         let window = try await screen(archived: archived, shared: shared)
         defer { window.close() }
         let items = try #require(box.items)
-        let menu = transcriptScreen(VStack { items.titleMenu }, height: 600)
-        defer { menu.close() }
-        #expect(try !menu.shows("Add nested agent"))
+        let menu = NSMenu()
+        MacTabMenu.append(items.titleMenu(), to: menu)
+        #expect(menu.item(named: "Add nested agent") == nil)
       }
     }
 
@@ -220,7 +201,7 @@
     func shortcut() async throws {
       let window = try await screen()
       defer { window.close() }
-      let item = try menuItem(window)
+      let item = try menuItem()
       #expect(item.keyEquivalent == "a")
       #expect(item.keyEquivalentModifierMask == [.command, .option])
       #expect(item.isEnabled)
@@ -235,7 +216,7 @@
       ] {
         let window = try await screen(archived: archived, shared: shared, parent: parent)
         defer { window.close() }
-        #expect(try menuItem(window).isEnabled == false)
+        #expect(try menuItem().isEnabled == false)
         _ = try await pressShortcut(window)
         #expect(log.entries.isEmpty)
       }

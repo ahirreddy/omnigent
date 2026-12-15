@@ -1,5 +1,5 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
   final class MobileRewindNotice: UIView {
@@ -32,9 +32,9 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
-    func show(_ notice: RewindPickerNotice, environment: EnvironmentValues) {
+    func show(_ notice: RewindPickerNotice, environment: NativeViewContext) {
       let color: UIColor =
-        notice.failure ? UIColor(Theme.failure.resolve(in: environment)) : .secondaryLabel
+        notice.failure ? Theme.failure.resolve(in: environment) : .secondaryLabel
       if label.textColor != color {
         label.textColor = color
         warning.tintColor = color

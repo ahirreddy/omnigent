@@ -1,4 +1,10 @@
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// The HTML preview's zoom levels: Chrome's page-zoom presets, so it steps as the web's
 /// preview and browser zoom do.
@@ -44,7 +50,7 @@ struct HTMLPreviewReview {
   let source: any WorkspaceDataSource
   /// Unsaved edits: comments wait until they are saved.
   let isDirty: Bool
-  let selectedCommentID: Binding<String?>
+  let selectedCommentID: NativeValue<String?>
   /// Opens the comment composer on a span.
   let comment: (FileTextSpan) -> Void
   /// Selects a comment and shows the panel.
@@ -52,7 +58,7 @@ struct HTMLPreviewReview {
 
   /// The comments the page highlights: the open ones, and a sent one the panel shows.
   var marks: [HTMLCommentMark] {
-    let selected = selectedCommentID.wrappedValue
+    let selected = selectedCommentID.value
     return review.comments.compactMap { comment in
       guard comment.isOpen || comment.id == selected, let anchor = comment.anchor else {
         return nil
@@ -90,105 +96,156 @@ extension HTMLSelection {
 
 /// The rendered HTML with the web preview's toolbar: find in the page, zoom that scales only
 /// the document, as browser zoom does, and with a review, comments on the selected text.
-struct HTMLPreviewPane: View {
+struct HTMLPreviewPane: WorkspaceScreen {
   let html: String
   var comments: HTMLPreviewReview?
-  @State private var zoom = 1.0
-  @State private var query = ""
-  @State private var find = HTMLFindRequest()
-  /// The last find matched nothing.
-  @State private var missed = false
-  /// The selected text, to comment on.
-  @State private var selection: HTMLSelection?
 
-  var body: some View {
-    VStack(spacing: 0) {
-      toolbar
-      Divider()
-      HTMLPreview(
-        html: html, zoom: zoom, find: find, found: { missed = !$0 },
-        commenting: comments.map { comments in
-          HTMLPreviewCommenting(
-            marks: comments.marks, activeID: comments.selectedCommentID.wrappedValue,
-            received: received)
-        })
+  func makeView() -> NativeView {
+    let view = HTMLPreviewControls(frame: .zero)
+    update(view)
+    return view
+  }
+
+  func update(_ view: NativeView, context: NativeViewContext?) {
+    guard let pane = view as? HTMLPreviewControls else { return }
+    pane.bind(context) { [weak pane] in pane?.show(html, comments: comments) }
+  }
+}
+
+private final class HTMLPreviewControls: WorkspaceSurface {
+  private let field = WorkspaceInput("Find", id: "workspace.html.find")
+  private let toolbar = WorkspaceControlRow(frame: .zero)
+  private let previous = WorkspaceButton("Previous Match", symbol: "chevron.up", iconOnly: true)
+  private let nextMatch = WorkspaceButton("Next Match", symbol: "chevron.down", iconOnly: true)
+  private let missing = WorkspaceLabel("No matches", style: .caption, secondary: true, lines: 1)
+  private let comment = WorkspaceButton(
+    "Comment", symbol: "text.bubble", id: "workspace.html.comment", iconOnly: true)
+  private let zoomButtons = PreviewZoomButtons()
+  private var html = ""
+  private var browser: HTMLPreview.Browser?
+  private var comments: HTMLPreviewReview?
+  private var zoom = 1.0
+  private var find = HTMLFindRequest()
+  private var missed = false
+  private var selection: HTMLSelection?
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    addSubview(field)
+    addSubview(toolbar)
+    toolbar.trailing = true
+    field.changed = { [weak self] _ in
+      self?.missed = false
+      self?.updateToolbar()
     }
-    .onChange(of: html) {
+    field.submitted = { [weak self] in self?.search(backwards: false) }
+    previous.invoke = { [weak self] in self?.search(backwards: true) }
+    nextMatch.invoke = { [weak self] in self?.search(backwards: false) }
+    zoomButtons.reset.invoke = { [weak self] in self?.zoom(.reset) }
+    zoomButtons.increase.invoke = { [weak self] in self?.zoom(.zoomIn) }
+    zoomButtons.decrease.invoke = { [weak self] in self?.zoom(.zoomOut) }
+    comment.invoke = { [weak self] in
+      guard let self, let selection, let comments else { return }
+      comments.comment(comments.span(selection, in: html))
+    }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+  func show(_ html: String, comments: HTMLPreviewReview?) {
+    if !self.html.utf8.elementsEqual(html.utf8) {
       zoom = 1
       missed = false
       selection = nil
     }
+    self.html = html
+    self.comments = comments
+    updatePage()
   }
 
-  private var toolbar: some View {
-    HStack(spacing: 6) {
-      TextField("Find", text: $query)
-        .textFieldStyle(.roundedBorder)
-        .frame(maxWidth: 220)
-        .onSubmit { search(backwards: false) }
-        .onChange(of: query) { missed = false }
-        .accessibilityIdentifier("workspace.html.find")
-      ControlGroup {
-        Button("Previous Match", systemImage: "chevron.up") { search(backwards: true) }
-        Button("Next Match", systemImage: "chevron.down") { search(backwards: false) }
-      }
-      .labelStyle(.iconOnly)
-      .controlSize(.small)
-      .fixedSize()
-      .disabled(query.trimmingCharacters(in: .whitespaces).isEmpty)
-      if missed {
-        Text("No matches").font(.caption).foregroundStyle(.secondary)
-      }
-      Spacer()
-      if let comments, comments.review.canComment {
-        commentButton(comments)
-      }
-      Button {
-        zoom = 1
-      } label: {
-        Text(PDFPreviewView.percent(zoom)).monospacedDigit().frame(minWidth: 40)
-      }
-      .buttonStyle(.borderless)
-      .disabled(zoom == 1)
-      .help("Reset zoom")
-      .accessibilityLabel("Reset zoom")
-      ControlGroup {
-        Button("Zoom Out", systemImage: "minus.magnifyingglass") {
-          zoom = HTMLPreviewZoom.zoomedOut(zoom)
-        }
-        .disabled(zoom <= (HTMLPreviewZoom.levels.first ?? zoom))
-        Button("Zoom In", systemImage: "plus.magnifyingglass") {
-          zoom = HTMLPreviewZoom.zoomedIn(zoom)
-        }
-        .disabled(zoom >= (HTMLPreviewZoom.levels.last ?? zoom))
-      }
-      .labelStyle(.iconOnly)
-      .controlSize(.small)
-      .fixedSize()
-    }
-    .padding(.horizontal, 12)
-    .padding(.vertical, 6)
-    .background(.bar)
+  private func zoom(_ key: HTMLZoomKey) {
+    zoom = HTMLPreviewZoom.zoomed(zoom, by: key)
+    updatePage()
   }
 
-  private func commentButton(_ comments: HTMLPreviewReview) -> some View {
-    Button("Comment", systemImage: "text.bubble") {
-      if let selection { comments.comment(comments.span(selection, in: html)) }
+  private func updatePage() {
+    updateToolbar()
+    let request = find
+    let preview = HTMLPreview(
+      html: html, zoom: zoom, find: request,
+      found: { [weak self] found in
+        guard let self, find == request, query == request.query else { return }
+        missed = !found
+        updateToolbar()
+      },
+      commenting: comments.map { review in
+        HTMLPreviewCommenting(
+          marks: review.marks, activeID: review.selectedCommentID.value,
+          received: { [weak self] message in self?.received(message) })
+      })
+    if let browser, browser.commentsEnabled == (comments != nil) {
+      browser.coordinator.update(preview, in: browser)
+    } else {
+      browser?.removeFromSuperview()
+      let view = preview.makeView()
+      browser = view
+      addSubview(view)
     }
-    .labelStyle(.iconOnly)
-    .buttonStyle(.borderless)
-    .disabled(selection == nil || comments.isDirty)
-    .help(
-      comments.isDirty
+  }
+
+  private var query: String { field.value.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+  private func updateToolbar() {
+    var controls: [NativeView] = [previous, nextMatch]
+    field.isEnabled = context.isEnabled
+    previous.isEnabled = context.isEnabled && !query.isEmpty
+    nextMatch.isEnabled = previous.isEnabled
+    if missed { controls.append(missing) }
+    if let comments, comments.review.canComment {
+      controls.append(comment)
+      comment.isEnabled = context.isEnabled && selection != nil && !comments.isDirty
+      let help =
+        comments.isDirty
         ? "Save your changes to comment on a selection."
         : selection == nil ? "Select text to comment on it" : "Add a comment"
-    )
-    .accessibilityIdentifier("workspace.html.comment")
+      #if os(macOS)
+        comment.toolTip = help
+      #else
+        comment.accessibilityHint = help
+      #endif
+    }
+    controls.append(contentsOf: zoomButtons.buttons)
+    zoomButtons.show(
+      zoom, minimum: HTMLPreviewZoom.levels.first ?? zoom,
+      maximum: HTMLPreviewZoom.levels.last ?? zoom, enabled: context.isEnabled)
+    toolbar.use(context)
+    toolbar.show(controls)
+    requestLayout()
+  }
+
+  override func placeContents() {
+    let inner = max(1, bounds.width - 24)
+    let wraps = inner < toolbar.preferredWidth + 110
+    let fieldWidth = wraps ? inner : min(220, inner - toolbar.preferredWidth - 6)
+    let controlsWidth = wraps ? inner : inner - fieldWidth - 6
+    let fieldHeight = max(22, field.intrinsicContentSize.height)
+    let controlsHeight = toolbar.height(for: controlsWidth)
+    let height = wraps ? fieldHeight + controlsHeight + 4 : max(fieldHeight, controlsHeight)
+    position(
+      field, leading: 12, top: wraps ? 6 : 6 + (height - fieldHeight) / 2,
+      width: fieldWidth, height: fieldHeight)
+    position(
+      toolbar, leading: wraps ? 12 : fieldWidth + 18,
+      top: wraps ? 10 + fieldHeight : 6 + (height - controlsHeight) / 2,
+      width: controlsWidth, height: controlsHeight)
+    browser?.place(x: 0, y: height + 12, width: bounds.width, height: bounds.height - height - 12)
   }
 
   /// What the reader did in the page, as the web's viewer handles its bridge.
   private func received(_ message: HTMLBridgeMessage) {
     guard let comments else { return }
+    defer { updateToolbar() }
     switch message {
     case .ready:
       break
@@ -205,15 +262,16 @@ struct HTMLPreviewPane: View {
       comments.show(id)
     case .selectionCleared:
       selection = nil
-      comments.selectedCommentID.wrappedValue = nil
+      comments.selectedCommentID.value = nil
     case .zoom(let key):
-      zoom = HTMLPreviewZoom.zoomed(zoom, by: key)
+      zoom(key)
     }
   }
 
   private func search(backwards: Bool) {
-    let text = query.trimmingCharacters(in: .whitespaces)
+    let text = query
     guard !text.isEmpty else { return }
     find = HTMLFindRequest(query: text, backwards: backwards, id: find.id + 1)
+    updatePage()
   }
 }

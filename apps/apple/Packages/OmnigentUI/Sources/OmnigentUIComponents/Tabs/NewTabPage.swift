@@ -1,4 +1,11 @@
-public import SwiftUI
+public import OmnigentPlatform
+import OmnigentWorkspaceUI
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// The terminals a session's agent declares, as the new-tab page offers them.
 nonisolated public enum NewTabTerminals: Hashable, Sendable {
@@ -149,12 +156,9 @@ public struct NewTabOptions {
 
 /// The new-tab page (Command-T): a side chat, terminal, browser or remote browser in the
 /// session.
-public struct NewTabPage: View {
+public struct NewTabPage {
   private let state: NewTabPageState
   private let actions: NewTabPageActions
-  @Environment(\.layoutWidth) private var layoutWidth
-  @AppStorage(PreferredTerminal.key) private var preferredTerminal: String?
-
   /// Creates the page.
   /// - Parameters:
   ///   - state: The session and what is available.
@@ -164,16 +168,50 @@ public struct NewTabPage: View {
     self.actions = actions
   }
 
-  /// The page.
-  public var body: some View {
-    NativeNewTabPage(
-      title: state.sessionTitle,
-      launchers: NewTabOptions(state: state, actions: actions).launchers(
-        preferred: preferredTerminal),
-      actions: actions, compact: layoutWidth == .compact, chooseTerminal: { preferredTerminal = $0 }
-    )
-    .themeCanvas()
-    .navigationTitle("New Tab")
-    .accessibilityIdentifier("newtab-page")
+  /// Builds the launcher grid for the current session.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let page = NewTabSurface()
+    update(page, in: context)
+    return page
+  }
+
+  /// Updates available destinations and the preferred terminal.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? NewTabSurface)?.show(NewTabOptions(state: state, actions: actions), in: context)
+  }
+}
+
+private final class NewTabSurface: NativeLayoutView {
+  private let canvas = ThemeBackdrop(.canvas, in: .init())
+  private let launchers = NativeSlot()
+  private let observation = NativeObservation()
+  private var selection: StoredPreference<String>?
+  private var store: UserDefaults?
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    identify("newtab-page")
+    addSubview(canvas)
+    addSubview(launchers)
+  }
+
+  func show(_ options: NewTabOptions, in context: NativeViewContext) {
+    canvas.configure(.canvas, in: context)
+    if store !== context.settingsDefaults {
+      store = context.settingsDefaults
+      selection = StoredPreference(
+        PreferredTerminal.key, default: "", store: context.settingsDefaults)
+    }
+    guard let selection else { return }
+    observation.bind {
+      selection.value
+    } update: { [weak self] name in
+      let page = NativeNewTabPage(
+        title: options.state.sessionTitle,
+        launchers: options.launchers(preferred: name.isEmpty ? nil : name),
+        actions: options.actions, compact: context.layoutWidth == .compact,
+        chooseTerminal: { selection.value = $0 })
+      self?.launchers.mount(page, in: context)
+    }
   }
 }

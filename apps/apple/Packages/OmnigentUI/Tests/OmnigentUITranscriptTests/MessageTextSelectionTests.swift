@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -21,24 +21,22 @@
 
     /// The message alone, or in an answer's row (which the keyboard can focus), in a scrolling
     /// transcript with the Reply popup.
-    private func host(inRow: Bool = false, reply: @escaping @MainActor (String) -> Void)
-      -> OffscreenWindow<AnyView>
-    {
-      let message =
-        inRow
-        ? AnyView(
-          MessageRowView(
-            row: TranscriptFixture.answer("a1", Self.markdown), decoration: MessageDecoration()))
-        : AnyView(MessageMarkdown(text: Self.markdown))
+    private func host(
+      inRow: Bool = false, markdown: String = Self.markdown,
+      reply: @escaping @MainActor (String) -> Void
+    ) -> OffscreenWindow<NSView> {
       let screen = transcriptScreen(
-        ScrollView {
-          message
-            .environment(\.messageTextRenderer, .textKit)
-            .padding(.top, 60).padding(.horizontal, 40)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .transcriptSelectionPopup(reply: reply, ask: nil),
-        width: 520, height: 400)
+        { context in
+          let message =
+            inRow
+            ? MessageRowView(
+              row: TranscriptFixture.answer("a1", markdown), decoration: MessageDecoration()
+            ).makeView(in: context)
+            : MessageMarkdown(text: markdown).makeView(in: context)
+          return selectionHost(
+            insets: .init(top: 60, leading: 40, trailing: 40), reply: reply, ask: nil, in: context,
+            text: message)
+        }, width: 520, height: 400)
       restKeyboard(screen)
       return screen
     }
@@ -95,15 +93,8 @@
     func copiesWithoutMarkers() async throws {
       let log = HostLog()
       let markdown = "Intro.\n\n- first\n- [x] second\n\n```swift\nlet a = 1\n```"
-      let screen = transcriptScreen(
-        ScrollView {
-          MessageMarkdown(text: markdown).environment(\.messageTextRenderer, .textKit)
-            .padding(.top, 60).padding(.horizontal, 40)
-        }
-        .transcriptSelectionPopup(reply: { log.add($0) }, ask: nil),
-        width: 520, height: 400)
+      let screen = host(markdown: markdown) { log.add($0) }
       defer { screen.close() }
-      restKeyboard(screen)
       let text = try #require(MessageTextFixture.contentViews(in: screen).first).textView
       screen.window.makeFirstResponder(text)
       text.setSelectedRange(NSRange(location: 0, length: text.string.utf16.count))
@@ -117,7 +108,7 @@
     }
 
     /// The menu a real right click at `point` opens, closed as soon as it tracks.
-    private func rightClickMenu(_ screen: OffscreenWindow<AnyView>, at point: CGPoint) throws
+    private func rightClickMenu(_ screen: OffscreenWindow<NSView>, at point: CGPoint) throws
       -> NSMenu?
     {
       nonisolated(unsafe) var opened: NSMenu?
@@ -149,8 +140,8 @@
     func rightClick() throws {
       let row = TranscriptFixture.answer("a1", "Some words to right click on, in a row.")
       let screen = transcriptScreen(
-        MessageRowView(row: row, decoration: MessageDecoration())
-          .environment(\.messageTextRenderer, .textKit), width: 600, height: 300)
+        { context in MessageRowView(row: row, decoration: MessageDecoration()).makeView(in: context)
+        }, width: 600, height: 300)
       defer { screen.close() }
       let text = try #require(MessageTextFixture.contentViews(in: screen).first).textView
       let point = text.convert(CGPoint(x: 12, y: 8), to: screen.host)
@@ -169,15 +160,16 @@
     func messageRow() throws {
       let row = TranscriptFixture.answer("a1", "First paragraph.\n\n- an item\n\nLast paragraph.")
       let screen = transcriptScreen(
-        MessageRowView(row: row, decoration: MessageDecoration())
-          .environment(\.messageTextRenderer, .textKit), width: 600, height: 300)
+        { context in MessageRowView(row: row, decoration: MessageDecoration()).makeView(in: context)
+        }, width: 600, height: 300)
       defer { screen.close() }
       let texts = MessageTextFixture.contentViews(in: screen).map(\.textView.string)
       #expect(texts == ["First paragraph.\n\t•\tan item\nLast paragraph."])
       let user = TranscriptFixture.user("u1", "A short question")
       let bubble = transcriptScreen(
-        MessageRowView(row: user, decoration: MessageDecoration())
-          .environment(\.messageTextRenderer, .textKit), width: 600, height: 300)
+        { context in
+          MessageRowView(row: user, decoration: MessageDecoration()).makeView(in: context)
+        }, width: 600, height: 300)
       defer { bubble.close() }
       let prompt = try #require(MessageTextFixture.contentViews(in: bubble).first)
       #expect(prompt.textView.string == "A short question")

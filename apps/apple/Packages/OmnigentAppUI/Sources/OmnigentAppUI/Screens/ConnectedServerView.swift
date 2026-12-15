@@ -1,58 +1,48 @@
 import Foundation
 import OmnigentCoreFFI
-import OmnigentPlatform
+public import OmnigentPlatform
 import OmnigentRemoteBrowser
 import OmnigentStores
 public import OmnigentUIComponents
-public import SwiftUI
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// The signed-in server's adaptive sidebar, detail and inspector.
 ///
 /// Each selected session restores its tabs (``SessionTabGroups``). Session-less pages fill the
 /// detail without a strip. Recent sessions stay open, and the visible chat is reported to the
 /// core for notifications and the badge.
-public struct ConnectedServerView: View {
+public struct ConnectedServerView {
   let session: ServerSession
-  /// What the detail shows. The window's body never reads it: a body that does runs again each
-  /// time a session or a page is chosen.
-  @Binding private var selection: SidebarDestination?
+  @NativeValue private var selection: SidebarDestination?
   let isWindowFocused: Bool
   private let opener: ExternalURLOpener
   let openInNewWindow: (@MainActor (String) -> Void)?
   private let tabContext: TabWindowContext
-  @Environment(\.windowSidebarVisibility) private var windowSidebarVisibility
   let serverSwitching: ServerSwitching?
+  var context = NativeViewContext()
+  var sidebar = SidebarModel()
+  var sidebarMemo = SidebarStateMemo()
+  weak var tabEffects: WindowTabEffects?
+  var failure = NativeValue<String?>.local(nil)
+  var tabFailure: String? {
+    get { failure.value }
+    nonmutating set { failure.value = newValue }
+  }
+  private var openLinksInApp: Bool {
+    context.settingsDefaults.bool(forKey: InterfacePreferences.openLinksInAppKey)
+  }
+  private var openSubagentsApart: Bool {
+    context.settingsDefaults.bool(forKey: InterfacePreferences.openSubagentsInPanelKey)
+  }
 
-  @State private var sidebar = SidebarModel()
-  @State private var sidebarMemo = SidebarStateMemo()
-  @Environment(\.hingePosture) private var hingePosture
-  /// UI tests and screenshots pass `-OmnigentShowTabOverview` to open it at launch.
-  @State private var showsTabOverview = ProcessInfo.processInfo.arguments.contains(
-    "-OmnigentShowTabOverview")
-  @State private var overviewPresenter = TabOverviewPresenter()
-  @State private var tabFailure: String?
-  @State private var showsNewTabSessions = false
-  @State private var tabCommandRelay = FocusedActionsRelay<TabCommandActions>()
-  #if os(macOS)
-    @State private var chromeWiring = SessionChromeWiring()
-  #endif
-  @Environment(\.horizontalSizeClass) private var sizeClass
-  @Environment(\.openSettingsAt) private var openSettingsAt
-  @AppStorage(InterfacePreferences.tabTilingKey) private var tabTiling = false
-  @AppStorage(InterfacePreferences.openLinksInAppKey) private var openLinksInApp = false
-  @AppStorage(InterfacePreferences.openSubagentsInPanelKey) private var openSubagentsApart = false
-
-  /// Creates the view.
-  /// - Parameters:
-  ///   - session: The signed-in connection.
-  ///   - selection: What the detail shows; the host keeps it so deep links can set it.
-  ///   - isWindowFocused: Whether the window is key, for notification suppression.
-  ///   - opener: Opens pages in the system browser.
-  ///   - openInNewWindow: Opens a session in a new window, where the platform has windows.
-  ///   - tabContext: Where the window's tabs are saved, the browser, and tear-off.
-  ///   - serverSwitching: Other servers the sidebar's switcher offers, where windows can switch.
+  /// Creates the connected workspace for a window and its sidebar selection.
   public init(
-    session: ServerSession, selection: Binding<SidebarDestination?>,
+    session: ServerSession, selection: NativeValue<SidebarDestination?>,
     isWindowFocused: Bool = true, opener: ExternalURLOpener = .system,
     openInNewWindow: (@MainActor (String) -> Void)? = nil,
     tabContext: TabWindowContext = TabWindowContext(),
@@ -69,103 +59,47 @@ public struct ConnectedServerView: View {
 
   /// A view whose sidebar state the caller holds.
   init(
-    session: ServerSession, selection: Binding<SidebarDestination?>, sidebar: SidebarModel,
+    session: ServerSession, selection: NativeValue<SidebarDestination?>, sidebar: SidebarModel,
     opener: ExternalURLOpener, openInNewWindow: (@MainActor (String) -> Void)?,
     serverSwitching: ServerSwitching?
   ) {
     self.init(
       session: session, selection: selection, opener: opener, openInNewWindow: openInNewWindow,
       serverSwitching: serverSwitching)
-    _sidebar = State(initialValue: sidebar)
+    self.sidebar = sidebar
   }
 
   var connection: ConnectionStore { session.connection }
   /// The sidebar's display options, undo and fork sheet.
   var sidebarModel: SidebarModel { sidebar }
   /// What the detail shows.
-  var selectionBinding: Binding<SidebarDestination?> { $selection }
+  var selectionBinding: NativeValue<SidebarDestination?> { $selection }
 
   /// The connected server’s sidebar and selected destination.
-  public var body: some View {
-    let tabs = windowTabs
-    let pages = WorkspaceTabPages { tabContent($0, routes: tabs) }
-    // The sidebar, strip and detail each read their own state. The tab pages share the window's
-    // routing inputs until the window itself changes.
+  /// Creates the window's retained native workspace.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let mount = NativeSlot(frame: .zero)
+    update(mount, in: context)
+    return mount
+  }
+
+  /// Updates presentation and routing without remounting tabs.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    guard let mount = view as? NativeSlot else { return }
+    if let window = mount.content as? ConnectedWindow, window.session === session {
+      window.apply(self, in: context)
+    } else {
+      mount.content = ConnectedWindow(self, in: context)
+    }
+  }
+
+  var shell: AppShell {
     AppShell(
       sidebar: { sidebarState }, selection: selectionBinding, searchText: { searchBinding },
-      actions: sidebarActions, tabs: strip(of: tabs), sidebarVisibility: windowSidebarVisibility,
-      detail: {
-        ObservationScope("detail") {
-          tabDetail(pages)
-            .modifier(SessionlessNewTab(tabs: tabs, isPresented: $showsNewTabSessions))
-            .safeAreaInset(edge: .top, spacing: 0) {
-              VStack(spacing: 0) {
-                ConnectionIssuesBanner(connection: connection) { session.reconnect() }
-                if let tabFailure {
-                  TabFailureBanner(message: tabFailure) { self.tabFailure = nil }
-                }
-              }
-            }
-        }
-      }
-    )
-    .countsRenders("window")
-    .environment(\.tabStatusDetails, TabAdapter.statusDetails(session))
-    .environment(\.tabOverviewPresenter, overviewPresenter)
-    .onChange(of: tabTiling, initial: true) { _, enabled in session.tabs.setTilingEnabled(enabled) }
-    .onAppear { overviewPresenter.open = { showsTabOverview = true } }
-    .sessionPaletteActions(state: { sidebarState }, actions: sidebarActions, row: paletteRow)
-    .modifier(
-      PaletteAdapter(
-        session: session, selection: $selection, sessionMatches: sidebar.paletteMatches,
-        savedViews: savedViewAccount.map(sidebar.savedViews.views) ?? [],
-        savedViewActions: savedViewActions, windowTabs: tabs)
-    )
-    .modifier(SidebarSavedViewPrompt(model: sidebar, account: savedViewAccount))
-    .background { SidebarSessionShortcuts(open: openNumberedSession) }
-    .modifier(recentSessionsSwitching)
-    .modifier(groupSortPruning)
-    .copyConfirmations()
-    .environment(\.transcriptFocus, session.transcriptFocus)
-    .environment(\.offersSessionOverview, connection.pages?.offered?.sessionOverview == true)
-    .modifier(TabCommandsPublishing(tabs: tabs, relay: tabCommandRelay))
-    .modifier(TabRestoration(session: session, context: tabContext) { restore($0) })
-    .modifier(SessionTabsLifecycle(session: session))
-    .modifier(GadgetsPresentation(connection: connection))
-    .modifier(GridAvailability(connection: connection, tabs: session.tabs))
-    .modifier(NewTabOptionsLoading(session: session))
-    .modifier(CloseShellConfirmation(session: session) { tabFailure = $0 })
-    .modifier(SelectedPageShown(selection: selectionBinding, tabs: session.tabs))
-    .modifier(ShownPageReport(tabs: session.tabs) { pageChanged($0) })
-    .modifier(viewedSessionReport)
-    .modifier(BusyTabsReport(tabs: tabs))
-    .modifier(NestedDraftRetirement(connection: connection))
-    .modifier(DesignOutboxRestoring(session: session))
-    .modifier(InboxFeedsPolling(connection: connection))
-    .modifier(
-      WindowTabOverview(
-        tabs: tabs, isPresented: $showsTabOverview, renameSession: renameSessionOfTab)
-    )
-    .alert(
-      connection.sessionList.editRetry?.title ?? "Could Not Update the Session",
-      isPresented: editErrorPresented,
-      actions: {
-        Button("OK") { connection.sessionList.dismissEditError() }
-        if let retry = connection.sessionList.editRetry { Button("Retry", action: retry.run) }
-      },
-      message: { Text(connection.sessionList.editError?.message ?? "") }
-    )
-    .modifier(ForkPresentation(window: self))
-    .sheet(isPresented: sidebarSharePresented) { sidebarShareSheet }
-    .sheet(item: $sidebar.projectSettings) { flow in projectSettingsSheet(flow) }
-    .sheet(item: $sidebar.nestPicker) { flow in nestPickerSheet(flow) }
-    .modifier(RunningWorkPrompts(view: self))
-    .archiveWorktreePrompt($sidebar.archiveRequest) { request, delete, remember in
-      archiveAnswered(request, delete: delete, remember: remember)
-    }
-    .sessionRenamePrompt($sidebar.renamingFromTab, text: $sidebar.renameText) { summary, title in
-      rename(summary.id, to: title)
-    }
+      actions: sidebarActions, tabs: strip(of: windowTabs),
+      sidebarVisibility: context.windowSidebarVisibility,
+      updateDetail: { view, local in (view as? ConnectedDetail)?.apply(self, in: local) },
+      detail: { local in ConnectedDetail(self, in: local) })
   }
 
   var sidebarState: SidebarViewState {
@@ -175,10 +109,11 @@ public struct ConnectedServerView: View {
         ? sidebar.display : SessionDisplayOptions(show: sidebar.display.show),
       savedFilters: savedFilters,
       sorts: sidebar.groupSorts.sorts(for: groupSortAccount), server: connection.connectedServer,
-      servers: serverSwitching?.choices ?? [], hasProjectDirectory: hingePosture != .unavailable)
+      servers: serverSwitching?.choices ?? [],
+      hasProjectDirectory: context.hingePosture != .unavailable)
     applyGrids(to: &state)
     state.undo = sidebar.undo?.banner ?? savedViewUndo
-    state.disclosureAccount = connection.sessionListAccountID ?? connection.shownServerURL ?? ""
+    state.disclosureAccount = disclosureAccount ?? ""
     state.collapsedFamilies = collapsedFamilies
     state = SidebarNestedDraftRows.applied(
       to: state, creation: connection.creationStore, list: connection.sessionList)
@@ -194,12 +129,6 @@ public struct ConnectedServerView: View {
     return state
   }
 
-  private var editErrorPresented: Binding<Bool> {
-    let list = connection.sessionList
-    return Binding(
-      get: { list.editError != nil }, set: { if !$0 { list.dismissEditError() } })
-  }
-
   /// Links from the chat `id` in `ownerID`'s tabs: server links in the app, others in a browser
   /// tab of that strip or outside.
   func linkOpener(from source: WindowTabs.LinkSource, in ownerID: String)
@@ -207,51 +136,47 @@ public struct ConnectedServerView: View {
   {
     serverLinkOpener(
       windowTabs.linkOpener(opener, inApp: openLinksInApp, from: source, in: ownerID),
-      openSettings: openSettingsAt)
+      openSettings: context.openSettingsAt)
   }
 
   /// A destination's content. A side chat or sub-agent shows in a tab of `ownerID`, the session
   /// it runs under; `sideChatOf` names the session a side chat was forked from.
-  @ViewBuilder private func detail(
+  private func detail(
     _ destination: SidebarDestination?, in ownerID: String? = nil,
     sideChatOf source: String? = nil
-  ) -> some View {
+  ) -> any PageContent {
     switch destination {
     case .session(let id):
       if let chat = chat(id, in: ownerID, sideChatOf: source) {
-        sessionChat(chat, ownerID: ownerID ?? id, sideChatOf: source)
+        return sessionChat(chat, ownerID: ownerID ?? id, sideChatOf: source)
       } else {
-        LoadingCaption(title: "Opening the session\u{2026}")
+        return WaitingPage(title: "Opening the session\u{2026}")
       }
     case .newSession, .nestedSession:
-      newSessionPage(nestedBeside: destination) { tabFailure = $0 }
+      return newSessionPage(nestedBeside: destination) { tabFailure = $0 }
     case .inbox:
-      InboxTriageAdapter(
+      return InboxTriageAdapter(
         connection: connection, open: { selection = .session($0) },
         startSession: { startSession(drafting: $0) }, openAutomation: { openAutomation($0) },
         openURL: { url in Task { _ = await opener.open(url) } },
         openFile: { session.openFile($0, at: $1, in: $2) })
     case .canvas:
-      canvasPage
+      return canvasPage
     case .automations:
-      automationsPage
+      return automationsPage
     case .workflows:
-      workflowsPage
+      return workflowsPage
     case .usage, .extensionPage, .grid:
-      pageOfItsOwn(destination)
+      return pageOfItsOwn(destination)
     case .project(let id):
-      projectBoard(id)
+      return projectBoard(id)
     case nil:
-      ContentUnavailableView {
-        Label("No Session Selected", systemImage: "bubble.left.and.text.bubble.right")
-      } description: {
-        Text("Choose a session in the sidebar, or start a new one.")
-      }
+      return UnavailablePage(
+        title: "No Session Selected", symbol: "bubble.left.and.text.bubble.right",
+        message: "Choose a session in the sidebar, or start a new one.")
     }
   }
 
-  /// A session's chat, once its conversation is open. A side chat or sub-agent shows in a tab
-  /// of `ownerID`, whose workspace the window's right panel shows.
   func chat(
     _ id: String, in ownerID: String? = nil, sideChatOf source: String? = nil
   ) -> ConversationContainer? {
@@ -289,112 +214,176 @@ public struct ConnectedServerView: View {
       designOutbox: session.designOutbox)
   }
 
-  #if os(macOS)
-    /// The shown session's toolbar controls and right panel around the tabs, read from the
-    /// chats as this render builds them.
-    private var sessionChrome: SessionChromeContainer {
-      chromeWiring.chat = { chat($0) }
-      return SessionChromeContainer(session: session, wiring: chromeWiring)
-    }
-  #endif
 }
 
 extension ConnectedServerView {
   var windowTabs: WindowTabs {
     WindowTabs(
-      session: session, context: tabContext, showAll: { showsTabOverview = true },
-      fail: { tabFailure = $0 }, supportsSplit: sizeClass != .compact,
-      openInNewWindow: openInNewWindow, chooseNewTabSession: { showsNewTabSessions = true })
+      session: session, context: tabContext, showAll: { tabEffects?.showOverview() },
+      fail: { tabFailure = $0 }, supportsSplit: context.layoutWidth != .compact,
+      openInNewWindow: openInNewWindow, chooseNewTabSession: { tabEffects?.chooseNewTabSession() })
   }
 
-  /// Keeps session tabs mounted beneath session-less pages and split panes.
-  @ViewBuilder private func tabDetail<Page: View>(_ pages: WorkspaceTabPages<Page>) -> some View {
+  fileprivate func tabDetail() -> any PageContent {
+    #if DEBUG
+      FrameMonitor.count("detail")
+    #endif
     let tabs = session.tabs
+    if case .grid(let id) = tabs.page { return gridPage(id) }
     let routes = windowTabs
     let store = tabs.current
     let page = store == nil ? tabs.page.map(Self.pageTab) : nil
-    // Read here, not in a tab's content: the split view would follow the selection as well,
-    // and render the shown tab a second time for each switch.
-    let kept = keptAlive(page: page, isCompact: sizeClass == .compact)
+    let kept = keptAlive(page: page, isCompact: context.layoutWidth == .compact)
     let shownID = store?.selectedID ?? page?.id ?? ""
-    ZStack {
-      if case .grid(let id) = tabs.page {
-        gridPage(id)
-      } else {
-        TabSplitView(
-          kept, shownID: shownID, split: store?.splitState, layout: store?.layout,
-          actions: store.map(routes.actions) ?? TabActions()
-        ) { tab in
-          WorkspacePane(tab: tab, store: store, session: session, browser: tabContext.browser) {
-            pages.page(tab)
-          }
-        }
-        if store == nil, page == nil { detail(tabs.page).zIndex(1) }
+    func pane(_ tab: AppTab) -> WorkspacePane {
+      func show(_ view: NativeView, in local: NativeViewContext) {
+        var values = local
+        values.transcriptReadingPlace = tabs.readingPlace(for: tab)
+        if case .pullRequest = tab.content { values.reviewTabID = tab.id }
+        (view as? WindowPage)?.apply(
+          in: values, notice: { banner(for: tab, in: values) },
+          page: { tabContent(tab, routes: routes) })
       }
+      return WorkspacePane(
+        tab: tab, store: store, session: session, browser: tabContext.browser,
+        updateContent: show
+      ) { local in
+        let content = WindowPage(frame: .zero)
+        show(content, in: local)
+        return content
+      }
+    }
+    return ConnectedTabs(
+      split: TabSplitView(
+        kept, shownID: shownID, split: store?.splitState, layout: store?.layout,
+        actions: store.map(routes.actions) ?? TabActions(),
+        updateContent: { view, tab, local in pane(tab).update(view, in: local) },
+        content: { tab, local in pane(tab).makeView(in: local) }),
+      empty: store == nil && page == nil ? detail(tabs.page) : nil)
+  }
+
+  private func tabContent(_ tab: AppTab, routes: WindowTabs) -> any PageContent {
+    let tabs = session.tabs
+    switch tab.content {
+    case .chat, .harness, .newSession, .nestedSession, .inbox, .canvas, .automations, .workflows,
+      .usage,
+      .grid,
+      .extensionPage, .project:
+      return detail(
+        tab.content.destination ?? tab.content.sessionID.map(SidebarDestination.session))
+    case .newTab:
+      return newTabPage(tab, routes: routes)
+    case .terminal(let sessionID, let terminalID):
+      return terminalTab(tab.id, sessionID: sessionID, terminalID: terminalID, routes: routes)
+    case .sideChat(let sessionID, let rowID):
+      return SideChatTabContainer(
+        session: session, sessionID: sessionID, rowID: rowID,
+        showChat: { routes.showConversation(sessionID, fromTab: tab.id) })
+    case .sideChatSession(let parentID, let childID):
+      return sideChat(tab, parentID: parentID, childID: childID, routes: routes)
+    case .subagent(let parentID, let childID):
+      return detail(.session(childID), in: parentID)
+    case .browser(let browserID):
+      return localBrowser(tab, browserID: browserID, routes: routes, host: tabContext.browser)
+    case .agentBrowser(let sessionID):
+      return AgentBrowserTabContainer(
+        host: tabContext.browser, sessionID: sessionID, showChat: { tabs.showChat(sessionID) })
+    case .pullRequest(let sessionID, let url, let commit):
+      return PullRequestTabPage(
+        session: session, sessionID: sessionID, url: url, commit: commit,
+        opener: linkOpener(from: .tab(tab.id), in: sessionID),
+        open: { routes.openPullRequest(in: sessionID, url: $0) },
+        openCommit: { routes.openPullRequest(in: sessionID, url: url, commit: $0) }
+      )
+
+    case .remoteBrowser(let sessionID, let tabID):
+      return remoteBrowser(tab, sessionID: sessionID, tabID: tabID, routes: routes)
+    }
+  }
+
+  private func sideChat(
+    _ tab: AppTab, parentID: String, childID: String?, routes: WindowTabs
+  ) -> any PageContent {
+    if let childID {
+      return detail(.session(childID), in: parentID, sideChatOf: parentID)
+    } else {
+      return PendingSideChatTab(
+        session: session, tabID: tab.id, parentID: parentID, fail: routes.fail)
+    }
+  }
+}
+
+/// Keep the tab strip's mounted pages while the user has no selection.
+private struct ConnectedTabs: PageContent {
+  let split: TabSplitView<AppTab>
+  let empty: (any PageContent)?
+
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let host = NativeLayoutView(frame: .zero)
+    host.addSubview(split.makeView(in: context))
+    let slot = NativeSlot(content: empty?.makeView(in: context))
+    slot.isHidden = empty == nil
+    host.addSubview(slot)
+    return host
+  }
+
+  func update(_ view: NativeView, in context: NativeViewContext) {
+    guard let tabs = view.subviews.first, let slot = view.subviews.last as? NativeSlot else {
+      return
+    }
+    split.update(tabs, in: context)
+    slot.content = empty?.makeView(in: context)
+    slot.isHidden = empty == nil
+  }
+}
+
+private final class ConnectedDetail: NativeLayoutView {
+  private let issues = NativeSlot(frame: .zero)
+  private let failure = NativeSlot(frame: .zero)
+  private let detail = WindowPage(frame: .zero)
+  #if os(macOS)
+    private let wiring = SessionChromeWiring()
+    private var chrome: SessionChromeContainer?
+  #endif
+
+  init(_ window: ConnectedServerView, in context: NativeViewContext) {
+    super.init(frame: .zero)
+    let stack = NativeStack(views: [issues, failure])
+    #if os(macOS)
+      let chrome = SessionChromeContainer(session: window.session, wiring: wiring, content: detail)
+      self.chrome = chrome
+      stack.append(chrome, share: 1)
+    #else
+      stack.append(detail, share: 1)
+    #endif
+    addSubview(stack)
+    apply(window, in: context)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  func apply(_ window: ConnectedServerView, in context: NativeViewContext) {
+    let session = window.session
+    issues.content = ConnectionIssuesBanner(connection: session.connection) {
+      session.reconnect()
+    }.makeView(in: context)
+    failure.content = ObservedContent {
+      window.tabFailure
+    } render: { message in
+      guard let message else { return nil }
+      return TabFailureBanner(message: message) { window.tabFailure = nil }.makeView(in: context)
+    }
+    let render: @MainActor (NativeViewContext) -> Void = { [weak detail] values in
+      var view = window
+      view.context = values
+      detail?.apply(in: values, page: view.tabDetail)
     }
     #if os(macOS)
-      .modifier(sessionChrome)
+      wiring.chat = { window.chat($0) }
+      chrome?.update(in: context, onContextChanged: render)
+    #else
+      render(context)
     #endif
-  }
-
-  /// The content of a workspace tab.
-  private func tabContent(_ tab: AppTab, routes: WindowTabs) -> some View {
-    let tabs = session.tabs
-    return Group {
-      switch tab.content {
-      case .chat, .harness, .newSession, .nestedSession, .inbox, .canvas, .automations, .workflows,
-        .usage,
-        .grid,
-        .extensionPage, .project:
-        detail(tab.content.destination ?? tab.content.sessionID.map(SidebarDestination.session))
-      case .newTab:
-        newTabPage(tab, routes: routes)
-      case .terminal(let sessionID, let terminalID):
-        terminalTab(tab.id, sessionID: sessionID, terminalID: terminalID, routes: routes)
-      case .sideChat(let sessionID, let rowID):
-        SideChatTabContainer(
-          session: session, sessionID: sessionID, rowID: rowID,
-          showChat: { routes.showConversation(sessionID, fromTab: tab.id) })
-      case .sideChatSession(let parentID, let childID):
-        sideChat(tab, parentID: parentID, childID: childID, routes: routes)
-      case .subagent(let parentID, let childID):
-        detail(.session(childID), in: parentID)
-      case .browser(let browserID):
-        localBrowser(tab, browserID: browserID, routes: routes, host: tabContext.browser)
-      case .agentBrowser(let sessionID):
-        AgentBrowserTabContainer(
-          host: tabContext.browser, sessionID: sessionID, showChat: { tabs.showChat(sessionID) })
-      case .pullRequest(let sessionID, let url, let commit):
-        PullRequestTabPage(
-          session: session, sessionID: sessionID, url: url, commit: commit,
-          opener: linkOpener(from: .tab(tab.id), in: sessionID),
-          open: { routes.openPullRequest(in: sessionID, url: $0) },
-          openCommit: { routes.openPullRequest(in: sessionID, url: url, commit: $0) }
-        )
-        .environment(\.reviewTabID, tab.id)
-      case .remoteBrowser(let sessionID, let tabID):
-        remoteBrowser(tab, sessionID: sessionID, tabID: tabID, routes: routes)
-      }
-    }
-    .id(tab.id)
-    .environment(\.transcriptReadingPlace, tabs.readingPlace(for: tab))
-    .tabOverviewSource(for: tab, in: tabs)
-  }
-
-  /// A side chat's tab: its session once its first message created it, else the unsent one.
-  @ViewBuilder private func sideChat(
-    _ tab: AppTab, parentID: String, childID: String?, routes: WindowTabs
-  ) -> some View {
-    if let childID {
-      detail(.session(childID), in: parentID, sideChatOf: parentID)
-    } else {
-      PendingSideChatTab(session: session, tabID: tab.id, parentID: parentID, fail: routes.fail)
-    }
-  }
-
-  /// The page changed from the model (a removed session, a tab opened in another session).
-  private func pageChanged(_ page: SidebarDestination?) {
-    if selection != page { selection = page }
-    report()
   }
 }

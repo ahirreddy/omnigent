@@ -1,11 +1,11 @@
 import AppKit
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
 import OmnigentViewTextReading
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -20,12 +20,8 @@ struct InboxScreenTests {
     var files: [String] = []
   }
 
-  private typealias Screen = OffscreenWindow<AnyView>
+  private typealias Screen = OffscreenWindow<NSView>
 
-  // Send in an expanded first row, the failure notice's Retry and the demo question's first option.
-  private static let send = CGPoint(x: 905, y: 241)
-  private static let retry = CGPoint(x: 899, y: 116)
-  private static let firstAnswer = CGPoint(x: 730, y: 579)
   private static let refusal = "You have read-only access to this session."
 
   private func page(
@@ -39,7 +35,7 @@ struct InboxScreenTests {
     // The store keeps seen comments in the process's defaults; each test starts with none.
     UserDefaults.standard.removeObject(forKey: adapter.seenCommentsKey)
     // The page's filter is remembered; test runs share the standard defaults, so keep it apart.
-    let root = AnyView(adapter.defaultAppStorage(storage))
+    let root = adapter.makeView(in: .init())
     return (OffscreenWindow(root, width: 1000, height: 800), opened)
   }
 
@@ -95,15 +91,18 @@ struct InboxScreenTests {
     return Page(screen: screen, opened: opened, connection: connection)
   }
 
-  /// The rows, in the order they're listed; the newest comes first and starts expanded.
-  private func rowFrames(in screen: Screen) -> [CGRect] {
-    screen.controlFrames.filter { $0.width > 860 && $0.width < 870 }
+  /// Find the native summary controls in reading order, independent of row width and details.
+  private func rows(in screen: Screen) -> [NSButton] {
+    screen.allViews.compactMap { $0 as? NSButton }.filter {
+      !$0.isHiddenOrHasHiddenAncestor && $0.accessibilityIdentifier().hasPrefix("inbox-toggle-")
+    }.sorted {
+      $0.convert($0.bounds, to: screen.host).minY < $1.convert($1.bounds, to: screen.host).minY
+    }
   }
 
   private func rowMenu(_ index: Int, offering title: String, in screen: Screen) throws -> NSMenu {
-    let rows = rowFrames(in: screen)
-    try #require(rows.indices.contains(index), "\(screen.controlFrames)")
-    let frame = rows[index]
+    let target = try #require(rows(in: screen).dropFirst(index).first)
+    let frame = target.convert(target.bounds, to: screen.host)
     let menu = try #require(try screen.contextMenu(at: CGPoint(x: frame.midX, y: frame.midY)))
     guard menuTitles(menu).contains(title) else {
       throw OffscreenWindowError.notFound("\(title) in \(menuTitles(menu))")
@@ -111,16 +110,21 @@ struct InboxScreenTests {
     return menu
   }
 
-  /// Expands the row and clicks its link: first Open, second Mark as read. A row that leaves the
-  /// list can't go through the context menu, whose click stays on the offscreen table.
-  private func clickLink(_ index: Int, ofRow row: Int, in screen: Screen) async throws {
-    let frame = try #require(rowFrames(in: screen).dropFirst(row).first)
-    try screen.click(CGPoint(x: frame.midX, y: frame.midY))
+  private func clickLink(_ action: String, ofRow row: Int, in screen: Screen) async throws {
+    let target = try #require(rows(in: screen).dropFirst(row).first)
+    let id = target.accessibilityIdentifier().dropFirst("inbox-toggle-".count)
+    try screen.click(target)
     try await pause(screen)
-    let links = screen.controlFrames.filter { $0.height < 20 && $0.minY > frame.minY }
-    let link = try #require(links.dropFirst(index).first, "\(screen.controlFrames)")
-    try screen.click(CGPoint(x: link.midX, y: link.midY))
+    try click("inbox-\(action)-\(id)", in: screen)
     try await pause(screen)
+  }
+
+  private func clickButton(_ prefix: String, in screen: Screen) throws {
+    let control = try #require(
+      screen.allViews.compactMap { $0 as? NSButton }.first {
+        !$0.isHiddenOrHasHiddenAncestor && $0.accessibilityIdentifier().hasPrefix(prefix)
+      })
+    try screen.click(control)
   }
 
   private func focusReplyField(in screen: Screen) throws {
@@ -152,10 +156,10 @@ struct InboxScreenTests {
     let conversation = try #require(connection.conversations["demo-question"])
     try await settle(screen, until: "the request") { !conversation.decisions.pending.isEmpty }
     try await pause(screen)
-    let question = try #require(rowFrames(in: screen).last)
-    try screen.click(CGPoint(x: question.midX, y: question.midY))
+    let question = try #require(rows(in: screen).last)
+    try screen.click(question)
     try await settle(screen, untilShowing: "Approvals first")
-    try screen.click(Self.firstAnswer)
+    try click("Approvals first", in: screen)
     try await settle(screen, until: "the answer") { conversation.decisions.pending.isEmpty }
   }
 
@@ -165,11 +169,7 @@ struct InboxScreenTests {
     let (screen, _) = try page(try await storeWithFormRequest(server))
     defer { screen.close() }
     try await settle(screen, untilShowing: "Name the change", contains: true)
-    // The request's summary line, the first control under the row's own, opens its form.
-    let row = try #require(rowFrames(in: screen).first, "\(screen.controlFrames)")
-    let inRow = screen.controlFrames.filter { $0.minY >= row.maxY }
-    let summary = try #require(inRow.first, "\(screen.controlFrames)")
-    try screen.click(CGPoint(x: summary.minX + 40, y: summary.midY))
+    try clickButton("inbox-decision-review-", in: screen)
     try await answerFormRequest(on: screen, server: server)
   }
 
@@ -199,7 +199,7 @@ struct InboxScreenTests {
     try focusReplyField(in: screen)
     try screen.type("ship it")
     try await pause(screen)
-    try screen.click(Self.send)
+    try clickButton("inbox-send-", in: screen)
     try await settle(screen, untilShowing: Self.refusal, contains: true)
 
     try focusReplyField(in: screen)
@@ -210,7 +210,7 @@ struct InboxScreenTests {
 
     server.route(
       "/v1/sessions/conv_u/events", method: "POST", .json(#"{"queued":false}"#, status: 202))
-    try screen.click(Self.send)
+    try clickButton("inbox-send-", in: screen)
     try await settle(screen, untilShowing: "Reply sent to Unread work")
     let bodies = try server.posted("/v1/sessions/conv_u/events")
     #expect("\(bodies.last ?? [:])".contains("ship it!"))
@@ -225,7 +225,7 @@ struct InboxScreenTests {
     let connection = page.connection
     defer { screen.close() }
     try await settle(screen, untilShowing: "bob@x: Why is this here?")
-    try await clickLink(0, ofRow: 1, in: screen)
+    try await clickLink("open", ofRow: 1, in: screen)
     #expect(opened.files == ["a.rs"])
     #expect(opened.sessions == ["conv_c"])
     #expect(connection.pages?.seenCommentIDs.contains("c1") == true)
@@ -238,7 +238,7 @@ struct InboxScreenTests {
     let connection = page.connection
     defer { screen.close() }
     try await settle(screen, untilShowing: "bob@x: Why is this here?")
-    try await clickLink(1, ofRow: 1, in: screen)
+    try await clickLink("mark-read", ofRow: 1, in: screen)
     #expect(connection.pages?.seenCommentIDs.contains("c1") == true)
     try await settle(screen, until: "the row to leave") {
       (try? screen.shownText().contains { $0.contains("Why is this here?") }) == false
@@ -257,7 +257,7 @@ struct InboxScreenTests {
       .json(
         #"[{"id":"c1","conversation_id":"conv_c","path":"a.rs","start_index":0,"end_index":1,"body":"Why is this here?","status":"draft","created_at":3,"updated_at":3,"created_by":"bob@x"}]"#
       ))
-    try screen.click(Self.retry)
+    try click("Retry", in: screen)
     try await settle(screen, untilShowing: "bob@x: Why is this here?")
   }
 

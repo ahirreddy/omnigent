@@ -2,7 +2,6 @@
   import AppKit
   import Foundation
   import MetricKit
-  import SwiftUI
   import Testing
   import notify
 
@@ -217,9 +216,7 @@
       let first = uniqueName()
       let second = uniqueName()
       var heard: [String] = []
-      let view = Color.clear.frame(width: 20, height: 20)
-        .perfHooks([first, second, second, ""]) { heard.append($0) }
-      let host = NSHostingView(rootView: view)
+      let host = PerformanceHooks([first, second, second, ""]) { heard.append($0) }
       let window = NSWindow(
         contentRect: CGRect(x: 0, y: 0, width: 20, height: 20), styleMask: [.borderless],
         backing: .buffered, defer: false)
@@ -241,7 +238,7 @@
 
     @Test("a view with no hooks draws")
     func noHooks() {
-      let host = NSHostingView(rootView: Color.clear.perfHooks([]) { _ in })
+      let host = PerformanceHooks([]) { _ in }
       host.layoutSubtreeIfNeeded()
       #expect(host.frame.width >= 0)
     }

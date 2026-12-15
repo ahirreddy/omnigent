@@ -1,15 +1,27 @@
 import OmnigentPlatform
-public import SwiftUI
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Clear browsing data for one profile, with a time range.
-public struct BrowserClearDataView: View {
+final class BrowserClearDataView: BrowserSheetPanel {
   private let environment: BrowserEnvironment
   private let profileID: UUID
-  @State private var range = Range.allTime
-  @State private var types: BrowserDataTypes = [.history, .cookies, .cache, .siteData]
-  @State private var running = false
-  @State private var error: BrowserError?
-  @Environment(\.dismiss) private var dismiss
+  private let profile: BrowserProfileChip
+  private let rangeLabel = BrowserLabel.browserLabel("Time range")
+  private var range = Range.allTime
+  private var types: BrowserDataTypes = [.history, .cookies, .cache, .siteData]
+  private var running = false
+  private var rows: [DataToggle] = []
+  #if os(macOS)
+    private let picker = NSPopUpButton(frame: .zero, pullsDown: false)
+  #else
+    private let picker = UIButton(configuration: .bordered())
+    private let scroll = UIScrollView()
+  #endif
 
   enum Range: String, CaseIterable, Identifiable {
     case lastHour = "Last hour"
@@ -29,184 +41,296 @@ public struct BrowserClearDataView: View {
     }
   }
 
-  /// Creates the view.
-  public init(environment: BrowserEnvironment, profileID: UUID) {
+  init(environment: BrowserEnvironment, profileID: UUID) {
     self.environment = environment
     self.profileID = profileID
+    profile = BrowserProfileChip(profile: environment.profiles.profile(id: profileID))
+    super.init(title: "Clear Browsing Data", action: "Clear Data", cancelable: true)
+    identify("browser.clearData")
+    picker.browserID("browser.clearData.range")
+    done.browserID("browser.clearData.confirm")
+    done.pressed = { [weak self] in self?.clear() }
+    #if os(macOS)
+      picker.addItems(withTitles: Range.allCases.map(\.rawValue))
+      picker.selectItem(withTitle: range.rawValue)
+      picker.setAccessibilityLabel("Time range")
+      picker.target = self
+      picker.action = #selector(chooseRange)
+    #else
+      addSubview(scroll)
+      picker.accessibilityLabel = "Time range"
+      picker.showsMenuAsPrimaryAction = true
+      updatePicker()
+    #endif
+    content.addSubview(profile)
+    content.addSubview(rangeLabel)
+    content.addSubview(picker)
+    add("Browsing history", .history)
+    add("Cookies", .cookies)
+    add("Cached images and files", .cache)
+    add("Site storage (local storage, databases, service workers)", .siteData)
+    add("Site permissions and zoom levels", .siteSettings)
+    add("Downloads list (files stay on disk)", .downloads)
   }
 
-  /// The view body.
-  public var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      HStack {
-        Text("Clear Browsing Data").font(.title2.bold())
-        Spacer()
-        BrowserProfileChip(profile: environment.profiles.profile(id: profileID))
-      }
-      Picker("Time range", selection: $range) {
-        ForEach(Range.allCases) { Text($0.rawValue).tag($0) }
-      }
-      .accessibilityIdentifier("browser.clearData.range")
-      toggle("Browsing history", .history)
-      toggle("Cookies", .cookies)
-      toggle("Cached images and files", .cache)
-      toggle("Site storage (local storage, databases, service workers)", .siteData)
-      toggle("Site permissions and zoom levels", .siteSettings)
-      toggle("Downloads list (files stay on disk)", .downloads)
-      if let error {
-        Text(error.localizedDescription).font(.caption).foregroundStyle(.red)
-      }
-      HStack {
-        Spacer()
-        Button("Cancel", role: .cancel) { dismiss() }
-        Button("Clear Data") { clear() }
-          .keyboardShortcut(.defaultAction)
-          .disabled(types.isEmpty || running)
-          .accessibilityIdentifier("browser.clearData.confirm")
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  private var content: BrowserPlatformView {
+    #if os(macOS)
+      self
+    #else
+      scroll
+    #endif
+  }
+
+  private func add(_ title: String, _ type: BrowserDataTypes) {
+    let row = DataToggle(title, selected: types.contains(type)) { [weak self] selected in
+      guard let self else { return }
+      if selected { types.insert(type) } else { types.remove(type) }
+      done.isEnabled = !types.isEmpty && !running
+    }
+    rows.append(row)
+    content.addSubview(row)
+  }
+
+  #if os(macOS)
+    @objc private func chooseRange() {
+      if let title = picker.titleOfSelectedItem, let choice = Range(rawValue: title) {
+        range = choice
       }
     }
-    .padding(20)
-    .browserSheetFrame(width: 440)
-    .accessibilityIdentifier("browser.clearData")
-  }
-
-  private func toggle(_ title: String, _ type: BrowserDataTypes) -> some View {
-    Toggle(
-      title,
-      isOn: Binding(
-        get: { types.contains(type) },
-        set: { isOn in if isOn { types.insert(type) } else { types.remove(type) } }))
-  }
+  #else
+    private func updatePicker() {
+      picker.configuration?.title = range.rawValue
+      picker.menu = UIMenu(
+        children: Range.allCases.map { choice in
+          UIAction(title: choice.rawValue, state: choice == range ? .on : .off) { [weak self] _ in
+            self?.range = choice
+            self?.updatePicker()
+          }
+        })
+    }
+  #endif
 
   private func clear() {
+    guard !running, !types.isEmpty else { return }
     running = true
+    done.isEnabled = false
+    let selection = types
+    let since = range.since
     Task {
       do throws(BrowserError) {
         try await environment.clearBrowsingData(
-          profileID: profileID, types: types, since: range.since)
-        dismiss()
-      } catch let failure {
-        error = failure
+          profileID: profileID, types: selection, since: since)
+        dismissSheet()
+      } catch {
+        showIssue(error.localizedDescription)
       }
       running = false
+      done.isEnabled = !types.isEmpty
     }
+  }
+
+  override func arrange(in rect: CGRect) {
+    let body = placeSheet(in: rect)
+    #if os(macOS)
+      let area = body
+    #else
+      scroll.frame = body
+      let area = CGRect(origin: .zero, size: body.size)
+    #endif
+    let chip = min(area.width, profile.intrinsicContentSize.width)
+    profile.frame = CGRect(
+      x: isLayoutRightToLeft ? area.maxX - chip : area.minX,
+      y: area.minY, width: chip, height: 22)
+    let menuWidth = min(170, area.width * 0.6)
+    let top = profile.frame.maxY + 8
+    rangeLabel.frame = CGRect(
+      x: isLayoutRightToLeft ? area.minX + menuWidth + 8 : area.minX,
+      y: top + (controlHeight - rangeLabel.intrinsicContentSize.height) / 2,
+      width: max(1, area.width - menuWidth - 8), height: rangeLabel.intrinsicContentSize.height)
+    picker.frame = CGRect(
+      x: isLayoutRightToLeft ? area.minX : area.maxX - menuWidth,
+      y: top, width: menuWidth, height: controlHeight)
+    var offset = picker.frame.maxY + 6
+    for row in rows {
+      let height = row.contentSizeThatFits(width: area.width).height
+      row.frame = CGRect(x: area.minX, y: offset, width: area.width, height: height)
+      offset += height + 4
+    }
+    #if os(iOS)
+      let size = CGSize(width: area.width, height: offset)
+      if scroll.contentSize != size { scroll.contentSize = size }
+    #endif
+  }
+}
+
+final class DataToggle: NativeLayoutView {
+  private var change: (Bool) -> Void
+  #if os(macOS)
+    private let toggle = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+  #else
+    private let label = BrowserLabel.browserLabel("", lines: 0)
+    private let toggle = UISwitch()
+  #endif
+
+  init(_ title: String, selected: Bool, change: @escaping (Bool) -> Void) {
+    self.change = change
+    super.init(frame: .zero)
+    addSubview(toggle)
+    #if os(macOS)
+      toggle.target = self
+      toggle.action = #selector(update)
+    #else
+      addSubview(label)
+      toggle.addTarget(self, action: #selector(update), for: .valueChanged)
+    #endif
+    configure(title, selected: selected, change: change)
+  }
+
+  func configure(
+    _ title: String, selected: Bool, singleLine: Bool = false, change: @escaping (Bool) -> Void
+  ) {
+    self.change = change
+    #if os(macOS)
+      toggle.title = title
+      toggle.state = selected ? .on : .off
+      toggle.cell?.wraps = !singleLine
+      if singleLine {
+        toggle.cell?.lineBreakMode = .byTruncatingMiddle
+        toggle.toolTip = title
+      }
+    #else
+      label.text = title
+      label.numberOfLines = singleLine ? 1 : 0
+      if singleLine { label.lineBreakMode = .byTruncatingMiddle }
+      toggle.isOn = selected
+      toggle.accessibilityLabel = title
+    #endif
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  @objc private func update() {
+    #if os(macOS)
+      change(toggle.state == .on)
+    #else
+      change(toggle.isOn)
+    #endif
+  }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    let width = limit.width ?? 380
+    #if os(macOS)
+      let maxSize = CGRect(x: 0, y: 0, width: width, height: .greatestFiniteMagnitude)
+      let height = max(24, ceil(toggle.cell?.cellSize(forBounds: maxSize).height ?? 0))
+    #else
+      let height = max(44, label.contentSizeThatFits(width: max(1, width - 60)).height)
+    #endif
+    return CGSize(width: width, height: height)
+  }
+
+  override func arrange(in rect: CGRect) {
+    #if os(macOS)
+      let width = min(rect.width, ceil(toggle.intrinsicContentSize.width))
+      toggle.place(
+        in: CGRect(
+          x: isLayoutRightToLeft ? rect.width - width : 0, y: 0, width: width, height: rect.height))
+    #else
+      let size = toggle.intrinsicContentSize
+      toggle.frame = CGRect(
+        x: isLayoutRightToLeft ? 0 : rect.width - size.width, y: rect.midY - size.height / 2,
+        width: size.width, height: size.height)
+      label.frame = CGRect(
+        x: isLayoutRightToLeft ? size.width + 8 : 0, y: 0,
+        width: max(1, rect.width - size.width - 8), height: rect.height)
+    #endif
   }
 }
 
 /// Remembered permission decisions of one profile, with removal.
-public struct BrowserSiteSettingsView: View {
+final class BrowserSiteSettingsView: BrowserSheetPanel {
   private let store: BrowserPermissionStore
   private let profile: BrowserProfile
-  @State private var decisions: [String: BrowserPermissionDecision] = [:]
-  @Environment(\.dismiss) private var dismiss
+  private let list = BrowserRowList(rowHeight: 56)
+  private let empty = BrowserLabel.browserLabel("No Remembered Permissions", lines: 0)
 
-  /// Creates the view.
-  public init(store: BrowserPermissionStore, profile: BrowserProfile) {
+  init(store: BrowserPermissionStore, profile: BrowserProfile) {
     self.store = store
     self.profile = profile
+    super.init(title: "Site Permissions")
+    addSubview(list)
+    addSubview(empty)
+    #if os(macOS)
+      empty.alignment = .center
+    #else
+      empty.textAlignment = .center
+    #endif
+    refresh()
   }
 
-  /// The view body.
-  public var body: some View {
-    VStack(spacing: 0) {
-      Text("Site Permissions").font(.title2.bold()).frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-      if decisions.isEmpty {
-        ContentUnavailableView("No Remembered Permissions", systemImage: "hand.raised")
-      } else {
-        List(decisions.keys.sorted(), id: \.self) { key in
-          let parts = key.split(separator: "|")
-          HStack {
-            Text(parts.first.map(String.init) ?? key)
-            Spacer()
-            Text(Self.permissionName(parts.last.map(String.init)))
-              .foregroundStyle(.secondary)
-            Text(decisions[key] == .allow ? "Allowed" : "Blocked")
-            Button("Forget", systemImage: "xmark.circle") {
-              store.forget(key: key, profile: profile)
-              decisions = store.decisions(for: profile)
-            }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.borderless)
-          }
-        }
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  private func refresh() {
+    let decisions = store.decisions(for: profile)
+    empty.isHidden = !decisions.isEmpty
+    list.isHidden = decisions.isEmpty
+    list.show(decisions.keys.sorted()) {
+      PermissionRow()
+    } update: { [weak self] row, key in
+      row.show(key: key, allowed: decisions[key] == .allow)
+      row.forget.pressed = { [weak self] in
+        guard let self else { return }
+        store.forget(key: key, profile: profile)
+        refresh()
       }
-      Divider()
-      HStack {
-        Spacer()
-        Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
-      }
-      .padding(12)
     }
-    .browserSheetFrame(minWidth: 480, minHeight: 320)
-    .onAppear { decisions = store.decisions(for: profile) }
   }
 
-  private static func permissionName(_ bit: String?) -> String {
-    guard let bit else { return "" }
-    return BrowserPermissions.named.first { String($0.0.rawValue) == bit }?.1 ?? "Permission \(bit)"
+  override func arrange(in rect: CGRect) {
+    let body = placeSheet(in: rect)
+    list.place(in: body)
+    let height = empty.contentSizeThatFits(width: body.width).height
+    empty.frame = CGRect(x: body.minX, y: body.midY - height / 2, width: body.width, height: height)
   }
 }
 
-/// Settings for the browser: search engine, bookmarks bar, new-tab page and profiles.
-public struct BrowserSettingsView: View {
-  private let environment: BrowserEnvironment
-  @State private var showsProfiles = false
+private final class PermissionRow: NativeLayoutView {
+  let forget = BrowserButton("Forget", icon: "xmark.circle", style: .plain)
+  private let origin = BrowserLabel.browserLabel("")
+  private let permission = BrowserLabel.browserLabel("", secondary: true)
+  private let status = BrowserLabel.browserLabel("")
 
-  static let invalidTemplate: String.LocalizationValue =
-    "Use an http(s) URL with one %s for the query. Google is used until then."
-  static let agentDetail: String.LocalizationValue =
-    "Agents in your own sessions can open and drive tabs here, signed in as you. Sessions shared with others never can, and no other app on this Mac can connect to the browser."
-  static let advancedHelp: String.LocalizationValue =
-    "Allow history, tabs and page input in sessions using the legacy browser relay."
-  @Environment(\.locale) private var locale
-
-  /// Creates the settings section.
-  public init(environment: BrowserEnvironment) {
-    self.environment = environment
+  init() {
+    super.init(frame: .zero)
+    for child in [origin, permission, status, forget] as [BrowserPlatformView] { addSubview(child) }
   }
 
-  /// The view body.
-  public var body: some View {
-    Section {
-      #if os(macOS)
-        MacBrowserPreferenceRows(settings: environment.settings).formContent.formRow
-          .id(MacBrowserPreferenceRows.engineID)
-      #else
-        @Bindable var settings = environment.settings
-        Picker("Search engine", selection: $settings.searchEngineID) {
-          ForEach(BrowserSearchEngine.builtIn) { Text($0.name).tag($0.id) }
-          Text("Custom").tag("custom")
-        }
-        .accessibilityIdentifier("settings.browser.searchEngine")
-        .modifier(SearchableSettingsRow("settings.browser.searchEngine"))
-        if settings.searchEngineID == "custom" {
-          TextField("Search URL with %s", text: $settings.customSearchTemplate)
-          if !BrowserSearchEngine.isValidTemplate(settings.customSearchTemplate) {
-            Text(String(localized: Self.invalidTemplate, locale: locale))
-              .font(.caption).foregroundStyle(.secondary)
-          }
-        }
-        Toggle("Show bookmarks bar", isOn: $settings.showsBookmarksBar)
-        Toggle(isOn: $settings.agentDevTools) {
-          Text("Let agents use this browser")
-          Text(String(localized: Self.agentDetail, locale: locale))
-        }
-        Toggle("Advanced browser tools for agents", isOn: $settings.advancedAgentTools)
-          .help(String(localized: Self.advancedHelp, locale: locale))
-      #endif
-      LabeledContent("Profiles") {
-        HStack {
-          #if os(macOS)
-            Spacer(minLength: 0)
-          #endif
-          BrowserProfileChip(profile: environment.profiles.defaultProfile)
-          Button("Manage…") { showsProfiles = true }
-        }
-      }
-    } header: {
-      SettingsFormLabel("Browsing")
-    }
-    .sheet(isPresented: $showsProfiles) { BrowserProfileManagerView(environment: environment) }
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  func show(key: String, allowed: Bool) {
+    let parts = key.split(separator: "|")
+    origin.browserText = parts.first.map(String.init) ?? key
+    let bit = parts.last.map(String.init) ?? ""
+    permission.browserText =
+      BrowserPermissions.named.first { String($0.0.rawValue) == bit }?.1 ?? "Permission \(bit)"
+    status.browserText = allowed ? "Allowed" : "Blocked"
+    requestLayout()
+  }
+
+  override func arrange(in rect: CGRect) {
+    let rtl = isLayoutRightToLeft
+    forget.frame = CGRect(x: rtl ? 0 : rect.width - 44, y: rect.midY - 22, width: 44, height: 44)
+    let side = min(86, ceil(status.intrinsicContentSize.width))
+    status.frame = CGRect(
+      x: rtl ? 46 : rect.width - 46 - side, y: rect.midY - 11, width: side, height: 22)
+    let left = rtl ? 56 + side : 8
+    let width = max(0, rect.width - side - 64)
+    origin.frame = CGRect(x: left, y: 5, width: width, height: 22)
+    permission.frame = CGRect(x: left, y: 28, width: width, height: 22)
   }
 }

@@ -1,13 +1,13 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   final class PatchHeader: NSView {
     private let label = NSTextField(labelWithString: "")
     var textWidth: CGFloat { label.intrinsicContentSize.width }
     private var fill = NSColor.clear
     private var rightToLeft = false
-    private var scheme: ColorScheme?
+    private var scheme: InterfaceScheme?
     var isCurrent = false { didSet { if isCurrent != oldValue { needsDisplay = true } } }
     var leadingInset: CGFloat = 10 { didSet { if leadingInset != oldValue { needsLayout = true } } }
     var trailingInset: CGFloat = 10 {
@@ -26,11 +26,11 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-    func show(_ title: String, current: Bool, scheme: ColorScheme, rightToLeft: Bool) {
+    func show(_ title: String, current: Bool, scheme: InterfaceScheme, rightToLeft: Bool) {
       isCurrent = current
       if self.scheme != scheme {
         self.scheme = scheme
-        fill = NSColor(WorkspaceTheme.hunkBackground(scheme))
+        fill = WorkspaceTheme.hunkBackground(scheme)
         needsDisplay = true
       }
       let font = CodeTypography.shared.nativeFont(size: 11)

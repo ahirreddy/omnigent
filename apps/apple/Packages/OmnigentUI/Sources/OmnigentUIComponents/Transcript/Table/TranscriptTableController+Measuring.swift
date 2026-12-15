@@ -1,14 +1,11 @@
 #if os(macOS)
   import AppKit
   import Observation
-  import SwiftUI
 
   extension TranscriptTableController {
     // MARK: Cells
 
-    /// The text-cell message row `index` shows, or `nil` when the row stays hosted in SwiftUI;
-    /// worked out once per content version and, for a long prompt or a message from another
-    /// session, whether it shows whole.
+    /// The row's text-cell message, cached by content version and disclosure state.
     func textMessage(at index: Int) -> TranscriptTableTextMessage? {
       guard textStyle.isEnabled else { return nil }
       let row = model.rows[index]
@@ -24,7 +21,8 @@
       let message = TranscriptTableTextMessage.make(
         row, ramp: textStyle.ramp, expandsPrompt: expands, expandsOrigin: expandsOrigin,
         commands: textStyle.promptCommands,
-        attachmentOnlyAnswers: cellStyle == .native && textStyle.usesNativeTableGrid)
+        attachmentOnlyAnswers: textStyle.usesNativeTableGrid,
+        awaitingPrompts: textStyle.usesNativeTableGrid)
       textMessages[row.id] = (version, message)
       return message
     }
@@ -32,12 +30,12 @@
     /// The kind of cell row `index` shows in.
     func cellKind(at index: Int) -> TranscriptTableCellKind {
       let row = model.rows[index]
-      if cellStyle == .native, cli.style.isEnabled, textStyle.usesNativeTableGrid,
+      if cli.style.isEnabled, textStyle.usesNativeTableGrid,
         case .footer(let footer) = row.content, footer.standaloneCLIWorking != nil
       {
         return .cliText(.footer)
       }
-      if cellStyle == .native, cli.style.isEnabled, textStyle.usesNativeTableGrid,
+      if cli.style.isEnabled, textStyle.usesNativeTableGrid,
         case .header(let header) = row.content, header.isCLI, header.plan != nil,
         header.superseded == nil, header.empty == nil
       {
@@ -49,18 +47,25 @@
       {
         return .text(row.kind)
       }
-      if row.answeredDecision != nil, cellStyle == .native, textStyle.usesNativeTableGrid {
-        return .native(.activity)
-      }
-      // Other text sizes and right-to-left tool headers use SwiftUI's adaptive layout.
+      if row.kind == .activity { return activityKind(row) }
+      // Tool headers use the fitted row layout for custom text sizes and right-to-left text.
       if row.kind == .tools, environment.values != nil, !textStyle.usesNativeTableGrid {
         return .hosted(row.kind)
       }
       if row.kind == .tools {
-        return cellStyle == .native ? row.nativeToolKind ?? .hosted(.tools) : .hosted(.tools)
+        return row.nativeToolKind ?? .hosted(.tools)
       }
-      guard cellStyle.drawsNatively(row) else { return .hosted(row.kind) }
+      guard row.usesNativeCell else { return .hosted(row.kind) }
       return .native(row.kind)
+    }
+
+    private func activityKind(_ row: TranscriptTableRow) -> TranscriptTableCellKind {
+      if let kind = row.disclosureKind(style: textStyle) { return .disclosure(kind) }
+      if row.systemNotice != nil { return .systemNotice }
+      if row.retryActivity != nil { return .retry }
+      if row.activityMarker != nil { return .activityMarker }
+      if textStyle.usesNativeTableGrid, row.answeredDecision != nil { return .native(.activity) }
+      return .hosted(.activity)
     }
 
     /// A cell for row `index` that the table keeps: from the pool, else a new one.
@@ -75,29 +80,34 @@
 
     func makeCell(_ kind: TranscriptTableCellKind) -> any TranscriptTableCell {
       switch kind {
-      case .hosted: makeHostedCell()
+      case .hosted: TranscriptTableFittedCell(environment: environment)
       case .text: TranscriptTableTextCell(style: textStyle, folds: folds)
       case .cliText(let row): makeCLICell(for: row)
-      case .native(.header):
+      case .smartRouting, .sentMessage, .toolSummary, .native(.tools): makeToolHost(kind)
+      case .systemNotice: MacSystemNoticeCell(style: textStyle, folds: folds)
+      case .retry: MacRetryCell(style: textStyle)
+      case .disclosure(let kind): MacActivityDisclosureCell(kind, style: textStyle, folds: folds)
+      case .activityMarker: MacActivityMarkerCell(style: textStyle)
+      case .native(let row): makeNativeCell(for: row)
+      }
+    }
+
+    private func makeNativeCell(for row: TranscriptTableRowKind) -> any TranscriptTableCell {
+      switch row {
+      case .header:
         TranscriptTableHistoryCell(style: textStyle, cli: cli.style, folds: folds) { [weak self] in
           self?.requestOlder()
         }
-      case .native(.footer): TranscriptWorkingFooterView(style: textStyle)
-      case .smartRouting, .sentMessage, .toolSummary, .native(.tools): makeToolHost(kind)
-      case .native(.activity): MacAnsweredDecisionCell(style: textStyle, folds: folds)
-      case .native(.worked): TranscriptTableFoldCell(style: textStyle, folds: folds)
-      case .native: TranscriptTableSpacerCell()
+      case .footer: TranscriptWorkingFooterView(style: textStyle)
+      case .activity: MacAnsweredDecisionCell(style: textStyle, folds: folds)
+      case .worked: TranscriptTableFoldCell(style: textStyle, folds: folds)
+      default: TranscriptTableSpacerCell()
       }
     }
 
     private func makeCLICell(for row: TranscriptTableRowKind) -> any TranscriptTableCell {
       if row == .footer { return TranscriptCLIWorkingCell(style: cli.style) }
       return TranscriptTableCLICell(style: cli.style, expansions: cli.expansions)
-    }
-
-    private func makeHostedCell() -> any TranscriptTableCell {
-      if hostingStyle == .fitted { return TranscriptTableFittedCell(environment: environment) }
-      return TranscriptTableHostingCell.make(environment: environment)
     }
 
     /// The cell showing row `index` in the table, if the row is laid out.
@@ -119,14 +129,24 @@
       return height
     }
 
-    /// Shows row `index` in `cell` and records its height: a text cell's from its text's
-    /// TextKit measurement, a hosted one's from a SwiftUI layout.
+    /// The table may ask for the same cell after scrolling it out of view and back.
+    func showRow(at index: Int, in cell: any TranscriptTableCell) {
+      #if DEBUG
+        let previous = cell.shown
+      #endif
+      cell.show(model.rows[index], version: model.version(at: index), width: model.width)
+      #if DEBUG
+        if cell.shown != previous { _ = cell.countsRenders("row") }
+      #endif
+    }
+
+    /// Shows row at `index` in `cell` and records its measured height.
     /// - Returns: Whether the table has another height for it.
     @discardableResult
     func measure(_ index: Int, with cell: any TranscriptTableCell) -> Bool {
       // Before the viewport has a width there is nothing to measure at.
       guard model.width > 0 else { return false }
-      cell.show(model.rows[index], version: model.version(at: index), width: model.width)
+      showRow(at: index, in: cell)
       isMeasuring = true
       let height = measuredHeight(of: cell, at: index)
       isMeasuring = false
@@ -135,8 +155,7 @@
       return model.record(height, at: index)
     }
 
-    /// Measures row `index` in a cell the table can then show it in: its own, or one parked
-    /// under its id for when it comes into view.
+    /// Measures the visible cell or parks a reusable cell under this row’s ID.
     func measureKeeping(_ index: Int) -> Bool {
       if let cell = realizedCell(at: index), cell.kind == cellKind(at: index) {
         return measure(index, with: cell)
@@ -156,8 +175,9 @@
           if index == 0, shouldMeasureHeaderNow, measureKeeping(index) { noted.insert(index) }
           continue
         }
-        if index == 0 || model.rows[index].kind == .footer || model.rows[index].kind == .tools
-          || model.rows[index].kind == .answer || model.rows[index].answeredDecision != nil
+        let kind = model.rows[index].kind
+        if index == 0 || kind == .footer || kind == .tools || kind == .answer
+          || kind == .userMessage || kind == .activity
           || cell.kind?.isHosted == false,
           cell.kind != cellKind(at: index)
         {
@@ -177,14 +197,13 @@
 
     /// A distant history spinner can keep its last height until lookahead reaches it.
     private var shouldMeasureHeaderNow: Bool {
-      guard cellStyle == .native, !isReadByAssistiveClient, visibleHeight > 0,
+      guard !isReadByAssistiveClient, visibleHeight > 0,
         case .header(let header) = model.rows[0].content, header.historyControl != nil
       else { return true }
       return clipView.bounds.minY + insets.top <= model.height(at: 0) + visibleHeight
     }
 
-    /// Measures the next row from its runs when possible. A table keeps the cell used to
-    /// measure its grid so mounting the row can reuse it.
+    /// Measure text from its runs and keep the measured grid cell for first display.
     func measureAhead(_ index: Int) -> Bool {
       switch cellKind(at: index) {
       case .text, .cliText: return measureAway(index)
@@ -192,8 +211,7 @@
       }
     }
 
-    /// Measures a distant row, keeping a table's cell for first display. Other messages use
-    /// their laid-out runs; other rows share a measuring cell of their kind.
+    /// Distant rows share measuring cells unless the row can reuse a grid or measured text.
     func measureAway(_ index: Int) -> Bool {
       guard model.width > 0 else { return false }
       if let height = cliMeasuredHeight(at: index) {
@@ -232,7 +250,7 @@
       return changed
     }
 
-    /// A block's height at `width`, in a hosting view kept for measuring.
+    /// Measures a block at `width` in a reusable offscreen view.
     func measuredBlockHeight(_ block: MarkdownBlock, piece: Int, width: CGFloat) -> CGFloat {
       let view = measuringBlock ?? TranscriptTableBlockView.make(environment: environment)
       measuringBlock = view
@@ -240,8 +258,7 @@
       return view.idealHeight
     }
 
-    /// A part beside a message's text's size, offered `width`, in a hosting view kept for
-    /// measuring.
+    /// Measures a message accessory at `width` with its renderer’s reusable view.
     func measuredAccessorySize(
       _ accessory: TranscriptTableAccessory, rowID: String, width: CGFloat
     ) -> CGSize {
@@ -252,8 +269,7 @@
       return view.idealSize
     }
 
-    /// Tells the table rows' heights changed, keeping the reader in place: at the bottom while
-    /// following, else on the row under the viewport's top.
+    /// Preserves the top reading anchor, or the bottom when following, as row heights change.
     func noteHeights(_ indexes: IndexSet) {
       guard !indexes.isEmpty else { return }
       let anchor = readingAnchor()
@@ -268,9 +284,8 @@
       placeRowViews()
     }
 
-    /// Puts each row view the table keeps on its row's rectangle, laid out there. The table
-    /// itself moves them for new heights only after the frame that shows those heights: neither
-    /// its layout nor its tiling moves them sooner.
+    /// Place visible rows immediately after height changes. AppKit would otherwise move them
+    /// one frame later.
     func placeRowViews() {
       tableView.enumerateAvailableRowViews { rowView, row in
         let rect = tableView.rect(ofRow: row)
@@ -348,8 +363,7 @@
       watchEnvironment()
     }
 
-    /// The text style changed: rows pick their cells again, and those on screen show and
-    /// measure in their new cells.
+    /// Reevaluate the renderer and measure visible rows after a text style change.
     func textStyleChanged(_ changed: Bool) {
       guard changed else { return }
       textMessages = [:]
@@ -365,7 +379,8 @@
           reloaded.insert(row)
         } else if cell is TranscriptTableTextCell || cell is TranscriptTableFoldCell
           || cell is TranscriptTableCLICell || cell is TranscriptCLIWorkingCell
-          || cell is TranscriptTableShellCell || cell is MacAnsweredDecisionCell,
+          || cell is TranscriptTableShellCell || cell is MacAnsweredDecisionCell
+          || cell is MacSystemNoticeCell || cell is MacRetryCell || cell is MacActivityMarkerCell,
           measure(row, with: cell)
         {
           noted.insert(row)

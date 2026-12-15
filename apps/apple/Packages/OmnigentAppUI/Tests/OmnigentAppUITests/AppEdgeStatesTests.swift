@@ -1,39 +1,18 @@
 import AppKit
 import Foundation
-import Observation
 import OmnigentAuthUI
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentServices
 import OmnigentTestSupport
 import OmnigentViewTesting
 import OmnigentViewTextReading
 import OmnigentWorkspaceUI
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
 @testable import OmnigentStores
 @testable import OmnigentUIComponents
-
-/// Hands the attachment previews a page's messages read to the test.
-private struct AttachmentPreviewsProbe: View {
-  @Environment(\.attachmentPreviews) private var previews
-  let found: (AttachmentPreviews?) -> Void
-
-  var body: some View {
-    Color.clear.onChange(of: previews != nil, initial: true) { found(previews) }
-  }
-}
-
-/// A chat's panel choice a test changes while the modifier watches it.
-@MainActor
-@Observable
-private final class PanelChoice {
-  var value: WorkspacePanelDefault?
-  var binding: Binding<WorkspacePanelDefault?> {
-    Binding(get: { self.value }, set: { self.value = $0 })
-  }
-}
 
 /// States of the small hosts that no page's main path reaches.
 @MainActor
@@ -62,7 +41,8 @@ struct AppEdgeStatesTests {
   @Test("Settings lists the windows' connections unless told otherwise")
   func settingsConnections() throws {
     let settings = OffscreenWindow(
-      ServerSettingsContainer(navigator: SettingsNavigator()), width: 700, height: 500)
+      ServerSettingsContainer(navigator: SettingsNavigator()).makeView(in: .init()), width: 700,
+      height: 500)
     defer { settings.close() }
     settings.settle()
     #expect(readableText(settings).isEmpty == false)
@@ -71,21 +51,18 @@ struct AppEdgeStatesTests {
   @Test("A chat's choice of panel becomes the default for the next chat")
   func panelDefault() async throws {
     let key = InterfacePreferences.workspacePanelKey
-    let saved = UserDefaults.standard.object(forKey: key)
-    defer { UserDefaults.standard.set(saved, forKey: key) }
-    UserDefaults.standard.removeObject(forKey: key)
-    let choice = PanelChoice()
-    let screen = OffscreenWindow(
-      Color.clear.modifier(WorkspacePanelDefaults(workspace: nil, choice: choice.binding)),
-      width: 100, height: 100)
-    defer { screen.close() }
+    let defaults = try scratchDefaults()
+    let choice = NativeValue<WorkspacePanelDefault?>.local(nil)
+    let panel = WorkspacePanelDefaults()
+    panel.update(workspace: nil, choice: choice, defaults: defaults)
+    defer { panel.stop() }
     choice.value = .open
-    try await settle(screen, until: "the default") {
-      UserDefaults.standard.string(forKey: key) == WorkspacePanelDefault.open.rawValue
+    try await eventually("the default") {
+      defaults.string(forKey: key) == WorkspacePanelDefault.open.rawValue
     }
     choice.value = nil
-    try await pause(screen)
-    #expect(UserDefaults.standard.string(forKey: key) == WorkspacePanelDefault.open.rawValue)
+    await Task.yield()
+    #expect(defaults.string(forKey: key) == WorkspacePanelDefault.open.rawValue)
   }
 
   @Test("The keychain is used unless the probe found this build isn't entitled to it")
@@ -134,10 +111,7 @@ struct AppEdgeStatesTests {
     try await eventually("the list") { store.sessionList.isLoaded }
     let container = NewSessionContainer(connection: store, form: try isolatedForm()) { _ in }
     var opened: [URL] = []
-    let openURL = OpenURLAction { url in
-      opened.append(url)
-      return .handled
-    }
+    let openURL: @MainActor (URL) -> Void = { opened.append($0) }
     let open = try #require(container.importSessions(openURL, nil))
     open()
     #expect(opened.first?.path() == "/settings/import")
@@ -197,17 +171,11 @@ struct AppEdgeStatesTests {
   @Test("Attachments in a session's messages are read through its conversation")
   func attachmentPreviews() async throws {
     let store = try await ConversationFixtures.store()
-    final class Found { var previews: AttachmentPreviews? }
-    let found = Found()
-    let screen = OffscreenWindow(
-      AttachmentPreviewsProbe { found.previews = $0 }
-        .modifier(
-          MessageMediaEnvironment(
-            workspace: nil, viewer: nil, conversation: store, report: { _ in })),
-      width: 100, height: 100)
-    defer { screen.close() }
-    try await settle(screen, until: "the previews") { found.previews != nil }
-    let previews = try #require(found.previews)
+    var context = NativeViewContext()
+    let media = MessageMediaEnvironment()
+    media.update(&context, workspace: nil, viewer: nil, conversation: store, report: { _ in })
+    defer { media.stop() }
+    let previews = try #require(context.attachmentPreviews)
     await #expect(throws: (any Error).self) { try await previews.data(for: "file_missing") }
   }
 
@@ -215,11 +183,12 @@ struct AppEdgeStatesTests {
   func noPages() throws {
     let connection = ConnectionStore(startupError: .InvalidState(message: "No keychain"))
     let usage = OffscreenWindow(
-      UsageAdapter(connection: connection) { _ in }, width: 500, height: 300)
+      UsageAdapter(connection: connection) { _ in }.makeView(in: .init()), width: 500, height: 300)
     defer { usage.close() }
     #expect(try usage.shows("Usage is unavailable"))
     let automations = OffscreenWindow(
-      AutomationsAdapter(connection: connection) { _ in }, width: 500, height: 300)
+      AutomationsAdapter(connection: connection) { _ in }.makeView(in: .init()), width: 500,
+      height: 300)
     defer { automations.close() }
     #expect(try automations.shows("Automations are unavailable"))
   }

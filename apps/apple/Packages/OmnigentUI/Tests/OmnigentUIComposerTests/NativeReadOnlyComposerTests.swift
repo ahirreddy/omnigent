@@ -1,7 +1,13 @@
-import SwiftUI
+import OmnigentPlatform
 import Testing
 
 @testable import OmnigentUIComponents
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 @Suite("Native read-only composer")
 @MainActor
@@ -14,7 +20,7 @@ struct NativeReadOnlyComposerTests {
     func show(_ fork: (@MainActor () -> Void)?) {
       bar.show(
         NativeReadOnlyComposer(reason: text, cliPoints: 16, fork: fork),
-        environment: EnvironmentValues())
+        environment: NativeViewContext())
     }
     show { events.append("first") }
     let button = try #require(bar.subviews.compactMap { $0 as? NativeReadOnlyForkButton }.first)

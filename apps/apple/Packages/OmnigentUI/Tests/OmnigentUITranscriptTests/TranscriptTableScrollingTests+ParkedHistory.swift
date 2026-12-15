@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -29,7 +29,7 @@
       conversation.state.isLoadingHistory = true
       let source = LiveRowsSource(TranscriptFixture.turns(readsHistory ? 125 : 24, startingAt: 100))
       let (driver, controller) = try await screen(
-        conversation, rows: source, actions: pagingActions, renderer: .textKit)
+        conversation, rows: source, actions: pagingActions, surface: .textKit)
       let window = driver.screen
       defer { window.close() }
       let table = controller.tableView

@@ -1,5 +1,12 @@
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
+  import Foundation
 
   struct TranscriptCollectionCLIStyle: Equatable {
     struct Version: Hashable {
@@ -12,12 +19,12 @@
     let showsVoiceOverActions: Bool
     let rtl: Bool
 
-    init?(_ values: EnvironmentValues, bodyScale: CGFloat) {
+    init?(_ values: NativeViewContext, bodyScale: CGFloat) {
       let appearance = values.transcriptAppearance
-      guard appearance.isCLI, values.messageTextRenderer == .textKit else { return nil }
+      guard appearance.isCLI else { return nil }
       rendering = appearance.outputRendering
       showsVoiceOverActions = values.accessibilityVoiceOverEnabled
-      let accent = values.controlAccent.resolve(in: values)
+      let accent = values.controlAccent.resolved(in: values).components
       text = CLITextStyle(
         points: CGFloat(appearance.fontSize) * bodyScale,
         scale: max(1, values.displayScale), palette: values.cliPalette,
@@ -88,7 +95,7 @@
           })
         else { return nil }
       case .plain, .linkedPlain: break
-      case .footer, .work: return nil
+      case .blocks, .source, .footer, .work, .detail: return nil
       }
       return block
     }

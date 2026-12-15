@@ -4,7 +4,6 @@
   import Foundation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentDesktop
@@ -127,7 +126,7 @@
 
     @Test("an alert on an open window is a sheet there, and answers with its button")
     func alertSheet() async {
-      let screen = OffscreenWindow(Color.clear, width: 200, height: 100)
+      let screen = OffscreenWindow(NSView(), width: 200, height: 100)
       defer { screen.close() }
       let alert = NSAlert()
       alert.messageText = "Open it?"
@@ -187,11 +186,11 @@
     func soundsUnlisted() async throws {
       let fixture = try DesktopFixture()
       defer { fixture.cleanUp() }
-      var tab = NotificationSettingsTab(
+      let tab = NotificationSettingsTab(
         preferences: fixture.desktop.preferences, notifications: fixture.desktop.notifications,
         isAvailable: false)
       tab.listSounds = { throw Unlisted() }
-      let screen = OffscreenWindow(tab, width: 580, height: 640)
+      let screen = OffscreenWindow(tab.makeView(), width: 580, height: 640)
       defer { screen.close() }
       await flush(screen)
       #expect(try screen.allText().contains("Could not list system sounds: the folder is gone"))
@@ -220,7 +219,8 @@
       let screen = OffscreenWindow(
         NotificationSettingsTab(
           preferences: fixture.desktop.preferences, notifications: fixture.desktop.notifications,
-          isAvailable: false),
+          isAvailable: false
+        ).makeView(),
         width: 580, height: 640)
       defer { screen.close() }
       await flush(screen)

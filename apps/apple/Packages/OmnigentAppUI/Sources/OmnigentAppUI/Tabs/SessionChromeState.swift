@@ -1,8 +1,8 @@
 import Foundation
 import Observation
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
 
 /// What a window keeps of a session's toolbar controls and right panel: whether the panel shows
 /// and on which tab, and the session menu's Fork, Share and Export. Kept for the window's life,
@@ -22,9 +22,10 @@ final class SessionChromeState {
 
   /// Whether the right panel shows.
   let panel: ConversationPanelRoute
+  let views = WorkspacePanelViews()
   /// Keep projecting the panel’s bindings from making the whole window follow its visibility.
-  let panelIsShown: Binding<Bool>
-  let panelChoice: Binding<WorkspacePanelDefault?>
+  let panelIsShown: NativeValue<Bool>
+  let panelChoice: NativeValue<WorkspacePanelDefault?>
   /// A linked file can belong to a child while the window shows its parent’s strip.
   var linkedFileSessionID: String?
   /// The right panel's tab.
@@ -54,9 +55,8 @@ final class SessionChromeState {
     let panel = ConversationPanelRoute()
     panel.startsShown(WorkspacePanelDefault.stored().showsPanel(isSheet: false))
     self.panel = panel
-    let bindings = Bindable(panel)
-    panelIsShown = bindings.isShown
-    panelChoice = bindings.choice
+    panelIsShown = NativeValue(get: { panel.isShown }, set: { panel.isShown = $0 })
+    panelChoice = NativeValue(get: { panel.choice }, set: { panel.choice = $0 })
   }
 
   /// Whether the session's chat shows its transcript or its agent's terminal. Choosing one
@@ -92,15 +92,9 @@ extension SessionTabGroups {
   /// The window panel's binding: the shown session's own choice, so whatever the panel writes
   /// back through it reaches that session and no other; on a page without a session, a panel
   /// that never shows.
-  var shownPanel: Binding<Bool> {
-    guard let sessionID = currentSessionID else { return Bindable(self).pagePanelIsShown }
+  var shownPanel: NativeValue<Bool> {
+    guard let sessionID = currentSessionID else { return .constant(false) }
     return chrome(sessionID).panelIsShown
-  }
-
-  /// A page without a session has no right panel; a write to it is dropped.
-  var pagePanelIsShown: Bool {
-    get { false }
-    set { _ = newValue }
   }
 
   /// Brings a session's chat on screen unless a pane already shows it.

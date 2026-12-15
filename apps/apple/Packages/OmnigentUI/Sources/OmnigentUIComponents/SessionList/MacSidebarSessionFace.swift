@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// The reusable AppKit face for a session in the sidebar table.
   final class MacSidebarSessionFace: NSView {
@@ -53,8 +53,6 @@
         child.setAccessibilityElement(false)
         addSubview(child)
       }
-      age.font = .monospacedDigitSystemFont(
-        ofSize: NSFont.preferredFont(forTextStyle: .caption1).pointSize, weight: .regular)
       age.textColor = .secondaryLabelColor
       marker.contentTintColor = .secondaryLabelColor
       marker.imageScaling = .scaleProportionallyDown
@@ -70,7 +68,7 @@
       NSSize(width: NSView.noIntrinsicMetric, height: height)
     }
 
-    func show(_ row: SessionRow, in environment: EnvironmentValues) {
+    func show(_ row: SessionRow, in environment: NativeViewContext) {
       editing.update(row, in: self)
       sessionMenu = row.menu
       family.show(row, in: self, environment: environment)
@@ -87,19 +85,14 @@
         projectName: row.project?.name, projectIcon: row.project?.icon, family: row.familyDetail,
         harness: row.harnessIcon, dark: environment.colorScheme == .dark,
         scale: environment.displayScale, contrast: environment.colorSchemeContrast,
+        direction: environment.layoutDirection, size: environment.dynamicTypeSize,
+        bold: environment.legibilityWeight == .bold,
         unread: Theme.unread.resolve(in: environment), appearance: appearance)
       guard next != display else {
         if updatedAt != row.session.updatedAt || referenceDate != row.now { updateAge(row) }
         return
       }
-      display = next
-      showSharingMark(row.info.isShared)
-      labels.show(row.nativeText(row.visibleDetails))
-      let nextHeight = max(Theme.Control.sidebarRow, labels.idealSize.height)
-      if height != nextHeight {
-        height = nextHeight
-        invalidateIntrinsicContentSize()
-      }
+      updateLabels(row, display: next, in: environment)
       updateHarness(row, in: environment)
       if let status = row.activityMarker, let appearance {
         let mark = activity ?? MacSidebarSessionActivity(frame: .zero)
@@ -124,6 +117,13 @@
 
     var creatorTitle: String?
     var willReadActions: (() -> Void)?
+    var selectSession: (() -> Bool)?
+
+    override func accessibilityPerformPress() -> Bool {
+      willReadActions?()
+      guard editing.field == nil else { return false }
+      return selectSession?() ?? false
+    }
 
     // AppKit declares the collection optional.
     // swiftlint:disable:next discouraged_optional_collection
@@ -146,7 +146,7 @@
       }
     }
 
-    private func updateHarness(_ row: SessionRow, in environment: EnvironmentValues) {
+    private func updateHarness(_ row: SessionRow, in environment: NativeViewContext) {
       let style = row.harnessIcon.resolved(
         isActive: SessionRow.isActive(row.session, info: row.info))
       harness.isHidden = style == .hidden
@@ -162,14 +162,13 @@
       harness.image = key.image()
     }
 
-    private func updateTail(_ row: SessionRow, in environment: EnvironmentValues) {
+    private func updateTail(_ row: SessionRow, in environment: NativeViewContext) {
       let next = Tail(row.quietIndicator)
       let color: NSColor? =
         switch row.quietIndicator {
-        case .unread: NSColor(Theme.unread.resolve(in: environment))
+        case .unread: Theme.unread.resolve(in: environment)
         case .disconnected where row.info.isSandboxOff:
-          NSColor(
-            SidebarMarker.sandboxOff.disconnectedTint(contrast: environment.colorSchemeContrast))
+          SidebarMarker.sandboxOff.disconnectedTint(contrast: environment.colorSchemeContrast)
         default: nil
         }
       guard next != tail || tailColor != color else { return }
@@ -197,10 +196,16 @@
       if let projectBox, let context = NSGraphicsContext.current?.cgContext {
         projectBox.draw(in: bounds, context: context)
       }
+      let mirrored =
+        userInterfaceLayoutDirection == .rightToLeft ? NSGraphicsContext.current?.cgContext : nil
+      mirrored?.saveGState()
+      mirrored?.translateBy(x: bounds.width, y: 0)
+      mirrored?.scaleBy(x: -1, y: 1)
       highlight?.draw(in: bounds, box: projectBox, indent: family.indent)
       let turn =
-        harness.isHidden ? labels.frame.minY + MacSessionRowTextView.titleHeight / 2 : bounds.midY
+        harness.isHidden ? labels.frame.minY + labels.firstLineHeight / 2 : bounds.midY
       family.draw(in: bounds, inset: SidebarBoxMetrics.contentInset, turn: turn)
+      mirrored?.restoreGState()
       if let dropTarget {
         let outline = NSBezierPath(
           roundedRect: bounds.insetBy(dx: 0.75, dy: 0.75),
@@ -218,54 +223,72 @@
     override func layout() {
       super.layout()
       let inset = SidebarBoxMetrics.contentInset
+      let rtl = userInterfaceLayoutDirection == .rightToLeft
+      func slot(_ leading: CGFloat, _ width: CGFloat, _ height: CGFloat) -> CGRect {
+        CGRect(
+          x: rtl ? bounds.maxX - leading - width : leading,
+          y: bounds.midY - height / 2, width: width, height: height)
+      }
       family.layout(in: bounds, inset: inset)
-      var left = editing.placeCheck(
-        at: inset + family.indent + SessionFamilyMetrics.lead, middle: bounds.midY)
-      let right = max(left, bounds.maxX - inset)
-      let mid = bounds.midY
+      var leading = editing.placeCheck(
+        at: inset + family.indent + SessionFamilyMetrics.lead, in: bounds, rtl: rtl)
+      let end = max(leading, bounds.maxX - inset)
       if !harness.isHidden {
         let width = SessionFamilyMetrics.markWidth
-        harness.frame = CGRect(x: left, y: mid - width / 2, width: width, height: width)
-        left += width + Theme.Spacing.small
+        harness.frame = slot(leading, width, width)
+        leading += width + Theme.Spacing.small
       }
-      var tailWidth: CGFloat
+      var trailing = end
       if let controls, !controls.isHidden {
-        tailWidth = min(controls.width, max(0, right - left))
-        controls.frame = CGRect(x: right - tailWidth, y: 0, width: tailWidth, height: bounds.height)
+        let width = min(controls.width, max(0, end - leading))
+        trailing -= width
+        controls.frame = slot(trailing, width, bounds.height)
       } else if let activity {
         let size = activity.idealSize
-        tailWidth = min(size.width, right - left)
-        activity.frame = CGRect(
-          x: right - tailWidth, y: mid - size.height / 2, width: tailWidth, height: size.height)
+        let width = min(size.width, max(0, end - leading))
+        trailing -= width
+        activity.frame = slot(trailing, width, size.height)
       } else if hasAge {
-        tailWidth = ceil(age.intrinsicContentSize.width)
-        let height = age.intrinsicContentSize.height
-        age.frame = CGRect(
-          x: right - tailWidth, y: mid - height / 2, width: tailWidth, height: height)
+        let width = ceil(age.intrinsicContentSize.width)
+        trailing -= width
+        age.frame = slot(trailing, width, age.intrinsicContentSize.height)
       } else if !marker.isHidden {
-        tailWidth = tail == .unread ? 6 : 13
-        marker.frame = CGRect(
-          x: right - tailWidth, y: mid - tailWidth / 2, width: tailWidth, height: tailWidth)
-      } else {
-        tailWidth = 0
+        let width: CGFloat = tail == .unread ? 6 : 13
+        trailing -= width
+        marker.frame = slot(trailing, width, width)
       }
       if let sharingMark, !sharingMark.isHidden {
-        let gap = tailWidth > 0 ? Theme.Spacing.extraSmall : 0
+        if trailing < end { trailing -= Theme.Spacing.extraSmall }
         let size = min(
-          NSFont.preferredFont(forTextStyle: .caption2).pointSize,
-          max(0, right - left - tailWidth - gap))
-        tailWidth += size + gap
-        sharingMark.frame = CGRect(
-          x: right - tailWidth, y: mid - size / 2, width: size, height: size)
+          NSFont.preferredFont(forTextStyle: .caption2).pointSize, max(0, trailing - leading))
+        trailing -= size
+        sharingMark.frame = slot(trailing, size, size)
       }
-      labels.frame = CGRect(
-        x: left, y: mid - labels.idealSize.height / 2,
-        width: max(0, right - left - tailWidth - 4), height: labels.idealSize.height)
-      editing.placeField(in: labels.frame)
+      labels.frame = slot(leading, max(0, trailing - leading - 4), labels.idealSize.height)
+      editing.placeField(in: labels)
     }
   }
 
   extension MacSidebarSessionFace {
+    private func updateLabels(
+      _ row: SessionRow, display next: Display, in environment: NativeViewContext
+    ) {
+      if display?.size != next.size || display?.bold != next.bold {
+        let font = environment.font(.caption1)
+        age.font = .monospacedDigitSystemFont(
+          ofSize: font.pointSize, weight: next.bold ? .semibold : .regular)
+      }
+      display = next
+      showSharingMark(row.info.isShared)
+      labels.show(row.nativeText(row.visibleDetails), environment: environment)
+      userInterfaceLayoutDirection = next.direction == .rightToLeft ? .rightToLeft : .leftToRight
+      let nextHeight = max(Theme.Control.sidebarRow, labels.idealSize.height)
+      if height != nextHeight {
+        height = nextHeight
+        invalidateIntrinsicContentSize()
+      }
+    }
+
     /// Only the row's labels, marks and help affect this face. Its timestamp ticks separately.
     private struct Display: Equatable {
       let sessionID: String
@@ -286,14 +309,12 @@
       let harness: HarnessIconStyle
       let dark: Bool
       let scale: CGFloat
-      let contrast: ColorSchemeContrast
-      let unread: Color
+      let contrast: InterfaceContrast
+      let direction: InterfaceDirection
+      let size: InterfaceTextSize
+      let bold: Bool
+      let unread: NativeColor
       let appearance: MacSidebarSessionActivity.Appearance?
-    }
-
-    func supports(_ environment: EnvironmentValues) -> Bool {
-      environment.layoutDirection == .leftToRight && environment.dynamicTypeSize == .large
-        && environment.legibilityWeight != .bold && !environment.accessibilityVoiceOverEnabled
     }
 
     func updateAge(_ row: SessionRow) {
@@ -328,7 +349,7 @@
     }
 
     func updateInteraction(
-      selected: Bool, hovered: Bool, quickActions: Bool, in environment: EnvironmentValues
+      selected: Bool, hovered: Bool, quickActions: Bool, in environment: NativeViewContext
     ) {
       let selected = editing.isSelecting ? editing.checked : selected
       let paint = MacSidebarRowHighlight(selected: selected, hovered: hovered, in: environment)

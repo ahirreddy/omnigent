@@ -1,21 +1,47 @@
+import Foundation
+import OmnigentPlatform
 import OmnigentWorkspaceUI
-import SwiftUI
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Styled output: the shared markdown parse (``MarkdownParser``) drawn the way the Codex CLI
 /// draws it: heading markers kept and colored, accent bold and italic, green inline code, blue
 /// underlined links followed by their URL, `>` down a quote's lines and ruled tables.
-struct CLIStyledMarkdown: View {
+struct CLIStyledMarkdown {
   let text: String
   var isStreaming = false
-  @Environment(\.cliPalette) private var palette
-  @State private var memo = MarkdownRenderMemo()
 
-  var body: some View {
-    CLIBlocks(blocks: memo.blocks(for: text, isStreaming: isStreaming), cursor: isStreaming)
-      .foregroundStyle(palette.body.color)
-      .cliFont()
-      .textSelection(.enabled)
-      .frame(maxWidth: .infinity, alignment: .leading)
+  func makeView(in context: NativeViewContext) -> NativeCLIText {
+    let view = NativeCLIText(frame: .zero)
+    update(view, in: context)
+    return view
+  }
+
+  func update(_ view: NativeCLIText, in context: NativeViewContext) {
+    if isStreaming {
+      let blocks = view.markdown.blocks(for: text, isStreaming: true)
+      view.show(.blocks(Self.withCursor(blocks)), in: context)
+    } else {
+      view.show(.styled(text), in: context)
+    }
+  }
+
+  static func withCursor(_ blocks: [MarkdownBlock]) -> [MarkdownBlock] {
+    var result = blocks
+    let cursor = AttributedString(CLICursor.glyph)
+    switch result.last {
+    case .paragraph(let text): result[result.count - 1] = .paragraph(text + cursor)
+    case .heading(let level, let text):
+      result[result.count - 1] = .heading(level: level, text: text + cursor)
+    case .code(let language, let code):
+      result[result.count - 1] = .code(language: language, code: code + CLICursor.glyph)
+    default: result.append(.paragraph(cursor))
+    }
+    return result
   }
 }
 
@@ -56,172 +82,6 @@ nonisolated enum CLIInline {
       result.append(piece)
     }
     return result
-  }
-}
-
-struct CLIBlocks: View {
-  let blocks: [MarkdownBlock]
-  let cursor: Bool
-  /// A list item's blocks: the list nested under its text follows on the next line.
-  var isListItem = false
-  @Environment(\.cliQuoteLineGrid) private var isOnLineGrid
-  private(set) var size = CLIFontSize()
-
-  var body: some View {
-    let cursorIndex = cursor ? blocks.lastSourceIndex : nil
-    VStack(alignment: .leading, spacing: 0) {
-      ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
-        CLIMarkdownBlockView(block: block, cursor: index == cursorIndex)
-          .padding(.top, index == 0 ? 0 : gap(before: block))
-      }
-      if cursor, blocks.isEmpty { CLIMarkdownBlockView(block: .paragraph(""), cursor: true) }
-    }
-  }
-
-  /// One blank line; inside a quote a whole one, so its markers stay on its lines.
-  private func gap(before block: MarkdownBlock) -> CGFloat {
-    if isListItem, case .list = block { return size.lineSpacing }
-    return isOnLineGrid ? size.blankLine : size.line
-  }
-}
-
-private struct CLIMarkdownBlockView: View {
-  let block: MarkdownBlock
-  let cursor: Bool
-  @Environment(\.cliPalette) private var palette
-  private(set) var size = CLIFontSize()
-
-  var body: some View {
-    switch block {
-    case .paragraph(let text):
-      let styled = withCursor(CLIInline.styled(text.keepingSoftBreaks, palette: palette))
-      Text(styled)
-        .linkPointer(LinkGeometry.spans(in: styled))
-        .fixedSize(horizontal: false, vertical: true)
-    case .heading(let level, let text):
-      heading(level: level, text: text)
-    case .code(let language, let code):
-      Text(withCursor(highlighted(code, language: language)))
-        .fixedSize(horizontal: false, vertical: true)
-        .accessibilityLabel("Code: \(code)")
-    case .quote(let blocks):
-      CLIQuoteView(blocks: blocks, cursor: cursor)
-    case .list(let ordered, let start, let items):
-      CLIListView(ordered: ordered, start: start, items: items, cursor: cursor)
-    case .table(let table):
-      CLITableView(table: table)
-    case .rule:
-      Text(verbatim: "\u{2014}\u{2014}\u{2014}").accessibilityHidden(true)
-    case .html(let raw):
-      Text(withCursor(AttributedString(raw)))
-        .fixedSize(horizontal: false, vertical: true)
-    case .image, .videos:
-      Text(withCursor(colored(block.mediaLabel(namingSource: true), palette.dim)))
-        .fixedSize(horizontal: false, vertical: true)
-    case .math(let tex):
-      Text(withCursor(colored(MathText.unicode(tex), palette.code)))
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(.leading, size.character * 2)
-        .accessibilityLabel("Math: \(tex)")
-    }
-  }
-
-  /// Bold and underlined, bold, bold italic, then italic alone from the fourth level down.
-  private func heading(level: Int, text: AttributedString) -> some View {
-    let minor = level >= 3
-    var marker = AttributedString(String(repeating: "#", count: max(1, level)) + " ")
-    var body = CLIInline.styled(text, palette: palette)
-    let color = minor ? palette.strong.color : palette.heading.color
-    marker.foregroundColor = color
-    for run in body.runs where run.foregroundColor == nil {
-      body[run.range].foregroundColor = color
-    }
-    marker.append(body)
-    let styled = withCursor(marker)
-    return Text(styled)
-      .fontWeight(level <= 3 ? .semibold : .regular)
-      .italic(minor)
-      .underline(level == 1)
-      .linkPointer(LinkGeometry.spans(in: styled))
-      .fixedSize(horizontal: false, vertical: true)
-      .accessibilityAddTraits(.isHeader)
-  }
-
-  /// Fenced code in the terminal's colors once its block closes; plain text until then and for
-  /// languages the highlighter does not know.
-  private func highlighted(_ code: String, language: String?) -> AttributedString {
-    guard !cursor, CodeHighlighting.supports(language) else { return AttributedString(code) }
-    return CLICodeHighlightCache.shared.attributed(code, language: language, palette: palette)
-  }
-
-  private func colored(_ text: String, _ color: SRGB) -> AttributedString {
-    var result = AttributedString(text)
-    result.foregroundColor = color.color
-    return result
-  }
-
-  private func withCursor(_ text: AttributedString) -> AttributedString {
-    guard cursor else { return text }
-    var result = text
-    if !result.characters.isEmpty { result.append(AttributedString(" ")) }
-    result.append(CLICursor.attributed(palette))
-    return result
-  }
-}
-
-/// A terminal table: a bold header, a heavier rule under it, a rule between rows, and column
-/// gaps that break the rules, as the Codex CLI draws them.
-private struct CLITableView: View {
-  let table: MarkdownTable
-  @Environment(\.cliPalette) private var palette
-  private(set) var size = CLIFontSize()
-
-  var body: some View {
-    SidewaysScrollView {
-      Grid(alignment: .leading, horizontalSpacing: size.character * 2, verticalSpacing: 0) {
-        GridRow {
-          ForEach(Array(table.header.enumerated()), id: \.offset) { column, cell in
-            cellView(cell, column: column, rule: 2)
-              .foregroundStyle(palette.strong.color)
-              .fontWeight(.semibold)
-          }
-        }
-        ForEach(Array(table.rows.enumerated()), id: \.offset) { index, row in
-          GridRow {
-            ForEach(Array(row.enumerated()), id: \.offset) { column, cell in
-              cellView(cell, column: column, rule: index == table.rows.count - 1 ? 0 : 1)
-            }
-          }
-        }
-      }
-      .fixedSize()
-    }
-    .scrollIndicators(.automatic)
-    .accessibilityElement(children: .contain)
-    .accessibilityLabel("Table")
-  }
-
-  private func cellView(_ text: AttributedString, column: Int, rule: CGFloat) -> some View {
-    let alignment = column < table.alignments.count ? table.alignments[column] : .leading
-    let styled = CLIInline.styled(text, palette: palette)
-    return Text(styled)
-      .linkPointer(LinkGeometry.spans(in: styled))
-      .padding(.horizontal, size.character)
-      .padding(.vertical, size.points * 0.5)
-      .frame(maxWidth: .infinity, alignment: frameAlignment(alignment))
-      .overlay(alignment: .bottom) {
-        if rule > 0 {
-          Rectangle().fill(palette.rule.color).frame(height: rule).accessibilityHidden(true)
-        }
-      }
-  }
-
-  private func frameAlignment(_ alignment: MarkdownAlignment) -> Alignment {
-    switch alignment {
-    case .leading: .leading
-    case .center: .center
-    case .trailing: .trailing
-    }
   }
 }
 

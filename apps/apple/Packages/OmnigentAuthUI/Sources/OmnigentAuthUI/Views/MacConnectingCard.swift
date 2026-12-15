@@ -1,24 +1,8 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
   /// The discovery and account-confirmation surface shares the connection flow's title, host and cancellation.
-  struct MacConnectingCard: NSViewRepresentable {
-    let title: String
-    let host: String
-    let cancel: @MainActor () -> Void
-
-    func makeNSView(context: Context) -> Card { Card(frame: .zero) }
-
-    func updateNSView(_ view: Card, context: Context) {
-      view.update(title: title, host: host, environment: context.environment, cancel: cancel)
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Card, context: Context) -> CGSize? {
-      let width = min(AuthMetrics.cardWidth, max(0, proposal.width ?? AuthMetrics.cardWidth))
-      return CGSize(width: width, height: nsView.height(for: width))
-    }
-
+  enum MacConnectingCard {
     final class Card: NSView {
       private let progress = NSProgressIndicator()
       private let heading = NSTextField(wrappingLabelWithString: "")
@@ -69,14 +53,14 @@
       }
 
       func update(
-        title: String, host: String, environment: EnvironmentValues,
+        title: String, host: String, environment: AuthLayout,
         cancel: @escaping @MainActor () -> Void
       ) {
         self.cancel = cancel
         button.isEnabled = environment.isEnabled
         let direction: NSUserInterfaceLayoutDirection =
-          environment.layoutDirection == .rightToLeft ? .rightToLeft : .leftToRight
-        let compact = environment.horizontalSizeClass == .compact
+          environment.rtl ? .rightToLeft : .leftToRight
+        let compact = environment.compact
         guard
           heading.stringValue != title || hostname.stringValue != host
             || userInterfaceLayoutDirection != direction || stacked != compact

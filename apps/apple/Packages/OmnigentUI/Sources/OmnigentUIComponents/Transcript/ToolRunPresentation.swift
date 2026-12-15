@@ -1,5 +1,11 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// One line of a tool run the reader watched. A summary and its first execution have distinct IDs.
 nonisolated enum ToolRunFragment: Hashable, Sendable {
@@ -121,13 +127,14 @@ extension ToolEntry {
   }
 }
 
-struct ToolRunFragmentView: View {
+struct ToolRunFragmentView {
   let fragment: ToolRunFragment
 
-  var body: some View {
+  func makeView(in context: NativeViewContext) -> NativeView {
     switch fragment {
-    case .summary(let entries): ToolGroupView(entries: entries, summarizesSingleCall: true)
-    case .execution(let entry): ToolRowView(entry: entry)
+    case .summary(let entries):
+      ToolGroupView(entries: entries, summarizesSingleCall: true).makeView(in: context)
+    case .execution(let entry): ToolRowView(entry: entry).makeView(in: context)
     }
   }
 }

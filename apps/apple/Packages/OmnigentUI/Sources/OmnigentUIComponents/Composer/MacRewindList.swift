@@ -1,19 +1,22 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
-  struct MacRewindList: NSViewRepresentable {
+  struct MacRewindList: NativeControlConfiguration {
     let prompts: [RewindPickerState.Prompt]
-    @Binding var query: String
+    @NativeValue var query: String
     let older: RewindPickerState.Older
     let olderTitle: String?
     let actions: RewindPickerActions
-    @ScaledMetric(relativeTo: .body) var rowHeight: CGFloat = 25
+    var rowHeight: CGFloat {
+      max(25, ceil(NSFont.preferredFont(forTextStyle: .body).pointSize + 12))
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
-    func makeNSView(context: Context) -> NSScrollView { context.coordinator.scroll }
+    typealias Control = NSScrollView
+    func makeControl(context: Context) -> NSScrollView { context.coordinator.scroll }
 
-    func updateNSView(_ view: NSScrollView, context: Context) {
+    func refresh(_ view: NSScrollView, context: Context) {
       context.coordinator.show(self, environment: context.environment)
     }
 
@@ -46,7 +49,7 @@
         return scroll
       }()
 
-      func show(_ next: MacRewindList, environment: EnvironmentValues) {
+      func show(_ next: MacRewindList, environment: NativeViewContext) {
         let previous = source
         source = next
         let query = next.query

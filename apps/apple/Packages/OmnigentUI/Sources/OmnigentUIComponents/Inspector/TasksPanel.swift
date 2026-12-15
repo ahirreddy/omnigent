@@ -1,13 +1,20 @@
 import Foundation
-public import SwiftUI
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+  private typealias TaskTable = MacInspectorTaskList
+#else
+  public import UIKit
+  private typealias TaskTable = MobileInspectorTaskList
+#endif
 
 /// The Tasks tab, as the web's `TasksPanel` shows it: the plan's name and where its tasks stand
 /// over a strip of one segment per task, then a row per task with its state, its line, its time
 /// and the menu its state offers. A plan's task opens its history; a task with a chat marker
 /// scrolls the chat to it.
-public struct TasksPanel: View {
+public struct TasksPanel {
   private let content: TasksPanelContent
-  @State private var runsWorkflow = false
 
   /// The tab.
   /// - Parameter content: What it shows and does.
@@ -15,203 +22,194 @@ public struct TasksPanel: View {
     self.content = content
   }
 
-  /// The view.
-  public var body: some View {
-    Group {
-      switch content.state {
-      case .loading:
-        ProgressView()
-          .controlSize(.small)
-          .accessibilityLabel("Loading tasks")
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
-      case .failed(let message):
-        VStack(spacing: Theme.Spacing.small) {
-          Text(message)
-            .font(.callout)
-            .foregroundStyle(Theme.secondary)
-            .multilineTextAlignment(.center)
-          Button("Retry", action: content.retry)
-            .accessibilityIdentifier("tasks-retry")
-        }
-        .padding(Theme.Spacing.large)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-      case .empty:
-        ContentUnavailableView {
-          Label("No tasks yet", systemImage: "checklist")
-        } description: {
-          if content.runWorkflow != nil {
-            Text("Tasks show up here when the agent makes a to-do list or you run a workflow.")
-          } else {
-            Text("Tasks show up here when the agent makes a to-do list.")
-          }
-        } actions: {
-          if let source = content.runWorkflow {
-            Button("Run a workflow") { runsWorkflow = true }
-              .accessibilityIdentifier("tasks-run-workflow")
-              .sheet(isPresented: $runsWorkflow) {
-                RunWorkflowSheet(source: source) { runsWorkflow = false }
-              }
-          }
-        }
-        .accessibilityIdentifier("tasks-empty")
-      case .loaded(let list):
-        LoadedTaskList(list: list, content: content)
-      }
-    }
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("tasks-panel")
+  /// Creates the task list and progress header.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let panel = TaskPanelContent(frame: .zero)
+    update(panel, in: context)
+    return panel
   }
 
+  /// Applies the latest task states and actions to the panel.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? TaskPanelContent)?.show(content, in: context)
+  }
 }
 
-extension EnvironmentValues {
+extension NativeViewContext {
   /// How task markers link to the Tasks tab; `nil` leaves them plain text.
-  @Entry public var taskMarkerLinks: TaskMarkerLinks?
-}
-
-/// The tasks' summary: the plan's name, when it changed, its controls, the counts and the strip.
-struct TasksHeader: View {
-  let list: TaskListState
-  let content: TasksPanelContent
-  let select: (String) -> Void
-  @State private var savesWorkflow = false
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      if list.planName != nil || list.updatedAt != nil {
-        HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.small) {
-          if let name = list.planName {
-            Text(name)
-              .font(.headline)
-              .lineLimit(2)
-              .accessibilityAddTraits(.isHeader)
-              .accessibilityIdentifier("tasks-plan-name")
-          }
-          Spacer(minLength: Theme.Spacing.small)
-          if let updated = list.updatedAt {
-            TimelineView(.periodic(from: .now, by: 30)) { context in
-              Text("Updated \(TaskTimes.ago(updated, now: context.date))")
-                .font(.caption)
-                .foregroundStyle(Theme.secondary)
-            }
-          }
-          controls
-        }
-      }
-      summaryLine
-      ProgressStrip(rows: list.rows, select: select)
-    }
+  public var taskMarkerLinks: TaskMarkerLinks? {
+    get { self[TaskMarkerLinksOption.self] }
+    set { self[TaskMarkerLinksOption.self] = newValue }
   }
 
-  @ViewBuilder private var controls: some View {
-    runControl
-    if let graph = content.graph { TasksGraphButton(graph: graph, title: list.planName) }
-    if let save = content.saveAsWorkflow {
-      Menu {
-        Button("Save as workflow\u{2026}", systemImage: "flowchart") { savesWorkflow = true }
-          .disabled(save.disabledReason != nil)
-          .help(save.disabledReason ?? "")
-          .accessibilityIdentifier("tasks-save-workflow")
-      } label: {
-        Image(systemName: "ellipsis").accessibilityLabel("Plan actions")
-      }
-      .menuStyle(.button)
-      .buttonStyle(.borderless)
-      .menuIndicator(.hidden)
-      .fixedSize()
-      .accessibilityIdentifier("tasks-plan-menu")
-      .sheet(isPresented: $savesWorkflow) {
-        SaveWorkflowSheet(source: save) { savesWorkflow = false }
-      }
-    }
-  }
-
-  @ViewBuilder private var runControl: some View {
-    if list.isStopping {
-      // Stop was taken; the run winds down before Continue shows.
-      Label {
-        Text("Stopping\u{2026}")
-      } icon: {
-        ProgressView().controlSize(.mini)
-      }
-      .labelStyle(.titleAndIcon)
-      .font(.caption)
-      .foregroundStyle(Theme.secondary)
-      .help("Stopping the plan")
-      .accessibilityIdentifier("tasks-plan-stopping")
-    } else if list.canStop {
-      Button("Stop", systemImage: "stop.fill", action: content.stop)
-        .labelStyle(.iconOnly)
-        .buttonStyle(.borderless)
-        .help("Stop the plan")
-        .accessibilityIdentifier("tasks-plan-stop")
-    } else if list.canContinue {
-      Button("Continue", systemImage: "play.fill", action: content.continuePlan)
-        .labelStyle(.iconOnly)
-        .buttonStyle(.borderless)
-        .help("Continue the plan")
-        .accessibilityIdentifier("tasks-plan-continue")
-    }
-  }
-
-  private var summaryLine: some View {
-    var pieces = [Text(list.summary).fontWeight(.medium)]
-    for count in list.counts {
-      pieces.append(Text(" \u{00B7} ").foregroundStyle(Theme.secondary))
-      pieces.append(
-        Text(count.text).fontWeight(.medium).foregroundStyle(TaskStyle.tint(count.state)))
-    }
-    if let paused = list.paused {
-      pieces.append(Text(" \u{00B7} \(paused)").foregroundStyle(Theme.secondary))
-    }
-    return pieces.reduce(Text(verbatim: "")) { Text("\($0)\($1)") }
-      .font(.callout)
-      .accessibilityIdentifier("tasks-summary")
+  private enum TaskMarkerLinksOption: NativeContextKey {
+    static let defaultValue: TaskMarkerLinks? = nil
   }
 }
 
-/// View the plan on the graph: the plan's steps by dependency, in a sheet.
-private struct TasksGraphButton: View {
-  let graph: WorkflowGraphState
-  let title: String?
-  @State private var showsGraph = false
+private final class TaskPanelContent: NativeSlot {
+  private var source: TasksPanelContent?
+  private var context = NativeViewContext()
+  private var expanded: Set<String> = []
+  private var jump: TaskListJump?
+  private var clearFlash: Task<Void, Never>?
+  private var loading: Task<Void, Never>?
+  private var loadedAt: Date?
+  private var lastRequest: String?
+  private var sheet: NativeSheet?
 
-  var body: some View {
-    Button("View the plan on the graph", systemImage: "arrow.up.left.and.arrow.down.right") {
-      showsGraph = true
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    identify("tasks-panel")
+    attachmentDidChange = { [weak self] attached in
+      if attached { self?.loadRun() } else { self?.cancelLoad() }
     }
-    .labelStyle(.iconOnly)
-    .buttonStyle(.borderless)
-    .help("View the plan on the graph")
-    .accessibilityIdentifier("tasks-plan-graph")
-    .sheet(isPresented: $showsGraph) {
-      VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
-        HStack {
-          Text(title ?? "Plan").font(.headline)
-          Spacer()
-          Button("Done") { showsGraph = false }.keyboardShortcut(.cancelAction)
-        }
-        WorkflowStepsGraph(graph: graph)
+  }
+
+  isolated deinit {
+    loading?.cancel()
+    clearFlash?.cancel()
+  }
+
+  func show(_ next: TasksPanelContent, in context: NativeViewContext) {
+    source = next
+    self.context = context
+    self.context.presentationAnchor = self
+    if case .loaded(let list) = next.state {
+      expanded.formIntersection(list.rows.map(\.id))
+      let request = next.taskToShow
+      let changed = lastRequest != request
+      lastRequest = request
+      if let request, changed {
+        flash(request)
+        next.shown()
+      } else {
+        display(list, source: next)
       }
-      .padding(Theme.Spacing.large)
+      loadRun()
+    } else {
+      cancelLoad()
+      clearFlash?.cancel()
+      jump = nil
+      expanded.removeAll()
+      lastRequest = nil
+      content = status(next)
+    }
+  }
+
+  private func status(_ source: TasksPanelContent) -> NativeView? {
+    switch source.state {
+    case .loading:
+      let spinner = inspectorSpinner()
+      spinner.describeContent("Loading tasks")
+      return inspectorCentered(spinner)
+    case .failed(let message):
+      let label = contentLabel(message, font: context.font(.callout), color: .secondaryText)
+      let retry = ContentAction("Retry", in: context, action: source.retry)
+      return inspectorCentered(label, retry.named("tasks-retry"))
+    case .empty:
+      let message =
+        source.runWorkflow == nil
+        ? "Tasks show up here when the agent makes a to-do list."
+        : "Tasks show up here when the agent makes a to-do list or you run a workflow."
+      let contents = NativeStack(
+        spacing: Theme.Spacing.small, alignment: .center,
+        views: [
+          contentIcon("checklist", size: 36),
+          contentLabel("No tasks yet", font: context.font(.headline)),
+          contentLabel(message, font: context.font(.body), color: .secondaryText),
+        ])
+      if let workflow = source.runWorkflow {
+        let button = ContentAction("Run a workflow", in: context) { [weak self] in
+          self?.sheet = self?.context.presentSheet("Run a workflow", showsDone: false) { sheet in
+            RunWorkflowSheet(source: workflow, close: sheet.dismiss).makeView(in: sheet)
+          }
+        }
+        contents.append(button.named("tasks-run-workflow"))
+      }
+      return inspectorCentered(contents).named("tasks-empty")
+    case .loaded: return nil
+    }
+  }
+
+  private func display(_ list: TaskListState, source: TasksPanelContent) {
+    let rows = InspectorTaskRows(
+      list.rows, expanded: expanded, showsWorkflows: source.workflowRun?.descendants != nil)
+    let tasks = InspectorTaskList(
+      list: list, content: source, rows: rows, jump: jump, expanded: expanded,
+      select: { [weak self] in self?.flash($0) },
+      toggle: { [weak self] id in
+        guard let self else { return }
+        if !self.expanded.insert(id).inserted { self.expanded.remove(id) }
+        self.reload()
+      },
+      openGraph: { [weak self] in self?.openGraph() },
+      saveWorkflow: { [weak self] in self?.saveWorkflow() })
+    let table = TaskTable(source: tasks)
+    if let current = content as? BoundControl<TaskTable> {
+      current.apply(table, in: context)
+    } else {
+      content = table.makeView(in: context)
+    }
+  }
+
+  private func reload() {
+    if let source, case .loaded(let list) = source.state { display(list, source: source) }
+  }
+
+  private func flash(_ id: String) {
+    jump = TaskListJump(id: id)
+    reload()
+    clearFlash?.cancel()
+    clearFlash = Task { [weak self] in
+      do { try await Task.sleep(for: Theme.Timing.pause(.milliseconds(1_400))) } catch { return }
+      self?.jump = nil
+      self?.reload()
+    }
+  }
+
+  private func loadRun() {
+    guard contentIsAttached, let source, case .loaded(let list) = source.state,
+      let read = source.loadWorkflowRun
+    else {
+      cancelLoad()
+      return
+    }
+    guard loading == nil || loadedAt != list.updatedAt else { return }
+    cancelLoad()
+    loadedAt = list.updatedAt
+    loading = Task { await read() }
+  }
+
+  private func cancelLoad() {
+    loading?.cancel()
+    loading = nil
+  }
+
+  private func saveWorkflow() {
+    guard let workflow = source?.saveAsWorkflow else { return }
+    sheet = context.presentSheet("Save as workflow", showsDone: false) { sheet in
+      SaveWorkflowSheet(source: workflow, close: sheet.dismiss).makeView(in: sheet)
+    }
+  }
+
+  private func openGraph() {
+    guard let graph = source?.graph, case .loaded(let list) = source?.state else { return }
+    let title = list.planName ?? "Plan"
+    sheet = context.presentSheet(
+      title, size: CGSize(width: 720, height: 580), showsDone: false
+    ) { sheet in
+      let header = NativeStack(.horizontal, spacing: Theme.Spacing.medium)
+      header.append(contentLabel(title, font: sheet.font(.headline)), share: 1)
+      let done = ContentAction("Done", in: sheet, action: sheet.dismiss)
       #if os(macOS)
-        .frame(minWidth: 560, idealWidth: 720, minHeight: 420)
+        done.keyEquivalent = "\u{1b}"
       #endif
-      .accessibilityIdentifier("tasks-graph-sheet")
+      header.append(done)
+      let stack = NativeStack(spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.large))
+      stack.append(header)
+      stack.append(WorkflowStepsGraph(graph: graph).makeView(in: sheet), share: 1)
+      return stack.named("tasks-graph-sheet")
     }
-  }
-}
-
-/// One segment per task, colored by where it stands; a click goes to its row.
-private struct ProgressStrip: View {
-  let rows: [TaskRowState]
-  let select: (String) -> Void
-
-  var body: some View {
-    TaskProgressStrip(
-      segments: rows.map(TaskProgressSegment.init), prefix: "tasks-segment", open: select
-    )
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("tasks-progress")
   }
 }

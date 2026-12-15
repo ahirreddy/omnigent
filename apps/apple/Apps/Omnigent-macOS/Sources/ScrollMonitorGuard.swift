@@ -9,7 +9,7 @@
   /// frames to sync. The monitor is private AppKit API, so only the Developer ID edition, which
   /// no store review reads, installs it.
   ///
-  /// The replacement is nonisolated for the same reason as ``ToolbarSwapGuard``'s.
+  /// The replacement is nonisolated for calls inside AppKit's animation blocks.
   enum ScrollMonitorGuard {
     nonisolated(unsafe) private static var isInstalled = false
     private static let className = "_NSScrollingConcurrentVBLMonitor"

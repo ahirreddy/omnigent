@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -11,35 +11,38 @@
   /// its links opened.
   @MainActor
   final class LinkedTextScreen {
-    let screen: OffscreenWindow<AnyView>
+    let screen: OffscreenWindow<NSView>
     private let log: HostLog
     var opened: [String] { log.entries }
 
-    init(_ view: some View, width: CGFloat = 700) {
+    init(_ makeView: @MainActor (NativeViewContext) -> NSView, width: CGFloat = 700) {
       let log = HostLog()
       self.log = log
       screen = transcriptScreen(
-        view.environment(
-          \.openURL,
-          OpenURLAction { url in
-            log.add(url.absoluteString)
-            return .handled
-          }), width: width)
+        { context in
+          makeView(context.setting(\.openURL, { log.add($0.absoluteString) }))
+        }, width: width)
       screen.settle()
+      screen.window.makeKey()
       NSCursor.arrow.set()
     }
 
-    /// The views that hold link rectangles, top to bottom.
-    var areas: [LinkPointerAreas.AreasView] {
-      screen.allViews.compactMap { $0 as? LinkPointerAreas.AreasView }
-        .sorted { frame(of: $0).minY < frame(of: $1).minY }
+    /// Native text controls in reading order, restricted to runs containing links.
+    var linkedRuns: [MessageTextContentView] {
+      MessageTextFixture.contentViews(in: screen).filter { !$0.linkRects.isEmpty }
     }
 
-    private func frame(of view: NSView) -> CGRect { view.convert(view.bounds, to: screen.host) }
+    var areas: [MessageTextKitView] { linkedRuns.map(\.textView) }
 
-    /// Every link rectangle on screen, from the screen's top left.
     var linkRects: [CGRect] {
-      areas.flatMap { view in view.linkRects.map { view.convert($0, to: screen.host) } }
+      linkedRuns.flatMap { content in
+        content.linkRects.map { content.textView.convert($0.rect, to: screen.host) }
+      }
+    }
+
+    func coverText() {
+      let cover = NSView(frame: screen.host.bounds)
+      screen.host.addSubview(cover)
     }
 
     /// The view a click or a right click at `point` reaches.

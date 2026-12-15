@@ -1,7 +1,6 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
 
   @testable import OmnigentWorkspaceUI
@@ -20,14 +19,15 @@
           .init(old: 1, new: 1, lines: [.added(String(repeating: "wide 🌲 ", count: 180))])
         ])
       var content = StackedDiffContent(files: [.init(diff: first), .init(diff: last)])
-      let shown = OffscreenWindow(StackedDiffList(content: content), width: 430, height: 220)
+      let root = StackedDiffList(content: content).makeView()
+      let shown = OffscreenWindow(root, width: 430, height: 220)
       defer { shown.close() }
       let table = try #require(shown.allViews.compactMap { $0 as? NSTableView }.first)
       let measured = await shown.waitUntil(timeout: .seconds(3)) { table.bounds.width > 4_000 }
       #expect(measured)
       #expect(table.rows(in: table.visibleRect).location == 0)
       content.collapsed.insert(last.path)
-      shown.host.rootView = StackedDiffList(content: content)
+      StackedDiffList(content: content).update(root)
       let narrowed = await shown.waitUntil(timeout: .seconds(3)) { table.bounds.width < 500 }
       #expect(narrowed)
       #expect(table.rows(in: table.visibleRect).location == 0)
@@ -44,8 +44,8 @@
       var actions = StackedDiffActions()
       var called: [DiffExpansion] = []
       actions.expand = { _, _, _ in Issue.record("A refreshed gap kept an old action") }
-      let window = OffscreenWindow(
-        StackedDiffList(content: content, actions: actions), width: 360, height: 420)
+      let root = StackedDiffList(content: content, actions: actions).makeView()
+      let window = OffscreenWindow(root, width: 360, height: 420)
       defer { window.close() }
       await window.settleTasks()
       let button = try #require(
@@ -62,7 +62,7 @@
       }
       content.annotations.selection = DiffLineSelection(
         path: path, side: .new, start: 4, end: 4, hunk: 0)
-      window.host.rootView = StackedDiffList(content: content, actions: actions)
+      StackedDiffList(content: content, actions: actions).update(root)
       await window.settleTasks()
       #expect(window.window.firstResponder === button)
       try window.press(keyCode: 49, characters: " ")
@@ -71,7 +71,7 @@
       try window.click(button)
       #expect(called == [.below, .below, .below])
       content.context[path]?.isLoading = true
-      window.host.rootView = StackedDiffList(content: content, actions: actions)
+      StackedDiffList(content: content, actions: actions).update(root)
       await window.settleTasks()
       #expect(button.isHidden && !button.accessibilityPerformPress())
       #expect(window.allViews.contains { $0 is NSProgressIndicator && !$0.isHidden })
@@ -84,8 +84,8 @@
       var content = StackedDiffContent(files: [.init(diff: diff)])
       var actions = StackedDiffActions()
       actions.expand = { _, _, _ in }
-      let window = OffscreenWindow(
-        StackedDiffList(content: content, actions: actions), width: 540, height: 200)
+      let root = StackedDiffList(content: content, actions: actions).makeView()
+      let window = OffscreenWindow(root, width: 540, height: 200)
       defer { window.close() }
       await window.settleTasks()
       let label = try #require(
@@ -98,7 +98,7 @@
       content.context[path] = DiffContextState()
       content.context[path]?.failure = "Could not read the file"
       window.window.setContentSize(NSSize(width: 280, height: 200))
-      window.host.rootView = StackedDiffList(content: content, actions: actions)
+      StackedDiffList(content: content, actions: actions).update(root)
       await window.settleTasks()
       #expect(
         label.currentEditor() === editor
@@ -115,17 +115,22 @@
         path: path, hunks: [.init(old: 1, new: 1, lines: [.added("Source")])])
       let anchor = DiffLineAnchor(path: path, side: .new, line: 1)
       var content = StackedDiffContent(files: [.init(diff: file)])
-      content.annotations.lines[anchor] = AnyView(
-        TextField("Review draft", text: .constant("Draft")))
-      let window = OffscreenWindow(StackedDiffList(content: content), width: 600, height: 270)
+      content.annotations.lines[anchor] = { previous in
+        if let previous { return previous }
+        let field = NSTextField(string: "Draft")
+        field.placeholderString = "Review draft"
+        return field
+      }
+      let root = StackedDiffList(content: content).makeView()
+      let window = OffscreenWindow(root, width: 600, height: 270)
       defer { window.close() }
       let field = try #require(
         window.allViews.compactMap { $0 as? NSTextField }.first { $0.isEditable })
       #expect(window.window.makeFirstResponder(field))
       let editor = try #require(field.currentEditor() as? NSTextView)
       editor.setSelectedRange(NSRange(location: 1, length: 3))
-      content.annotations.headers[path] = AnyView(Text("Viewed"))
-      window.host.rootView = StackedDiffList(content: content)
+      content.annotations.headers[path] = { _ in WorkspaceLabel("Viewed") }
+      StackedDiffList(content: content).update(root)
       await window.settleTasks()
       #expect(field.currentEditor() === editor)
       #expect(editor.selectedRange() == NSRange(location: 1, length: 3))
@@ -148,15 +153,15 @@
       actions.scrolled = { completed.append($0) }
       actions.topFileChanged = { top = $0 }
       content.annotations.select = { _ in Issue.record("A reused row invoked its previous action") }
-      let window = OffscreenWindow(
-        StackedDiffList(content: content, actions: actions), width: 600, height: 270)
+      let root = StackedDiffList(content: content, actions: actions).makeView()
+      let window = OffscreenWindow(root, width: 600, height: 270)
       defer { window.close() }
       let table = try #require(window.allViews.compactMap { $0 as? NSTableView }.first)
       #expect(table.numberOfRows == 40 * 22)
       let target = files[30].path
       content.scroll = .init(token: 3, target: .file(target))
       content.annotations.select = { selected = $0 }
-      window.host.rootView = StackedDiffList(content: content, actions: actions)
+      StackedDiffList(content: content, actions: actions).update(root)
       await window.settleTasks()
       #expect(completed == [3] && top == target)
       let faces = window.allViews.compactMap { $0 as? MacPatchLineView }
@@ -168,14 +173,14 @@
       #expect(selected == .init(path: target, side: .new, start: 1, end: 1, hunk: 0))
       content.scroll = nil
       content.annotations.selection = selected
-      window.host.rootView = StackedDiffList(content: content, actions: actions)
+      StackedDiffList(content: content, actions: actions).update(root)
       await window.settleTasks()
       let second = try #require(faces.first { $0.code.stringValue == "File 30 line 2" })
       try window.click(
         second.convert(CGPoint(x: 8, y: second.bounds.midY), to: window.host), modifiers: .shift)
       #expect(selected == .init(path: target, side: .new, start: 1, end: 2, hunk: 0))
       content.collapsed.insert(target)
-      window.host.rootView = StackedDiffList(content: content, actions: actions)
+      StackedDiffList(content: content, actions: actions).update(root)
       await window.settleTasks()
       #expect(table.numberOfRows == 40 * 22 - 21)
     }

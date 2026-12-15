@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -35,10 +35,11 @@
 
     private func page(
       _ state: AutomationDetailState, actions: AutomationDetailActions? = nil, width: CGFloat = 800
-    ) -> OffscreenWindow<AutomationDetailView> {
+    ) -> OffscreenWindow<NSView> {
       SystemSideEffects.reset()
       return OffscreenWindow(
-        AutomationDetailView(state: state, actions: actions ?? self.actions), width: width,
+        AutomationDetailView(state: state, actions: actions ?? self.actions).makeView(in: .init()),
+        width: width,
         height: 700)
     }
 
@@ -269,7 +270,7 @@
       run.statusLabel = "Queued"
       SystemSideEffects.reset()
       let screen = OffscreenWindow(
-        AutomationRunRowView(run: run, open: nil), width: 400, height: 80)
+        AutomationRunRowView(run: run, open: nil).makeView(in: .init()), width: 400, height: 80)
       defer { screen.close() }
       #expect(try screen.shows("Today, 8:00 AM"))
       #expect(try screen.shows("Queued"))

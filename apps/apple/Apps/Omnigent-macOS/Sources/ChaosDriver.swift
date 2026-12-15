@@ -16,6 +16,9 @@
   @MainActor
   final class ChaosDriver {
     private static var shared: ChaosDriver?
+    private lazy var toolbar = ChaosToolbarProbe { [weak self] line in self?.write(line) }
+
+    static func observeToolbar(in window: NSWindow) { shared?.toolbar.observe(window) }
     private static let demoSessions = ["demo-notes", "demo-design", "demo-question"]
 
     private var random: SplitMix
@@ -59,9 +62,7 @@
       guard shared == nil, let seed else { return }
       let driver = ChaosDriver(seed: seed, defaults: defaults, router: router, serverURL: serverURL)
       shared = driver
-      if !ChaosToolbarProbe.install(write: { [driver] line in driver.write(line) }) {
-        driver.write("TOOLBAR probe not installed")
-      }
+      driver.toolbar.start()
       ChaosLog.startDiagnostics()
       LoopProbe.sink = { [driver] line in driver.write("\(line)\n  \(ChaosWindows.frames())") }
       Task { await driver.run() }

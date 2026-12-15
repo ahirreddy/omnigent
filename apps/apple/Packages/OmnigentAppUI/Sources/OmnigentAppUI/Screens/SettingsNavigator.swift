@@ -1,7 +1,7 @@
 public import Foundation
 public import Observation
+public import OmnigentPlatform
 public import OmnigentUIComponents
-public import SwiftUI
 
 /// A place in Settings: a tab (a category of the Mac's page), or one server's settings pane.
 public enum SettingsDestination: Hashable, Sendable {
@@ -177,9 +177,16 @@ public struct OpenSettingsDestinationAction {
   }
 }
 
-extension EnvironmentValues {
+extension NativeViewContext {
   /// Opens Settings at a destination; `nil` where there is no Settings to show.
-  @Entry public var openSettingsAt: OpenSettingsDestinationAction?
+  public var openSettingsAt: OpenSettingsDestinationAction? {
+    get { self[OpenSettingsAt.self] }
+    set { self[OpenSettingsAt.self] = newValue }
+  }
+
+  private enum OpenSettingsAt: NativeContextKey {
+    static let defaultValue: OpenSettingsDestinationAction? = nil
+  }
 }
 
 #if os(macOS)

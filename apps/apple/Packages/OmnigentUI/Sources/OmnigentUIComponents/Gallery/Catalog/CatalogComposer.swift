@@ -1,4 +1,10 @@
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Composer: the card and touch bar, the queue, approval modes, execution context, delivery,
 /// attachments and completions.
@@ -12,23 +18,25 @@ enum ComposerCatalog {
         keywords: ["send", "draft", "attachments", "unavailable", "uncertain"],
         states: PreviewData.composerStates.map { sample in
           CatalogState(slug(sample.title), sample.title) {
-            CatalogStack {
+            catalogStack([
               ComposerView(
-                draft: .constant(sample.draft), state: sample.state,
-                actions: GalleryActions.composer)
-            }
+                draft: .local(sample.draft), state: sample.state,
+                actions: GalleryActions.composer
+              ).makeView(in: $0.environment)
+            ])
           }
         } + [
           CatalogState("disabled", "Read only", note: "A shared session the user cannot write to.")
           {
-            CatalogStack {
+            catalogStack([
               ComposerView(
                 draft: .constant(""), state: ComposerSamples.readOnly,
-                actions: GalleryActions.composer)
-            }
+                actions: GalleryActions.composer
+              ).makeView(in: $0.environment)
+            ])
           }
         ],
-        live: { _ in AnyView(NavigationStack { ComposerPlayground() }) }),
+        live: { ComposerPlayground().makeView(in: $0.environment) }),
       .component(
         .composer, "touch-bar", "Touch Bar",
         summary: "The iPhone composer: a 48 pt bar that opens into the editor.",
@@ -51,10 +59,14 @@ enum ComposerCatalog {
         systemImage: "list.number", canvas: .column(width: 720),
         keywords: ["queue", "steer", "follow-up"],
         states: [
-          CatalogState("queued", "Queued") { queue(ComposerSamples.running.queue) },
-          CatalogState("states", "Every message state") { queue(ComposerSamples.queueStates) },
+          CatalogState("queued", "Queued") {
+            queue(ComposerSamples.running.queue, in: $0.environment)
+          },
+          CatalogState("states", "Every message state") {
+            queue(ComposerSamples.queueStates, in: $0.environment)
+          },
           CatalogState("idle", "After the turn", note: "The turn ended; queued items send next.") {
-            queue(ComposerSamples.running.queue, isRunning: false)
+            queue(ComposerSamples.running.queue, isRunning: false, in: $0.environment)
           },
         ]),
       .component(
@@ -64,21 +76,29 @@ enum ComposerCatalog {
         keywords: ["permissions", "auto", "hud"],
         states: [
           CatalogState("codex", "Codex chip") {
-            CatalogStack { ApprovalModeChip(modes: ComposerSamples.codexModes(), select: { _ in }) }
+            catalogStack([
+              ApprovalModeChip(modes: ComposerSamples.codexModes(), select: { _ in }).makeView(
+                in: $0.environment)
+            ])
           },
           CatalogState("claude", "Claude Code chip") {
-            CatalogStack {
-              ApprovalModeChip(modes: ComposerSamples.claudeModes(), select: { _ in })
-            }
+            catalogStack([
+              ApprovalModeChip(modes: ComposerSamples.claudeModes(), select: { _ in }).makeView(
+                in: $0.environment)
+            ])
           },
           CatalogState("full-access", "Full access", note: "The riskiest mode is never pink.") {
-            CatalogStack {
+            catalogStack([
               ApprovalModeChip(
-                modes: ComposerSamples.codexModes(selected: "full-access"), select: { _ in })
-            }
+                modes: ComposerSamples.codexModes(selected: "full-access"), select: { _ in }
+              ).makeView(in: $0.environment)
+            ])
           },
           CatalogState("hud", "Shift-Tab HUD") {
-            CatalogStack { ApprovalModeHUD(option: ComposerSamples.codexModes().options[2]) }
+            catalogStack([
+              ApprovalModeHUD(option: ComposerSamples.codexModes().options[2]).makeView(
+                in: $0.environment)
+            ])
           },
         ]),
       .component(
@@ -88,21 +108,20 @@ enum ComposerCatalog {
         keywords: ["host", "branch", "offline"],
         states: [
           CatalogState("row", "Row") {
-            CatalogStack { ExecutionContextRow(context: ComposerSamples.context) }
+            catalogStack([
+              ExecutionContextRow(context: ComposerSamples.context).makeView(in: $0.environment)
+            ])
           },
           CatalogState("details", "Details") {
-            CatalogStack {
-              ExecutionContextDetails(context: ComposerSamples.context)
-                .cardSurface(cornerRadius: Theme.Radius.large)
-            }
+            catalogCard(
+              ExecutionContextDetails(context: ComposerSamples.context).makeView(
+                in: $0.environment), in: $0.environment)
           },
           CatalogState("offline", "Offline") {
-            CatalogStack {
+            catalogCard(
               ExecutionContextDetails(
                 context: ComposerSamples.offline.context ?? ComposerSamples.context
-              )
-              .cardSurface(cornerRadius: Theme.Radius.large)
-            }
+              ).makeView(in: $0.environment), in: $0.environment)
           },
         ]),
       .component(
@@ -125,10 +144,11 @@ enum ComposerCatalog {
         keywords: ["upload", "image", "file"],
         states: [
           CatalogState("strip", "Strip") {
-            CatalogStack {
+            catalogStack([
               DraftAttachmentStrip(
-                attachments: PreviewData.composerAttachments.attachments, remove: { _ in })
-            }
+                attachments: PreviewData.composerAttachments.attachments, remove: { _ in }
+              ).makeView(in: $0.environment)
+            ])
           }
         ]),
       .component(
@@ -147,21 +167,22 @@ enum ComposerCatalog {
         systemImage: "cpu", canvas: .column(width: 560),
         keywords: ["model", "effort", "agent", "host"],
         states: [
-          CatalogState("chips", "Chips") {
-            CatalogStack {
-              HStack(spacing: Theme.Spacing.small) {
-                ConfigurationMenu(
-                  configuration: PreviewData.configuration, actions: GalleryActions.composer)
-                if let hosts = PreviewData.startComposer.hosts {
-                  HostChip(hosts: hosts, actions: ComposerExtraActions())
-                }
-              }
+          CatalogState("chips", "Chips") { context in
+            let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+            let menu = ConfigurationMenu(
+              configuration: PreviewData.configuration, actions: GalleryActions.composer)
+            row.append(menu.makeView(in: context.environment))
+            if let hosts = PreviewData.startComposer.hosts {
+              let chip = HostChip(hosts: hosts, actions: ComposerExtraActions())
+              row.append(chip.makeView(in: context.environment))
             }
+            return catalogStack([row])
           },
           CatalogState("routing", "Smart Routing on") {
-            CatalogStack {
-              ConfigurationMenu(configuration: routed, actions: GalleryActions.composer)
-            }
+            catalogStack([
+              ConfigurationMenu(configuration: routed, actions: GalleryActions.composer).makeView(
+                in: $0.environment)
+            ])
           },
         ]),
     ]
@@ -186,40 +207,45 @@ enum ComposerCatalog {
   private static func touch(
     _ id: String, _ title: String, draft: String, state: ComposerViewState
   ) -> CatalogState {
-    CatalogState(id, title) {
-      ComposerView(draft: .constant(draft), state: state, actions: GalleryActions.composer)
-        .padding(.vertical, Theme.Spacing.large)
-        .layoutWidth(.compact)
-        .environment(\.composerLayoutStyle, .touch)
+    CatalogState(id, title) { context in
+      var environment = context.environment
+      environment.layoutWidth = .compact
+      environment.composerLayoutStyle = .touch
+      let composer = ComposerView(
+        draft: .local(draft), state: state, actions: GalleryActions.composer)
+      return NativeStack(
+        insets: .init(horizontal: 0, vertical: Theme.Spacing.large),
+        views: [composer.makeView(in: environment)])
     }
   }
 
-  private static func queue(_ messages: [QueuedMessage], isRunning: Bool = true) -> some View {
-    CatalogStack {
-      QueueStrip(
-        queue: messages, isRunning: isRunning, canSteer: true, actions: ComposerExtraActions())
-    }
+  private static func queue(
+    _ messages: [QueuedMessage], isRunning: Bool = true, in context: NativeViewContext
+  ) -> NativeView {
+    let strip = QueueStrip(
+      queue: messages, isRunning: isRunning, canSteer: true, actions: ComposerExtraActions())
+    return catalogStack([strip.makeView(in: context)])
   }
 
   private static func delivery(_ id: String, _ title: String, _ delivery: DeliveryState)
     -> CatalogState
   {
-    CatalogState(id, title) {
-      CatalogStack { DeliveryBanner(delivery: delivery, acknowledge: {}, dismiss: {}) }
+    CatalogState(id, title) { context in
+      let banner = DeliveryBanner(delivery: delivery, acknowledge: {}, dismiss: {})
+      return catalogStack([banner.makeView(in: context.environment)].compactMap { $0 })
     }
   }
 
   private static func completion(_ id: String, _ title: String, draft: String) -> CatalogState {
-    CatalogState(id, title) {
-      CatalogStack {
-        let completions = ComposerCompletions(
-          draft: draft, commands: PreviewData.slashCommands, mentions: PreviewData.mentionPaths)
-        CompletionList(
-          items: completions.items, mentionFolder: completions.mentionFolder,
-          attachFolder: { _ in }, pick: { _ in }
-        )
-        .cardSurface(cornerRadius: Theme.Radius.medium)
-      }
+    CatalogState(id, title) { context in
+      let completions = ComposerCompletions(
+        draft: draft, commands: PreviewData.slashCommands, mentions: PreviewData.mentionPaths)
+      let list = CompletionList(
+        items: completions.items, mentionFolder: completions.mentionFolder,
+        attachFolder: { _ in }, pick: { _ in })
+      return catalogCard(
+        list.makeView(in: context.environment), radius: Theme.Radius.medium, in: context.environment
+      )
     }
   }
 }

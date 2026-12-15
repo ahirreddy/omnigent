@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -64,7 +64,7 @@
     }
 
     private func pressTab(
-      _ identifier: String, named title: String, in screen: OffscreenWindow<AnyView>
+      _ identifier: String, named title: String, in screen: OffscreenWindow<NSView>
     ) throws {
       try screen.withAccessibilityTree {
         let control = try #require(
@@ -81,15 +81,15 @@
     func rightToLeftTabPermissions() throws {
       let host = WorkspaceHost()
       host.tab = .search
+      var context = NativeViewContext()
+      context.isRightToLeft = true
       let screen = OffscreenWindow(
-        AnyView(
-          WorkspacePanelHarness(host: host, state: .inspectorSample) { host in
-            var slots = WorkspaceSlots.filled
-            if !host.calls.isEmpty { slots.search = nil }
-            return slots
-          }
-          .environment(\.layoutDirection, .rightToLeft)
-        ), width: 240, height: 500)
+        WorkspacePanelHarness(host: host, state: .inspectorSample) { host in
+          var slots = WorkspaceSlots.filled
+          if !host.calls.isEmpty { slots.search = nil }
+          return slots
+        }
+        .makeView(in: context), width: 240, height: 500)
       defer { screen.close() }
       let buttons = screen.allViews.compactMap { $0 as? NSButton }
       let files = try #require(

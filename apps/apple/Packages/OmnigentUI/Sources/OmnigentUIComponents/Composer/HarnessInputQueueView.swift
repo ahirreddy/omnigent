@@ -1,5 +1,3 @@
-import SwiftUI
-
 /// Both native tables measure only requested rows and preserve surviving receipt identities.
 @MainActor final class HarnessInputQueueContent {
   private(set) var rows: HarnessInputRows?

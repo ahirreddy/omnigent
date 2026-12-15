@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// Sits in the strip and resizes its toolbar item with the window. The toolbar fits its items
   /// before the detail column is measured, so a strip still at its old width would fold a
@@ -20,9 +20,7 @@
     private var lastWidth: CGFloat?
     private var itemWidth: NSLayoutConstraint?
 
-    /// Above the 999.9 of SwiftUI's own width limits on the item, which hold the old width until
-    /// its next update. Below required, so the toolbar can still squeeze the item in a window
-    /// too narrow for it.
+    /// Prefer the live width while still allowing a toolbar in a narrow window to compress it.
     static let itemWidthPriority = NSLayoutConstraint.Priority(999.95)
 
     /// How long a strip the toolbar left out waits, after its width last changed, to be offered
@@ -110,7 +108,12 @@
       space?.stripWidth(sidebarHidden: isSidebarHidden)
     }
 
-    /// Gives the strip's toolbar item the strip's width now, ahead of SwiftUI's next update.
+    func narrow(to width: CGFloat) {
+      guard let itemWidth, itemWidth.isActive, width < itemWidth.constant else { return }
+      itemWidth.constant = width
+    }
+
+    /// Gives the strip's toolbar item the strip's width now, before the column's next layout.
     func sizeItem() {
       guard let width = stripWidth else { return }
       let narrowed = lastWidth.map { width < $0 } ?? false
@@ -136,25 +139,27 @@
     }
   }
 
-  struct TitlebarStripAnchor: NSViewRepresentable {
+  struct TitlebarStripAnchor: NativeControlConfiguration {
     let space: TitlebarStripSpace
     let isSidebarHidden: Bool
     /// The strip's width, so a change to it updates the item.
     let width: CGFloat
 
-    func makeNSView(context: Context) -> TitlebarStripAnchorView {
+    typealias Coordinator = Void
+    typealias Control = TitlebarStripAnchorView
+    func makeControl(context: Context) -> TitlebarStripAnchorView {
       let view = TitlebarStripAnchorView()
-      updateNSView(view, context: context)
+      refresh(view, context: context)
       return view
     }
 
-    func updateNSView(_ view: TitlebarStripAnchorView, context: Context) {
+    func refresh(_ view: TitlebarStripAnchorView, context: Context) {
       view.space = space
       view.isSidebarHidden = isSidebarHidden
       view.sizeItem()
     }
 
-    static func dismantleNSView(_ view: TitlebarStripAnchorView, coordinator: ()) {
+    static func releaseControl(_ view: TitlebarStripAnchorView, coordinator: ()) {
       view.cancelOffer()
     }
   }

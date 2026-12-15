@@ -1,8 +1,9 @@
 #if os(macOS)
   import AppKit
+  import QuartzCore
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -36,7 +37,7 @@
       actions.close = { closed = $0 }
       actions.arrangePanes = { layout, _ in applied = layout.keys }
       let screen = OffscreenWindow(
-        TabStripControls(state: state, actions: actions).frame(width: 680, height: 520),
+        TabStripControls(state: state, actions: actions).makeView(),
         width: 680, height: 520)
       defer { screen.close() }
       try screen.click(screen.tabButton("arrange-panes"))
@@ -61,9 +62,9 @@
       }
     }
 
-    private func strip(_ state: TabsState, _ actions: TabActions, width: CGFloat = 700) -> some View
+    private func strip(_ state: TabsState, _ actions: TabActions, width _: CGFloat = 700) -> NSView
     {
-      TabStrip(state: state, actions: actions).frame(width: width, height: 38)
+      TabStrip(state: state, actions: actions).makeView()
     }
 
     @Test("Clicking a tab selects it")
@@ -92,6 +93,14 @@
       defer { screen.close() }
       // The selected tab's Close, New Tab, the overview menu.
       #expect(screen.tabControlFrames.count == 3)
+      let newTab = try screen.tabButton("tab-new")
+      let overview = try screen.tabButton("tab-overview")
+      let addRect = newTab.alignmentRect(forFrame: newTab.frame)
+      let menuRect = overview.alignmentRect(forFrame: overview.frame)
+      #expect(addRect.size == CGSize(width: 28, height: 28))
+      #expect(menuRect.size == addRect.size)
+      #expect(menuRect.midY == addRect.midY)
+      #expect(menuRect.minX - addRect.maxX == 4)
       try screen.clickTabControl(at: 1)
       #expect(spy.calls == ["new tab"])
     }
@@ -189,7 +198,7 @@
         state: TabFixture.pair, actions: TabSpy().actions, isInTitlebar: true,
         includesControls: false
       )
-      .frame(width: 700, height: 30)
+      .makeView()
       let screen = OffscreenWindow(view, width: 700, height: 30)
       defer { screen.close() }
       // Only the selected tab's Close.
@@ -218,7 +227,7 @@
         let state = TabsState(
           tabs: [TabFixture.tab("one"), tab], selectedID: isSelected ? "two" : "one")
         return try RenderSupport.picture(
-          TabStrip(state: state, actions: TabActions()), width: 600, height: 38)
+          TabStrip(state: state, actions: TabActions()).makeView(), width: 600, height: 38)
       }
       for isSelected in [true, false] {
         let plain = try picture(.none, isSelected: isSelected)
@@ -238,7 +247,7 @@
         let state = TabsState(
           tabs: [TabFixture.tab("pinned", status: status, isPinned: true)], selectedID: nil)
         return try RenderSupport.picture(
-          TabStrip(state: state, actions: TabActions()), width: 400, height: 38)
+          TabStrip(state: state, actions: TabActions()).makeView(), width: 400, height: 38)
       }
       let plain = try picture(.none)
       #expect(try picture(.exited) == plain)
@@ -254,7 +263,8 @@
         var tab = TabFixture.tab("one", .browser)
         edit(&tab)
         return try RenderSupport.picture(
-          TabStrip(state: TabsState(tabs: [tab]), actions: TabActions()), width: 400, height: 38)
+          TabStrip(state: TabsState(tabs: [tab]), actions: TabActions()).makeView(), width: 400,
+          height: 38)
       }
       let plain = try picture { _ in }
       let favicon = try #require(faviconData())
@@ -272,30 +282,37 @@
       return image.tiffRepresentation
     }
 
+  }
+
+  extension TabsStripTests {
     @Test("The overflow fade only covers an end with tabs out of view")
     func overflowFade() throws {
-      func picture(leading: Bool, trailing: Bool) throws -> Data {
-        try RenderSupport.picture(
-          TabOverflowFade(overflow: TabOverflow(leading: leading, trailing: trailing)), width: 200,
-          height: 20)
-      }
-      let none = try picture(leading: false, trailing: false)
-      #expect(try picture(leading: true, trailing: false) != none)
-      #expect(try picture(leading: false, trailing: true) != none)
+      let spy = TabSpy()
+      let state = TabsState(tabs: (0..<12).map { TabFixture.tab("tab\($0)") }, selectedID: "tab0")
+      let screen = OffscreenWindow(strip(state, spy.actions), width: 500, height: 38)
+      defer { screen.close() }
+      let scroll = try #require(screen.drawnViews.compactMap { $0 as? NSScrollView }.first)
+      let mask = try #require(scroll.layer?.mask as? CAGradientLayer)
+      #expect((mask.colors as? [CGColor])?.first?.alpha == 1)
+      #expect((mask.colors as? [CGColor])?.last?.alpha == 0)
+      let document = try #require(scroll.documentView)
+      document.scroll(NSPoint(x: document.bounds.width - scroll.bounds.width, y: 0))
+      screen.settle()
+      #expect((mask.colors as? [CGColor])?.first?.alpha == 0)
+      #expect((mask.colors as? [CGColor])?.last?.alpha == 1)
     }
 
     @Test("The issue's warning shows beside the controls")
     func issue() throws {
       func picture(_ issue: String?) throws -> Data {
         try RenderSupport.picture(
-          TabStripControls(state: TabsState(issue: issue), actions: TabActions()), width: 200,
+          TabStripControls(state: TabsState(issue: issue), actions: TabActions()).makeView(),
+          width: 200,
           height: 38)
       }
       #expect(try picture("Could not restore tabs") != picture(nil))
     }
-  }
 
-  extension TabsStripTests {
     @Test("VoiceOver's press on a tab selects it")
     func accessibilityPress() throws {
       let spy = TabSpy()

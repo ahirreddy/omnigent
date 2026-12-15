@@ -5,7 +5,7 @@ import Testing
 
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 #endif
 
@@ -79,9 +79,11 @@ struct MobilePullRequestFileOutlineTests {
       func sidebar() -> PullRequestChangesSidebar {
         PullRequestChangesSidebar(state: state, actions: actions, width: .constant(230))
       }
-      let host = UIHostingController(rootView: sidebar())
+      var context = NativeViewContext()
+      context.layoutWidth = regular ? .regular : .compact
+      let host = sidebar().makeView(in: context)
       let window = try InProcessWindow(
-        controller: host, width: regular ? 800 : 320, height: 320,
+        view: host, width: regular ? 800 : 320, height: 320,
         horizontalSizeClass: regular ? .regular : .compact)
       defer { window.close() }
       await window.settle()
@@ -96,7 +98,7 @@ struct MobilePullRequestFileOutlineTests {
       #expect(cell.accessibilityTraits.contains(.selected) && cell.accessibilityValue == "+1 −0")
       state.activePath = state.treeFiles[1].path
       state.viewedPaths = [state.treeFiles[0].path]
-      host.rootView = sidebar()
+      sidebar().update(host, in: context)
       await window.settle()
       #expect(
         table.cellForRow(at: filePath) === cell && !cell.accessibilityTraits.contains(.selected))

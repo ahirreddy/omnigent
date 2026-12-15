@@ -2,7 +2,7 @@
   import AppKit
   import Foundation
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   import WebKit
 
@@ -92,13 +92,13 @@
       """
 
     private func shown(_ received: Received, marks: [HTMLCommentMark] = [])
-      async throws -> (OffscreenWindow<HTMLPreview>, WKWebView)
+      async throws -> (OffscreenWindow<NSView>, WKWebView)
     {
       let preview = HTMLPreview(
         html: Self.page,
         commenting: HTMLPreviewCommenting(
           marks: marks, activeID: marks.first?.id, received: { received.messages.append($0) }))
-      let screen = OffscreenWindow(preview, width: 600, height: 400)
+      let screen = OffscreenWindow(preview.makeView() as NSView, width: 600, height: 400)
       let webView = try #require(screen.allViews.compactMap { $0 as? WKWebView }.first)
       for _ in 0..<5 where !received.messages.contains(.ready) {
         _ = await screen.waitUntil(timeout: .seconds(5)) { received.messages.contains(.ready) }

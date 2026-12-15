@@ -10,6 +10,8 @@ final class FailingChanges: WorkspaceDataSource {
   var features = WorkspaceComparisonFeatures()
   var comparisonFailure: WorkspaceFailure?
   var comparedPaths: [String] = []
+  var branches: [WorkspaceRevision] = []
+  var commits: [WorkspaceRevision] = []
   var choice: WorkspaceComparisonChoice?
   var comparisonPreferenceKey: String?
   var fails = true
@@ -21,6 +23,10 @@ final class FailingChanges: WorkspaceDataSource {
   func comparisonCapabilities() async throws(WorkspaceFailure) -> WorkspaceComparisonFeatures {
     features
   }
+  func revisionSuggestions(commits: Bool) async throws(WorkspaceFailure) -> [WorkspaceRevision] {
+    commits ? self.commits : branches
+  }
+
   func comparison(_ choice: WorkspaceComparisonChoice) async throws(WorkspaceFailure)
     -> WorkspaceComparisonResult
   {

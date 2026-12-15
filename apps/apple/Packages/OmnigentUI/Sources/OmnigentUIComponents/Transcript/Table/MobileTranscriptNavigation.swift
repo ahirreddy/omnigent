@@ -1,45 +1,39 @@
+import OmnigentPlatform
+
 #if os(iOS)
-  import SwiftUI
+
   import UIKit
 
-  /// The native transcript's navigation actions, with the same global shortcuts as the other renderer.
-  struct MobileTranscriptNavigation: View {
+  struct MobileTranscriptNavigation {
+    let rail: TurnRail
+    let tracker: ScrollTopTracker
+    let hasMoreHistory: Bool
+    let isLoading: Bool
+    let first: () -> Void
     let pill: TranscriptTablePill
     let keys: TranscriptTableKeys
     let previous: () -> Void
     let next: () -> Void
     let latest: () -> Void
 
-    var body: some View {
-      NavigationButtons(
-        pill: pill.pill, showsSteps: keys.hasUserMessages, previous: previous, next: next,
-        latest: latest
-      )
-      .modifier(
-        MessageNavigationKeys(isEnabled: keys.hasUserMessages, previous: previous, next: next))
-    }
-  }
-
-  private struct NavigationButtons: UIViewRepresentable {
-    let pill: TranscriptFollow.Pill
-    let showsSteps: Bool
-    let previous: () -> Void
-    let next: () -> Void
-    let latest: () -> Void
-
-    func makeUIView(context: Context) -> Buttons { Buttons(frame: .zero) }
-
-    func updateUIView(_ view: Buttons, context: Context) {
+    func apply(_ view: Buttons, in environment: NativeViewContext) {
+      view.turns.mount(rail, in: view, environment: environment)
+      view.firstAction = first
       view.previousAction = previous
       view.nextAction = next
       view.latestAction = latest
-      view.show(pill: pill, steps: showsSteps, environment: context.environment)
+      view.show(
+        top: tracker.isShown(hasMoreHistory: hasMoreHistory), loading: isLoading, pill: pill.pill,
+        steps: keys.hasUserMessages, environment: environment)
     }
 
     final class Buttons: UIView {
+      let turns = TurnRailSurface(frame: .zero)
+      var firstAction: () -> Void = {}
       var previousAction: () -> Void = {}
       var nextAction: () -> Void = {}
       var latestAction: () -> Void = {}
+      private let oldest = UIButton(type: .system)
       private let stepper = UIView()
       private let earlier = UIButton(type: .system)
       private let later = UIButton(type: .system)
@@ -57,6 +51,14 @@
         stepper.shouldGroupAccessibilityChildren = true
         stepper.accessibilityContainerType = .semanticGroup
         stepper.accessibilityIdentifier = "transcript-message-stepper"
+        configure(oldest, symbol: "arrow.up")
+        oldest.accessibilityIdentifier = "transcript-jump-top"
+        oldest.alpha = 0
+        oldest.isHidden = true
+        oldest.isEnabled = false
+        oldest.addAction(
+          UIAction { [weak self] _ in self?.firstAction() }, for: .primaryActionTriggered)
+        addSubview(oldest)
         addSubview(stepper)
         configure(earlier, symbol: "chevron.up")
         configure(later, symbol: "chevron.down")
@@ -92,7 +94,15 @@
         button.configuration = config
       }
 
-      func show(pill: TranscriptFollow.Pill, steps: Bool, environment: EnvironmentValues) {
+      func show(
+        top: Bool, loading: Bool, pill: TranscriptFollow.Pill, steps: Bool,
+        environment: NativeViewContext
+      ) {
+        oldest.accessibilityLabel = String(
+          localized: "Jump to the first message", locale: environment.locale)
+        if oldest.configuration?.showsActivityIndicator != (top && loading) {
+          oldest.configuration?.showsActivityIndicator = top && loading
+        }
         earlier.accessibilityLabel = String(
           localized: "Previous user message", locale: environment.locale)
         later.accessibilityLabel = String(
@@ -101,13 +111,25 @@
           localized: "Jump to latest message", locale: environment.locale)
         newest.accessibilityValue =
           pill.hasUnseenOutput ? String(localized: "New output", locale: environment.locale) : ""
-        unread.backgroundColor = UIColor(Theme.running.resolve(in: environment))
-        if stepper.isHidden == steps || displayed?.isShown != pill.isShown {
+        unread.backgroundColor = Theme.running.resolve(in: environment)
+        if oldest.isEnabled != top || stepper.isHidden == steps
+          || displayed?.isShown != pill.isShown
+        {
           stepper.isHidden = !steps
-          accessibilityElements = (steps ? [earlier, later] : []) + (pill.isShown ? [newest] : [])
+          if oldest.isEnabled != top {
+            showTop(top, animated: Theme.Motion.isEnabled && !environment.accessibilityReduceMotion)
+          }
+          var order = top ? [oldest] : []
+          if steps { order.append(contentsOf: [earlier, later]) }
+          if pill.isShown { order.append(newest) }
+          accessibilityElements = order
         }
+        showLatest(pill, environment: environment)
+      }
+
+      private func showLatest(_ pill: TranscriptFollow.Pill, environment: NativeViewContext) {
         let traits = UITraitCollection(
-          preferredContentSizeCategory: UIContentSizeCategory(environment.dynamicTypeSize))
+          preferredContentSizeCategory: environment.dynamicTypeSize.category)
         let font = UIFont.systemFont(
           ofSize: UIFont.preferredFont(forTextStyle: .callout, compatibleWith: traits).pointSize,
           weight: environment.legibilityWeight == .bold ? .semibold : .medium)
@@ -133,11 +155,28 @@
         setNeedsLayout()
       }
 
+      private func showTop(_ visible: Bool, animated: Bool) {
+        oldest.isEnabled = visible
+        if visible { oldest.isHidden = false }
+        UIView.animate(
+          withDuration: animated ? 0.15 : 0, delay: 0,
+          options: [.beginFromCurrentState, .allowUserInteraction]
+        ) { [oldest] in
+          oldest.alpha = visible ? 1 : 0
+        } completion: { [oldest] _ in
+          oldest.isHidden = !oldest.isEnabled
+        }
+      }
+
       override func layoutSubviews() {
         super.layoutSubviews()
+        turns.frame = bounds
         // The standard glass surrounds its 44-point label with a seven-point inset.
         let width = Theme.Control.target + 14
         let inset = Theme.Spacing.medium
+        let target = Theme.Control.target
+        oldest.frame = CGRect(
+          x: (bounds.width - target) / 2, y: Theme.Spacing.small, width: target, height: target)
         let trailing =
           effectiveUserInterfaceLayoutDirection == .rightToLeft
           ? inset : bounds.width - inset - width

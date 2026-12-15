@@ -1,11 +1,9 @@
-public import SwiftUI
-
 /// The whole sign-in and connection flow for one ``AuthViewState``: it picks the screen from
 /// ``AuthViewState/screen`` and lays it out for a window or a sheet.
 ///
 /// Each screen is also public on its own (``ServerPickerView``, ``PasswordSignInView``, ...) for
 /// hosts that compose them differently.
-public struct AuthFlowView: View {
+public struct AuthFlowView: AuthContent {
   private let state: AuthViewState
   private let actions: AuthActions
   private let validator: ServerURLValidator
@@ -27,30 +25,58 @@ public struct AuthFlowView: View {
     self.presentation = presentation
   }
 
-  /// The flow.
-  public var body: some View {
-    AuthContainer(presentation: presentation) {
-      AuthScreenView(
-        screen: state.screen, state: state, actions: actions, validator: validator)
-    }
+  /// Displays the current connection state in a window or sheet.
+  public func render(in view: AuthView) {
+    view.presentation = presentation
+    AuthScreenView(screen: state.screen, state: state, actions: actions, validator: validator)
+      .render(in: view)
   }
 }
 
 /// One screen, without a container.
-struct AuthScreenView: View {
+struct AuthScreenView: AuthContent {
   let screen: AuthScreen
   let state: AuthViewState
   let actions: AuthActions
   let validator: ServerURLValidator
 
-  var body: some View {
+  func render(in view: AuthView) {
     switch screen {
     case .serverPicker(let banner):
       OnboardingFlowView(
         directory: state.directory, prefill: state.prefillServerUrl, banner: banner,
-        localSetup: state.localSetup, validator: validator, actions: actions)
+        localSetup: state.localSetup, validator: validator, actions: actions
+      ).render(in: view)
     case .discovering, .connecting:
-      progressCard
+      progressCard?.render(in: view)
+    case .password, .createAccount:
+      accountForm?.render(in: view)
+    case .browserSignIn(let server, let option, let alternatives, let banner):
+      BrowserSignInView(
+        server: server, option: option, alternatives: alternatives, banner: banner,
+        actions: actions
+      ).render(in: view)
+    case .reauthenticate(let server, let cause, let option):
+      ReauthPromptView(server: server, cause: cause, option: option, actions: actions).render(
+        in: view)
+    case .workspaceSignIn(let server, let workspaceHost, let banner, let isSigningIn):
+      WorkspaceSignInView(
+        server: server, workspaceHost: workspaceHost, banner: banner, isSigningIn: isSigningIn,
+        actions: actions
+      ).render(in: view)
+    case .signingIn(let server, let option):
+      SigningInView(server: server, option: option, actions: actions).render(in: view)
+    case .awaitingBrowserApproval(let server, let approval):
+      BrowserApprovalView(server: server, approval: approval, actions: actions).render(in: view)
+    case .unsupported(let server, let mode):
+      UnsupportedModeView(server: server, mode: mode, actions: actions).render(in: view)
+    case .signedIn(let account):
+      SignedInView(account: account, actions: actions).render(in: view)
+    }
+  }
+
+  private var accountForm: (any AuthContent)? {
+    switch screen {
     case .password(let server, let banner, let isSubmitting):
       PasswordSignInView(
         server: server, banner: banner, isSubmitting: isSubmitting, actions: actions)
@@ -58,24 +84,7 @@ struct AuthScreenView: View {
       CreateAccountView(
         server: server, form: form, banner: banner, isSubmitting: isSubmitting,
         inviteLink: state.inviteLink, actions: actions)
-    case .browserSignIn(let server, let option, let alternatives, let banner):
-      BrowserSignInView(
-        server: server, option: option, alternatives: alternatives, banner: banner,
-        actions: actions)
-    case .reauthenticate(let server, let cause, let option):
-      ReauthPromptView(server: server, cause: cause, option: option, actions: actions)
-    case .workspaceSignIn(let server, let workspaceHost, let banner, let isSigningIn):
-      WorkspaceSignInView(
-        server: server, workspaceHost: workspaceHost, banner: banner, isSigningIn: isSigningIn,
-        actions: actions)
-    case .signingIn(let server, let option):
-      SigningInView(server: server, option: option, actions: actions)
-    case .awaitingBrowserApproval(let server, let approval):
-      BrowserApprovalView(server: server, approval: approval, actions: actions)
-    case .unsupported(let server, let mode):
-      UnsupportedModeView(server: server, mode: mode, actions: actions)
-    case .signedIn(let account):
-      SignedInView(account: account, actions: actions)
+    default: nil
     }
   }
 

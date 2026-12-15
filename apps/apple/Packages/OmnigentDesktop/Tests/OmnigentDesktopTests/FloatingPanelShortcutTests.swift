@@ -1,6 +1,7 @@
 #if os(macOS)
   import AppKit
   import Foundation
+  import OmnigentViewTesting
   import Testing
 
   @testable import OmnigentDesktop
@@ -41,6 +42,107 @@
       let defaults = try #require(UserDefaults(suiteName: name))
       defaults.removePersistentDomain(forName: name)
       return defaults
+    }
+
+    @Test("General offers the native shortcut switch and the available replacement")
+    func shortcutSwitch() async throws {
+      let keys = FakeHotKeys()
+      keys.occupied = [.newAgentPanelDefault]
+      let store = try defaults()
+      let shortcut = FloatingPanelShortcut(
+        defaults: store, reportIssue: { _ in }, register: keys.registrar)
+      let screen = OffscreenWindow(
+        GeneralSettingsTab(
+          preferences: DesktopPreferences(defaults: store),
+          managed: ManagedPreferences(domains: []),
+          recentServers: [], floatingPanel: shortcut
+        ).makeView(),
+        width: 470, height: 510)
+      defer { screen.close() }
+      await screen.settleTasks()
+      #expect(!screen.allViews.contains { $0 is FloatingShortcutControls })
+      shortcut.isAvailable = true
+      await screen.settleTasks()
+      let controls = try #require(
+        screen.allViews.compactMap { $0 as? FloatingShortcutControls }.first)
+      #expect(unsafe controls.superview is SettingsDocument)
+      let toggle = try #require(controls.subviews.compactMap { $0 as? NSSwitch }.first)
+      #expect(toggle.accessibilityLabel() == "Open New Agent from anywhere")
+      let warning = try #require(
+        controls.subviews.compactMap { $0 as? NSTextField }.first {
+          $0.accessibilityIdentifier() == "settings.floating-panel.problem"
+        })
+      #expect(!warning.isHidden && warning.stringValue == shortcut.problem)
+      let suggestion = try #require(
+        controls.subviews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "settings.floating-panel.suggestion"
+        })
+      let next = try #require(shortcut.suggestion)
+      try screen.click(suggestion)
+      #expect(shortcut.activeChord == next)
+      #expect(suggestion.isHidden && warning.isHidden)
+      try screen.click(toggle)
+      #expect(shortcut.setting == .off)
+      #expect(controls.subviews.compactMap { $0 as? NSButton }.allSatisfy { $0.isHidden })
+      try screen.click(toggle)
+      #expect(shortcut.setting == .chord(.newAgentPanelDefault))
+      #expect(!suggestion.isHidden && !warning.isHidden)
+      shortcut.setting = .off
+      await screen.settleTasks()
+      #expect(toggle.state == .off)
+      #expect(suggestion.isHidden && warning.isHidden)
+    }
+
+    @Test("The recorder rejects plain keys, accepts a chord and stops on Escape or removal")
+    func recorder() async throws {
+      let keys = FakeHotKeys()
+      let store = try defaults()
+      let shortcut = FloatingPanelShortcut(
+        defaults: store, reportIssue: { _ in }, register: keys.registrar)
+      shortcut.isAvailable = true
+      let screen = OffscreenWindow(
+        GeneralSettingsTab(
+          preferences: DesktopPreferences(defaults: store),
+          managed: ManagedPreferences(domains: []),
+          recentServers: [], floatingPanel: shortcut
+        ).makeView(),
+        width: 380, height: 360)
+      defer { screen.close() }
+      await screen.settleTasks()
+      let controls = try #require(
+        screen.allViews.compactMap { $0 as? FloatingShortcutControls }.first)
+      let recorder = try #require(
+        controls.subviews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "settings.floating-panel.shortcut"
+        })
+      try screen.click(recorder)
+      #expect(shortcut.isRecording && shortcut.activeChord == nil)
+      #expect(recorder.accessibilityLabel() == "Recording a shortcut")
+      controls.record(keyCode: 40, flags: [], characters: "k")
+      #expect(
+        controls.subviews.compactMap { $0 as? NSTextField }.contains {
+          !$0.isHidden && $0.stringValue == "Include Command, Control or Option."
+        })
+      controls.record(keyCode: 53, flags: [], characters: nil)
+      #expect(shortcut.activeChord == .newAgentPanelDefault)
+      try screen.click(recorder)
+      controls.record(keyCode: 40, flags: [.control, .option], characters: "k")
+      #expect(shortcut.activeChord?.displayText == "⌃⌥K")
+      #expect(recorder.title == "⌃⌥K")
+      try screen.click(recorder)
+      let current = shortcut.setting
+      shortcut.setting = .off
+      await screen.settleTasks()
+      #expect(!shortcut.isRecording && recorder.isHidden)
+      shortcut.setting = current
+      await screen.settleTasks()
+      try screen.click(recorder)
+      shortcut.isAvailable = false
+      await screen.settleTasks()
+      #expect(!shortcut.isRecording)
+      #expect(!screen.allViews.contains { $0 is FloatingShortcutControls })
+      shortcut.isAvailable = true
+      #expect(shortcut.activeChord?.displayText == "⌃⌥K")
     }
 
     @Test("A chord reads as the menu bar writes it and needs Command, Control or Option")

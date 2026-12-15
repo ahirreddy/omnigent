@@ -1,27 +1,13 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
-  struct MacCreateAccountForm: NSViewRepresentable {
+  struct MacCreateAccountForm {
     let serverURL: String
     let invited: Bool
     let initialInvite: String
     let isSubmitting: Bool
     let actions: AuthActions
 
-    func makeNSView(context: Context) -> Form { Form(invited: invited) }
-    func updateNSView(_ form: Form, context: Context) {
-      form.update(
-        self, enabled: context.environment.isEnabled,
-        compact: context.environment.horizontalSizeClass == .compact,
-        direction: context.environment.layoutDirection == .rightToLeft ? .rightToLeft : .leftToRight
-      )
-    }
-    static func dismantleNSView(_ form: Form, coordinator: Void) { form.clearPasswords() }
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Form, context: Context) -> CGSize? {
-      let width = min(AuthMetrics.cardWidth, max(0, proposal.width ?? AuthMetrics.cardWidth))
-      return CGSize(width: width, height: nsView.layoutFields(width: width, place: false))
-    }
   }
 
   extension MacCreateAccountForm {
@@ -46,6 +32,7 @@
         cancel: String(localized: "Sign In Instead"), cancelID: "auth.sign-in-instead")
       private var input: MacCreateAccountForm?
       private var enabled = true
+      var sizeChanged: (() -> Void)?
       private var invited: Bool
       private var pendingInvite: String?
 
@@ -83,6 +70,7 @@
 
       override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if unsafe window == nil { clearPasswords() }
         unsafe (invited ? invite : username).focusInitially(in: window)
       }
 
@@ -128,6 +116,7 @@
         validate()
         if newLayout {
           invalidateIntrinsicContentSize()
+          sizeChanged?()
           needsLayout = true
         }
       }
@@ -157,6 +146,7 @@
         if footer.primary.isEnabled != allowed { footer.primary.isEnabled = allowed }
         if layoutChanged {
           invalidateIntrinsicContentSize()
+          sizeChanged?()
           needsLayout = true
         }
       }

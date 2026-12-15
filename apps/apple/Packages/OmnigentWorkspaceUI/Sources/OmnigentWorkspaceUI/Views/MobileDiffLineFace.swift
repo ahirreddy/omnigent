@@ -1,5 +1,5 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
   final class MobilePatchSelection {
@@ -11,40 +11,13 @@
     }
   }
 
-  struct MobileDiffLineFace: UIViewRepresentable {
-    let line: PatchLineFace
-    let highlight: Range<Int>?
-    let review: PatchLineReview?
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.layoutDirection) private var direction
-    @Environment(\.patchSelection) private var selection
-
-    func makeUIView(context: Context) -> MobilePatchLineView { MobilePatchLineView() }
-
-    func updateUIView(_ view: MobilePatchLineView, context: Context) {
-      view.selection = selection
-      view.updateReview(review)
-      view.show(line, highlight: highlight, scheme: scheme, rightToLeft: direction == .rightToLeft)
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: MobilePatchLineView, context: Context)
-      -> CGSize?
-    {
-      line.size(proposal, natural: uiView.naturalWidth)
-    }
-  }
-
-  extension EnvironmentValues {
-    @Entry var patchSelection: MobilePatchSelection?
-  }
-
   final class MobilePatchLineView: UIView {
     weak var selection: MobilePatchSelection?
     private(set) var editor: UITextView?
     private var source = NSAttributedString(string: "")
     private var line: PatchLineFace?
     private var highlight: Range<Int>?
-    private var scheme: ColorScheme?
+    private var scheme: InterfaceScheme?
     private var rightToLeft = false
     private var bodyFont: UIFont?
     private var gutterFont = UIFont.monospacedSystemFont(ofSize: 11, weight: .regular)
@@ -55,6 +28,10 @@
     private lazy var sourceElement = SourceElement(accessibilityContainer: self)
     private static let endMark = UIImage(systemName: "return")?.withTintColor(
       .systemRed, renderingMode: .alwaysOriginal)
+
+    var measuredSourceWidth: CGFloat {
+      max(0, codeWidth - 4) + (line?.missingNewline == true ? 16 : 0)
+    }
 
     var naturalWidth: CGFloat {
       (line?.codeOffset ?? 0) + codeWidth + (line?.missingNewline == true ? 16 : 0) + 16
@@ -93,8 +70,9 @@
       return button
     }
 
-    func show(_ line: PatchLineFace, highlight: Range<Int>?, scheme: ColorScheme, rightToLeft: Bool)
-    {
+    func show(
+      _ line: PatchLineFace, highlight: Range<Int>?, scheme: InterfaceScheme, rightToLeft: Bool
+    ) {
       let font = CodeTypography.shared.nativeFont(size: 12)
       let gutter = CodeTypography.shared.nativeFont(size: 11)
       guard
@@ -108,8 +86,8 @@
       self.rightToLeft = rightToLeft
       bodyFont = font
       gutterFont = gutter
-      backgroundColor = UIColor(WorkspaceTheme.lineBackground(line.kind, scheme))
-      gutterBackground = UIColor(WorkspaceTheme.gutterBackground(scheme))
+      backgroundColor = WorkspaceTheme.lineBackground(line.kind, scheme)
+      gutterBackground = WorkspaceTheme.gutterBackground(scheme)
       let value = line.attributedSource(highlight: highlight, font: font, scheme: scheme)
       let styled = NSMutableAttributedString(attributedString: value)
       let paragraph = NSMutableParagraphStyle()

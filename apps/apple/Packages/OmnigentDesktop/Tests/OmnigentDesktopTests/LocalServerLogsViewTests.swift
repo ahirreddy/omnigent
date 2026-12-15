@@ -3,7 +3,6 @@
   import Foundation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentDesktop
@@ -14,16 +13,16 @@
   struct LocalServerLogsViewTests {
     init() { DesktopSideEffects.reset() }
 
-    private func hosted(_ fixture: DesktopFixture) -> OffscreenWindow<LocalServerLogsView> {
+    private func hosted(_ fixture: DesktopFixture) -> OffscreenWindow<NSView> {
       OffscreenWindow(LocalServerLogsView(manager: fixture.manager), width: 800, height: 500)
     }
 
     /// The footer's buttons, left to right: Copy and Clear (while there's output), Open Log Folder.
-    private func footerButtons(_ screen: OffscreenWindow<LocalServerLogsView>) -> [CGRect] {
+    private func footerButtons(_ screen: OffscreenWindow<NSView>) -> [CGRect] {
       screen.controlFrames.filter { $0.minY > 400 }
     }
 
-    private func segment(_ index: Int, in screen: OffscreenWindow<LocalServerLogsView>) throws {
+    private func segment(_ index: Int, in screen: OffscreenWindow<NSView>) throws {
       let picker = try #require(screen.allViews.compactMap { $0 as? NSSegmentedControl }.first)
       let frame = picker.convert(picker.bounds, to: screen.host)
       let width = frame.width / CGFloat(picker.segmentCount)
@@ -36,7 +35,7 @@
       defer { fixture.cleanUp() }
       let owner = fixture.desktop.serverLogs
       #expect(owner.window == nil)
-      owner.present()
+      fixture.desktop.showServerLogs()
       defer { owner.close() }
       let first = try #require(owner.window)
       #expect(first.windowController === owner)
@@ -45,7 +44,7 @@
       #expect(first.contentMinSize == NSSize(width: 520, height: 280))
       #expect(fixture.desktop.registry.commandWindow(for: first) == nil)
       let content = try #require(first.contentView)
-      #expect(content is MacServerLogsView)
+      #expect(content is LocalServerLogsView)
       let field = NSTextField()
       content.addSubview(field)
       #expect(first.makeFirstResponder(field))

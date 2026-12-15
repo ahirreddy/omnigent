@@ -1,20 +1,21 @@
-import AVKit
-public import SwiftUI
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// A workspace video as the web's `VideoPlayer` card shows it: its name and Download, then Play
 /// recording, which streams the file into the system player; a recording with a chapters file
 /// lists its chapters beside the player (below it when narrow), each seeking to its start.
-public struct WorkspaceVideoView: View {
-  private let path: String
-  private let name: String?
-  private let source: any WorkspaceDataSource
-  private let download: ((String) -> Void)?
-  private let compact: Bool
-  private let openFile: (() -> Void)?
-  @State private var playback = WorkspaceVideoPlayback()
-  @State private var chapters = VideoChapters.none
-  @State private var showsActions = true
-  @State private var width: CGFloat = 0
+public struct WorkspaceVideoView: WorkspaceScreen {
+  let path: String
+  let name: String?
+  let source: any WorkspaceDataSource
+  let download: ((String) -> Void)?
+  let compact: Bool
+  let openFile: (() -> Void)?
 
   /// What a video that would not play says, as on the web.
   static let failureMessage =
@@ -44,224 +45,20 @@ public struct WorkspaceVideoView: View {
     self.openFile = openFile
   }
 
-  /// The view.
-  public var body: some View {
-    VStack(spacing: 0) {
-      header
-      Divider()
-      let wide = width >= Self.wideWidth
-      let layout = wide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
-      layout {
-        stage
-        if showsChapters {
-          Divider()
-          ChapterList(
-            chapters: chapters.chapters, time: playback.time, duration: playback.duration,
-            failed: playback.phase == .failed
-          ) { seconds in
-            playback.seek(to: seconds, read: reader)
-          }
-          .frame(width: wide ? 288 : nil)
-          .frame(maxHeight: wide ? .infinity : 288)
-        }
-      }
-    }
-    .background(.background.secondary)
-    .clipShape(RoundedRectangle(cornerRadius: 12))
-    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.separator))
-    .frame(maxWidth: compact ? 320 : 1024)
-    .onGeometryChange(for: CGFloat.self) {
-      $0.size.width
-    } action: {
-      width = $0
-    }
-    .task(id: path) {
-      playback.stop()
-      chapters = await source.videoChapters(path)
-    }
-    .onDisappear { playback.stop() }
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("workspace.video")
+  /// Creates the native workspace video player.
+  public func makeView() -> NativeView {
+    let card = VideoCard(frame: .zero)
+    update(card)
+    return card
   }
 
-  private var title: String { name ?? WorkspacePaths.name(of: path) }
-
-  private var showsChapters: Bool { !compact && !chapters.chapters.isEmpty && showsActions }
-
-  /// Reads the video's bytes for the player.
-  private var reader: WorkspaceVideoLoader.Read {
-    let source = source
-    let path = path
-    return { offset, length throws(WorkspaceFailure) in
-      try await source.readVideo(path, offset: offset, length: length)
-    }
-  }
-
-  private var header: some View {
-    HStack(spacing: 8) {
-      Image(systemName: "video")
-        .foregroundStyle(.secondary)
-        .accessibilityHidden(true)
-      if let openFile {
-        Button(title, action: openFile)
-          #if os(macOS)
-            .buttonStyle(.link)
-          #else
-            .buttonStyle(.borderless)
-          #endif
-          .lineLimit(1)
-          .help(title)
-      } else {
-        Text(title)
-          .lineLimit(1)
-          .truncationMode(.middle)
-          .help(title)
-      }
-      Spacer(minLength: 8)
-      if let download {
-        if let file = chapters.file {
-          Menu {
-            Button("Download video") { download(path) }
-            Button("Download annotations (.vtt)") { download(file) }
-          } label: {
-            Image(systemName: "arrow.down.to.line")
-              .accessibilityLabel("Download recording: \(title)")
-          }
-          .menuStyle(.button)
-          .buttonStyle(.borderless)
-          .fixedSize()
-          .help("Download recording")
-          .accessibilityIdentifier("workspace.video.download")
-        } else {
-          Button("Download video: \(title)", systemImage: "arrow.down.to.line") { download(path) }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.borderless)
-            .help("Download video")
-            .accessibilityIdentifier("workspace.video.download")
-        }
-      }
-      if !compact, !chapters.chapters.isEmpty {
-        Button(
-          showsActions ? "Hide recording actions" : "Show recording actions",
-          systemImage: showsActions ? "sidebar.right" : "sidebar.squares.right"
-        ) {
-          showsActions.toggle()
-        }
-        .labelStyle(.iconOnly)
-        .buttonStyle(.borderless)
-        .help(showsActions ? "Collapse actions" : "Expand actions")
-        .accessibilityIdentifier("workspace.video.actions-toggle")
-      }
-    }
-    .font(.callout)
-    .padding(.horizontal, 12)
-    .frame(minHeight: 44)
-  }
-
-  @ViewBuilder private var stage: some View {
-    ZStack {
-      switch playback.phase {
-      case .idle:
-        Button("Play recording", systemImage: "play.fill") {
-          playback.play(reader)
-        }
-        .buttonStyle(.bordered)
-        .controlSize(.large)
-        .accessibilityLabel("Play video: \(title)")
-        .accessibilityIdentifier("workspace.video.play")
-      case .loading, .ready:
-        if let player = playback.player {
-          VideoPlayer(player: player)
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel(title)
-            .accessibilityIdentifier("workspace.video.player")
-        }
-        if playback.phase == .loading {
-          HStack(spacing: 8) {
-            ProgressView().controlSize(.small)
-            Text("Loading video\u{2026}")
-          }
-          .padding(8)
-          .background(.regularMaterial, in: Capsule())
-          .accessibilityElement(children: .combine)
-          .accessibilityIdentifier("workspace.video.loading")
-        }
-      case .failed:
-        VStack(spacing: 12) {
-          Image(systemName: "video.slash")
-            .font(.title)
-            .accessibilityHidden(true)
-          Text(Self.failureMessage)
-            .multilineTextAlignment(.center)
-            .accessibilityIdentifier("workspace.video.failure")
-          HStack(spacing: 8) {
-            if let download {
-              Button("Download") { download(path) }
-            }
-            Button("Retry") { playback.stop() }
-          }
-          .buttonStyle(.bordered)
-        }
-        .foregroundStyle(.secondary)
-        .padding(16)
-      }
-    }
-    .frame(maxWidth: .infinity)
-    // A message lays the card out at its ideal height, so the chat's card sets its own.
-    .frame(height: compact ? Self.compactStageHeight : nil)
-    .aspectRatio(compact ? 1.6 : 16.0 / 9.0, contentMode: .fit)
-    .background(playback.phase == .idle || playback.phase == .failed ? Color.clear : .black)
+  /// Updates an existing workspace video player in place.
+  public func update(_ view: NativeView, context: NativeViewContext?) {
+    guard let card = view as? VideoCard else { return }
+    card.bind(context) { [weak card] in card?.show(.workspace(self)) }
   }
 }
 
-/// The chapters of a recording: each one's title and start; the current one marked.
-private struct ChapterList: View {
-  let chapters: [VideoChapter]
-  let time: Double
-  let duration: Double?
-  let failed: Bool
-  let seek: (Double) -> Void
-
-  var body: some View {
-    let current = chapters.lastIndex { $0.time <= time && time < $0.end }
-    ScrollView {
-      VStack(spacing: 2) {
-        ForEach(Array(chapters.enumerated()), id: \.offset) { index, chapter in
-          Button {
-            seek(chapter.time)
-          } label: {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-              Image(systemName: "play")
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-              Text(chapter.title)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-              Text(WorkspaceVideoTime.clock(chapter.time))
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-            }
-            .padding(8)
-            .contentShape(Rectangle())
-            .background(
-              index == current
-                ? AnyShapeStyle(TintShapeStyle.tint.opacity(0.15)) : AnyShapeStyle(.clear),
-              in: RoundedRectangle(cornerRadius: 6))
-          }
-          .buttonStyle(.plain)
-          .disabled(failed || duration.map { chapter.time >= $0 } == true)
-          .accessibilityValue(index == current ? "Current" : "")
-          .accessibilityIdentifier("workspace.video.chapter")
-        }
-      }
-      .padding(8)
-    }
-    .accessibilityElement(children: .contain)
-    .accessibilityLabel("Recording actions")
-  }
-}
-
-/// Times as the web's `formatVideoTime` writes them.
 nonisolated enum WorkspaceVideoTime {
   /// `m:ss`, the whole seconds of `seconds`.
   static func clock(_ seconds: Double) -> String {

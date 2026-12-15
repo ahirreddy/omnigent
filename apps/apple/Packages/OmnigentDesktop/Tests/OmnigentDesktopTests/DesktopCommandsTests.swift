@@ -2,7 +2,6 @@
   import AppKit
   import Foundation
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
 
   @testable import OmnigentDesktop
@@ -20,14 +19,16 @@
         id: ServerWindowID.newWindow(serverURL: try url(server)), actions: actions)
     }
 
-    private func menu<Items: View>(
-      of screen: OffscreenWindow<MenuHost<Items>>
+    private func menu(
+      of screen: OffscreenWindow<NSView>
     ) throws -> NSMenu {
-      let frame = try #require(screen.controlFrames.first)
-      return try screen.openMenu(CGPoint(x: frame.midX, y: frame.midY))
+      let menu = try #require(try screen.contextMenu(at: CGPoint(x: 10, y: 10)))
+      menu.delegate?.menuNeedsUpdate?(menu)
+      menu.update()
+      return menu
     }
 
-    private func hosted<Items: View>(_ items: Items) -> OffscreenWindow<MenuHost<Items>> {
+    private func hosted(_ items: any DesktopMenuSection) -> OffscreenWindow<NSView> {
       OffscreenWindow(MenuHost { items }, width: 200, height: 80)
     }
 
@@ -234,10 +235,9 @@
       let find = ServerWindowActions.Find(
         show: { calls.append("show") }, next: { calls.append("next") },
         previous: { calls.append("previous") }, useSelection: { calls.append("selection") })
-      let screen = OffscreenWindow(FindMenu(find: find), width: 200, height: 80)
+      let screen = hosted(FindMenu(find: find))
       defer { screen.close() }
-      let frame = try #require(screen.controlFrames.first)
-      let menu = try screen.openMenu(CGPoint(x: frame.midX, y: frame.midY))
+      let menu = try menu(of: screen)
       let items = menu.items.filter { !$0.title.isEmpty }
       #expect(items.map(\.keyEquivalent) == ["f", "g", "g", "e"])
       for item in items { try screen.choose(item.title, in: menu) }
@@ -247,10 +247,9 @@
     @Test("Use Selection for Find is off when the window's find can't")
     func findWithoutSelection() throws {
       let find = ServerWindowActions.Find(show: {}, next: {}, previous: {})
-      let screen = OffscreenWindow(FindMenu(find: find), width: 200, height: 80)
+      let screen = hosted(FindMenu(find: find))
       defer { screen.close() }
-      let frame = try #require(screen.controlFrames.first)
-      let menu = try screen.openMenu(CGPoint(x: frame.midX, y: frame.midY))
+      let menu = try menu(of: screen)
       #expect(try !item(menu, "Use Selection for Find").isEnabled)
     }
 
@@ -260,10 +259,9 @@
       let earlier = NSApplication.shared.delegate
       NSApplication.shared.delegate = recorder
       defer { NSApplication.shared.delegate = earlier }
-      let screen = OffscreenWindow(FindMenu(find: nil), width: 200, height: 80)
+      let screen = hosted(FindMenu(find: nil))
       defer { screen.close() }
-      let frame = try #require(screen.controlFrames.first)
-      let menu = try screen.openMenu(CGPoint(x: frame.midX, y: frame.midY))
+      let menu = try menu(of: screen)
       for item in menu.items where !item.title.isEmpty {
         try screen.choose(item.title, in: menu)
       }

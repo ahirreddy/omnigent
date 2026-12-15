@@ -1,11 +1,128 @@
+import OmnigentPlatform
+
 #if os(macOS)
   import AppKit
-  import SwiftUI
+#else
+  import UIKit
+#endif
 
-  /// A block a text cell can't draw as text (display math, a diagram, an image, a table too
-  /// wide), hosted on its own between the cell's text runs, in the transcript's environment and
-  /// reading style.
-  struct TranscriptTableBlockRoot: View {
+@MainActor protocol TranscriptTablePieceContent {
+  var width: CGFloat { get }
+  func makeView(reusing previous: NativeView?) -> NativeView
+}
+
+extension MarkdownView {
+  func reusing(_ previous: NativeView?, in context: NativeViewContext) -> NativeView {
+    guard let view = previous as? NativeMarkdownContent else { return makeView(in: context) }
+    update(view, in: context)
+    return view
+  }
+}
+
+/// The conversation relays actions to their latest handlers. A fresh context with
+/// the same controls must leave a pending answer and its first responder in place.
+private struct RequestPresentation: Equatable {
+  let values: NativeViewContext
+  let code = MessageCodeFont()
+
+  static func == (lhs: Self, rhs: Self) -> Bool {
+    let left = lhs.values
+    let right = rhs.values
+    return lhs.code == rhs.code && left.omnigentTheme == right.omnigentTheme
+      && left.transcriptAppearance == right.transcriptAppearance
+      && left.typeRamp == right.typeRamp && left.dynamicTypeSize == right.dynamicTypeSize
+      && left.isDark == right.isDark && left.isRightToLeft == right.isRightToLeft
+      && left.locale == right.locale && left.colorSchemeContrast == right.colorSchemeContrast
+      && left.layoutWidth == right.layoutWidth && left.hasDeviceHinge == right.hasDeviceHinge
+      && left.isEnabled == right.isEnabled && left.decisionIDPrefix == right.decisionIDPrefix
+      && left.decisionDrafts === right.decisionDrafts
+      && left.decisionSurfaces === right.decisionSurfaces
+      && left.transcriptTableViewport === right.transcriptTableViewport
+      && left.decisionShortcutCardID == right.decisionShortcutCardID
+      && left.decisionShortcutIsLive == right.decisionShortcutIsLive
+      && left.decisionCodeLayout == right.decisionCodeLayout
+      && (left.answerSessionDirectory != nil) == (right.answerSessionDirectory != nil)
+      && (left.openDecisionBrowser != nil) == (right.openDecisionBrowser != nil)
+      && left.conversationActions.menuSignature == right.conversationActions.menuSignature
+  }
+}
+
+/// Re-measure only after a native child reports a change. A cell being reused never
+/// receives the previous document’s pending height report.
+final class TranscriptPieceSlot: NativeSlot {
+  private let observation = NativeObservation()
+  private var measured: CGSize?
+  private var offeredWidth: CGFloat = 0
+  private var revision = 0
+  private var pending = false
+  var sizeChanged: (() -> Void)?
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    sizeDidChange = { [weak self] in self?.scheduleMeasurement() }
+  }
+
+  private func prepare(width: CGFloat, reuse: Bool) {
+    revision &+= 1
+    pending = false
+    measured = nil
+    offeredWidth = max(0, width)
+    if !reuse { content = nil }
+  }
+
+  func show(
+    _ row: TranscriptTableRow, width: CGFloat, reuse: Bool,
+    environment: @escaping @MainActor () -> NativeViewContext?
+  ) {
+    prepare(width: width, reuse: reuse)
+    let render: @MainActor (NativeViewContext?) -> Void = { [weak self] values in
+      guard let self else { return }
+      content = TranscriptTableRowContent(row: row).makeView(
+        in: values ?? NativeViewContext(), reusing: content)
+    }
+    if row.showsPendingRequest {
+      // A card observes its own draft and viewport. Tracking those reads here would
+      // detach the card on every edit or visibility report and start another layout.
+      observation.bind {
+        environment().map { RequestPresentation(values: $0) }
+      } update: { presentation in
+        render(presentation?.values)
+      }
+    } else {
+      observation.observe { render(environment()) }
+    }
+  }
+
+  func show(_ root: some TranscriptTablePieceContent, reuse: Bool = true) {
+    prepare(width: root.width, reuse: reuse)
+    observation.observe { [weak self] in
+      guard let self else { return }
+      content = root.makeView(reusing: content)
+    }
+  }
+
+  func size(at width: CGFloat? = nil) -> CGSize {
+    if let width { offeredWidth = max(0, width) }
+    let result = contentSizeThatFits(width: offeredWidth)
+    measured = result
+    return result
+  }
+
+  private func scheduleMeasurement() {
+    guard measured != nil, !pending else { return }
+    pending = true
+    let revision = revision
+    Task { @MainActor [weak self] in
+      guard let self, revision == self.revision else { return }
+      pending = false
+      guard let previous = measured, size() != previous else { return }
+      sizeChanged?()
+    }
+  }
+}
+
+#if os(macOS)
+  struct TranscriptTableBlockRoot: TranscriptTablePieceContent {
     var block: MarkdownBlock?
     var width: CGFloat
     let environment: TranscriptTableEnvironment
@@ -13,98 +130,53 @@
     var imageFailure: String?
     var mermaid: MermaidBlockView?
 
-    var body: some View {
-      let values = environment.values
-      Group {
-        if let imageFailure, case .image(let source, let alt) = block {
-          MarkdownImageView(source: source, alt: alt, failure: imageFailure)
-        } else if let mermaid {
-          mermaid
-        } else if case .table(let table) = block {
-          MarkdownTableBlock(table: table, measurement: gridMeasurement)
-        } else if let block {
-          MarkdownBlockView(block: block)
-        }
+    func makeView(reusing previous: NativeView?) -> NativeView {
+      var context = environment.values ?? NativeViewContext()
+      if let links = context.workspaceFileLinks {
+        context.openURL = links.openURLAction(fallback: context.openURL)
       }
-      .readingProseStyle()
-      .agentOutputRendering()
-      // A wide table's cited files open in the app, as in the message's SwiftUI markdown.
-      .modifier(WorkspacePathLinking(paths: []))
-      .frame(width: max(0, width), alignment: .leading)
-      .fixedSize(horizontal: false, vertical: true)
-      .transformEnvironment(\.self) { own in
-        if let values { own = values }
+      if let imageFailure, case .image(let source, let alt) = block {
+        return MarkdownImageView(source: source, alt: alt, failure: imageFailure).makeView(
+          in: context)
+      } else if let mermaid {
+        return mermaid.makeView(in: context)
+      } else if case .table(let table) = block {
+        return MarkdownTableBlock(table: table, measurement: gridMeasurement)
+          .makeView(in: context, reusing: previous)
+      } else if let block {
+        return MarkdownBlockView(block: block).makeView(in: context, reusing: previous)
       }
+      return NativeSlot(frame: .zero)
     }
   }
 
-  /// A piece of an AppKit cell that only SwiftUI draws, hosted on its own and sized by its ideal
-  /// height at the cell's width. It reports a change of that height (a diagram drawn, an image
-  /// loaded, a tool group opened) once it has first shown.
-  class TranscriptTablePieceView<Root: View>: NSHostingView<Root> {
-    /// Told when the piece's height may have changed.
+  class TranscriptTablePieceView<Root: TranscriptTablePieceContent>: NativeLayoutView {
     var sizeChanged: (() -> Void)?
-    /// Until its content first shows, nothing it reports is a change.
-    private var isSettling = true
+    private(set) var rootView: Root
+    private let contents = TranscriptPieceSlot(frame: .zero)
 
-    /// A piece for a cell: no window bridging, no safe area, sized by its content.
-    func configure() {
-      sizingOptions = [.intrinsicContentSize]
-      safeAreaRegions = []
-      sceneBridgingOptions = []
+    init(rootView: Root) {
+      self.rootView = rootView
+      super.init(frame: .zero)
+      addSubview(contents)
+      contents.sizeChanged = { [weak self] in self?.sizeChanged?() }
+      contents.show(rootView)
     }
 
-    /// The size the cell last took for the piece (``idealSize``).
-    private var takenSize: CGSize?
-
-    /// Shows `root`; the report its first layout makes is not a change. A size that changed
-    /// before it has shown (an image read from the cache) is reported once it has.
     func present(_ root: Root) {
       rootView = root
-      isSettling = true
-      MainRunLoop.performAfterDisplay { [weak self] in
-        MainActor.assumeIsolated {
-          self?.isSettling = false
-          self?.reportIfResized()
-        }
-      }
+      contents.show(root)
     }
 
-    /// The piece's size at its width, laid out now if it has to be; the cell takes it.
-    var idealSize: CGSize {
-      let size = currentSize
-      takenSize = size
-      return size
+    // The owner places the piece at its measured size and handles any subsequent changes.
+    override var intrinsicContentSize: CGSize {
+      CGSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
     }
 
-    /// The piece's height at its width; the cell takes it.
+    var idealSize: CGSize { contents.size() }
     var idealHeight: CGFloat { idealSize.height }
-
-    private var currentSize: CGSize {
-      let size = intrinsicContentSize
-      return CGSize(width: size.width.rounded(.up), height: size.height.rounded(.up))
-    }
-
-    /// Reports the change; the cell, not Auto Layout, sizes the piece.
-    override func invalidateIntrinsicContentSize() {
-      guard !isSettling else { return }
-      sizeChanged?()
-    }
-
-    /// SwiftUI lays the content out again as it changes (a part opened) without always
-    /// invalidating the view's size: one that differs from what the cell took is reported.
-    override func layout() {
-      super.layout()
-      reportIfResized()
-    }
-
-    private func reportIfResized() {
-      guard !isSettling, let takenSize, currentSize != takenSize else { return }
-      sizeChanged?()
-    }
   }
 
-  /// A message block measured at the text column’s width.
   protocol TranscriptTableBlockSurface: NSView {
     var piece: Int { get }
     var markdownTable: MarkdownTable? { get }
@@ -112,7 +184,7 @@
     var sizeChanged: (() -> Void)? { get set }
   }
 
-  /// The hosting view for one such block.
+  /// A reusable container for a Markdown block that needs its own view.
   final class TranscriptTableBlockView: TranscriptTablePieceView<TranscriptTableBlockRoot>,
     TranscriptTableBlockSurface
   {
@@ -125,10 +197,8 @@
     }
 
     static func make(environment: TranscriptTableEnvironment) -> TranscriptTableBlockView {
-      let view = TranscriptTableBlockView(
+      TranscriptTableBlockView(
         rootView: TranscriptTableBlockRoot(block: nil, width: 0, environment: environment))
-      view.configure()
-      return view
     }
 
     /// Shows piece `piece`'s `block` at `width`, unless it shows it already.

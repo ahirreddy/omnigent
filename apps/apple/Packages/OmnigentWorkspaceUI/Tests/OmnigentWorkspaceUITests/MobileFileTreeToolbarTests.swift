@@ -1,6 +1,5 @@
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
   import UIKit
   @testable import OmnigentWorkspaceUI
@@ -20,10 +19,11 @@
       let source = ListedSource(["": []])
       let model = FileTreeModel(source: source)
       model.searchDelay = .seconds(60)
+      let view = FileTreeView(model: model, source: source, actions: .none).makeView()
+      view.semanticContentAttribute = width < 600 ? .forceLeftToRight : .forceRightToLeft
       let screen = try InProcessWindow(
-        FileTreeView(model: model, source: source, actions: .none)
-          .environment(\.layoutDirection, width < 600 ? .leftToRight : .rightToLeft),
-        width: CGFloat(width), height: 600, horizontalSizeClass: width < 600 ? .compact : .regular)
+        view: view, width: CGFloat(width), height: 600,
+        horizontalSizeClass: width < 600 ? .compact : .regular)
       defer { screen.close() }
       await screen.settle()
       let toolbar = try #require(screen.views(MobileFileTreeControls.self).first)
@@ -66,7 +66,8 @@
       let source = ListedSource(["": [], "sub": []], absoluteRoot: "/workspace")
       source.canBrowseHost = true
       let model = FileTreeModel(source: source)
-      let screen = try InProcessWindow(FileTreeView(model: model, source: source, actions: .none))
+      let view = FileTreeView(model: model, source: source, actions: .none).makeView()
+      let screen = try InProcessWindow(view: view)
       defer { screen.close() }
       await screen.settle()
       let toolbar = try #require(screen.views(MobileFileTreeControls.self).first)
@@ -95,7 +96,8 @@
     func openSortMenu() async throws {
       let source = ListedSource(["": []])
       let model = FileTreeModel(source: source)
-      let screen = try InProcessWindow(FileTreeView(model: model, source: source, actions: .none))
+      let view = FileTreeView(model: model, source: source, actions: .none).makeView()
+      let screen = try InProcessWindow(view: view)
       defer { screen.close() }
       await screen.settle()
       let toolbar = try #require(screen.views(MobileFileTreeControls.self).first)
@@ -110,7 +112,8 @@
     func buttons() async throws {
       let source = ListedSource(["": [WorkspaceEntry(path: ".hidden", kind: .file)]])
       let model = FileTreeModel(source: source)
-      let screen = try InProcessWindow(FileTreeView(model: model, source: source, actions: .none))
+      let view = FileTreeView(model: model, source: source, actions: .none).makeView()
+      let screen = try InProcessWindow(view: view)
       defer { screen.close() }
       await screen.settle()
       let toolbar = try #require(screen.views(MobileFileTreeControls.self).first)

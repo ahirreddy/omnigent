@@ -1,8 +1,12 @@
-import SwiftUI
+import OmnigentPlatform
 import Testing
 
 @testable import OmnigentUIComponents
 @testable import OmnigentUITestSupport
+
+#if os(macOS)
+  import AppKit
+#endif
 
 /// The touch composer (iPhone and iPad): no Escape, Stop in reach, and a compact bar.
 @Suite("Touch composer", .serialized)
@@ -73,15 +77,19 @@ struct ComposerTouchTests {
         goal: ComposerGoal(objective: "Ship the token refresh fix", status: "active"))
       let states = [("idle", ComposerSamples.idle), ("running", running)]
       for (name, state) in states {
-        for scheme in [ColorScheme.light, .dark] {
+        for scheme in [InterfaceScheme.light, .dark] {
           let composer = ComposerView(
             draft: .constant(""), state: state, actions: ComposerActions(send: {}, interrupt: {})
           )
-          .environment(\.composerLayoutStyle, .card)
-          .environment(\.controlActiveState, .inactive)
-          .omnigentTheme(.omni)
           let rendered = try RenderSupport.render(
-            composer, width: 760, scheme: scheme, layout: .regular)
+            width: 760, scheme: scheme, layout: .regular
+          ) { values in
+            var context = values
+            context.composerLayoutStyle = .card
+            context.appearsActive = false
+            context.omnigentTheme = .omni
+            return composer.makeView(in: context)
+          }
           try RenderSupport.write(rendered, name: "composer-pill-\(name)-\(scheme)")
           // Points: 12 pt margins, the 48 pt pill, the controls row, with rounding slack.
           let points = rendered.size.height / (NSScreen.main?.backingScaleFactor ?? 2)
@@ -98,9 +106,14 @@ struct ComposerTouchTests {
         let bar = ComposerView(
           draft: .constant(""), state: state, actions: ComposerActions(send: {}, interrupt: {})
         )
-        .environment(\.composerLayoutStyle, .touch)
-        .omnigentTheme(.omni)
-        let rendered = try RenderSupport.render(bar, width: 390, scheme: .light, layout: .compact)
+        let rendered = try RenderSupport.render(
+          width: 390, scheme: .light, layout: .compact
+        ) { values in
+          var context = values
+          context.composerLayoutStyle = .touch
+          context.omnigentTheme = .omni
+          return bar.makeView(in: context)
+        }
         try RenderSupport.write(rendered, name: "composer-touch-\(name)")
         // Points: one 44 pt row, 2 pt card padding and 6 pt margins, with rounding slack.
         let points = rendered.size.height / (NSScreen.main?.backingScaleFactor ?? 2)
@@ -115,3 +128,24 @@ struct ComposerTouchTests {
     return state
   }
 }
+
+#if os(iOS)
+  import UIKit
+
+  /// Keeps the mounted control across model updates, as the conversation does.
+  final class ComposerTouchHost: NativeSlot {
+    private let observation = NativeObservation()
+
+    init(_ render: @escaping @MainActor (UIView?, NativeViewContext) -> UIView) {
+      super.init(frame: .zero)
+      observation.observe { [weak self] in
+        guard let self else { return }
+        let updated = render(content, NativeViewContext(view: self))
+        if content !== updated { content = updated }
+      }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+  }
+#endif

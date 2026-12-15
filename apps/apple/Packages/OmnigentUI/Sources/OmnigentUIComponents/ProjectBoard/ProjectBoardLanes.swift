@@ -1,5 +1,10 @@
-import SwiftUI
-import UniformTypeIdentifiers
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 extension ProjectBoardLane {
   /// The lane's color, after the sidebar's marks: the theme's warning, running, unread and
@@ -32,12 +37,12 @@ nonisolated enum ProjectBoardDrag {
 
 /// A lane as a drop target: it takes a card the core lets move there (Unread and Done, both
 /// ways), and refuses the rest, which snap back.
-struct ProjectBoardLaneDrop: DropDelegate {
+struct ProjectBoardLaneDrop {
   let lane: ProjectBoardLane
   let state: ProjectBoardViewState
   let actions: ProjectBoardActions
-  @Binding var dragging: String?
-  @Binding var targeted: ProjectBoardLane?
+  @NativeValue var dragging: String?
+  @NativeValue var targeted: ProjectBoardLane?
 
   /// The card `cardID` names when this lane takes it.
   func card(_ cardID: String?) -> ProjectBoardCard? {
@@ -59,176 +64,6 @@ struct ProjectBoardLaneDrop: DropDelegate {
     return true
   }
 
-  func validateDrop(info: DropInfo) -> Bool { info.hasItemsConforming(to: [.text]) }
-
-  func dropEntered(info: DropInfo) { targeted = lane }
-
-  func dropExited(info: DropInfo) {
-    if targeted == lane { targeted = nil }
-  }
-
-  func dropUpdated(info: DropInfo) -> DropProposal? {
-    DropProposal(operation: card(dragging) == nil ? .forbidden : .move)
-  }
-
-  func performDrop(info: DropInfo) -> Bool { drop(dragging) }
-}
-
-/// One lane beside the others: its title, symbol and count over its cards, which scroll on their
-/// own. While a card is dragged, a lane that would take it is outlined.
-struct ProjectBoardLaneView<Card: View>: View {
-  let column: ProjectBoardColumn
-  let emptyLabel: String
-  /// The lane takes the card being dragged.
-  let accepts: Bool
-  /// A dragged card is over it.
-  let isTargeted: Bool
-  /// Room under the last card, so it scrolls clear of the floating composer.
-  let bottomClearance: CGFloat
-  /// A pager's tab names the lane already, so it shows no title.
-  var showsHeader = true
-  @ViewBuilder let card: (ProjectBoardCard) -> Card
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      if showsHeader { header }
-      ScrollView {
-        LazyVStack(spacing: Theme.Spacing.small + 2) {
-          ForEach(column.cards) { card in
-            self.card(card)
-          }
-          if column.cards.isEmpty {
-            Text(emptyLabel)
-              .font(.callout)
-              .foregroundStyle(.secondary)
-              .frame(maxWidth: .infinity, alignment: .leading)
-              .padding(.horizontal, Theme.Spacing.extraSmall)
-              .accessibilityIdentifier("project-board-lane-empty-\(column.lane.rawValue)")
-          }
-        }
-        .padding(.horizontal, showsHeader ? Theme.Spacing.small : Theme.Spacing.large)
-        .padding(.top, showsHeader ? 0 : Theme.Spacing.medium)
-        .padding(.bottom, Theme.Spacing.small + bottomClearance)
-      }
-      .scrollIndicators(.automatic)
-    }
-    .frame(maxHeight: .infinity, alignment: .top)
-    .background {
-      // A pager's lane is the page, edge to edge.
-      RoundedRectangle(
-        cornerRadius: showsHeader ? Theme.Radius.large : 0, style: .continuous
-      )
-      .fill(
-        isTargeted && accepts
-          ? AnyShapeStyle(column.lane.tint.opacity(0.12)) : AnyShapeStyle(ProjectBoardSurface.lane)
-      )
-    }
-    .overlay {
-      if accepts {
-        RoundedRectangle(cornerRadius: Theme.Radius.large, style: .continuous)
-          .strokeBorder(
-            isTargeted ? AnyShapeStyle(column.lane.tint) : AnyShapeStyle(.secondary.opacity(0.5)),
-            style: StrokeStyle(lineWidth: 1.5, dash: isTargeted ? [] : [5, 4])
-          )
-          .allowsHitTesting(false)
-      }
-    }
-    .accessibilityElement(children: .contain)
-    .accessibilityLabel(column.lane.title)
-    .accessibilityIdentifier("project-board-lane-\(column.lane.rawValue)")
-  }
-
-  private var header: some View {
-    HStack(spacing: Theme.Spacing.small) {
-      Label {
-        Text(column.lane.title)
-      } icon: {
-        Image(systemName: column.lane.systemImage).foregroundStyle(column.lane.tint)
-      }
-      .font(.callout.weight(.semibold))
-      Spacer(minLength: Theme.Spacing.extraSmall)
-      Text("\(column.cards.count)")
-        .font(.callout)
-        .foregroundStyle(.secondary)
-        .monospacedDigit()
-        .accessibilityLabel(
-          column.cards.count == 1 ? "1 session" : "\(column.cards.count) sessions")
-    }
-    .padding(.horizontal, Theme.Spacing.medium)
-    .padding(.top, Theme.Spacing.medium)
-    .padding(.bottom, Theme.Spacing.small)
-    .accessibilityElement(children: .combine)
-    .accessibilityAddTraits(.isHeader)
-  }
-}
-
-/// A phone's board: one lane at a time, picked from a strip of lanes with their counts or by
-/// swiping; it opens on the first lane with cards.
-struct ProjectBoardLanePager<Lane: View>: View {
-  let columns: [ProjectBoardColumn]
-  @Binding var lane: ProjectBoardLane
-  @ViewBuilder let content: (ProjectBoardColumn) -> Lane
-
-  var body: some View {
-    VStack(spacing: 0) {
-      strip
-      Divider()
-      #if os(iOS)
-        TabView(selection: $lane) {
-          ForEach(columns) { column in
-            content(column).tag(column.lane)
-          }
-        }
-        .tabViewStyle(.page(indexDisplayMode: .never))
-      #else
-        if let column = columns.first(where: { $0.lane == lane }) { content(column) }
-      #endif
-    }
-  }
-
-  private var strip: some View {
-    ScrollViewReader { proxy in
-      ScrollView(.horizontal, showsIndicators: false) {
-        HStack(spacing: Theme.Spacing.small) {
-          ForEach(columns) { column in
-            chip(column).id(column.lane)
-          }
-        }
-        .padding(.horizontal, Theme.Spacing.large)
-        .padding(.vertical, Theme.Spacing.small)
-      }
-      .onChange(of: lane, initial: true) { _, lane in
-        withAnimation { proxy.scrollTo(lane, anchor: .center) }
-      }
-    }
-  }
-
-  private func chip(_ column: ProjectBoardColumn) -> some View {
-    let selected = column.lane == lane
-    return Button {
-      withAnimation { lane = column.lane }
-    } label: {
-      HStack(spacing: Theme.Spacing.extraSmall) {
-        Image(systemName: column.lane.systemImage)
-          .foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(column.lane.tint))
-          .accessibilityHidden(true)
-        Text(column.lane.title)
-        Text("\(column.cards.count)")
-          .monospacedDigit()
-          .opacity(0.7)
-      }
-      .font(.subheadline.weight(selected ? .semibold : .regular))
-      .foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
-      .padding(.horizontal, Theme.Spacing.medium)
-      .padding(.vertical, Theme.Spacing.small - 2)
-      // The selected lane in the window's accent, as a selected filter chip is.
-      .background(Capsule().fill(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.quinary)))
-      .contentShape(Capsule())
-    }
-    .buttonStyle(.plain)
-    .accessibilityAddTraits(selected ? .isSelected : [])
-    .accessibilityIdentifier("project-board-lane-tab-\(column.lane.rawValue)")
-  }
 }
 
 /// Where arrow keys move the focus among the cards: up and down within a lane, left and right
@@ -238,7 +73,7 @@ nonisolated enum ProjectBoardFocus {
     case above, below, left, right
 
     /// The direction an arrow key moves; `nil` for other keys.
-    init?(_ key: KeyEquivalent) {
+    init?(_ key: ShortcutKey) {
       switch key {
       case .upArrow: self = .above
       case .downArrow: self = .below
@@ -274,29 +109,6 @@ nonisolated enum ProjectBoardFocus {
   }
 }
 
-/// The board's fills: lanes a step off the window's canvas, and cards a step lighter than their
-/// lane in either appearance, so a card stands off its lane in dark mode too.
-enum ProjectBoardSurface {
-  /// A lane's well.
-  static var lane: Color { Color.primary.opacity(0.045) }
-
-  /// A card's fill: the theme's surface, lightened.
-  static func card(cornerRadius: CGFloat) -> some View {
-    CardFill(cornerRadius: cornerRadius)
-  }
-
-  private struct CardFill: View {
-    let cornerRadius: CGFloat
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-      let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-      shape.fill(ThemeColor.surface)
-        .overlay(shape.fill(Color.white.opacity(colorScheme == .dark ? 0.07 : 0.8)))
-    }
-  }
-}
-
 /// The lanes' measures beside one another.
 enum ProjectBoardLayout {
   static var laneSpacing: CGFloat { Theme.Spacing.medium }
@@ -311,3 +123,205 @@ enum ProjectBoardLayout {
     return min(456, max(220, room / count))
   }
 }
+
+/// A horizontal scroll surface on wide displays and a snapping pager on compact devices.
+final class ProjectBoardLanes: NativeLayoutView {
+  private let strip = ProjectBoardStrip()
+  private lazy var viewport = NativeScrollPane(content: strip, axis: .horizontal)
+  private var lanes: [ProjectBoardLaneView] = []
+  private weak var board: ProjectBoardPane?
+  private var paged = false
+  private var page: ProjectBoardLane?
+  private var lastSize: CGSize?
+  #if os(iOS)
+    private let buttons = NativeStack(
+      .horizontal, spacing: Theme.Spacing.small,
+      insets: .init(horizontal: Theme.Spacing.large, vertical: Theme.Spacing.small))
+    private lazy var tabs = NativeScrollPane(content: buttons, axis: .horizontal)
+    private var chips: [ProjectBoardLane: ContentAction] = [:]
+  #endif
+
+  override init(frame frameRect: CGRect) {
+    super.init(frame: frameRect)
+    addSubview(viewport)
+    #if os(iOS)
+      addSubview(tabs)
+      tabs.scrollView.showsHorizontalScrollIndicator = false
+      viewport.scrollView.delegate = self
+    #else
+      let clip = viewport.scrollView.contentView
+      clip.postsBoundsChangedNotifications = true
+      NotificationCenter.default.addObserver(
+        self, selector: #selector(scrolled),
+        name: NSView.boundsDidChangeNotification, object: clip)
+    #endif
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  func reset() {
+    for lane in lanes { lane.removeFromSuperview() }
+    lanes.removeAll()
+    lastSize = nil
+    page = nil
+  }
+
+  func show(_ board: ProjectBoardPane) {
+    self.board = board
+    let columns = board.state.columns
+    if lanes.map(\.lane) != columns.map(\.lane) {
+      reset()
+      lanes = columns.map { ProjectBoardLaneView(lane: $0.lane) }
+      for lane in lanes { strip.addSubview(lane) }
+    }
+    if paged != board.isPaged { lastSize = nil }
+    paged = board.isPaged
+    for (lane, column) in zip(lanes, columns) {
+      lane.show(column, board: board)
+    }
+    #if os(iOS)
+      tabs.isHidden = !paged
+      viewport.scrollView.isPagingEnabled = paged
+      viewport.scrollView.showsHorizontalScrollIndicator = !paged
+      if paged {
+        if page == nil { page = board.state.openingLane }
+        updateChips(board)
+      }
+    #endif
+    requestLayout()
+  }
+
+  @objc private func scrolled() {
+    for lane in lanes { lane.mountCards() }
+  }
+
+  func refreshHighlights() {
+    for lane in lanes { lane.highlight() }
+  }
+
+  func focus(_ id: String) {
+    guard let board, let kind = board.state.card(id)?.lane,
+      let lane = lanes.first(where: { $0.lane == kind })
+    else { return }
+    #if os(macOS)
+      strip.scrollToVisible(lane.frame)
+    #else
+      if paged {
+        select(kind, animated: false)
+      } else {
+        viewport.scrollView.scrollRectToVisible(lane.frame, animated: false)
+      }
+    #endif
+    for item in lanes { item.focus(id) }
+  }
+
+  override func arrange(in rect: CGRect) {
+    var area = rect
+    #if os(iOS)
+      if paged {
+        let size = tabs.contentSizeThatFits(width: rect.width)
+        let (bar, rest) = rect.divided(atDistance: size.height, from: .minYEdge)
+        tabs.place(in: bar)
+        area = rest
+      }
+    #endif
+    let inset = paged ? 0 : Theme.Spacing.large
+    let gap = paged ? 0 : ProjectBoardLayout.laneSpacing
+    let width = paged ? area.width : ProjectBoardLayout.laneWidth(for: area.width)
+    let length = 2 * inset + CGFloat(lanes.count) * (width + gap) - gap
+    strip.width = max(area.width, length)
+    viewport.place(in: area)
+    viewport.arrange(in: viewport.bounds)
+    let height = max(0, strip.bounds.height - inset)
+    let rtl = board?.context.isRightToLeft == true
+    for (index, lane) in lanes.enumerated() {
+      let leading = inset + CGFloat(index) * (width + gap)
+      let left = rtl ? strip.bounds.width - leading - width : leading
+      lane.place(in: CGRect(x: left, y: 0, width: width, height: height))
+    }
+    if lastSize != area.size {
+      lastSize = area.size
+      #if os(iOS)
+        if paged, let page { select(page, animated: false) }
+      #endif
+    }
+    scrolled()
+  }
+}
+
+private final class ProjectBoardStrip: NativeLayoutView {
+  var width: CGFloat = 0
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    CGSize(width: width, height: limit.height ?? 0)
+  }
+
+  override func arrange(in rect: CGRect) {}
+}
+
+#if os(iOS)
+  extension ProjectBoardLanes: UIScrollViewDelegate {
+    func scrollViewDidScroll(_ scrollView: UIScrollView) { scrolled() }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+      guard paged, let board,
+        let visible = lanes.first(where: {
+          $0.frame.contains(CGPoint(x: scrollView.bounds.midX, y: 1))
+        })
+      else { return }
+      page = visible.lane
+      updateChips(board)
+      revealChip(visible.lane)
+    }
+
+    private func revealChip(_ lane: ProjectBoardLane) {
+      guard let chip = chips[lane] else { return }
+      tabs.scrollView.scrollRectToVisible(chip.frame.insetBy(dx: -12, dy: 0), animated: false)
+    }
+
+    private func select(_ lane: ProjectBoardLane, animated: Bool) {
+      guard let board, let item = lanes.first(where: { $0.lane == lane }) else { return }
+      if page != lane {
+        page = lane
+        updateChips(board)
+      }
+      viewport.scrollView.setContentOffset(
+        CGPoint(x: item.frame.minX, y: 0),
+        animated: animated && !board.context.accessibilityReduceMotion)
+      revealChip(lane)
+    }
+
+    private func updateChips(_ board: ProjectBoardPane) {
+      let columns = board.state.columns
+      if Set(chips.keys) != Set(columns.map(\.lane)) {
+        buttons.reset()
+        chips.removeAll()
+      }
+      for column in columns {
+        let lane = column.lane
+        let selected = lane == page
+        if chips[lane] == nil {
+          let chip = ContentAction(lane.title, in: board.context) { [weak self] in
+            self?.select(lane, animated: true)
+          }
+          chip.identify("project-board-lane-tab-\(lane.rawValue)")
+          chips[lane] = chip
+          buttons.append(chip)
+        }
+        guard let chip = chips[lane] else { continue }
+        let text = "\(lane.title) \(column.cards.count)"
+        var style = UIButton.Configuration.filled()
+        style.cornerStyle = .capsule
+        style.title = text
+        style.image = UIImage(systemName: lane.systemImage)
+        style.imagePadding = 4
+        style.baseForegroundColor = selected ? .white : .label
+        style.baseBackgroundColor = selected ? board.context.controlAccent : .quaternarySystemFill
+        chip.configuration = style
+        chip.accessibilityLabel = text
+        chip.accessibilityTraits = selected ? [.button, .selected] : .button
+      }
+      buttons.invalidateMeasurement()
+    }
+  }
+#endif

@@ -2,7 +2,6 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentUIComponents
@@ -47,7 +46,7 @@
 
     private func list(
       _ state: HarnessesSettingsState? = nil, actions: HarnessesSettingsActions? = nil
-    ) -> OffscreenWindow<some View> {
+    ) -> OffscreenWindow<NSView> {
       let state = state ?? self.state
       let actions = actions ?? self.actions
       return settingsForm(store: store) {
@@ -144,7 +143,7 @@
         fixCredential: { log.record("credential") })
     }
 
-    private func detail(_ state: HarnessDetailState) -> OffscreenWindow<some View> {
+    private func detail(_ state: HarnessDetailState) -> OffscreenWindow<NSView> {
       let actions = detailActions
       return settingsForm(store: store) { HarnessDetailView(state: state, actions: actions) }
     }
@@ -227,7 +226,7 @@
       #expect(log.entries == ["close skill"])
     }
 
-    private func startup(_ startup: HarnessDetailState.Startup) -> OffscreenWindow<some View> {
+    private func startup(_ startup: HarnessDetailState.Startup) -> OffscreenWindow<NSView> {
       detail(
         HarnessDetailState(
           harness: "codex", name: "Codex", hostName: "Mac", credentialLabel: "Key",

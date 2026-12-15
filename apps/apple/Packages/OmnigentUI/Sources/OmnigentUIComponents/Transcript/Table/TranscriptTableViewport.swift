@@ -1,14 +1,15 @@
+import CoreGraphics
+import Foundation
 import Observation
-import SwiftUI
+import OmnigentPlatform
 
-/// Where the table transcript's viewport is over its last row, which holds the inline request
-/// cards: no SwiftUI scroll view reaches into the table's cells, so a card asks this to tell
-/// whether it is on screen (``InlineDecisionVisibility``).
+/// Tracks the visible part of the final row so ``InlineDecisionVisibility`` can tell which
+/// inline request cards are on screen.
 @MainActor
 @Observable
 final class TranscriptTableViewport {
   /// The coordinate space of a table cell, whose origin is its row's top.
-  static let cellSpace = "transcript-table-cell"
+  nonisolated static let cellSpace = "transcript-table-cell"
 
   /// The part of the viewport the bars leave the rows, in the last row's coordinates; `nil`
   /// before the table has laid it out.
@@ -29,8 +30,15 @@ final class TranscriptTableViewport {
   }
 }
 
-extension EnvironmentValues {
+extension NativeViewContext {
   /// The table transcript's viewport over its rows; `nil` in the stack, whose cards read their
   /// scroll view's bounds.
-  @Entry var transcriptTableViewport: TranscriptTableViewport?
+  var transcriptTableViewport: TranscriptTableViewport? {
+    get { self[TranscriptTableViewportOption.self] }
+    set { self[TranscriptTableViewportOption.self] = newValue }
+  }
+
+  private enum TranscriptTableViewportOption: NativeContextKey {
+    static let defaultValue: TranscriptTableViewport? = nil
+  }
 }

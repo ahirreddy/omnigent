@@ -1,5 +1,5 @@
 #if os(iOS)
-  public import SwiftUI
+  import UIKit
 
   /// A camera-read Mac relay, held in memory until the user confirms or dismisses it.
   public struct ScannedPhoneRelay: Sendable {
@@ -57,56 +57,50 @@
     }
   }
 
-  extension EnvironmentValues {
-    /// The current scene's phone pairing actions.
-    @Entry public var phonePairingActions: PhonePairingActions?
-  }
-
-  struct PhoneRelayConfirmationView: View {
+  struct PhoneRelayConfirmationView: AuthContent {
     let relay: ScannedPhoneRelay
     let cancel: () -> Void
     let connect: () -> Void
 
-    var body: some View {
-      AuthCard(
-        systemImage: "laptopcomputer", title: "Connect through this Mac?",
-        subtitle: "Open the workspace using the account signed in on this Mac."
-      ) {
-        LabeledContent("Mac", value: relay.host)
-        LabeledContent("Server", value: relay.origin)
-      } buttons: {
-        AuthButton(title: "Cancel", kind: .cancel, identifier: "pairing.cancel", action: cancel)
-        AuthButton(title: "Connect", kind: .primary, identifier: "pairing.connect", action: connect)
-      }
+    func render(in view: AuthView) {
+      view.heading(
+        "Connect through this Mac?", icon: "laptopcomputer",
+        subtitle: "Open the workspace using the account signed in on this Mac.")
+      view.label("mac", "Mac", secondary: true)
+      view.label("host", relay.host, style: .headline, gap: 4)
+      view.label("server", "Server", secondary: true)
+      view.label("origin", relay.origin, style: .headline, gap: 4)
+      view.confirmPairing(cancel: cancel, connect: connect)
     }
   }
 
   /// Saved Mac relay routes, including ones that need a new camera scan.
-  public struct PairedMacsSection: View {
-    @Environment(\.phonePairingActions) private var actions
-
+  public struct PairedMacsSection: AuthContent {
     /// Creates the controls for this phone.
     public init() {}
 
     /// The paired origins and their actions.
-    public var body: some View {
-      if let actions, !actions.servers.isEmpty {
-        Section("Paired Mac connections") {
-          ForEach(actions.servers) { server in
-            VStack(alignment: .leading, spacing: 6) {
-              Text(verbatim: server.id).font(.headline)
-              if server.needsScan {
-                Text("Scan the Mac’s code to reconnect.").font(.caption)
-              } else {
-                Button("Disconnect") { actions.disconnect(server.id) }
-                  .accessibilityLabel("Disconnect \(server.id)")
-              }
-              Button("Forget Pairing", role: .destructive) { actions.forget(server.id) }
-                .accessibilityLabel("Forget pairing for \(server.id)")
-            }
-            .buttonStyle(.borderless)
-          }
+    public func render(in view: AuthView) {
+      guard let actions = view.options.phonePairingActions, !actions.servers.isEmpty else { return }
+      view.label("paired", "Paired Mac connections", style: .headline)
+      for server in actions.servers {
+        let key = "paired.\(server.id)"
+        view.label(key, server.id, style: .headline)
+        if server.needsScan {
+          view.label("\(key).scan", "Scan the Mac’s code to reconnect.", style: .caption1, gap: 6)
+        } else {
+          view.action(
+            AuthButton(
+              title: "Disconnect", kind: .link, label: "Disconnect \(server.id)",
+              identifier: "\(key).disconnect"
+            ) { actions.disconnect(server.id) }, gap: 6)
         }
+        view.action(
+          AuthButton(
+            title: "Forget Pairing", kind: .destructive,
+            label: "Forget pairing for \(server.id)",
+            identifier: "\(key).forget"
+          ) { actions.forget(server.id) }, gap: 6)
       }
     }
   }

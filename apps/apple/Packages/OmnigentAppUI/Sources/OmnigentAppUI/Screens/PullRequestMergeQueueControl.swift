@@ -1,83 +1,83 @@
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
-import SwiftUI
+import OmnigentUIComponents
 
-/// The host's merge queue, including the revision the user chooses to enqueue.
-struct PullRequestMergeQueueControl: View {
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+/// Joining a queue must refer to the revision shown when the user asked to join it.
+struct PullRequestMergeQueueControl {
   let panel: SessionPanelStore
   let canEdit: Bool
-  @State private var confirmation: Confirmation?
 
-  private struct Confirmation {
-    let url: String
-    let head: String
-    let number: UInt64
-    let title: String
-    let base: String
-  }
-
-  var body: some View {
+  func makeView(in context: NativeViewContext) -> NativeView {
     if panel.providerHandlesStackMerge, let url = panel.openPullRequest.flatMap(URL.init(string:)) {
       switch panel.pullRequestStack {
-      case .idle, .loading: ProgressView("Checking how it merges…").controlSize(.small)
-      default: Link("Merge on GitHub", destination: url)
+      case .idle, .loading: return status("Checking how it merges…", in: context)
+      default: return ContentAction("Merge on GitHub", in: context) { context.openURL(url) }
       }
-    } else {
-      queueControl
     }
-  }
-
-  private var queueControl: some View {
-    VStack(alignment: .leading, spacing: 6) {
-      switch panel.mergeQueue {
-      case .idle, .loading: ProgressView("Checking the merge queue…").controlSize(.small)
-      case .failed: retry("The merge queue couldn’t be read.")
-      case .loaded(let queue):
-        if queue.queued == true {
-          Text(Self.membership(queue))
-          if canEdit, panel.canLeaveMergeQueue, let url = panel.openPullRequest {
-            Button("Remove from Queue") {
+    let enabled =
+      context.isEnabled && panel.pendingEdit == nil && !panel.hasUnconfirmedPullRequestWrite
+    let environment = context.setting(\.isEnabled, enabled)
+    switch panel.mergeQueue {
+    case .idle, .loading: return status("Checking the merge queue…", in: context)
+    case .failed: return retry("The merge queue couldn’t be read.", in: environment)
+    case .loaded(let queue):
+      if queue.queued == true {
+        let line = NativeStack(
+          spacing: 6, views: [contentLabel(Self.membership(queue), font: context.font(.body))])
+        if canEdit, panel.canLeaveMergeQueue, let url = panel.openPullRequest {
+          line.append(
+            ContentAction("Remove from Queue", in: environment) {
               Task { await panel.changeMergeQueue(on: url, addingHead: nil) }
-            }
-          }
-        } else if queue.enabled == true, queue.queued == false {
-          if canEdit, panel.servesPullRequestMethod("EnqueuePullRequest") {
-            Button("Add to Merge Queue") {
-              if let pullRequest = panel.detail.value?.pullRequest, let head = panel.enqueueHead {
-                confirmation = Confirmation(
-                  url: pullRequest.url, head: head, number: pullRequest.number,
-                  title: pullRequest.title,
-                  base: pullRequest.baseRef ?? "the base branch")
-              }
-            }.disabled(panel.enqueueHead == nil)
-          } else {
-            Text("This branch uses a merge queue.")
-          }
-        } else {
-          retry("The host couldn’t confirm merge queue membership.")
+            })
         }
+        return line
       }
-    }
-    .disabled(panel.pendingEdit != nil || panel.hasUnconfirmedPullRequestWrite)
-    .confirmationDialog(
-      "Add pull request #\(confirmation?.number ?? 0) to the merge queue?",
-      isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }),
-      titleVisibility: .visible, presenting: confirmation
-    ) { chosen in
-      Button("Add to Merge Queue") {
-        Task { await panel.changeMergeQueue(on: chosen.url, addingHead: chosen.head) }
+      if queue.enabled == true, queue.queued == false {
+        if canEdit, panel.servesPullRequestMethod("EnqueuePullRequest") {
+          return enqueue(in: environment)
+        }
+        return contentLabel("This branch uses a merge queue.", font: context.font(.body))
       }
-      Button("Cancel", role: .cancel) {}
-    } message: { chosen in
-      Text("The queue merges “\(chosen.title)” into \(chosen.base) once its requirements pass.")
+      return retry("The host couldn’t confirm merge queue membership.", in: environment)
     }
   }
 
-  private func retry(_ message: String) -> some View {
-    HStack {
-      Text(message)
-      Button("Check again") { Task { await panel.refreshMergeQueue() } }
+  private func enqueue(in context: NativeViewContext) -> NativeView {
+    let add = ContentAction("Add to Merge Queue", in: context) {}
+    add.isEnabled = context.isEnabled && panel.enqueueHead != nil
+    add.invoke = { [weak add] in
+      guard let request = panel.detail.value?.pullRequest, let head = panel.enqueueHead else {
+        return
+      }
+      let base = request.baseRef ?? "the base branch"
+      context.setting(\.presentationAnchor, add).confirm(
+        "Add pull request #\(request.number) to the merge queue?",
+        message: "The queue merges “\(request.title)” into \(base) once its requirements pass.",
+        accept: "Add to Merge Queue"
+      ) {
+        Task { await panel.changeMergeQueue(on: request.url, addingHead: head) }
+      }
     }
+    return add
+  }
+
+  private func status(_ message: String, in context: NativeViewContext) -> NativeView {
+    SizedContent(LoadingCaptionView(title: message), height: 60)
+  }
+
+  private func retry(_ message: String, in context: NativeViewContext) -> NativeView {
+    let line = NativeStack(.horizontal, spacing: 6)
+    line.append(contentLabel(message, font: context.font(.body)), share: 1)
+    line.append(
+      ContentAction("Check again", in: context) { Task { await panel.refreshMergeQueue() } })
+    return line
   }
 
   static func membership(_ queue: PullRequestMergeQueue) -> String {

@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -14,7 +14,7 @@
     func updatedControls() throws {
       let first = TabSpy()
       let next = TabSpy()
-      func controls(_ spy: TabSpy, direction: LayoutDirection) -> AnyView {
+      func controls(_ spy: TabSpy, direction: InterfaceDirection) -> TabStripControls {
         var state = TabFixture.pair
         if direction == .rightToLeft {
           state.split = TabSplitState(leadingID: "one", trailingID: "two")
@@ -22,12 +22,10 @@
         }
         var actions = spy.basicActions
         actions.toggleSplit = { spy.calls.append("split") }
-        return AnyView(
-          TabStripControls(state: state, actions: actions)
-            .environment(\.layoutDirection, direction))
+        return TabStripControls(state: state, actions: actions)
       }
-      let screen = OffscreenWindow(
-        controls(first, direction: .leftToRight), width: 200, height: 100)
+      let root = controls(first, direction: .leftToRight).makeView()
+      let screen = OffscreenWindow(root, width: 200, height: 100)
       defer { screen.close() }
       let newTab = try screen.tabButton("tab-new")
       let split = try screen.tabButton("tab-toggle-split")
@@ -35,7 +33,9 @@
       #expect(newTab.frame.midX < split.frame.midX && split.frame.midX < overview.frame.midX)
       #expect(split.accessibilityLabel() == "Show Split View")
       #expect(split.accessibilityPerformPress())
-      screen.host.rootView = controls(next, direction: .rightToLeft)
+      var context = NativeViewContext()
+      context.layoutDirection = .rightToLeft
+      controls(next, direction: .rightToLeft).update(root, in: context)
       screen.settle()
       #expect(try screen.tabButton("tab-new") === newTab)
       #expect(try screen.tabButton("tab-toggle-split") === split)
@@ -51,13 +51,13 @@
     private func controls(
       _ state: NewTabPageState, _ page: NewTabPageActions, spy: TabSpy,
       defaults: UserDefaults? = nil
-    ) throws -> OffscreenWindow<AnyView> {
+    ) throws -> OffscreenWindow<NSView> {
       var actions = spy.basicActions
       actions.newTabMenu = { NewTabOptions(state: state, actions: page) }
-      let view = TabStripControls(state: TabFixture.pair, actions: actions)
-        .defaultAppStorage(try defaults ?? TabFixture.scratchDefaults())
-        .frame(width: 300, height: 400)
-      return OffscreenWindow(AnyView(view), width: 300, height: 400)
+      var context = NativeViewContext()
+      context.settingsDefaults = try defaults ?? TabFixture.scratchDefaults()
+      let view = TabStripControls(state: TabFixture.pair, actions: actions).makeView(in: context)
+      return OffscreenWindow(view, width: 300, height: 400)
     }
 
     @Test("It lists what the session opens, with icons; each opens in a new tab")
@@ -122,24 +122,25 @@
       let first = TabSpy()
       let next = TabSpy()
       let defaults = try TabFixture.scratchDefaults()
-      func view(_ state: NewTabPageState, _ page: NewTabPageActions) -> AnyView {
+      func view(_ state: NewTabPageState, _ page: NewTabPageActions) -> TabStripControls {
         var actions = first.basicActions
         actions.newTabMenu = { NewTabOptions(state: state, actions: page) }
-        return AnyView(
-          TabStripControls(state: TabFixture.pair, actions: actions)
-            .defaultAppStorage(defaults).frame(width: 300, height: 400))
+        return TabStripControls(state: TabFixture.pair, actions: actions)
       }
-      let screen = OffscreenWindow(
-        view(
-          NewTabPageState(remoteBrowserProfiles: ["old", "default"]),
-          first.newTabActions), width: 300, height: 400)
+      var context = NativeViewContext()
+      context.settingsDefaults = defaults
+      let root = view(
+        NewTabPageState(remoteBrowserProfiles: ["old", "default"]), first.newTabActions
+      ).makeView(in: context)
+      let screen = OffscreenWindow(root, width: 300, height: 400)
       defer { screen.close() }
       let before = try screen.openMenu(control: 0)
       let button = try #require(screen.drawnViews.compactMap { $0 as? MacDeferredMenuButton }.first)
       #expect(before.item(named: "Other Browser Profiles")?.submenu?.titles == ["old"])
-      screen.host.rootView = view(
+      view(
         NewTabPageState(remoteBrowserProfiles: ["default", "work"]),
-        next.newTabActions)
+        next.newTabActions
+      ).update(root, in: context)
       screen.settle()
       let after = try screen.openMenu(control: 0)
       #expect(screen.drawnViews.contains(button))

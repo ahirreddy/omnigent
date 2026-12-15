@@ -1,5 +1,11 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 // The parts of a form field beyond the plain control: placeholders and keyboards for formatted
 // text, a date picker for dates, the range and count hints, option previews and answer notes.
@@ -76,39 +82,25 @@ enum FormFieldHint {
   }
 
   /// A hint line.
-  static func text(_ hint: String) -> some View {
-    Text(hint)
-      .font(.caption)
-      .foregroundStyle(.secondary)
-  }
 }
 
-/// What choosing an option would look like (a mockup, code or a diagram), shown as written. It
-/// scrolls sideways instead of wrapping, so a drawn layout keeps its shape.
-struct OptionPreview: View {
+struct OptionPreview {
   let option: FormOption
-  @Environment(\.layoutWidth) private var layoutWidth
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
-      Text("Preview: \(option.label)")
-        .font(.caption)
-        .foregroundStyle(.secondary)
-      ScrollView(.horizontal) {
-        Text(verbatim: option.preview)
-          .font(DecisionCode.font(layoutWidth))
-          .textSelection(.enabled)
-          .fixedSize(horizontal: true, vertical: true)
-          .padding(Theme.Spacing.medium)
-      }
-      .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: Theme.Radius.medium))
-    }
-    .accessibilityElement(children: .combine)
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let panel = NativeStack(spacing: Theme.Spacing.tiny)
+    panel.append(
+      contentLabel("Preview: \(option.label)", font: context.font(.caption1), color: .secondaryText)
+    )
+    let text = contentLabel(
+      option.preview, font: DecisionCode.font(context.layoutWidth), selectable: true)
+    let block = NativeStack(insets: .init(Theme.Spacing.medium), views: [text])
+    block.backdrop = ThemeBackdrop(.card(), in: context, radius: Theme.Radius.medium)
+    panel.append(NativeScrollPane(content: block, axis: .horizontal))
+    return panel
   }
 }
 
-/// The text of `date` (`2026-11-17`) and `date-time` (`2026-11-17T13:05:00-08:00`) answers, in
-/// the user's time zone.
 enum FormDateText {
   private static func formatter(_ format: TextFormat) -> ISO8601DateFormatter {
     let formatter = ISO8601DateFormatter()
@@ -130,102 +122,194 @@ enum FormDateText {
 
 /// A date picker beside a `date` or `date-time` field, kept in step with its text. While the text
 /// names no date it offers Today (or Now) instead, so an empty field never looks answered.
-struct FormDateEntry: View {
-  let format: TextFormat
-  let title: String
-  @Binding var text: String
+final class FormDateEntry: NativeSlot {
+  private let text: NativeValue<String>
+  private let format: TextFormat
+  private let observation = NativeObservation()
+  #if os(macOS)
+    private let picker = NSDatePicker()
+  #else
+    private let picker = UIDatePicker()
+  #endif
 
-  var body: some View {
-    if let date = FormDateText.date(from: text, format: format) {
-      DatePicker(
-        title,
-        selection: Binding(
-          get: { date }, set: { text = FormDateText.string(from: $0, format: format) }),
-        displayedComponents: format == .date ? [.date] : [.date, .hourAndMinute]
-      )
-      .datePickerStyle(.compact)
-      .labelsHidden()
-      .accessibilityLabel(title)
-    } else {
-      Button(format == .date ? "Today" : "Now") {
-        text = FormDateText.string(from: Date(), format: format)
+  init(format: TextFormat, title: String, text: NativeValue<String>, in context: NativeViewContext)
+  {
+    self.format = format
+    self.text = text
+    super.init(frame: .zero)
+    picker.describeContent(title)
+    picker.isEnabled = context.isEnabled
+    #if os(macOS)
+      picker.datePickerElements = format == .date ? [.yearMonthDay] : [.yearMonthDay, .hourMinute]
+      picker.datePickerStyle = .textFieldAndStepper
+      picker.target = self
+      picker.action = #selector(picked)
+    #else
+      picker.datePickerMode = format == .date ? .date : .dateAndTime
+      picker.preferredDatePickerStyle = .compact
+      picker.addTarget(self, action: #selector(picked), for: .valueChanged)
+    #endif
+    observation.bind {
+      FormDateText.date(from: text.value, format: format)
+    } update: { [weak self] date in
+      guard let self else { return }
+      if let date {
+        #if os(macOS)
+          picker.dateValue = date
+        #else
+          picker.date = date
+        #endif
+        content = picker
+      } else {
+        let today = ContentAction(format == .date ? "Today" : "Now", in: context) {
+          text.value = FormDateText.string(from: Date(), format: format)
+        }
+        today.describeContent(format == .date ? "Use today for \(title)" : "Use now for \(title)")
+        content = today
       }
-      .buttonStyle(.bordered)
-      .accessibilityLabel(format == .date ? "Use today for \(title)" : "Use now for \(title)")
     }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  @objc private func picked() {
+    #if os(macOS)
+      let date = picker.dateValue
+    #else
+      let date = picker.date
+    #endif
+    text.value = FormDateText.string(from: date, format: format)
   }
 }
 
-extension View {
-  /// The keyboard and input behavior for formatted text: no autocorrection or capitals, and the
-  /// email or URL keyboard on iPhone and iPad.
-  @ViewBuilder
-  func textEntry(for format: TextFormat) -> some View {
+extension ContentField {
+  func textEntry(for format: TextFormat) {
     #if os(iOS)
+      field.autocapitalizationType = .none
+      field.autocorrectionType = .no
       switch format {
       case .email:
-        keyboardType(.emailAddress).textContentType(.emailAddress)
-          .textInputAutocapitalization(.never).autocorrectionDisabled()
+        field.keyboardType = .emailAddress
+        field.textContentType = .emailAddress
       case .uri:
-        keyboardType(.URL).textContentType(.URL)
-          .textInputAutocapitalization(.never).autocorrectionDisabled()
+        field.keyboardType = .URL
+        field.textContentType = .URL
       case .date, .dateTime:
-        keyboardType(.numbersAndPunctuation)
-          .textInputAutocapitalization(.never).autocorrectionDisabled()
+        field.keyboardType = .numbersAndPunctuation
       }
     #else
-      autocorrectionDisabled()
+      field.isAutomaticTextCompletionEnabled = false
     #endif
   }
 }
 
-/// A choice with an optional description, in the platform's idiom: a radio button or a checkbox
-/// in the control tint on a Mac; on iPhone and iPad a trailing checkmark for one answer, and a
-/// leading selection circle where several can be chosen.
-struct OptionRow: View {
-  let option: FormOption
-  let isMultiple: Bool
-  let isSelected: Bool
-  let action: () -> Void
-
-  var body: some View {
-    Button(action: action) {
-      HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.small) {
-        if let leading = OptionRowGlyph.leading(isMultiple: isMultiple, isSelected: isSelected) {
-          Image(systemName: leading)
-            .foregroundStyle(isSelected ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-            .accessibilityHidden(true)
-        }
-        VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
-          Text(option.label)
-            .foregroundStyle(.primary)
-            .fixedSize(horizontal: false, vertical: true)
-          if !option.detail.isEmpty {
-            Text(option.detail)
-              .font(.caption)
-              .foregroundStyle(.secondary)
-              .fixedSize(horizontal: false, vertical: true)
+extension DecisionFormFields {
+  func appendOptions(for field: FormField, to column: NativeStack, in context: NativeViewContext) {
+    if Self.choosesFromMenu(field) {
+      column.append(
+        ObservedContent {
+          let binding = menuBinding(field)
+          let label = field.options.first { $0.value == binding.value }?.label ?? "Choose…"
+          let button = contentMenu(
+            label, symbol: "chevron.up.chevron.down", iconOnly: false, in: context
+          ) {
+            [.action(.init(title: "Choose…") { binding.value = nil })]
+              + field.options.map { option in
+                .action(
+                  .init(
+                    title: option.label, symbol: binding.value == option.value ? "checkmark" : nil
+                  ) {
+                    binding.value = option.value
+                  })
+              }
           }
-        }
-        Spacer(minLength: 0)
-        if let trailing = OptionRowGlyph.trailing(isMultiple: isMultiple, isSelected: isSelected) {
-          Image(systemName: trailing)
-            .fontWeight(.semibold)
-            .foregroundStyle(.tint)
-            .accessibilityHidden(true)
-        }
+          button.describeContent(field.title)
+          return NativeStack(alignment: .start, views: [button])
+        })
+    } else {
+      for option in field.options {
+        column.append(
+          ObservedContent {
+            OptionRow(
+              option: option, isMultiple: field.kind == .multipleChoice,
+              isSelected: draft.selection(for: field).contains(option.value)
+            ) {
+              toggle(option.value, in: field)
+            }.makeView(in: context)
+          })
       }
-      .padding(.vertical, OptionRowGlyph.verticalPadding)
-      .contentShape(Rectangle())
     }
-    .buttonStyle(.plain)
-    .accessibilityLabel(option.label)
-    .accessibilityValue(isSelected ? "Selected" : "Not selected")
-    .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+  }
+
+  private func toggle(_ value: String, in field: FormField) {
+    var current = draft.selection(for: field)
+    if field.kind == .singleChoice {
+      current = [value]
+      draft.custom[field.key] = nil
+      draft.sessionTags[field.key] = nil
+    } else if let index = current.firstIndex(of: value) {
+      current.remove(at: index)
+    } else {
+      current.append(value)
+    }
+    draft.selected[field.key] = current
+  }
+
+  /// A choice's options: radio rows or checkboxes, or a pop-up menu for a long plain list.
+  /// Most options a single choice lists as radio rows; a longer plain list is a pop-up menu.
+  static let menuThreshold = 10
+
+  /// A long single choice whose options are bare labels (a Pi select, a model list) picks from a
+  /// menu, as a Mac or iOS settings list would.
+  static func choosesFromMenu(_ field: FormField) -> Bool {
+    field.kind == .singleChoice && field.options.count > menuThreshold
+      && field.options.allSatisfy { $0.detail.isEmpty && $0.preview.isEmpty }
+  }
+
+  private func menuBinding(_ field: FormField) -> NativeValue<String?> {
+    NativeValue(
+      get: { draft.selection(for: field).first },
+      set: { value in
+        if let value { toggle(value, in: field) } else { draft.selected[field.key] = [] }
+      })
   }
 }
 
-/// Where an option row shows that it is chosen, and how.
+struct OptionRow {
+  let option: FormOption
+  let isMultiple: Bool
+  let isSelected: Bool
+  let action: @MainActor () -> Void
+
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let line = NativeStack(
+      .horizontal, spacing: Theme.Spacing.small,
+      insets: .init(horizontal: 0, vertical: OptionRowGlyph.verticalPadding))
+    if let leading = OptionRowGlyph.leading(isMultiple: isMultiple, isSelected: isSelected) {
+      line.append(contentIcon(leading, color: isSelected ? context.controlAccent : .secondaryText))
+    }
+    let labels = NativeStack(spacing: Theme.Spacing.tiny)
+    labels.append(contentLabel(option.label, font: context.font(.body)))
+    if !option.detail.isEmpty {
+      labels.append(
+        contentLabel(option.detail, font: context.font(.caption1), color: .secondaryText))
+    }
+    line.append(labels, share: 1)
+    if let trailing = OptionRowGlyph.trailing(isMultiple: isMultiple, isSelected: isSelected) {
+      line.append(contentIcon(trailing, color: context.controlAccent))
+    }
+    let view = PressableContent(line, label: option.label, in: context, action: action)
+    #if os(macOS)
+      view.button.setAccessibilityValue(isSelected ? "Selected" : "Not selected")
+    #else
+      view.button.accessibilityValue = isSelected ? "Selected" : "Not selected"
+      if isSelected { view.button.accessibilityTraits.insert(.selected) }
+    #endif
+    return view
+  }
+}
+
 enum OptionRowGlyph {
   /// The radio button or checkbox a Mac draws before the label; the selection circle iOS draws
   /// before a multiple-choice label; nothing before a single-choice label on iOS.
@@ -264,14 +348,4 @@ struct FieldProblem: Hashable {
 
   static func missing(_ message: String) -> Self { Self(message: message, isInvalid: false) }
   static func invalid(_ message: String) -> Self { Self(message: message, isInvalid: true) }
-}
-
-extension View {
-  /// Says why a disabled Submit is off while the pointer rests on it. A disabled control shows
-  /// no tooltip of its own, so the reason sits on a wrapper around it.
-  func submitBlockedHelp(_ reason: String?) -> some View {
-    ZStack { self }
-      .contentShape(Rectangle())
-      .help(reason ?? "")
-  }
 }

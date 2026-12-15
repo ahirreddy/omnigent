@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -71,7 +71,7 @@
       TitlebarStripAnchorView.offerDelay = 0.05
       defer { TitlebarStripAnchorView.offerDelay = 0.3 }
       let space = TitlebarStripSpace()
-      let screen = OffscreenWindow(Color.clear, width: 300, height: 100)
+      let screen = OffscreenWindow(NSView(), width: 300, height: 100)
       defer { screen.close() }
       let anchor = foldedAnchor(space)
       narrow(anchor, space)

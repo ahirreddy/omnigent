@@ -1,6 +1,7 @@
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
+  import Observation
+  import OmnigentPlatform
   import Testing
   import UIKit
 
@@ -36,25 +37,43 @@
       }
     }
 
-    private struct Screen: View {
-      @Bindable var requests: Requests
+    private struct Screen {
+      let requests: Requests
       let sheet: Bool
 
-      var body: some View {
-        Group {
+      func makeView() -> UIView {
+        var previousLargeText = requests.largeText
+        return DecisionTestSurface {
+          (requests.state, requests.largeText)
+        } show: { input, root in
+          let (state, largeText) = input
+          let actions = requests.actions
+          var values = NativeViewContext()
+          values.layoutWidth = sheet ? .compact : .regular
+          values.dynamicTypeSize = largeText ? .init(.accessibilityLarge) : .large
+          values.isRightToLeft = largeText
+          values.conversationActions = actions
           if sheet {
-            DecisionSheet(
-              state: requests.state, actions: requests.actions, path: $requests.path,
-              close: { requests.closes += 1 })
+            if let current = root.content as? DecisionSheetControl, previousLargeText == largeText {
+              current.refresh(state: state, actions: actions)
+            } else {
+              previousLargeText = largeText
+              let path = NativeValue(get: { requests.path }, set: { requests.path = $0 })
+              root.content = DecisionSheet(
+                state: state, actions: actions, path: path,
+                close: { requests.closes += 1 }
+              ).makeView(in: values)
+            }
           } else {
-            DecisionDock(state: requests.state, actions: requests.actions)
-              .environment(\.decisionDockStartsExpanded, true)
+            values.decisionDockStartsExpanded = true
+            let dock = DecisionDock(state: state, actions: actions)
+            if let view = root.content {
+              dock.update(view, in: values)
+            } else {
+              root.content = dock.makeView(in: values)
+            }
           }
         }
-        .environment(\.layoutWidth, sheet ? .compact : .regular)
-        .environment(\.dynamicTypeSize, requests.largeText ? .accessibility1 : .large)
-        .environment(\.layoutDirection, requests.largeText ? .rightToLeft : .leftToRight)
-        .environment(\.conversationActions, requests.actions)
       }
     }
 
@@ -62,7 +81,7 @@
     func requestSheet() async throws {
       let requests = Requests()
       let screen = try InProcessWindow(
-        Screen(requests: requests, sheet: true), width: 350, height: 620)
+        view: Screen(requests: requests, sheet: true).makeView(), width: 350, height: 620)
       defer { screen.close() }
       await screen.settle()
       let first = try screen.element("sheet-decision-select-request-0").accessibilityFrame
@@ -94,7 +113,7 @@
     func requestDock() async throws {
       let requests = Requests()
       let screen = try InProcessWindow(
-        Screen(requests: requests, sheet: false), width: 730, height: 640)
+        view: Screen(requests: requests, sheet: false).makeView(), width: 730, height: 640)
       defer { screen.close() }
       await screen.settle()
       let table = try #require(screen.views(MobileDecisionRequestTable.self).first)

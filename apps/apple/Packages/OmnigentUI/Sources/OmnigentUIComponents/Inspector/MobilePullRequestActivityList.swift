@@ -1,20 +1,22 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
-  struct MobilePullRequestActivityList: UIViewControllerRepresentable {
+  struct MobilePullRequestActivityList: NativeControlConfiguration {
     let feed: PullRequestActivityFeed
-    func makeUIViewController(context: Context) -> MobilePRActivityController {
+    typealias Coordinator = Void
+    typealias Control = MobilePRActivityController
+    func makeControl(context: Context) -> MobilePRActivityController {
       MobilePRActivityController(style: .plain)
     }
-    func updateUIViewController(_ controller: MobilePRActivityController, context: Context) {
+    func refresh(_ controller: MobilePRActivityController, context: Context) {
       controller.update(feed, environment: context.environment)
     }
   }
 
   final class MobilePRActivityController: UITableViewController {
     private var feed: PullRequestActivityFeed?
-    private var environment = EnvironmentValues()
+    private var environment = NativeViewContext()
     private var style: PullRequestActivityStyle?
     private var ids: [String] = []
     private var follow = false
@@ -25,13 +27,14 @@
       tableView.backgroundColor = .clear
       tableView.separatorStyle = .none
       tableView.rowHeight = UITableView.automaticDimension
+      tableView.selfSizingInvalidation = .enabledIncludingConstraints
       tableView.estimatedRowHeight = 54
       tableView.accessibilityLabel = "Pull request activity"
       tableView.register(MobilePREventCell.self, forCellReuseIdentifier: "event")
-      tableView.register(UITableViewCell.self, forCellReuseIdentifier: "rich")
+      tableView.register(MobilePRCommentCell.self, forCellReuseIdentifier: "comment")
     }
 
-    func update(_ next: PullRequestActivityFeed, environment: EnvironmentValues) {
+    func update(_ next: PullRequestActivityFeed, environment: NativeViewContext) {
       loadViewIfNeeded()
       let switched = feed?.pullRequestURL != next.pullRequestURL
       let atBottom =
@@ -90,7 +93,7 @@
     {
       let row = feed?.rows[path.row]
       let cell = tableView.dequeueReusableCell(
-        withIdentifier: row?.event == nil ? "rich" : "event", for: path)
+        withIdentifier: row?.event == nil ? "comment" : "event", for: path)
       cell.selectionStyle = .none
       cell.backgroundColor = .clear
       show(cell, index: path.row)
@@ -103,19 +106,24 @@
       if let cell = cell as? MobilePREventCell, let event = row.event {
         cell.face.show(.init(event: event), provider: feed.provider, style: style, open: feed.open)
         cell.measure(tableView.bounds.width)
-      } else {
-        let environment = environment
-        let content = feed.hosted(row)
-        cell.contentConfiguration = UIHostingConfiguration {
-          content.id(row.id).environment(\.self, environment)
-        }
-        .margins(.horizontal, Theme.Spacing.medium).margins(.vertical, Theme.Spacing.extraSmall)
+      } else if let cell = cell as? MobilePRCommentCell {
+        cell.comment.show(
+          row, feed: feed, style: style, values: environment, cellWidth: tableView.bounds.width)
       }
     }
 
     override func tableView(_ tableView: UITableView, willSelectRowAt indexPath: IndexPath)
       -> IndexPath?
     { nil }
+  }
+
+  final class MobilePRCommentCell: UITableViewCell {
+    lazy var comment = PullRequestCommentView(in: contentView)
+
+    override func layoutSubviews() {
+      if bounds.width > 0 { comment.measure(bounds.width) }
+      super.layoutSubviews()
+    }
   }
 
   final class MobilePREventCell: UITableViewCell {

@@ -2,7 +2,6 @@ import Foundation
 import OmnigentCoreFFI
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
 
 /// The composer's list of a session's Browser design tool requests, from the window's outbox.
 enum DesignRequestAdapter {
@@ -29,18 +28,6 @@ enum DesignRequestAdapter {
     case .waiting: .waiting
     case .sending: isSlow ? .slow : .sending
     case .failed(let message, let canRetry): .failed(message, canRetry: canRetry)
-    }
-  }
-}
-
-/// Brings back the window's unsent design requests from before the app last closed, once its
-/// account is known, and again for each account signed in later.
-struct DesignOutboxRestoring: ViewModifier {
-  let session: ServerSession
-
-  func body(content: Content) -> some View {
-    content.onChange(of: session.connection.connectedServer?.accountId, initial: true) {
-      session.designOutbox.restoreSaved()
     }
   }
 }

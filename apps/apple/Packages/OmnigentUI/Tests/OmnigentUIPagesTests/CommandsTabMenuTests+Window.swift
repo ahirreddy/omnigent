@@ -1,4 +1,5 @@
 #if os(macOS)
+  import OmnigentPlatform
   import OmnigentViewTesting
   import Testing
 
@@ -22,15 +23,21 @@
       let before = MenuLog()
       let after = MenuLog()
       after.currentWindow = allActions(after, count: 1)
+      let active = MenuLog()
+      active.currentWindow = allActions(before)
       let screen = window(
-        TabMenuItems(actions: allActions(before), resolve: { after.currentWindow }))
+        .tabs,
+        context: {
+          NativeViewContext().setting(\.tabCommands, active.currentWindow)
+        })
       defer { screen.close() }
       let menu = try screen.items
+      active.currentWindow = after.currentWindow
       try screen.choose("Show Next Tab", in: menu)
       try screen.choose("Select Tab 2", in: menu)
       try screen.choose("Select Last Tab", in: menu)
       try screen.choose("Move Tab to New Window", in: menu)
-      after.currentWindow = nil
+      active.currentWindow = nil
       try screen.choose("Duplicate Tab", in: menu)
       #expect(before.calls.isEmpty)
       #expect(after.calls == ["next", "select 8", "new window"])
@@ -41,16 +48,22 @@
       let before = MenuLog()
       let after = MenuLog()
       after.currentWindow = allActions(after)
+      let active = MenuLog()
+      active.currentWindow = allActions(before)
       let screen = window(
-        SplitMenuItems(actions: allActions(before), resolve: { after.currentWindow }))
+        .split,
+        context: {
+          NativeViewContext().setting(\.tabCommands, active.currentWindow)
+        })
       defer { screen.close() }
       let menu = try screen.items
+      active.currentWindow = after.currentWindow
       try screen.choose("Focus Right Pane", in: menu)
-      after.currentWindow?.isSplit = true
-      after.currentWindow?.hasNumberedLayout = true
+      active.currentWindow?.isSplit = true
+      active.currentWindow?.hasNumberedLayout = true
       try screen.choose("Show Split View", in: menu)
       try screen.choose("Focus Left Pane", in: menu)
-      after.currentWindow?.supportsSplit = false
+      active.currentWindow?.supportsSplit = false
       try screen.choose("Focus Right Pane", in: menu)
       #expect(before.calls.isEmpty)
       #expect(after.calls == ["focus trailing"])

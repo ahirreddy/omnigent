@@ -3,7 +3,6 @@
   import Foundation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentWorkspaceUI
@@ -24,7 +23,7 @@
       return model
     }
 
-    private func render<Content: View>(_ screen: OffscreenWindow<Content>) throws
+    private func render(_ screen: OffscreenWindow<NSView>) throws
       -> NSBitmapImageRep
     {
       let bitmap = try #require(screen.host.bitmapImageRepForCachingDisplay(in: screen.host.bounds))
@@ -38,7 +37,8 @@
       let source = ListedSource(["": Self.files])
       let model = await tree(source)
       let screen = OffscreenWindow(
-        FileTreeView(model: model, source: source, actions: .none), width: width, height: 200)
+        FileTreeView(model: model, source: source, actions: .none).makeView(), width: width,
+        height: 200)
       defer { screen.close() }
       let image = try render(screen)
       let scale = CGFloat(image.pixelsWide) / width
@@ -81,7 +81,8 @@
       let model = await tree(source)
       let width = 260.0
       let screen = OffscreenWindow(
-        FileTreeView(model: model, source: source, actions: .none), width: width, height: 120)
+        FileTreeView(model: model, source: source, actions: .none).makeView(), width: width,
+        height: 120)
       defer { screen.close() }
       let image = try render(screen)
       let scale = CGFloat(image.pixelsWide) / width

@@ -1,13 +1,17 @@
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
+
+#if os(iOS)
+  import UIKit
+#endif
 
 /// The Canvas page over ``CanvasStore``, offered when the server enables the `canvas` feature.
 /// Cards take live status and titles from the session list between reloads. Where there is room
 /// a card's session opens beside the board (the window's quick view, as project boards use).
-struct CanvasAdapter: View {
+struct CanvasAdapter: PageAdapter {
   let connection: ConnectionStore
   let open: (String) -> Void
   /// Starts a session, in the board's project when it is one.
@@ -15,10 +19,17 @@ struct CanvasAdapter: View {
   /// The window's tabs, whose quick view shows a session beside the board; `nil` opens it.
   var tabs: SessionTabGroups?
   /// A session's chat for the quick view.
-  var chat: (String) -> AnyView = { _ in AnyView(EmptyView()) }
+  var chat: ((String) -> NativeView)?
   /// New project, from the "+" after the boards.
   var projectActions: SidebarActions?
-  @Environment(\.horizontalSizeClass) private var sizeClass
+  var local = Layout()
+  var identity: AnyHashable { ObjectIdentifier(connection) }
+
+  final class Layout {
+    var key: String?
+    var projects: [String] = []
+    var compact = false
+  }
 
   /// How often the sessions are read again while the page is open, as the web.
   static let refreshInterval: Duration = .seconds(30)
@@ -34,41 +45,51 @@ struct CanvasAdapter: View {
       + [connection.sessionList.viewerID ?? ""]
   }
 
-  var body: some View {
-    if connection.pages?.offered?.canvas != true {
-      ContentUnavailableView(
-        "Canvas is not enabled on this server", systemImage: "square.grid.2x2",
-        description: Text("Ask the server's administrator to turn on the Canvas feature."))
-    } else if let canvas = connection.canvas {
-      CanvasView(
-        state: state(canvas), actions: actions(canvas), quickView: chat,
-        projectActions: projectActions
-      )
-      .onAppear { canvas.bind(key: layoutKey) }
-      .onChange(of: canvas.requestedLink, initial: true) { _, request in
-        guard let request else { return }
+  func render(in page: PageAdapterContent<Self>) {
+    guard connection.pages?.offered?.canvas == true, let canvas = connection.canvas else {
+      page.unavailable(
+        "Canvas is not enabled on this server", symbol: "square.grid.2x2",
+        message: "Ask the server's administrator to turn on the Canvas feature.")
+      return
+    }
+    #if os(iOS)
+      local.compact = page.traitCollection.horizontalSizeClass == .compact
+    #endif
+    if page.isVisible {
+      if local.key != layoutKey {
+        local.key = layoutKey
+        canvas.bind(key: layoutKey)
+      }
+      if let request = canvas.requestedLink {
         canvas.requestedLink = nil
         follow(request, canvas: canvas)
       }
-      .onDisappear { tabs?.quickViewSessionID = nil }
-      .onChange(of: projectSignature, initial: true) {
+      let projects = projectSignature
+      if local.projects != projects {
+        local.projects = projects
         canvas.relayout(
           projects: connection.sessionList.projects, viewerID: connection.sessionList.viewerID)
       }
-      .task(id: "\(layoutKey)#\(connection.health.reconnections)") {
-        if connection.sessionList.projects.isEmpty { await connection.sessionList.loadProjects() }
-        while !Task.isCancelled {
-          await canvas.load(
-            viewerID: connection.sessionList.viewerID,
-            preview: CanvasMapping.preview(connection.sessionList))
-          do {
-            try await Task.sleep(for: readsAgainEvery)
-          } catch {
-            break  // Cancelled: the page closed.
-          }
-        }
+    }
+    page.show(
+      CanvasView(
+        state: state(canvas), actions: actions(canvas), quickView: chat,
+        projectActions: projectActions))
+    page.load("sessions", key: "\(layoutKey)#\(connection.health.reconnections)") {
+      if connection.sessionList.projects.isEmpty { await connection.sessionList.loadProjects() }
+      while !Task.isCancelled {
+        await canvas.load(
+          viewerID: connection.sessionList.viewerID,
+          preview: CanvasMapping.preview(connection.sessionList))
+        do { try await Task.sleep(for: readsAgainEvery) } catch { return }
       }
     }
+  }
+
+  func stop() {
+    tabs?.quickViewSessionID = nil
+    local.key = nil
+    local.projects = []
   }
 
   /// A `/canvas` link: its board (Main when it names none), and its session beside the board
@@ -77,7 +98,7 @@ struct CanvasAdapter: View {
     canvas.bind(key: layoutKey)
     canvas.select(board: request.board ?? CanvasMapping.mainBoardID)
     guard let sessionID = request.sessionID else { return }
-    if let tabs, sizeClass != .compact {
+    if let tabs, !local.compact {
       tabs.quickViewSessionID = sessionID
     } else {
       open(sessionID)
@@ -96,7 +117,7 @@ struct CanvasAdapter: View {
       tabs?.quickViewSessionID = nil
       open(id)
     }
-    if let tabs, sizeClass != .compact {
+    if let tabs, !local.compact {
       actions.quickView = { tabs.quickViewSessionID = $0 }
     }
     actions.selectBoard = { canvas.select(board: $0) }

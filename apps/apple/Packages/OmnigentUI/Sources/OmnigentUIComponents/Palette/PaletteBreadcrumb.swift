@@ -1,5 +1,3 @@
-public import SwiftUI
-
 /// Where a nested session sits, as the web's search rows show it: its project folder, then the
 /// session it is nested under.
 nonisolated public struct PaletteBreadcrumb: Hashable, Sendable {
@@ -31,26 +29,5 @@ nonisolated public struct PaletteBreadcrumb: Hashable, Sendable {
     let parent =
       session.family?.representativeTitle ?? loadedTitle(representative) ?? "Session group"
     return Self(project: project, parent: parent)
-  }
-}
-
-/// A palette row's breadcrumb line: folder, project, chevron, corner arrow, parent.
-struct PaletteBreadcrumbLine: View {
-  let breadcrumb: PaletteBreadcrumb
-
-  var body: some View {
-    HStack(spacing: Theme.Spacing.extraSmall) {
-      if let project = breadcrumb.project {
-        Image(systemName: "folder").accessibilityHidden(true)
-        Text(project).lineLimit(1).accessibilityLabel("Project: \(project)")
-        Image(systemName: "chevron.right").imageScale(.small).accessibilityHidden(true)
-      }
-      Image(systemName: "arrow.turn.down.right").accessibilityHidden(true)
-      Text(breadcrumb.parent).lineLimit(1)
-        .accessibilityLabel("Nested under: \(breadcrumb.parent)")
-    }
-    .font(.caption)
-    .foregroundStyle(.secondary)
-    .accessibilityIdentifier("palette-breadcrumb")
   }
 }

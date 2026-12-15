@@ -1,4 +1,11 @@
-public import SwiftUI
+import CoreGraphics
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// How a session row shows the harness that runs it.
 nonisolated public enum HarnessIconStyle: String, Hashable, Sendable, CaseIterable, Codable {
@@ -77,8 +84,8 @@ final class HarnessMarkPaths {
   static let shared = HarnessMarkPaths()
 
   struct Drawing {
-    let parts: [(part: HarnessMark.Part, path: Path)]
-    let clip: Path?
+    let parts: [(part: HarnessMark.Part, path: CGPath)]
+    let clip: CGPath?
   }
 
   private struct Key: Hashable {
@@ -101,89 +108,32 @@ final class HarnessMarkPaths {
   }
 }
 
-/// The mark of the harness that runs a session: its brand glyph, or a monogram for a harness
-/// without one.
-struct HarnessIcon: View {
+/// A cached, display-scale bitmap of the brand mark or an unknown harness's monogram.
+struct HarnessIcon {
   let harness: String?
-  /// A resolved style (``HarnessIconStyle/resolved(isActive:)``); only color draws in color.
   var style = HarnessIconStyle.color
   var size: CGFloat = 16
+  var foreground: NativeColor?
 
-  var body: some View {
-    let appearance = HarnessAppearance(harness: harness)
-    Group {
-      if let drawing = HarnessMarkPaths.shared.drawing(appearance.identifier, style) {
-        HarnessMarkView(drawing: drawing, scale: size / HarnessMark.side)
-      } else {
-        HarnessGlyph(harness: harness, size: size, isMonochrome: style != .color)
-      }
-    }
-    .frame(width: size, height: size)
-    .accessibilityElement()
-    .accessibilityLabel(appearance.label)
-    .accessibilityAddTraits(.isImage)
-  }
-}
-
-/// A mark's parts stacked as shapes. They are shapes rather than a canvas drawing so that a
-/// one-color part takes the text color wherever text does, a sidebar's list rows included.
-private struct HarnessMarkView: View {
-  let drawing: HarnessMarkPaths.Drawing
-  /// Points per unit of the mark's square.
-  let scale: CGFloat
-
-  var body: some View {
-    let parts = ZStack {
-      ForEach(drawing.parts.indices, id: \.self) { index in
-        part(drawing.parts[index].part, drawing.parts[index].path)
-      }
-    }
-    if let clip = drawing.clip {
-      parts.clipShape(MarkShape(path: clip))
-    } else {
-      parts
-    }
-  }
-
-  @ViewBuilder
-  private func part(_ part: HarnessMark.Part, _ path: Path) -> some View {
-    let shape = MarkShape(path: path)
-    let paint = Self.paint(part.paint)
-    Group {
-      if let stroke = part.stroke {
-        shape.stroke(
-          paint, style: StrokeStyle(lineWidth: stroke * scale, lineCap: .round, lineJoin: .round))
-      } else {
-        shape.fill(paint, style: FillStyle(eoFill: part.evenOdd))
-      }
-    }
-    .blur(radius: (part.blur ?? 0) * scale)
-  }
-
-  static func paint(_ paint: HarnessMark.Paint) -> AnyShapeStyle {
-    switch paint {
-    case .foreground:
-      AnyShapeStyle(.foreground)
-    case .color(let hex):
-      AnyShapeStyle(Color(hex: hex))
-    case .gradient(let stops):
-      AnyShapeStyle(
-        LinearGradient(colors: stops.map { Color(hex: $0) }, startPoint: .top, endPoint: .bottom))
-    case .sweep(let stops, let opacity):
-      AnyShapeStyle(
-        LinearGradient(
-          colors: stops.map { Color(hex: $0, alpha: opacity) }, startPoint: .leading,
-          endPoint: .trailing))
-    }
-  }
-}
-
-/// A path in the mark's square, scaled to the space it is given.
-nonisolated private struct MarkShape: Shape {
-  let path: Path
-
-  func path(in rect: CGRect) -> Path {
-    let scale = min(rect.width, rect.height) / HarnessMark.side
-    return path.applying(CGAffineTransform(scaleX: scale, y: scale))
+  func makeView(in context: NativeViewContext, monogram: Bool = false) -> NativeView {
+    let image = AgentHarnessImageKey(
+      identifier: harness, style: style, scheme: context.colorScheme,
+      scale: context.displayScale, side: size, monogram: monogram,
+      rightToLeft: context.isRightToLeft, foreground: foreground
+    ).image()
+    let title = HarnessAppearance(harness: harness).label
+    #if os(macOS)
+      let view = NSImageView()
+      view.setAccessibilityLabel(title)
+      view.imageScaling = .scaleProportionallyUpOrDown
+    #else
+      let view = UIImageView()
+      view.contentMode = .scaleAspectFit
+      view.isAccessibilityElement = true
+      view.accessibilityLabel = title
+    #endif
+    view.image = image
+    view.isHidden = style == .hidden
+    return view
   }
 }

@@ -1,25 +1,11 @@
 #if os(iOS)
-  import SwiftUI
   import UIKit
 
-  struct MobileFileTreeTable: UIViewControllerRepresentable {
+  struct MobileFileTreeTable {
     let model: FileTreeModel
     let source: any WorkspaceDataSource
     let actions: WorkspaceActions
     let openFile: ((WorkspaceEntry) -> Void)?
-
-    func makeUIViewController(context: Context) -> MobileFileTreeController {
-      MobileFileTreeController(style: .plain)
-    }
-
-    func updateUIViewController(_ controller: MobileFileTreeController, context: Context) {
-      let direction: UISemanticContentAttribute =
-        context.environment.layoutDirection == .rightToLeft ? .forceRightToLeft : .forceLeftToRight
-      if controller.view.semanticContentAttribute != direction {
-        controller.view.semanticContentAttribute = direction
-      }
-      controller.update(self)
-    }
   }
 
   final class MobileFileTreeController: UITableViewController {

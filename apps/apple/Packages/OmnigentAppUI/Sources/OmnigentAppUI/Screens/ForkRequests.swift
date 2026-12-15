@@ -1,9 +1,15 @@
 import Foundation
 import Observation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Submitted forks belong to the window and account even when their sheets disappear.
 @Observable
@@ -147,32 +153,24 @@ final class ForkRequests {
 }
 
 /// Reads only while drawing the notice, leaving the window's other views untouched.
-struct ForkPresentation: ViewModifier {
-  let window: ConnectedServerView
+extension ForkSheet: PageContent {}
 
-  var requests: ForkRequests { window.session.forkRequests }
-
-  func body(content: Content) -> some View {
-    let notice = requests.notice
-    let banner = Binding(
-      get: { notice?.banner },
-      set: {
-        if $0 == nil, let notice { requests.dismiss(notice.banner) }
+extension ForkRequests {
+  var currentBanner: NativeValue<TransientBanner?> {
+    NativeValue(
+      get: { [weak self] in
+        guard let notice = self?.notice else { return nil }
+        var banner = notice.banner
+        banner.persists = notice.kind != .created
+        switch notice.kind {
+        case .creating: banner.symbol = "clock"
+        case .failed: banner.symbol = "exclamationmark.circle"
+        case .created: break
+        }
+        return banner
+      },
+      set: { [weak self] next in
+        if next == nil, let notice = self?.notice { self?.dismiss(notice.banner) }
       })
-    let icon: String =
-      switch notice?.kind {
-      case .creating: "clock"
-      case .failed: "exclamationmark.circle"
-      case .created, nil: "checkmark.circle"
-      }
-    return content.transientBanner(
-      banner, duration: notice?.kind == .created ? .seconds(10) : nil,
-      symbol: icon, dismissible: true
-    ) { requests.open($0, using: { window.session.tabs.showChat($0) }) }
-    .sheet(isPresented: window.sidebarForkPresented) {
-      if let fork = window.sidebarModel.fork.viewState {
-        ForkSheet(state: fork, actions: window.sidebarForkActions)
-      }
-    }
   }
 }

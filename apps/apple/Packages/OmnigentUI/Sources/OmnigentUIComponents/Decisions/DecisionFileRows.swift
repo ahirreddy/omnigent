@@ -1,4 +1,4 @@
-import SwiftUI
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
@@ -17,24 +17,28 @@ struct DecisionFileRows {
 }
 
 #if os(macOS)
-  extension DecisionFileRows: NSViewRepresentable {
-    func makeNSView(context: Context) -> DecisionFilesView { DecisionFilesView(frame: .zero) }
-    func updateNSView(_ view: DecisionFilesView, context: Context) {
+  extension DecisionFileRows: NativeControlConfiguration {
+    typealias Coordinator = Void
+    typealias Control = DecisionFilesView
+    func makeControl(context: Context) -> DecisionFilesView { DecisionFilesView(frame: .zero) }
+    func refresh(_ view: DecisionFilesView, context: Context) {
       view.update(files, style: DecisionFileStyle(context.environment, code: code))
     }
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: DecisionFilesView, context: Context)
+    func measure(_ proposal: ControlSizeLimit, control nsView: DecisionFilesView, context: Context)
       -> CGSize?
     {
       nsView.size(at: proposal.width)
     }
   }
 #else
-  extension DecisionFileRows: UIViewRepresentable {
-    func makeUIView(context: Context) -> DecisionFilesView { DecisionFilesView(frame: .zero) }
-    func updateUIView(_ view: DecisionFilesView, context: Context) {
+  extension DecisionFileRows: NativeControlConfiguration {
+    typealias Coordinator = Void
+    typealias Control = DecisionFilesView
+    func makeControl(context: Context) -> DecisionFilesView { DecisionFilesView(frame: .zero) }
+    func refresh(_ view: DecisionFilesView, context: Context) {
       view.update(files, style: DecisionFileStyle(context.environment, code: code))
     }
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: DecisionFilesView, context: Context)
+    func measure(_ proposal: ControlSizeLimit, control uiView: DecisionFilesView, context: Context)
       -> CGSize?
     {
       uiView.size(at: proposal.width)
@@ -53,14 +57,14 @@ struct DecisionFileStyle: Equatable {
   let rtl: Bool
   let pixel: CGFloat
 
-  init(_ environment: EnvironmentValues, code: MessageCodeFont) {
+  init(_ environment: NativeViewContext, code: MessageCodeFont) {
     #if os(macOS)
       let base = NSFont.preferredFont(forTextStyle: .caption1)
       name = code.font(size: 12, weight: code.isHeavier ? .medium : .regular)
       separator = .separatorColor
     #else
       let traits = UITraitCollection(
-        preferredContentSizeCategory: UIContentSizeCategory(environment.dynamicTypeSize))
+        preferredContentSizeCategory: environment.dynamicTypeSize.category)
       let base = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traits)
       if environment.layoutWidth == .compact {
         let footnote = UIFont.preferredFont(forTextStyle: .footnote, compatibleWith: traits)
@@ -71,10 +75,10 @@ struct DecisionFileStyle: Equatable {
       separator = .separator
     #endif
     caption = .monospacedDigitSystemFont(ofSize: base.pointSize, weight: .regular)
-    primary = PlatformColor(Color(Color.primary.resolve(in: environment)))
-    secondary = PlatformColor(Color(Color.secondary.resolve(in: environment)))
-    added = PlatformColor(ThemeColor.diffAdded.resolve(in: environment))
-    removed = PlatformColor(ThemeColor.diffRemoved.resolve(in: environment))
+    primary = NativeColor.primaryText.resolved(in: environment)
+    secondary = NativeColor.secondaryText.resolved(in: environment)
+    added = ThemeColor.diffAdded.resolve(in: environment)
+    removed = ThemeColor.diffRemoved.resolve(in: environment)
     rtl = environment.layoutDirection == .rightToLeft
     pixel = 1 / max(1, environment.displayScale)
   }

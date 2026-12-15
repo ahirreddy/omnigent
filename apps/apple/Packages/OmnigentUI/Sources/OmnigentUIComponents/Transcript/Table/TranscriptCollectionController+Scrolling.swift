@@ -1,25 +1,25 @@
+import OmnigentPlatform
+
 #if os(iOS)
-  import SwiftUI
   import UIKit
 
   extension TranscriptCollectionController {
     // MARK: Layout passes
 
-    /// Prepare visible cells before collection layout, including after a resize.
-    func willLayout() {
-      // A hidden tab lays its rows out again only once it shows.
-      guard !isAdjusting, isShown else { return }
+    /// Returns whether UIKit needs to settle a changed viewport.
+    func willLayout() -> Bool {
+      guard !isAdjusting, isShown else { return false }
       let size = collectionView.bounds.size
-      if size != laidOutSize {
+      let resized = size != laidOutSize
+      if resized {
         laidOutSize = size
         viewportResized()
       }
       measureAhead()
+      return resized
     }
 
-    /// Measures the rows in view and ahead of the scroll that need it. When rows above the
-    /// reader's change height, the content moves with the row under the viewport's top; a still
-    /// follower stays at the end.
+    /// Preserve the visible row or the trailing edge when measured heights replace estimates.
     func measureAhead() {
       guard itemCount > 0, itemCount == model.rows.count, model.width > 0 else { return }
       isAdjusting = true
@@ -86,10 +86,7 @@
       widthChanged(keeping: anchor)
     }
 
-    /// Rows on screen are measured at the new width, a text row with its old drawing fitted
-    /// until its new one lands; the others keep their old heights, or estimates for it, until
-    /// they come into view. The reader keeps the same share of the row they read above the
-    /// viewport's top.
+    /// Refit visible rows and preserve the reader's relative position within their row.
     func widthChanged(keeping anchor: ReadingAnchor?) {
       guard itemCount == model.rows.count else { return }
       focusRedraws()
@@ -336,7 +333,7 @@
 
     /// The bars over the transcript (a toolbar or plan above, the composer and keyboard below)
     /// and the screen's edges beside it. The keyboard's change moves with the keyboard.
-    func setInsets(_ edges: EdgeInsets) {
+    func setInsets(_ edges: ContentInsets) {
       let isRightToLeft = collectionView.effectiveUserInterfaceLayoutDirection == .rightToLeft
       let next = UIEdgeInsets(
         top: edges.top, left: isRightToLeft ? edges.trailing : edges.leading,

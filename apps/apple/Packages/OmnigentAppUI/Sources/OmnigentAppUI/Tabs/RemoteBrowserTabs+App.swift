@@ -4,8 +4,13 @@ import OmnigentPlatform
 public import OmnigentRemoteBrowser
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
 import os
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Which remote browser connector this build uses, and whether the new-tab menus offer remote
 /// tabs. The server offers them (`/v1/info.remote_browser`, on with its `agent_browser_devtools`
@@ -92,7 +97,7 @@ extension ServerSession {
 /// A remote browser tab: its live store once the server offers remote tabs and the session's
 /// header gives the attach mode and host, or why there is none. An attached tab keeps working
 /// whatever the server says later.
-struct RemoteBrowserTabContainer: View {
+struct RemoteBrowserTabContainer: PageAdapter {
   let session: ServerSession
   let tab: AppTab
   let sessionID: String
@@ -104,53 +109,57 @@ struct RemoteBrowserTabContainer: View {
   /// The tab overview button for the tab's own toolbar (iPhone).
   let tabsButton: @MainActor () -> TabSwitcherButton
 
-  @State private var store: RemoteBrowserStore?
+  var local = AttachedBrowser()
+  var identity: AnyHashable { TabPageOwner(session, sessionID, tabID) }
 
-  private var header: OmnigentCoreFFI.SessionHeader? {
-    session.connection.openConversation(sessionID)?.header
+  final class AttachedBrowser {
+    weak var view: BoundControl<RemoteTabContent>?
+    var store: RemoteBrowserStore?
   }
 
-  var body: some View {
-    Group {
-      if session.remoteBrowsers == nil {
-        ContentUnavailableView(
-          "Remote Browser Unavailable", systemImage: TabKind.remoteBrowser.systemImage,
-          description: Text("Remote browser tabs are turned off in this build."))
-      } else if let store {
-        RemoteBrowserTabView(
-          store: store,
-          reopen: { url in reopen(url, RemoteBrowserTabRecord(url: url, profile: store.profile)) },
-          showSessions: showSessions, tabsButton: tabsButton)
-      } else if session.remoteBrowserUnavailable {
-        ContentUnavailableView(
-          "Remote Browser Unavailable", systemImage: TabKind.remoteBrowser.systemImage,
-          description: Text("This server doesn't offer remote browser tabs."))
+  func render(in page: PageAdapterContent<Self>) {
+    page.identify("remote-browser-tab/\(sessionID)/\(tabID)")
+    if page.isVisible { attach() }
+    if session.remoteBrowsers == nil {
+      page.unavailable(
+        "Remote Browser Unavailable", symbol: TabKind.remoteBrowser.systemImage,
+        message: "Remote browser tabs are turned off in this build.")
+    } else if let store = local.store {
+      let screen = RemoteTabContent(
+        store: store, reopen: reopen, showSessions: showSessions, switcher: tabsButton())
+      if let view = local.view {
+        view.apply(screen, in: page.context)
       } else {
-        LoadingCaption(title: "Opening the remote browser\u{2026}")
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
+        let view = screen.makeView(in: page.context)
+        local.view = view
+        page.show(view)
       }
+    } else if session.remoteBrowserUnavailable {
+      page.unavailable(
+        "Remote Browser Unavailable", symbol: TabKind.remoteBrowser.systemImage,
+        message: "This server doesn't offer remote browser tabs.")
+    } else {
+      page.show(LoadingCaptionView(title: "Opening the remote browser\u{2026}"))
     }
-    // The header's arrival, not its level: a header may report no level at all.
-    .onChange(of: header != nil, initial: true) { attach() }
-    .onChange(of: session.remoteBrowsers?.offered == true) { attach() }
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("remote-browser-tab/\(sessionID)/\(tabID)")
   }
 
-  /// Attaches once the server offers remote tabs and the session's header is known: owners
-  /// attach for control, others to view. A store that already exists is reused either way.
+  func stop() { local.view?.control.isTabVisible = false }
+
+  /// Owners can control the remote tab. Others attach in view-only mode.
   private func attach() {
-    guard store == nil, let remote = session.remoteBrowsers else { return }
+    guard local.store == nil, let remote = session.remoteBrowsers else { return }
     if let existing = remote.existingStore(sessionID: sessionID, tabID: tabID) {
-      store = existing
+      local.store = existing
       return
     }
-    guard remote.offered, let header else { return }
+    guard remote.offered,
+      let header = session.connection.openConversation(sessionID)?.header
+    else { return }
     let store = remote.store(sessionID: sessionID, tabID: tabID, record: Self.record(tab))
     remote.attach(
       store, mode: remoteBrowserMode(permissionLevel: header.permissionLevel),
       hostID: header.settings?.hostId)
-    self.store = store
+    local.store = store
   }
 
   /// The tab's saved record, when it has a readable one.
@@ -164,6 +173,43 @@ struct RemoteBrowserTabContainer: View {
         .error("Unreadable remote tab record: \(String(describing: error), privacy: .public)")
       return nil
     }
+  }
+}
+
+struct RemoteTabContent: NativeControlConfiguration {
+  typealias Control = RemoteBrowserTabController
+  typealias Coordinator = Navigation
+  let store: RemoteBrowserStore
+  let reopen: @MainActor (String, RemoteBrowserTabRecord) -> Void
+  let showSessions: @MainActor () -> Void
+  let switcher: TabSwitcherButton
+
+  final class Navigation {
+    weak var tabs: NativeView?
+    var reopen: (@MainActor (String, RemoteBrowserTabRecord) -> Void)?
+    var showSessions: (@MainActor () -> Void)?
+  }
+
+  func makeCoordinator() -> Navigation { Navigation() }
+
+  func makeControl(context: Context) -> RemoteBrowserTabController {
+    let navigation = context.coordinator
+    let button = switcher.makeView(in: context.environment)
+    navigation.tabs = button
+    return RemoteBrowserTabController(
+      store: store,
+      reopen: { [store] url in
+        navigation.reopen?(url, RemoteBrowserTabRecord(url: url, profile: store.profile))
+      },
+      showSessions: { navigation.showSessions?() }, tabsButton: button)
+  }
+
+  func refresh(_ control: RemoteBrowserTabController, context: Context) {
+    control.isTabVisible = !context.environment.isTabContentHidden
+    let navigation = context.coordinator
+    navigation.reopen = reopen
+    navigation.showSessions = showSessions
+    if let button = navigation.tabs { switcher.update(button, in: context.environment) }
   }
 }
 

@@ -1,4 +1,11 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Builds one colored terminal line from parts.
 nonisolated struct CLILineText: Hashable, Sendable {
@@ -47,48 +54,83 @@ nonisolated struct CLILineText: Hashable, Sendable {
   var plain: String { parts.map(\.text).joined() }
 }
 
-/// A `•` line: the marker in the gutter, the text on the column. A live line's marker pulses.
-struct CLIBulletLine: View {
-  let line: CLILineText
-  var marker: SRGB?
-  var isLive = false
-  /// The marker's glyph; `•` unless the line is a notice with its own.
-  var glyph = CLIBullet.glyph
-  /// What VoiceOver reads before the line, for what only the marker's color says.
-  var spokenPrefix = ""
-  @Environment(\.cliPalette) private var palette
-  private(set) var size = CLIFontSize()
-
-  var body: some View {
-    Text(line.attributed)
-      .foregroundStyle(palette.body.color)
-      .cliFont()
-      .textSelection(.enabled)
-      .fixedSize(horizontal: false, vertical: true)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .cliMarker(bullet)
-      .accessibilityElement(children: .combine)
-      .accessibilityLabel(spokenPrefix + line.plain)
+extension NativeViewContext {
+  var cliTextStyle: CLITextStyle {
+    CLITextStyle(
+      points: CLIFontSize(self).points, scale: max(1, displayScale), palette: cliPalette,
+      promptCommands: promptCommands, commandTint: SRGB(controlAccent))
   }
 
-  @ViewBuilder private var bullet: some View {
-    let color = (marker ?? palette.bullet).color
-    if isLive {
-      // The glyph sizes the gutter; Core Animation draws and pulses it.
-      Text(verbatim: glyph)
-        .hidden()
-        .overlay {
-          LoopingIndicator(
-            shape: .glyph(glyph, size: size.points),
-            motion: .fade(low: 0.25, duration: 0.6), color: .system(color))
-        }
-    } else {
-      Text(verbatim: glyph).foregroundStyle(color)
+  func cliLine(_ line: CLILineText, lines: Int = 0) -> NativeView {
+    let label = contentLabel(
+      "", font: cliFont(), color: cliPalette.body.color, lines: lines, selectable: true)
+    let text = CLITextBuilder(style: cliTextStyle).text(line)
+    #if os(macOS)
+      label.attributedStringValue = text
+    #else
+      label.attributedText = text
+    #endif
+    return label
+  }
+
+  func cliMarker(_ glyph: String, color: SRGB, live: Bool = false) -> NativeView {
+    if live {
+      return LoopingIndicator(
+        shape: .glyph(glyph, size: CLIFontSize(self).points),
+        motion: .fade(low: 0.25, duration: 0.6), color: .system(color.color)
+      ).makeView(in: self)
     }
+    return contentLabel(glyph, font: cliFont(), color: color.color, lines: 1)
   }
 }
 
-/// The CLI's line markers.
+/// Keep the text's full proposed width. Its marker occupies the transcript's reserved gutter.
+final class CLIMarkedContent: NativeSlot {
+  let marker: NativeView
+  let width: CGFloat
+
+  init(_ content: NativeView, marker: NativeView, in context: NativeViewContext) {
+    self.marker = marker
+    width = CLIFontSize(context).character * CGFloat(CLIMetrics.markerColumns)
+    super.init(frame: .zero)
+    self.content = content
+    #if os(macOS)
+      clipsToBounds = false
+      marker.setAccessibilityElement(false)
+    #else
+      marker.isAccessibilityElement = false
+    #endif
+    addSubview(marker)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  override func arrange(in rect: CGRect) {
+    super.arrange(in: rect)
+    let size = marker.contentSizeThatFits(width: width)
+    marker.place(
+      in: CGRect(
+        x: isLayoutRightToLeft ? rect.maxX : rect.minX - width, y: rect.minY,
+        width: min(width, size.width), height: size.height))
+  }
+}
+
+struct CLIBulletLine {
+  let line: CLILineText
+  var marker: SRGB?
+  var isLive = false
+  var glyph = CLIBullet.glyph
+  var spokenPrefix = ""
+
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let mark = context.cliMarker(glyph, color: marker ?? context.cliPalette.bullet, live: isLive)
+    let block = CLIMarkedContent(context.cliLine(line), marker: mark, in: context)
+    block.describeContent(spokenPrefix + line.plain)
+    return block
+  }
+}
+
 nonisolated enum CLIBullet {
   static let glyph = "\u{2022}"
   /// An error's marker.
@@ -97,52 +139,56 @@ nonisolated enum CLIBullet {
   static let failed = "\u{2718}"
 }
 
-/// Text on the `└` branch under a line: its first lines, then how many more there are, as the
-/// Codex CLI shows a command's output.
-struct CLIOutputTree: View {
+struct CLIOutputTree {
   let text: String
   var color: KeyPath<CLIPalette, SRGB> = \.dim
   /// How many lines show while `showsAll` is off.
   let limit: Int
-  @Binding var showsAll: Bool
-  @Environment(\.cliPalette) private var palette
-  private(set) var size = CLIFontSize()
-
-  /// "… +1 line" or "… +12 lines".
+  @NativeValue var showsAll: Bool
   nonisolated static func more(_ hidden: Int) -> String {
     "\u{2026} +\(hidden) \(hidden == 1 ? "line" : "lines")"
   }
 
-  var body: some View {
-    let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
-    let isCut = !showsAll && lines.count > limit
-    let shown = isCut ? lines.prefix(limit).joined(separator: "\n") : text
-    VStack(alignment: .leading, spacing: size.lineSpacing) {
-      HStack(alignment: .firstTextBaseline, spacing: 0) {
-        Text(verbatim: "\u{2514} ").foregroundStyle(palette.dim.color).cliFont()
-          .accessibilityHidden(true)
-        CLISourceText(text: shown, tintsMarkdown: false, color: color)
-      }
-      if isCut {
-        Button(Self.more(lines.count - limit)) { showsAll = true }
-          .buttonStyle(.plain)
-          .foregroundStyle(palette.dim.color)
-          .cliFont()
-          .padding(.leading, size.character * 2)
-      }
-    }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    ObservedContent(
+      reading: { showsAll },
+      render: { expanded in
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        let isCut = !expanded && lines.count > limit
+        let shown = isCut ? lines.prefix(limit).joined(separator: "\n") : text
+        let size = CLIFontSize(context)
+        let stack = NativeStack(spacing: size.lineSpacing)
+        let row = NativeStack(.horizontal, alignment: .start)
+        row.append(
+          contentLabel("└ ", font: context.cliFont(), color: context.cliPalette.dim.color),
+          fixed: size.character * 2)
+        row.append(
+          CLISourceText(text: shown, tintsMarkdown: false, color: color).makeView(in: context),
+          share: 1)
+        stack.append(row)
+        if isCut {
+          let button = ContentAction(Self.more(lines.count - limit), in: context) {
+            showsAll = true
+          }
+          stack.append(
+            NativeStack(
+              insets: .init(leading: size.character * 2), alignment: .start, views: [button]))
+        }
+        return stack
+      })
   }
 }
 
-/// Raw detail text under a line: `└` then the text exactly as recorded, long text cut at
-/// `maxLines` until asked for the rest.
-struct CLIDetailText: View {
+struct CLIDetailText {
   let text: String
   var color: KeyPath<CLIPalette, SRGB> = \.dim
   var maxLines = 40
-  @State private var showsAll = false
 
-  var body: some View {
-    CLIOutputTree(text: text, color: color, limit: maxLines, showsAll: $showsAll)
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let choice = RowDisclosure(context)
+    return CLIOutputTree(
+      text: text, color: color, limit: maxLines,
+      showsAll: choice.binding("cli-detail-\(text.hashValue)")
+    ).makeView(in: context)
   }
 }

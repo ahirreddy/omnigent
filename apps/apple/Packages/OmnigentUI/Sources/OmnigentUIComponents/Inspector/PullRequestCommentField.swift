@@ -1,4 +1,11 @@
-import SwiftUI
+import Observation
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Where a comment goes, for the line beside its button (the web's `PullRequestCommentForm`).
 nonisolated enum PullRequestCommentDestination: Hashable, Sendable {
@@ -22,8 +29,7 @@ nonisolated enum PullRequestCommentDestination: Hashable, Sendable {
 
 /// A comment being written, as the web's form has it: Write and Preview, why it can't post, the
 /// account it posts as, then Cancel and the post button.
-struct PullRequestCommentField: View {
-  @State private var selection: TextSelection?
+struct PullRequestCommentField {
   let prompt: String
   let text: String
   let isBusy: Bool
@@ -41,97 +47,153 @@ struct PullRequestCommentField: View {
   /// Command-Return posts; one field per window may take it.
   var postsOnCommandReturn = false
 
-  @State private var previewing = false
-
-  private var blank: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      Picker("Comment view", selection: $previewing) {
-        Text("Write").tag(false)
-        Text("Preview").tag(true)
-      }
-      .pickerStyle(.segmented)
-      .labelsHidden()
-      .controlSize(.small)
-      .fixedSize()
-      if previewing {
-        preview
-      } else {
-        TextField(
-          prompt, text: Binding(get: { text }, set: { setText($0) }), selection: $selection,
-          axis: .vertical
-        )
-        .pullRequestCompletions(
-          text: Binding(get: { text }, set: { setText($0) }), selection: $selection
-        )
-        .textFieldStyle(.roundedBorder)
-        .lineLimit(lineLimit)
-        .disabled(isBusy)
-        .accessibilityIdentifier(identifier ?? "")
-      }
-      if let problem {
-        Text(problem).font(.caption).foregroundStyle(Theme.failure)
-          .accessibilityIdentifier("pr-comment-problem")
-      }
-      HStack(spacing: Theme.Spacing.small) {
-        if let line = destination.line {
-          Text(line)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .truncationMode(.middle)
-            .frame(maxWidth: .infinity, alignment: .trailing)
-            .help(line)
-        } else {
-          Spacer(minLength: 0)
-        }
-        if let cancel {
-          Button("Cancel", action: cancel)
-            .buttonStyle(.bordered)
-            .disabled(isBusy)
-        }
-        if let stage {
-          Button(stageTitle, action: stage).buttonStyle(.bordered)
-            .disabled(isBusy || blank || problem != nil)
-        }
-        if let post {
-          postButton(post)
-        }
-      }
-      .controlSize(.small)
-    }
-    .padding(Theme.Spacing.small)
+  func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let content = RequestCommentEditor(frame: .zero)
+    update(content, in: context)
+    return content
   }
 
-  @ViewBuilder private func postButton(_ post: @escaping @MainActor () -> Void) -> some View {
-    let button = Button(postTitle, action: post)
-      .primaryActionStyle()
-      .disabled(isBusy || blank || problem != nil)
-    if postsOnCommandReturn {
-      button.keyboardShortcut(.return, modifiers: .command)
-    } else {
-      button
-    }
+  func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? RequestCommentEditor)?.show(self, in: context)
+  }
+}
+
+private final class RequestCommentEditor: NativeSlot {
+  @Observable fileprivate final class Buffer {
+    var text = ""
+    var preview = 0
   }
 
-  private var preview: some View {
-    Group {
+  private let buffer = Buffer()
+  private var model: PullRequestCommentField?
+  private var context = NativeViewContext()
+  private let input = NativeSlot(frame: .zero)
+  private let warning = NativeSlot(frame: .zero)
+  private let controls = NativeSlot(frame: .zero)
+  private var editor: PullRequestMarkdownField?
+
+  func show(_ next: PullRequestCommentField, in context: NativeViewContext) {
+    self.model = next
+    self.context = context
+    buffer.text = next.text
+    if content == nil {
+      let choice = NativeValue(
+        get: { [buffer] in buffer.preview },
+        set: { [weak self] index in
+          self?.buffer.preview = index
+          self?.showInput()
+        })
+      let selector = ContentSegments(
+        "Comment view", labels: ["Write", "Preview"], selection: choice, in: context)
+      let line = NativeStack(.horizontal, views: [selector])
+      line.appendSpace()
+      content = NativeStack(
+        spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.small),
+        views: [line, input, warning, controls])
+    }
+    showInput()
+    updateControls()
+  }
+
+  private func showInput() {
+    guard let model else { return }
+    if buffer.preview == 1 {
+      let preview = NativeStack(insets: .init(Theme.Spacing.small))
+      preview.backdrop = ThemeBackdrop(.card(), in: context, radius: Theme.Radius.small)
       if blank {
-        Text("Nothing to preview.").foregroundStyle(.secondary)
+        preview.append(
+          contentLabel("Nothing to preview.", font: context.font(.body), color: .secondaryText))
       } else {
-        ScrollView {
-          MarkdownView(text)
-            .textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .frame(maxHeight: 220)
-        .fixedSize(horizontal: false, vertical: true)
+        preview.append(
+          NativeScrollPane(
+            content: MarkdownView(buffer.text).makeView(in: context), maximumHeight: 220))
       }
+      input.content = preview.named("pr-comment-preview")
+      return
     }
-    .padding(Theme.Spacing.small)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .cardSurface(cornerRadius: Theme.Radius.small)
-    .accessibilityIdentifier("pr-comment-preview")
+    let text = NativeValue(
+      get: { [buffer] in buffer.text },
+      set: { [weak self] value in
+        guard let self else { return }
+        self.buffer.text = value
+        self.model?.setText(value)
+        self.updateControls()
+      })
+    if let editor {
+      editor.update(text: text, in: context)
+    } else {
+      editor = PullRequestMarkdownField(
+        model.prompt, text: text, lines: model.lineLimit, in: context)
+    }
+    editor?.editor.setEditable(context.isEnabled && !model.isBusy)
+    editor?.editor.identify(model.identifier)
+    input.content = editor
   }
+
+  private var blank: Bool { buffer.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+  private var canPost: Bool {
+    guard let model, !model.isBusy, context.isEnabled else { return false }
+    return !blank && model.problem == nil
+  }
+
+  private func updateControls() {
+    guard let model else { return }
+    warning.isHidden = model.problem == nil
+    warning.content = model.problem.map {
+      contentLabel($0, font: context.font(.caption1), color: Theme.failure.resolve(in: context))
+        .named("pr-comment-problem")
+    }
+    let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+    if let destination = model.destination.line {
+      let label = contentLabel(
+        destination, font: context.font(.caption1), color: .secondaryText, lines: 1)
+      label.lineBreakMode = .byTruncatingMiddle
+      label.explain(destination)
+      row.append(label, share: 1)
+    } else {
+      row.appendSpace()
+    }
+    if let cancel = model.cancel {
+      let button = ContentAction("Cancel", in: context, action: cancel)
+      button.isEnabled = context.isEnabled && !model.isBusy
+      row.append(button)
+    }
+    if let stage = model.stage {
+      let button = ContentAction(model.stageTitle, in: context, action: stage)
+      button.isEnabled = canPost
+      row.append(button)
+    }
+    if let post = model.post {
+      let button = ContentAction(model.postTitle, in: context, action: post)
+      button.isEnabled = canPost
+      #if os(macOS)
+        button.isBordered = true
+        button.bezelStyle = .push
+        if model.postsOnCommandReturn {
+          button.keyEquivalent = "\r"
+          button.keyEquivalentModifierMask = [.command]
+        }
+      #else
+        button.configuration = .filled()
+        button.configuration?.title = model.postTitle
+      #endif
+      row.append(button)
+    }
+    controls.content = row
+  }
+
+  #if os(iOS)
+    override var keyCommands: [UIKeyCommand] {
+      guard let model, model.postsOnCommandReturn, model.post != nil, canPost else { return [] }
+      return [
+        UIKeyCommand(
+          title: model.postTitle, action: #selector(post), input: "\r", modifierFlags: .command)
+      ]
+    }
+
+    @objc private func post() {
+      if canPost { model?.post?() }
+    }
+  #endif
 }

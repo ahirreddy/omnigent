@@ -1,7 +1,8 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import Observation
+  import OmnigentPlatform
 
   @testable import OmnigentUIComponents
 
@@ -98,23 +99,39 @@
   }
 
   /// The composer over a test's model, as a screen hosts it.
-  struct ComposerScreen: View {
-    @Bindable var model: ComposerScreenModel
-    let actions: ComposerActions
-    var owner: CommandReturnOwner?
-    var layout = ComposerLayoutStyle.platformDefault
-    var layoutWidth = LayoutWidth.regular
+  @MainActor
+  final class ComposerScreen: NativeSlot {
+    private let changes = NativeObservation()
 
-    var body: some View {
-      ComposerView(
-        draft: $model.draft, state: model.state, actions: actions,
-        focusRequest: model.focusRequest
-      )
-      .environment(\.commandReturnOwner, owner)
-      .environment(\.composerLayoutStyle, layout)
-      .environment(\.layoutWidth, layoutWidth)
-      // A fixed size, so the window keeps its frame as the composer grows.
-      .frame(width: 800, height: 600, alignment: .bottom)
+    init(
+      model: ComposerScreenModel, actions: ComposerActions, owner: CommandReturnOwner? = nil,
+      layout: ComposerLayoutStyle = .platformDefault, layoutWidth: LayoutWidth = .regular
+    ) {
+      super.init(frame: .zero)
+      var context = NativeViewContext(view: self)
+      context.commandReturnOwner = owner
+      context.composerLayoutStyle = layout
+      context.layoutWidth = layoutWidth
+      let draft = NativeValue.constant(model).draft
+      changes.start(
+        {
+          ComposerView(
+            draft: draft, state: model.state, actions: actions, focusRequest: model.focusRequest)
+        },
+        deliver: { [weak self] source in
+          guard let self else { return }
+          if let content {
+            source.update(content, in: context)
+          } else {
+            content = source.makeView(in: context)
+          }
+        })
+    }
+
+    override func arrange(in rect: CGRect) {
+      guard let content else { return }
+      let height = min(rect.height, content.contentSizeThatFits(width: rect.width).height)
+      content.place(in: CGRect(x: 0, y: rect.maxY - height, width: rect.width, height: height))
     }
   }
 
@@ -123,21 +140,26 @@
   func openComposer(
     _ model: ComposerScreenModel, _ actions: ComposerActions, owner: CommandReturnOwner? = nil,
     appearance: NSAppearance.Name = .darkAqua
-  ) -> OffscreenWindow<ComposerScreen> {
+  ) -> OffscreenWindow<NSView> {
     let screen = OffscreenWindow(
       ComposerScreen(model: model, actions: actions, owner: owner), appearance: appearance)
     screen.focusEditor()
-    // Lets the first layout reach the focus proxies, or the first click can miss.
+    // The focused editor can change which actions the composer displays.
     screen.settle()
     return screen
   }
 
-  /// Presents a sheet over an empty window, so its toolbar's buttons exist as they do in the app.
-  struct ComposerSheetHost<Sheet: View>: View {
-    let sheet: Sheet
-
-    var body: some View {
-      Color.clear.sheet(isPresented: .constant(true)) { sheet }
+  /// Mounts the sheet in its own native window so keyboard focus and dismissal match the app.
+  @MainActor final class ComposerSheetHost: NativeLayoutView {
+    init(
+      size: CGSize = CGSize(width: 580, height: 540),
+      sheet: @escaping @MainActor (NativeViewContext) -> NSView
+    ) {
+      super.init(frame: .zero)
+      attachmentDidChange = { [weak self] attached in
+        guard let self, attached else { return }
+        NativeViewContext(view: self).presentSheet("", size: size, showsDone: false, content: sheet)
+      }
     }
   }
 
@@ -189,8 +211,8 @@
       let root = activeWindow.contentView
       return allViews.filter {
         !$0.isHiddenOrHasHiddenAncestor
-          && ($0 is NSPopUpButton || ($0 as? MacApprovalMenuButton)?.isEnabled == true
-            || ($0 as? MacConfigurationButton)?.isEnabled == true)
+          && ($0 is NSPopUpButton
+            || (($0 as? NSButton)?.isEnabled == true && $0.accessibilityRole() == .popUpButton))
       }.map { $0.convert($0.bounds, to: root) }
         .sorted { first, second in
           abs(first.midY - second.midY) > 8 ? first.midY < second.midY : first.minX < second.minX
@@ -283,8 +305,7 @@
       for frame in buttons { try click(clickPoint(frame)) }
     }
 
-    /// Just off a control's center: a row's exact middle can fall on the seam between two lines of
-    /// text beside it, and SwiftUI's hit test misses on that one line of points.
+    /// Avoid a seam between two adjacent lines of text.
     func clickPoint(_ frame: CGRect) -> CGPoint {
       CGPoint(x: frame.midX, y: frame.midY + 0.5)
     }

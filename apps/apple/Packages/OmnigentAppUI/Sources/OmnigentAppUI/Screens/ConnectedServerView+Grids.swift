@@ -1,24 +1,15 @@
+import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
+import OmnigentTerminalStores
 import OmnigentUIComponents
-import SwiftUI
 
-struct GridAvailability: ViewModifier {
-  let connection: ConnectionStore
-  let tabs: SessionTabGroups
-
-  @ViewBuilder func body(content: Content) -> some View {
-    #if os(macOS)
-      content.onChange(of: account, initial: true) { _, account in tabs.useGrids(account: account) }
-    #else
-      content
-    #endif
-  }
-
-  private var account: String? {
-    connection.pages?.offered?.sessionGrids == true ? connection.connectedServer?.accountId : nil
-  }
-}
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 extension ConnectedServerView {
   func applyGrids(to state: inout SidebarViewState) {
@@ -46,92 +37,58 @@ extension ConnectedServerView {
     connection.sessionList.sessionWithoutActivity(id)?.title
   }
 
-  func normalGridDrop(_ content: some View, for id: String) -> some View {
-    content.sessionGridDrop(account: session.tabs.gridAccount) { added, edge in
-      session.tabs.gridSplit(added, beside: id, edge: edge)
-    }
+  func sessionChat(_ chat: ConversationContainer, ownerID: String, sideChatOf source: String?)
+    -> any PageContent
+  {
+    SessionChatPage(chat: chat, session: session, ownerID: ownerID, source: source)
   }
 
-  @ViewBuilder func gridPage(_ id: String) -> some View {
-    if let grid = session.tabs.currentGrid, grid.id == id {
-      SessionGridPage(tabs: session.tabs, grid: grid, title: sessionTitle, chat: { chat($0) })
-    } else {
-      ContentUnavailableView {
-        Label("Grid Unavailable", systemImage: "square.grid.2x2")
-      } description: {
-        Text("Choose a saved grid or a session in the sidebar.")
-      } actions: {
-        Button("Show Sessions") { selectionBinding.wrappedValue = nil }
-      }
+  func gridPage(_ id: String) -> any PageContent {
+    let tabs = session.tabs
+    guard let grid = tabs.currentGrid, grid.id == id else {
+      return UnavailablePage(
+        title: "Grid Unavailable", symbol: "square.grid.2x2",
+        message: "Choose a saved grid or a session in the sidebar.",
+        showSessions: { selectionBinding.value = nil })
     }
+    let cells = grid.sessions.map { SidebarGrid(id: $0, title: sessionTitle($0) ?? $0) }
+    let terminal = Set(grid.sessions.filter { tabs.viewMode($0) == .terminal })
+    return SessionGridPage(
+      window: self, grid: grid, cells: cells, focused: tabs.currentSessionID ?? grid.lastActive,
+      terminal: terminal, panel: tabs.shownPanel.value)
   }
 }
 
-private struct SessionGridPage: View {
-  let tabs: SessionTabGroups
+private struct SessionGridPage: PageContent {
+  let window: ConnectedServerView
   let grid: SessionGrid
-  let title: (String) -> String?
-  let chat: (String) -> ConversationContainer?
-  @State private var isRenaming = false
-  @State private var name = ""
-  @State private var keyboardFocusRequests: [String: Int] = [:]
+  let cells: [SidebarGrid]
+  let focused: String
+  let terminal: Set<String>
+  let panel: Bool
+  var tabs: SessionTabGroups { window.session.tabs }
 
-  var body: some View {
-    VStack(spacing: 0) {
-      HStack {
-        Button(grid.title(title)) { rename() }
-          .buttonStyle(.plain).font(.headline)
-          .contextMenu { Button("Rename Grid", action: rename) }
-        Spacer()
-        PaneArrangerButton(
-          layout: grid.layout, focused: tabs.currentSessionID ?? grid.lastActive,
-          title: { title($0) ?? $0 }, select: tabs.focusGridCell,
-          apply: { tabs.arrangeGrid(grid.id, layout: $0, focus: $1) },
-          closeTitle: "Remove from Grid", closeTab: tabs.removeGridCell)
-        Button("Workspace", systemImage: "sidebar.right") { tabs.shownPanel.wrappedValue.toggle() }
-          .labelStyle(.iconOnly).help("Toggle Workspace")
-      }
-      .padding(.horizontal).padding(.vertical, 6)
-      Divider()
-      TabSplitView(
-        grid.sessions.map { SidebarGrid(id: $0, title: title($0) ?? $0) },
-        shownID: tabs.currentSessionID ?? grid.lastActive, split: nil,
-        layout: grid.layout, actions: actions
-      ) { cell in gridCell(cell) }
-    }
-    .navigationTitle(grid.title(title))
-    .background {
-      HStack {
-        Button("Next Grid Cell") { step(1) }
-          .keyboardShortcut("]", modifiers: [.command, .option, .shift])
-        Button("Previous Grid Cell") { step(-1) }
-          .keyboardShortcut("[", modifiers: [.command, .option, .shift])
-      }
-      .hidden().accessibilityHidden(true)
-    }
-    .onChange(of: tabs.shownPanel.wrappedValue) { _, shown in
-      if let account = tabs.gridAccount {
-        tabs.gridLibrary.update(grid.id, in: account) { $0.showsWorkspace = shown }
-      }
-    }
-    .alert("Rename Grid", isPresented: $isRenaming) {
-      TextField("Grid name", text: $name)
-      Button("Cancel", role: .cancel) {}
-      Button("Save") { tabs.renameGrid(grid.id, to: name) }
-    }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let view = SessionGridSurface(frame: .zero)
+    view.show(self, in: context)
+    return view
   }
 
-  private func step(_ direction: Int) {
-    tabs.stepGridCell(direction)
-    if let id = tabs.currentSessionID { keyboardFocusRequests[id, default: 0] += 1 }
+  func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? SessionGridSurface)?.show(self, in: context)
   }
 
-  private func rename() {
-    name = grid.name ?? grid.title(title)
-    isRenaming = true
+  var title: String { grid.title(window.sessionTitle) }
+
+  var arranger: PaneArrangerButton {
+    PaneArrangerButton(
+      layout: grid.layout, focused: focused,
+      title: { window.sessionTitle($0) ?? $0 }, select: tabs.focusGridCell,
+      apply: { tabs.arrangeGrid(grid.id, layout: $0, focus: $1) },
+      closeTitle: "Remove from Grid", closeTab: tabs.removeGridCell)
   }
 
-  private var actions: TabActions {
+  var actions: TabActions {
     var actions = TabActions(select: tabs.focusGridCell)
     actions.resizePane = { path, ratio in
       guard let account = tabs.gridAccount else { return }
@@ -142,41 +99,211 @@ private struct SessionGridPage: View {
     return actions
   }
 
-  private func gridCell(_ cell: SidebarGrid) -> some View {
-    let conversation = chat(cell.id)
-    let focused = cell.id == tabs.currentSessionID
-    return VStack(spacing: 0) {
-      SessionGridPaneBar(
-        cell: cell, number: grid.layout.paneNumbers[cell.id], grid: grid.id,
-        account: tabs.gridAccount, focused: focused,
-        mode: conversation?.state.terminalAvailable == true ? tabs.viewMode(cell.id) : nil,
-        select: { tabs.focusGridCell(cell.id) },
-        switchMode: { mode in
-          tabs.focusGridCell(cell.id)
-          tabs.setViewMode(mode, for: cell.id)
-        },
-        expand: { tabs.showChat(cell.id) }, remove: { tabs.removeGridCell(cell.id) })
-      if let conversation {
-        conversation.environment(
-          \.gridComposerFocusRequest, keyboardFocusRequests[cell.id, default: 0])
-      } else {
-        ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-      }
+  func persistChoices() {
+    guard let account = tabs.gridAccount,
+      grid.terminalSessions != terminal || grid.showsWorkspace != panel
+    else { return }
+    tabs.gridLibrary.update(grid.id, in: account) {
+      $0.terminalSessions = terminal
+      $0.showsWorkspace = panel
     }
-    .onChange(of: tabs.viewMode(cell.id)) { _, mode in
-      if let account = tabs.gridAccount {
-        tabs.gridLibrary.update(grid.id, in: account) {
-          if mode == .terminal {
-            $0.terminalSessions.insert(cell.id)
-          } else {
-            $0.terminalSessions.remove(cell.id)
-          }
+  }
+}
+
+private final class SessionGridSurface: NativeSlot {
+  private let title = NativeSlot()
+  private let arranger = NativeSlot()
+  private let panel = NativeSlot()
+  private let panes = NativeSlot()
+  private var page: SessionGridPage?
+  private var keyboardFocusRequests: [String: Int] = [:]
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    let bar = NativeStack(
+      .horizontal, spacing: 8, insets: .init(horizontal: 16, vertical: 6), alignment: .center)
+    bar.append(title)
+    bar.appendSpace()
+    bar.append(arranger)
+    bar.append(panel)
+    let column = NativeStack(views: [bar, contentDivider()])
+    column.append(panes, share: 1)
+    content = column
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  func show(_ page: SessionGridPage, in context: NativeViewContext) {
+    if self.page?.grid.id != page.grid.id { keyboardFocusRequests.removeAll() }
+    self.page = page
+    page.persistChoices()
+    context.sessionTitle?(page.title, "")
+    let control = ContentAction(page.title, in: context) { page.rename(in: context) }
+    control.identify("session-grid-name")
+    #if os(macOS)
+      control.font = context.font(.headline)
+      control.cell?.lineBreakMode = .byTruncatingTail
+      let menu = NSMenu()
+      let rename = menu.addItem(
+        withTitle: "Rename Grid", action: #selector(NSButton.performClick(_:)), keyEquivalent: "")
+      rename.target = control
+      control.menu = menu
+    #else
+      control.menu = UIMenu(children: [
+        UIAction(title: "Rename Grid") { _ in page.rename(in: context) }
+      ])
+    #endif
+    title.content = control
+    if let view = arranger.content {
+      page.arranger.update(view, in: context)
+    } else {
+      arranger.content = page.arranger.makeView(in: context)
+    }
+    let toggle = ContentAction("Workspace", symbol: "sidebar.right", iconOnly: true, in: context) {
+      page.tabs.shownPanel.value.toggle()
+    }
+    toggle.explain("Toggle Workspace")
+    panel.content = toggle
+    let requests = keyboardFocusRequests
+    let layout = TabSplitView(
+      page.cells, shownID: page.focused, split: nil, layout: page.grid.layout,
+      actions: page.actions,
+      updateContent: { view, cell, local in
+        page.show(cell, in: view, context: local, focus: requests[cell.id] ?? 0)
+      },
+      content: { cell, local in
+        let view = WindowPage(frame: .zero)
+        page.show(cell, in: view, context: local, focus: requests[cell.id] ?? 0)
+        return view
+      })
+    if let view = panes.content {
+      layout.update(view, in: context)
+    } else {
+      panes.content = layout.makeView(in: context)
+    }
+  }
+
+  #if os(macOS)
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+      let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+      guard let page, flags == [.command, .option, .shift],
+        event.keyCode == 30 || event.keyCode == 33
+      else { return super.performKeyEquivalent(with: event) }
+      page.tabs.stepGridCell(event.keyCode == 30 ? 1 : -1)
+      if let id = page.tabs.currentSessionID { keyboardFocusRequests[id, default: 0] += 1 }
+      return true
+    }
+  #endif
+}
+
+extension SessionGridPage {
+  fileprivate func show(
+    _ cell: SidebarGrid, in view: NativeView, context: NativeViewContext, focus: Int
+  ) {
+    var values = context
+    values.gridComposerFocusRequest = focus
+    (view as? WindowPage)?.apply(in: values) {
+      guard let chat = window.chat(cell.id) else {
+        return WaitingPage(title: "Loading conversation…")
+      }
+      let terminalAvailable =
+        chat.terminals.map { TerminalAdapter.status($0.terminals.harness) != .none } == true
+      return GridCellPage(cell: cell, page: self, chat: chat, terminalAvailable: terminalAvailable)
+    }
+  }
+
+  fileprivate func rename(in context: NativeViewContext) {
+    let value = NativeValue.local(grid.name ?? title)
+    let size = CGSize(width: 340, height: 118)
+    context.presentSheet("Rename Grid", size: size, showsDone: false) { sheet in
+      let form = NativeStack(spacing: 12, insets: .init(16))
+      let field = ContentField("Grid name", text: value, in: sheet)
+      field.field.identify("session-grid-rename")
+      let save = ContentAction("Save", in: sheet) {
+        tabs.renameGrid(grid.id, to: value.value)
+        sheet.dismiss()
+      }
+      field.onSubmit = save.invoke
+      let cancel = ContentAction("Cancel", in: sheet, action: sheet.dismiss)
+      #if os(macOS)
+        cancel.keyEquivalent = "\u{1b}"
+        save.keyEquivalent = "\r"
+        for button in [cancel, save] {
+          button.isBordered = true
+          button.bezelStyle = .push
         }
+      #endif
+      let controls = NativeStack(.horizontal, spacing: 10, alignment: .center)
+      controls.appendSpace()
+      controls.append(cancel)
+      controls.append(save)
+      form.append(field)
+      form.appendSpace()
+      form.append(controls)
+      form.attachmentDidChange = { [weak field] attached in
+        if attached { Task { @MainActor [weak field] in field?.focus() } }
       }
+      return form
     }
-    .sessionGridDrop(
-      account: tabs.gridAccount, grid: grid.id, acceptsSessions: grid.sessions.count < 4,
+  }
+}
+
+private struct GridCellPage: PageContent {
+  let cell: SidebarGrid
+  let page: SessionGridPage
+  let chat: ConversationContainer
+  let terminalAvailable: Bool
+
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let view = SessionGridDropView(content: GridCellSurface(frame: .zero))
+    update(view, in: context)
+    return view
+  }
+
+  func update(_ view: NativeView, in context: NativeViewContext) {
+    guard let drop = view as? SessionGridDropView, let column = drop.content as? GridCellSurface
+    else { return }
+    let tabs = page.tabs
+    let mode = page.terminal.contains(cell.id) ? SessionViewMode.terminal : .chat
+    let header = SessionGridPaneBar(
+      cell: cell, number: page.grid.layout.paneNumbers[cell.id], grid: page.grid.id,
+      account: tabs.gridAccount, focused: cell.id == page.focused,
+      mode: terminalAvailable ? mode : nil, select: { tabs.focusGridCell(cell.id) },
+      switchMode: { mode in
+        tabs.focusGridCell(cell.id)
+        tabs.setViewMode(mode, for: cell.id)
+      }, expand: { tabs.showChat(cell.id) }, remove: { tabs.removeGridCell(cell.id) })
+    if let bar = column.bar.content {
+      header.update(bar, in: context)
+    } else {
+      column.bar.content = header.makeView(in: context)
+    }
+    if let view = column.main.content, column.conversation === chat.conversation {
+      chat.update(view, in: context)
+    } else {
+      column.conversation = chat.conversation
+      column.main.content = chat.makeView(in: context)
+    }
+    drop.configure(
+      account: tabs.gridAccount, grid: page.grid.id, acceptsSessions: page.cells.count < 4,
       move: { tabs.moveGridCell($0, beside: cell.id, edge: $1) },
       split: { tabs.gridSplit($0, beside: cell.id, edge: $1) })
+  }
+
+  private final class GridCellSurface: NativeSlot {
+    let bar = NativeSlot()
+    let main = NativeSlot()
+    weak var conversation: ConversationStore?
+
+    override init(frame: CGRect) {
+      super.init(frame: frame)
+      let column = NativeStack(views: [bar])
+      column.append(main, share: 1)
+      content = column
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
   }
 }

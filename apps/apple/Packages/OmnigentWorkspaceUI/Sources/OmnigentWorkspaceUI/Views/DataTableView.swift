@@ -1,367 +1,243 @@
-import SwiftUI
+import OmnigentPlatform
 
-/// A `.csv` or `.tsv` file as a read-only table, as the web's `DataTablePreview` shows it: how
-/// many rows and columns it has, what it leaves out, filters on its columns, and its rows, which
-/// sort by a column and copy a cell or a row. A system table on a Mac and an iPad; on an iPhone a
-/// list of rows, each opening the whole record. Find (the Find menu on a Mac, a search field on
-/// iPhone and iPad) marks the cells holding a query and steps through them.
-struct DataTableView: View {
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+/// Query state is local to a file or sheet. Both platforms use the core's ranks and source row ids.
+struct DataTableView: WorkspaceScreen {
   let table: DataTablePreview
-  @State private var query: DataTableQuery
-  @State private var find = DataTableFind()
-  @FocusState private var focusedFilter: Int?
-  @FocusState private var findFocused: Bool
-  @Environment(\.horizontalSizeClass) private var sizeClass
+  var query = DataTableQuery()
+  var find = DataTableFind()
 
-  init(
-    table: DataTablePreview, query: DataTableQuery = DataTableQuery(),
-    find: DataTableFind = DataTableFind()
-  ) {
-    self.table = table
-    _query = State(initialValue: query)
-    _find = State(initialValue: find)
+  func makeView() -> NativeView {
+    let view = DataTablePane(frame: .zero)
+    update(view)
+    return view
   }
 
-  var body: some View {
-    let shown = query.rows(of: table)
-    let compact = sizeClass == .compact
-    VStack(spacing: 0) {
-      DataTableBar(
-        table: table, shownCount: shown.count, compact: compact, query: $query
-      ) { focusedFilter = $0 }
-      if showsFindBar {
-        DataTableFindBar(find: $find, focus: $findFocused, close: closeFind)
-      }
-      if let note = table.omissionNote {
-        Label(note, systemImage: "info.circle")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.horizontal, 10)
-          .padding(.bottom, 6)
-          .accessibilityIdentifier("workspace.table.note")
-      }
-      ForEach($query.filters) { $filter in
-        DataTableFilterRow(
-          name: table.columns.first { $0.id == filter.column }?.name ?? "",
-          text: $filter.text, focus: $focusedFilter, column: filter.column
-        ) { query.removeFilter(filter.column) }
-      }
-      Divider()
-      if compact {
-        DataTableList(table: table, shown: shown, find: find)
-      } else {
-        DataTableGrid(table: table, shown: shown, query: $query, find: find)
-      }
-    }
-    .onChange(of: find.text) { find.search(table, rows: query.rows(of: table)) }
-    .onChange(of: query) { find.search(table, rows: query.rows(of: table)) }
-    #if os(macOS)
-      .focusedValue(
-        \.dataTableFind,
-        DataTableFindActions(
-          show: { showFind() }, next: { stepFind(forward: true) },
-          previous: { stepFind(forward: false) }))
-    #endif
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("workspace.table")
-  }
-
-  /// A Mac shows the bar on Find; iPhone and iPad keep it as the table's search field.
-  private var showsFindBar: Bool {
-    #if os(macOS)
-      find.isShown
-    #else
-      true
-    #endif
-  }
-
-  private var closeFind: (() -> Void)? {
-    #if os(macOS)
-      return {
-        find.close()
-        findFocused = false
-      }
-    #else
-      return nil
-    #endif
-  }
-
-  /// Opens the bar with the keyboard in it, finding the query it kept.
-  private func showFind() {
-    find.isShown = true
-    find.search(table, rows: query.rows(of: table))
-    findFocused = true
-  }
-
-  /// Find Next and Previous open the bar first when it is closed, as a text view's do.
-  private func stepFind(forward: Bool) {
-    guard find.isShown else {
-      showFind()
-      return
-    }
-    find.step(forward: forward)
+  func update(_ view: NativeView, context: NativeViewContext?) {
+    guard let pane = view as? DataTablePane else { return }
+    pane.bind(context) { [weak pane] in pane?.show(self) }
   }
 }
 
-/// The summary over the table, with what filters and (on an iPhone) sorts it.
-private struct DataTableBar: View {
-  let table: DataTablePreview
-  let shownCount: Int
-  let compact: Bool
-  @Binding var query: DataTableQuery
-  let focus: (Int) -> Void
-
-  var body: some View {
-    HStack(spacing: 10) {
-      Text(table.summary)
-        .accessibilityIdentifier("workspace.table.summary")
-      if shownCount != table.rows.count {
-        Text("\(shownCount.formatted()) matching")
-          .foregroundStyle(.tint)
-          .accessibilityIdentifier("workspace.table.matching")
-      }
-      Spacer(minLength: 0)
-      // A phone's narrow bar keeps the counts and shows the controls as symbols.
-      Group {
-        if compact { sortMenu }
-        filterMenu
-      }
-      .labelStyle(BarLabelStyle(iconOnly: compact))
-    }
-    .font(.callout)
-    .foregroundStyle(.secondary)
-    .lineLimit(1)
-    .padding(.horizontal, 10)
-    .padding(.vertical, 6)
-  }
-
-  private var filterMenu: some View {
-    Menu {
-      ForEach(table.columns) { column in
-        Button {
-          query.addFilter(column.id)
-          focus(column.id)
-        } label: {
-          Label(
-            column.name.isEmpty ? "column \(column.id + 1)" : column.name,
-            systemImage: column.type.symbol)
-        }
-        .disabled(query.filters.contains { $0.column == column.id })
-      }
-    } label: {
-      Label("Filter", systemImage: "line.3.horizontal.decrease.circle")
-    }
-    .menuStyle(.button)
-    .buttonStyle(.borderless)
-    .fixedSize()
-    .help("Show only rows whose cell in a column contains some text")
-    .accessibilityIdentifier("workspace.table.add-filter")
-  }
-
-  /// An iPhone's list has no headers to click, so a menu picks the column and the direction.
-  private var sortMenu: some View {
-    Menu {
-      Picker("Sort By", selection: sortColumn) {
-        Text("File Order").tag(Int?.none)
-        ForEach(table.columns) { column in
-          Text(column.name).tag(Int?.some(column.id))
-        }
-      }
-      if query.sort != nil {
-        Picker("Order", selection: ascending) {
-          Label("Ascending", systemImage: "arrow.up").tag(true)
-          Label("Descending", systemImage: "arrow.down").tag(false)
-        }
-      }
-    } label: {
-      Label("Sort", systemImage: "arrow.up.arrow.down")
-    }
-    .menuStyle(.button)
-    .buttonStyle(.borderless)
-    .fixedSize()
-    .accessibilityIdentifier("workspace.table.sort")
-  }
-
-  private var sortColumn: Binding<Int?> {
-    Binding {
-      query.sort?.column
-    } set: { column in
-      query.sort = column.map {
-        DataTableQuery.Sort(column: $0, ascending: query.sort?.ascending ?? true)
-      }
-    }
-  }
-
-  private var ascending: Binding<Bool> {
-    Binding {
-      query.sort?.ascending ?? true
-    } set: { ascending in
-      query.sort?.ascending = ascending
-    }
-  }
-}
-
-/// The bar's controls: symbol and title, or the symbol alone where the bar is narrow.
-private struct BarLabelStyle: LabelStyle {
-  let iconOnly: Bool
-
-  @ViewBuilder
-  func makeBody(configuration: Configuration) -> some View {
-    if iconOnly {
-      Label(configuration).labelStyle(.iconOnly)
-    } else {
-      Label(configuration)
-    }
-  }
-}
-
-/// One filter: the column, "contains", the text, and a button that removes it.
-private struct DataTableFilterRow: View {
-  let name: String
-  @Binding var text: String
-  var focus: FocusState<Int?>.Binding
-  let column: Int
-  let remove: () -> Void
-
-  var body: some View {
-    HStack(spacing: 6) {
-      Text(name).fontWeight(.medium)
-      Text("contains").foregroundStyle(.secondary)
-      TextField("Text", text: $text)
-        .textFieldStyle(.roundedBorder)
-        .autocorrectionDisabled()
-        .focused(focus, equals: column)
-        .frame(maxWidth: 280)
-        .accessibilityLabel("Filter \(name)")
-        .accessibilityIdentifier("workspace.table.filter-\(column)")
-      Button(action: remove) {
-        Image(systemName: "minus.circle.fill")
-      }
-      .buttonStyle(.borderless)
-      .foregroundStyle(.secondary)
-      .help("Remove this filter")
-      .accessibilityLabel("Remove the filter on \(name)")
-      Spacer(minLength: 0)
-    }
-    .font(.callout)
-    .lineLimit(1)
-    .padding(.horizontal, 10)
-    .padding(.bottom, 6)
-  }
-}
-
-/// A row of the system table, by its index into the table's rows.
-struct DataTableRow: Identifiable, Hashable {
-  let id: Int
-}
-
-/// The order a column's header asks for. The table shows the rows ``DataTableQuery`` sorts, so
-/// this only carries the column and direction between the header and the query.
-private struct DataTableSort: SortComparator, Hashable {
-  let column: Int
-  var order: SortOrder
-
-  func compare(_ lhs: DataTableRow, _ rhs: DataTableRow) -> ComparisonResult {
-    let result: ComparisonResult =
-      lhs.id == rhs.id ? .orderedSame : (lhs.id < rhs.id ? .orderedAscending : .orderedDescending)
-    guard order == .reverse, result != .orderedSame else { return result }
-    return result == .orderedAscending ? .orderedDescending : .orderedAscending
-  }
-}
-
-/// The rows in a system table: a column per field, its type after its name, numbers to the
-/// right. A header sorts ascending, then descending, then back to file order.
-private struct DataTableGrid: View {
+struct DataTableRows {
   let table: DataTablePreview
   let shown: [Int]
-  @Binding var query: DataTableQuery
+  let sort: DataTableQuery.Sort?
   let find: DataTableFind
-  @State private var selection: Set<Int> = []
+  let compact: Bool
 
-  var body: some View {
-    ScrollViewReader { proxy in
-      Table(shown.map(DataTableRow.init), selection: $selection, sortOrder: sortOrder) {
-        TableColumnForEach(table.columns) { column in
-          TableColumn(
-            Text("\(column.name)  \(Text(column.type.rawValue).foregroundStyle(.secondary))"),
-            sortUsing: DataTableSort(column: column.id, order: .forward)
-          ) { row in
-            DataTableCell(
-              table: table, row: row.id, column: column, highlight: highlight(row.id, column))
-          }
-          .alignment(column.type == .number ? .trailing : .leading)
+  func header(_ column: DataTableColumn) -> String {
+    "\(column.name)  \(column.type.rawValue)"
+  }
+
+  func highlight(_ row: Int, _ column: Int) -> DataTableFindHighlight {
+    DataTableFindHighlight(find, row: row, column: column)
+  }
+
+  func copyCommands(row: Int, column: Int?) -> [WorkspaceCommand] {
+    var items: [WorkspaceCommand] = []
+    if let column {
+      let value = table.cell(row, column)
+      items.append(
+        WorkspaceCommand(title: "Copy Cell", symbol: "doc.on.doc") {
+          WorkspacePlatform.copy(value)
+        })
+    }
+    items.append(
+      WorkspaceCommand(title: "Copy Row", symbol: "doc.on.doc") {
+        WorkspacePlatform.copy(table.rowText(row))
+      })
+    return items
+  }
+}
+
+final class DataTablePane: WorkspaceSurface {
+  private let header = DataTableBar(frame: .zero)
+  private let findBar = WorkspaceFindBar(
+    "Find in Table", prefix: "workspace.table.find", showsIcon: true)
+  private let note = WorkspaceLabel(style: .caption, secondary: true)
+  private let grid = DataTableGrid()
+  private var filters: [Int: DataTableFilterRow] = [:]
+  private var table: DataTablePreview?
+  private var query = DataTableQuery()
+  private var find = DataTableFind()
+  private var shown: [Int] = []
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    identify("workspace.table")
+    note.identify("workspace.table.note")
+    addSubview(header)
+    addSubview(grid)
+    grid.sort = { [weak self] column in
+      self?.query.cycleSort(column)
+      self?.applyQuery()
+    }
+    header.add = { [weak self] column in
+      guard let self else { return }
+      query.addFilter(column)
+      applyQuery()
+      filters[column]?.field.focus()
+    }
+    header.sort = { [weak self] sort in
+      self?.query.sort = sort
+      self?.applyQuery()
+    }
+    findBar.field.changed = { [weak self] text in
+      self?.find.text = text
+      self?.search()
+    }
+    findBar.step = { [weak self] forward in self?.step(forward) }
+    #if os(macOS)
+      findBar.close = { [weak self] in
+        guard let self else { return }
+        unsafe self.window?.makeFirstResponder(self.grid.table)
+        find.close()
+        present()
+      }
+    #endif
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+  var findActions: DataTableFindActions {
+    DataTableFindActions(
+      show: { [weak self] in self?.openFind() },
+      next: { [weak self] in self?.step(true) },
+      previous: { [weak self] in self?.step(false) })
+  }
+
+  private var compact: Bool {
+    #if os(macOS)
+      false
+    #else
+      traitCollection.horizontalSizeClass == .compact
+    #endif
+  }
+
+  func show(_ model: DataTableView) {
+    if table?.columns.map(\.name) != model.table.columns.map(\.name) {
+      query = model.query
+      find = model.find
+      #if os(iOS)
+        find.isShown = true
+      #endif
+    }
+    let changed = table != model.table
+    table = model.table
+    note.value = model.table.omissionNote ?? ""
+    display(note, when: !note.value.isEmpty)
+    applyQuery(recalculate: changed)
+  }
+
+  private func applyQuery(recalculate: Bool = true) {
+    guard let table else { return }
+    if recalculate { shown = query.rows(of: table) }
+    header.show(table, query: query, count: shown.count, compact: compact, context: context)
+    updateFilters(table)
+    if recalculate && find.isShown {
+      search()
+    } else {
+      present()
+    }
+  }
+
+  private func updateFilters(_ table: DataTablePreview) {
+    for (column, row) in filters where !query.filters.contains(where: { $0.column == column }) {
+      row.removeFromSuperview()
+      filters[column] = nil
+    }
+    for filter in query.filters {
+      let column = filter.column
+      let name = table.columns.first { $0.id == column }?.name ?? ""
+      let row = filters[column] ?? DataTableFilterRow(column: column)
+      row.show(name, text: filter.text, context: context)
+      if filters[column] == nil {
+        filters[column] = row
+        addSubview(row)
+        row.field.changed = { [weak self] text in
+          guard let self, let index = query.filters.firstIndex(where: { $0.column == column })
+          else { return }
+          query.filters[index].text = text
+          applyQuery()
+        }
+        row.remove = { [weak self] in
+          self?.query.removeFilter(column)
+          self?.applyQuery()
         }
       }
-      #if os(macOS)
-        // Copy takes the selected rows, tab-separated, one per line.
-        .copyable(selection.isEmpty ? [] : [selectedText])
-      #endif
-      // The row found now is selected and scrolled into view, as a text view's find does.
-      .onChange(of: find.currentMatch) { _, match in
-        guard let match else { return }
-        selection = [match.row]
-        proxy.scrollTo(match.row, anchor: .center)
-      }
     }
   }
 
-  private func highlight(_ row: Int, _ column: DataTableColumn) -> DataTableFindHighlight {
-    if find.currentMatch == DataTableFind.Match(row: row, column: column.id) { return .current }
-    return find.isMatch(row: row, column: column.id) ? .match : .none
-  }
-
-  private var selectedText: String {
-    selection.sorted().map(table.rowText).joined(separator: "\n")
-  }
-
-  private var sortOrder: Binding<[DataTableSort]> {
-    Binding {
-      query.sort.map {
-        [DataTableSort(column: $0.column, order: $0.ascending ? .forward : .reverse)]
-      } ?? []
-    } set: { order in
-      query.request(
-        order.first.map { .init(column: $0.column, ascending: $0.order == .forward) })
+  private func present() {
+    guard let table else { return }
+    display(findBar, when: find.isShown)
+    if find.isShown {
+      findBar.field.value = find.text
+      findBar.show(find.status, hasMatches: !find.matches.isEmpty, context: context)
     }
+    grid.show(
+      DataTableRows(table: table, shown: shown, sort: query.sort, find: find, compact: compact),
+      context: context)
+    requestLayout()
   }
-}
 
-/// One cell: its text on one line, the whole of it on hover, and a menu that copies it or its
-/// row.
-private struct DataTableCell: View {
-  let table: DataTablePreview
-  let row: Int
-  let column: DataTableColumn
-  var highlight = DataTableFindHighlight.none
-
-  var body: some View {
-    let text = table.cell(row, column.id)
-    Text(text)
-      .monospacedDigit()
-      .lineLimit(1)
-      .truncationMode(.tail)
-      .frame(
-        maxWidth: .infinity, alignment: column.type == .number ? .trailing : .leading
-      )
-      .findHighlight(highlight)
-      .contentShape(Rectangle())
-      .help(text)
-      .contextMenu { DataTableCopyItems(table: table, row: row, cell: text) }
+  private func search() {
+    guard let table else { return }
+    find.search(table, rows: shown)
+    present()
   }
-}
 
-/// Copy Cell and Copy Row (tab-separated), for a cell's or a row's menu.
-struct DataTableCopyItems: View {
-  let table: DataTablePreview
-  let row: Int
-  let cell: String?
+  @objc private func openFind() {
+    find.isShown = true
+    search()
+    findBar.field.focus()
+  }
 
-  var body: some View {
-    if let cell {
-      Button("Copy Cell", systemImage: "doc.on.doc") { WorkspacePlatform.copy(cell) }
+  private func step(_ forward: Bool) {
+    if find.isShown { find.step(forward: forward) } else { openFind() }
+    present()
+  }
+
+  #if os(iOS)
+    override var canBecomeFirstResponder: Bool { true }
+    override var keyCommands: [UIKeyCommand] {
+      [
+        UIKeyCommand(input: "f", modifierFlags: .command, action: #selector(openFind)),
+        UIKeyCommand(input: "g", modifierFlags: .command, action: #selector(advance)),
+        UIKeyCommand(input: "g", modifierFlags: [.command, .shift], action: #selector(goBack)),
+      ]
     }
-    Button("Copy Row", systemImage: "doc.on.doc") { WorkspacePlatform.copy(table.rowText(row)) }
+
+    @objc private func advance() { step(true) }
+    @objc private func goBack() { step(false) }
+  #endif
+
+  override func placeContents() {
+    let width = bounds.width
+    var top: CGFloat = 0
+    func placeRow(_ row: NativeLayoutView) {
+      let height = row.preferredSize(in: .init(width: width)).height
+      row.place(x: 0, y: top, width: width, height: height)
+      top += height
+    }
+    placeRow(header)
+    if find.isShown { placeRow(findBar) }
+    if !note.value.isEmpty {
+      let height = note.height(for: max(1, width - 20))
+      note.place(x: 10, y: top, width: width - 20, height: height)
+      top += height + 6
+    }
+    for filter in query.filters {
+      if let row = filters[filter.column] { placeRow(row) }
+    }
+    grid.place(x: 0, y: top, width: width, height: bounds.height - top)
   }
 }
 

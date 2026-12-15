@@ -1,57 +1,87 @@
 import Foundation
 import OmnigentAuthUI
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
 
 #if os(macOS)
   import AppKit
 #endif
 
 /// Palette data and navigation over the connected window's existing stores.
-struct PaletteAdapter: ViewModifier {
+@MainActor
+final class PaletteAdapter {
   let session: ServerSession
-  @Binding var selection: SidebarDestination?
-  var sessionMatches = PaletteSessionMatches()
-  var savedViews: [SidebarSavedView] = []
+  @NativeValue var selection: SidebarDestination?
+  let sessionMatches: PaletteSessionMatches
+  var savedViews: [SidebarSavedView]
   var savedViewActions: SidebarSavedViewActions?
   var windowTabs: WindowTabs?
-  @State private var showsFeatureOverrides = false
-  @State private var reviewCommands: [String: ReviewMenuCommand] = [:]
-  @State private var pullRequestMenus: [String: PullRequestTabCommands] = [:]
+  private let presenter = PalettePresentation()
+  private let reviews = ReviewMenuSources()
+  private var context = NativeViewContext()
+  private var selectedCommands: SessionCommandActions?
+  private var featureSheet: NativeSheet?
+  private let featureWatch = NativeObservation()
+
   private var selectedPullRequestMenu: PullRequestTabCommands? {
-    session.tabs.selected.flatMap { pullRequestMenus[$0.id] }
+    reviews.pullRequest(session.tabs.selected?.id)
   }
   private var selectedReview: ReviewMenuCommand? {
-    session.tabs.selected.flatMap { reviewCommands[$0.id] }
+    reviews.review(session.tabs.selected?.id)
   }
-  @Environment(\.openSettingsAt) private var openSettingsAt
   #if os(iOS)
-    @State private var sidebarToggle = SidebarToggle()
+    private let sidebarToggle = SidebarToggle()
   #endif
 
-  func body(content: Content) -> some View {
-    #if os(iOS)
-      let content = content.environment(\.sidebarToggle, sidebarToggle)
-    #endif
-    return content.commandPalette(
-      state: { state },
-      actions: PaletteActions(
-        perform: perform, search: searchServer(_:limit:), recent: recentSessions)
-    )
-    .sheet(isPresented: $showsFeatureOverrides) {
-      if let pages = session.connection.pages, pages.quickPickEnabled == true {
-        DeviceUIFeatureSheet(pages: pages)
-      }
-    }
-    .onChange(of: session.connection.pages?.quickPickEnabled) { _, enabled in
-      if enabled != true { showsFeatureOverrides = false }
-    }
-    .onPreferenceChange(PullRequestTabCommandsPreference.self) { pullRequestMenus = $0 }
-    .onPreferenceChange(ReviewMenuPreference.self) { reviewCommands = $0 }
+  init(
+    session: ServerSession, selection: NativeValue<SidebarDestination?>,
+    sessionMatches: PaletteSessionMatches = PaletteSessionMatches(),
+    savedViews: [SidebarSavedView] = [], savedViewActions: SidebarSavedViewActions? = nil,
+    windowTabs: WindowTabs? = nil
+  ) {
+    self.session = session
+    _selection = selection
+    self.sessionMatches = sessionMatches
+    self.savedViews = savedViews
+    self.savedViewActions = savedViewActions
+    self.windowTabs = windowTabs
   }
 
+  func update(_ context: inout NativeViewContext) {
+    #if os(iOS)
+      context.sidebarToggle = sidebarToggle
+    #endif
+    context.reviewMenuSources = reviews
+    if let selectedCommands { context.sessionCommands = selectedCommands }
+    let publish = context.workspaceCommands
+    context.workspaceCommands = { [weak self] workspace in
+      self?.selectedCommands = workspace?.sessionCommands
+      self?.presenter.updateWorkspace(workspace)
+      publish?(workspace)
+    }
+    presenter.update(
+      context: &context,
+      state: { [weak self] in
+        self?.state ?? PaletteViewState(scope: "", sessions: [], servers: [], hasNextRequest: false)
+      },
+      actions: PaletteActions(
+        perform: { [weak self] in self?.perform($0) },
+        search: { [weak self] in await self?.searchServer($0, limit: $1) ?? PaletteSearchResults()
+        },
+        recent: { [weak self] in await self?.recentSessions(limit: $0) }))
+    self.context = context
+    featureWatch.bind { [session] in
+      session.connection.pages?.quickPickEnabled == true
+    } update: { [weak self] enabled in
+      if !enabled { self?.featureSheet?.dismiss() }
+    }
+  }
+
+}
+
+extension PaletteAdapter {
   var state: PaletteViewState {
     let connection = session.connection
     let directory = session.signIn.directory
@@ -218,7 +248,11 @@ struct PaletteAdapter: ViewModifier {
     if target == .enableQuickPick {
       pages.setOverride(.enabled, for: .quickPick)
     } else {
-      showsFeatureOverrides = pages.quickPickEnabled
+      guard pages.quickPickEnabled, featureSheet == nil else { return }
+      featureSheet = context.presentSheet(
+        "UI feature flags", size: CGSize(width: 500, height: 540),
+        onDismiss: { [weak self] in self?.featureSheet = nil },
+        content: { DeviceUIFeatureSheet(pages: pages).makeView(in: $0) })
     }
   }
 
@@ -245,7 +279,7 @@ struct PaletteAdapter: ViewModifier {
       selection = nil
       session.signIn.connect(url)
     case .settings, .searchSettings:
-      openSettingsAt?(target == .settings ? .tab(SettingsNavigator.generalTab) : .search)
+      context.openSettingsAt?(target == .settings ? .tab(SettingsNavigator.generalTab) : .search)
     case .toggleSidebar:
       #if os(macOS)
         // The split view's own toggle, as View > Show Sidebar sends it.

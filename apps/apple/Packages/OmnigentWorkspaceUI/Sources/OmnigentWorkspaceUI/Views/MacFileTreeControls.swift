@@ -1,29 +1,5 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
-
-  /// The search and ordering controls shared by the inspector and document file trees.
-  struct MacFileTreeControls: NSViewRepresentable {
-    let model: FileTreeModel
-    let isRefreshing: Bool
-    let refresh: () -> Void
-    let folder: FileTreeFolderMenu?
-    @Environment(\.layoutDirection) private var direction
-
-    func makeNSView(context: Context) -> FileTreeControlRow { FileTreeControlRow() }
-
-    func updateNSView(_ view: FileTreeControlRow, context: Context) {
-      view.show(
-        model, isRefreshing: isRefreshing, refresh: refresh, rightToLeft: direction == .rightToLeft,
-        folder: folder)
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: FileTreeControlRow, context: Context)
-      -> CGSize?
-    {
-      CGSize(width: proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? 220, height: 22)
-    }
-  }
 
   final class FileTreeControlRow: NSView, NSTextFieldDelegate, NSMenuDelegate {
     private let field = NSTextField()
@@ -96,7 +72,11 @@
         self.rightToLeft = rightToLeft
         needsLayout = true
       }
-      if model.filter != field.stringValue { field.stringValue = model.filter }
+      if model.filter != field.stringValue,
+        (field.currentEditor() as? NSTextView)?.hasMarkedText() != true
+      {
+        field.stringValue = model.filter
+      }
       let filtering = model.showsSearchFilters
       if firstUpdate || showsFilters != filtering {
         showsFilters = filtering

@@ -1,5 +1,3 @@
-import SwiftUI
-
 /// The identity of each visible line stays stable as related sessions and server pages arrive.
 enum ProjectFolderEntry: Identifiable {
   case folder
@@ -8,7 +6,7 @@ enum ProjectFolderEntry: Identifiable {
   case session(SessionSummary)
   case more
 
-  enum ID: Hashable {
+  nonisolated enum ID: Hashable, Sendable {
     case folder
     case composing
     case notice
@@ -31,39 +29,11 @@ enum ProjectFolderEntry: Identifiable {
   }
 }
 
-extension View {
-  func sidebarProjectBackground(_ part: SidebarBoxPart) -> some View {
-    modifier(ProjectBackground(part: part))
-  }
-}
-
-private struct ProjectBackground: ViewModifier {
-  let part: SidebarBoxPart
-  #if os(macOS)
-    @Environment(\.isAppKitSidebarList) private var inTable
-  #endif
-
-  @ViewBuilder func body(content: Content) -> some View {
-    #if os(macOS)
-      if inTable {
-        content.padding(.horizontal, SidebarBoxMetrics.padding)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .background { SidebarProjectBox(part: part).padding(.horizontal, -Theme.Spacing.medium) }
-      } else {
-        content.listRowBackground(SidebarProjectBox(part: part))
-      }
-    #else
-      content.listRowBackground(SidebarProjectBox(part: part))
-    #endif
-  }
-}
-
 #if os(macOS)
   extension ProjectFolderEntry {
     func tableRow(
       project: SessionProject, opensBoard: Bool,
-      destination: (SessionSummary) -> SidebarDestination,
-      content: @escaping @MainActor () -> AnyView
+      destination: (SessionSummary) -> SidebarDestination
     ) -> MacSidebarTable.Row {
       let tag: SidebarDestination?
       let title: String?
@@ -82,7 +52,7 @@ private struct ProjectBackground: ViewModifier {
         title = nil
       }
       return .init(
-        id: .projectEntry(project.id, id), destination: tag, title: title, content: content)
+        id: .projectEntry(project.id, id), destination: tag, title: title)
     }
   }
 #endif

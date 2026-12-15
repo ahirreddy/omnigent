@@ -1,12 +1,7 @@
 import Foundation
 
 extension PathMenu {
-  struct Command {
-    let title: String
-    var symbol: String?
-    var identifier: String?
-    let perform: @MainActor () -> Void
-  }
+  typealias Command = WorkspaceCommand
 
   init(
     entry: WorkspaceEntry, model: FileTreeModel, source: any WorkspaceDataSource,

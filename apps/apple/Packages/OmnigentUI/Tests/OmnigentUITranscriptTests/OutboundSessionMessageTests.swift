@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 
 @testable import OmnigentUIComponents
@@ -87,7 +88,8 @@ struct OutboundSessionMessageTests {
 }
 
 #if os(macOS)
-  import SwiftUI
+  import AppKit
+  import OmnigentPlatform
   import OmnigentViewTesting
   import OmnigentViewTextReading
   @testable import OmnigentUITestSupport
@@ -105,9 +107,10 @@ struct OutboundSessionMessageTests {
       actions.sessionTitle = { _ in "Review release notes before merging the documentation updates"
       }
       let row = OutboundSessionMessageRow(entry: entry, message: message)
-        .environment(\.conversationActions, actions)
       func height(_ width: CGFloat) throws -> CGFloat {
-        let rendered = try RenderSupport.render(row, width: width, scheme: .light, layout: .regular)
+        let rendered = try RenderSupport.render(width: width, scheme: .light, layout: .regular) {
+          row.makeView(in: $0.setting(\.conversationActions, actions))
+        }
         try RenderSupport.write(rendered, name: "uncertain-send-\(Int(width))")
         return rendered.image.size.height
       }
@@ -115,7 +118,7 @@ struct OutboundSessionMessageTests {
       #expect(try height(144) <= 4 * oneLine)
       #expect(try height(240) <= 3 * oneLine)
 
-      let screen = OffscreenWindow(row, width: 144, height: 160)
+      let screen = transcriptScreen(row.makeView, actions: actions, width: 144, height: 160)
       defer { screen.close() }
       #expect(screen.controlFrames.count == 2)
       try screen.clickControl(at: 0)
@@ -131,7 +134,7 @@ struct OutboundSessionMessageTests {
 #endif
 
 #if os(macOS) || os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   #if os(iOS)
     @testable import OmnigentUITestSupport
     import UIKit
@@ -175,14 +178,14 @@ struct OutboundSessionMessageTests {
       var opened: [String] = []
       var actions = ConversationActions(openSession: { opened.append($0) })
       actions.sessionTitle = { _ in "Review notes" }
-      var values = EnvironmentValues()
+      var values = NativeViewContext()
       values.conversationActions = actions
       environment.values = values
       let disclosures = TranscriptDisclosures()
       let cell = TranscriptSentMessageCell(
         style: .init(environment: environment), disclosures: disclosures)
       #if os(macOS)
-        let screen = OffscreenWindow(Color.clear, width: 220, height: 240)
+        let screen = OffscreenWindow(NSView(), width: 220, height: 240)
         defer { screen.close() }
         cell.frame = screen.host.bounds
         screen.host.addSubview(cell)
@@ -218,14 +221,14 @@ struct OutboundSessionMessageTests {
       var opened: [String] = []
       var actions = ConversationActions(openSession: { opened.append($0) })
       actions.sessionTitle = { _ in "Review release notes" }
-      var values = EnvironmentValues()
+      var values = NativeViewContext()
       values.conversationActions = actions
       environment.values = values
       let disclosures = TranscriptDisclosures()
       let cell = TranscriptSentMessageCell(
         style: .init(environment: environment), disclosures: disclosures, grouped: true)
       #if os(macOS)
-        let screen = OffscreenWindow(Color.clear, width: 240, height: 240)
+        let screen = OffscreenWindow(NSView(), width: 240, height: 240)
         defer { screen.close() }
         cell.frame = screen.host.bounds
         screen.host.addSubview(cell)
@@ -331,7 +334,7 @@ struct OutboundSessionMessageTests {
         var actions = ConversationActions()
         actions.sessionTitle = { _ in title }
         if allowsOpen { actions.openSession = { _ in } }
-        var values = EnvironmentValues()
+        var values = NativeViewContext()
         values.conversationActions = actions
         environment.values = values
         await withCheckedContinuation { ready in MainRunLoop.perform { ready.resume() } }

@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -76,7 +76,13 @@
       conversation.state.turnStartedAt = Date().addingTimeInterval(-4)
       conversation.state.header.status = .running
       let window = transcriptScreen(
-        Host(conversation: conversation).environment(\.composerLayoutStyle, .card), width: 540)
+        { context in
+          var values = context
+          values.composerLayoutStyle = .card
+          values.applyReadingStyle(TranscriptAppearance(style: .cli), hasHinge: false)
+          return TableTranscriptHost(conversation: conversation, actions: ConversationActions())
+            .makeView(in: values)
+        }, width: 540)
       defer { window.close() }
       try await letTasksRun(window)
       let controller = try #require(TranscriptScrollDriver(screen: window).tableController)
@@ -115,7 +121,13 @@
       let conversation = LiveConversation(
         ConversationViewState(
           header: TranscriptFixture.header, rows: TranscriptFixture.turns(30, startingAt: 300)))
-      let window = transcriptScreen(Host(conversation: conversation), width: Self.width)
+      let window = transcriptScreen(
+        { context in
+          var values = context
+          values.applyReadingStyle(TranscriptAppearance(style: .cli), hasHinge: false)
+          return TableTranscriptHost(conversation: conversation, actions: ConversationActions())
+            .makeView(in: values)
+        }, width: Self.width)
       defer { window.close() }
       try await letTasksRun(window, milliseconds: 200)
       let driver = TranscriptScrollDriver(screen: window)
@@ -167,7 +179,7 @@
       #expect(style.builtDocument(for: text.spec, width: column.width) != nil)
     }
 
-    @Test("Tool work's lines carry SwiftUI's identifiers, and '… +N lines' is a button")
+    @Test("Tool work's lines carry the reference identifiers, and '… +N lines' is a button")
     func workAccessibility() throws {
       let style = style(environment())
       let cell = TranscriptTableCLICell(style: style)

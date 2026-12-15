@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -124,7 +124,8 @@
     @Test("Math KaTeX rejects keeps its Unicode form, with the reason in its help")
     func rejectedMath() async throws {
       let tex = "\\frac{1}{"
-      let screen = OffscreenWindow(MathBlockView(tex: tex), width: 400, height: 120)
+      let screen = OffscreenWindow(
+        MathBlockView(tex: tex).makeView(in: .init()), width: 400, height: 120)
       defer { screen.close() }
       let request = RichBlockRequest(
         kind: .math(display: true, size: TypeRamp.defaultBody), source: tex)

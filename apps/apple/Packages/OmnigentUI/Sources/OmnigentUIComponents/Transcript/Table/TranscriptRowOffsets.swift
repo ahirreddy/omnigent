@@ -1,4 +1,5 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
 
 /// Row heights and their prefix sums for a single transcript column.
 nonisolated struct TranscriptRowOffsets: Equatable, Sendable {
@@ -115,11 +116,11 @@ nonisolated struct TranscriptRowOffsets: Equatable, Sendable {
 struct TranscriptTableMetrics: Equatable {
   var layoutWidth: LayoutWidth
   var hasHinge: Bool
-  var dynamicTypeSize: DynamicTypeSize
-  var legibilityWeight: LegibilityWeight?
+  var dynamicTypeSize: InterfaceTextSize
+  var legibilityWeight: InterfaceTextWeight?
   var appearance: TranscriptAppearance
 
-  init(_ environment: EnvironmentValues) {
+  init(_ environment: NativeViewContext) {
     layoutWidth = environment.layoutWidth
     hasHinge = environment.hasDeviceHinge
     dynamicTypeSize = environment.dynamicTypeSize

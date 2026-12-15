@@ -40,7 +40,8 @@
       let core = try #require(mounted.session.connection.core)
       let url = try #require(URL(string: "https://example.org/workspace"))
       let sheet = OffscreenWindow(
-        GadgetsSheet(core: core, server: url, sessionID: "conv_a", websiteData: .nonPersistent()),
+        GadgetsSheet(core: core, server: url, sessionID: "conv_a", websiteData: .nonPersistent())
+          .makeView(),
         width: 800, height: 600)
       defer { sheet.close() }
       try await settle(sheet, untilShowing: "Release checklist")
@@ -50,6 +51,34 @@
       #expect(selector.segmentCount == 2)
       #expect(try !sheet.shows("Owner's board"))
       #expect(server.requests("GET", "/v1/gadgets/sessions/conv_a").count == 1)
+    }
+
+    @Test("More gadget pages keep the table and reject a repeated cursor")
+    func gadgetPagination() async throws {
+      let server = threeSessionServer()
+      let path = "/v1/gadgets"
+      let first =
+        #"{"id":"one","name":"A dashboard","permissions":{"read":true,"write_data":true}}"#
+      let second =
+        #"{"id":"two","name":"A checklist","permissions":{"read":true,"write_data":true}}"#
+      server.route(path, .json(#"{"items":[\#(first)],"next_cursor":"next"}"#))
+      let session = try await signedInSession(server)
+      let core = try #require(session.connection.core)
+      let url = try #require(URL(string: "https://example.org/"))
+      let sheet = GadgetsSheet(
+        core: core, server: url, sessionID: nil, websiteData: .nonPersistent())
+      let screen = OffscreenWindow(sheet.makeView(), width: 800, height: 600)
+      defer { screen.close() }
+      try await settle(screen, untilShowing: "A dashboard")
+      let table = try #require(screen.allViews.compactMap { $0 as? NSTableView }.first)
+      try click("Load More", in: screen)
+      try await settle(screen, untilShowing: "The server returned a repeated gadget page.")
+      #expect(table.numberOfRows == 1)
+      server.route(path, .json(#"{"items":[\#(first),\#(second)],"next_cursor":null}"#))
+      try click("Retry", in: screen)
+      try await settle(screen, untilShowing: "A checklist")
+      #expect(screen.allViews.contains { $0 === table })
+      #expect(table.numberOfRows == 2)
     }
 
     @Test(

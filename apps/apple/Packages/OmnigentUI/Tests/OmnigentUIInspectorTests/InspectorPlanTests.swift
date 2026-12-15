@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -20,10 +20,12 @@
       ])
 
     private func accordion(_ section: EventSection, width: LayoutWidth = .regular)
-      -> OffscreenWindow<AnyView>
+      -> OffscreenWindow<NSView>
     {
-      OffscreenWindow(
-        AnyView(PlanAccordion(section: section).environment(\.layoutWidth, width)), width: 600,
+      var context = NativeViewContext()
+      context.layoutWidth = width
+      return OffscreenWindow(
+        PlanAccordion(section: section).makeView(in: context), width: 600,
         height: 400)
     }
 
@@ -79,7 +81,10 @@
     func rowStates() throws {
       let pictures = try [SectionReading.TodoState.completed, .inProgress, .pending].map { state in
         try RenderSupport.picture(
-          TodoRow(todo: SectionReading.Todo(id: "t", state: state, text: "Step")), width: 200,
+          PlanChecklist(
+            todos: [.init(id: "t", state: state, text: "Step")], maxHeight: 40, horizontalInset: 0,
+            verticalInset: 0
+          ).makeView(), width: 200,
           height: 40)
       }
       #expect(Set(pictures).count == 3)
@@ -89,7 +94,7 @@
     func ring() throws {
       func picture(_ fraction: Double, warns: Bool) throws -> Data {
         try RenderSupport.picture(
-          ProgressRing(fraction: fraction, warnsNearFull: warns), width: 30, height: 30)
+          ProgressRing(fraction: fraction, warnsNearFull: warns).makeView(), width: 30, height: 30)
       }
       #expect(try picture(0.9, warns: true) != picture(0.9, warns: false))
       #expect(try picture(0.5, warns: true) == picture(0.5, warns: false))

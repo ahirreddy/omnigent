@@ -155,14 +155,27 @@ nonisolated enum SidebarFamilies {
   }
 }
 
-/// Where a family is collapsed. Each section and folder keeps an independent disclosure.
+/// Pinned and each project have separate disclosures. A list family's choice follows it
+/// between group headings as its activity, status or date changes.
 nonisolated public struct SidebarFamilyScope: Hashable, Sendable {
   private let name: String
 
   /// A list section's scope.
   /// - Parameter title: The section's title.
   /// - Returns: The scope.
-  public static func section(_ title: String) -> Self { Self(name: "section:\(title)") }
+  public static func section(_ title: String) -> Self {
+    Self(name: title == "Pinned" ? "section:Pinned" : "section:Sessions")
+  }
+
+  /// Restores a saved disclosure, including older entries keyed by a changing group heading.
+  /// - Parameter key: A saved section or project disclosure.
+  /// - Returns: The key used by the current sidebar.
+  public static func restoredKey(_ key: String) -> String {
+    let prefix = "section:"
+    guard key.hasPrefix(prefix), let separator = key.firstIndex(of: "\n") else { return key }
+    let title = key[..<separator].dropFirst(prefix.count)
+    return section(String(title)).key(family: String(key[key.index(after: separator)...]))
+  }
 
   /// A project folder's scope.
   /// - Parameter id: The folder's id.

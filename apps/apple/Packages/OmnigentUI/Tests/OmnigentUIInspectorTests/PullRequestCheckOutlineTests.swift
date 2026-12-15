@@ -1,10 +1,11 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
+  @testable import OmnigentUITestSupport
 
   @MainActor
   struct PullRequestCheckOutlineTests {
@@ -14,16 +15,13 @@
           name: "Build \(index)", url: URL(string: "https://example.test/run/\(index)"))
       }
       var destination: URL?
-      func section(_ runs: [PullRequestCheckGroup.Run]) -> AnyView {
-        AnyView(
-          ScrollView {
-            PullRequestChecksSection(
-              groups: [.init(bucket: .passed, count: runs.count, runs: runs)], note: nil,
-              open: { destination = $0 }
-            )
-          })
+      func section(_ runs: [PullRequestCheckGroup.Run]) -> PullRequestSummaryView {
+        var state = PullRequestFixture.detail
+        state.checks = [.init(bucket: .passed, count: runs.count, runs: runs)]
+        return PullRequestSummaryView(state: state, extras: .init(), open: { destination = $0 })
       }
-      let screen = OffscreenWindow(section(existing), width: 500, height: 300)
+      let host = section(existing).makeView(in: .init())
+      let screen = OffscreenWindow(host, width: 500, height: 300)
       defer { screen.close() }
       let outline = try #require(screen.allViews.compactMap { $0 as? PullRequestOutlineView }.first)
       #expect(screen.window.makeFirstResponder(outline))
@@ -38,7 +36,7 @@
       let visibleCells = screen.allViews.compactMap { $0 as? CheckOutlineCell }
       #expect(visibleCells.count < 45)
       #expect(visibleCells.contains { $0.accessibilityLabel() == target.name })
-      screen.host.rootView = section([.init(name: "New job", url: nil)] + existing)
+      section([.init(name: "New job", url: nil)] + existing).update(host, in: .init())
       await screen.settleTasks()
       #expect(outline.selectedRow == 160)
       try screen.press(keyCode: 36, characters: "\r")
@@ -50,17 +48,16 @@
       let sibling = PullRequestCheckGroup.Run(
         name: "Build", url: URL(string: "https://example.test/run/2"))
       var opened: URL?
-      func section(_ groups: [PullRequestCheckGroup]) -> AnyView {
-        AnyView(
-          ScrollView {
-            PullRequestChecksSection(groups: groups, note: nil, open: { opened = $0 })
-          })
+      func section(_ groups: [PullRequestCheckGroup]) -> PullRequestSummaryView {
+        var state = PullRequestFixture.detail
+        state.checks = groups
+        return PullRequestSummaryView(state: state, extras: .init(), open: { opened = $0 })
       }
-      let screen = OffscreenWindow(
-        section([
-          .init(bucket: .pending, count: 1, runs: [target]),
-          .init(bucket: .passed, count: 1, runs: [sibling]),
-        ]), width: 350, height: 220)
+      let host = section([
+        .init(bucket: .pending, count: 1, runs: [target]),
+        .init(bucket: .passed, count: 1, runs: [sibling]),
+      ]).makeView(in: .init())
+      let screen = OffscreenWindow(host, width: 350, height: 220)
       defer { screen.close() }
       let outline = try #require(screen.allViews.compactMap { $0 as? PullRequestOutlineView }.first)
       #expect(screen.window.makeFirstResponder(outline))
@@ -70,7 +67,7 @@
         await screen.settleTasks()
       }
       outline.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
-      screen.host.rootView = section([.init(bucket: .passed, count: 2, runs: [sibling, target])])
+      section([.init(bucket: .passed, count: 2, runs: [sibling, target])]).update(host, in: .init())
       await screen.settleTasks()
       #expect(outline.selectedRow == 2)
       try screen.press(keyCode: 36, characters: "\r")

@@ -1,7 +1,7 @@
 public import Foundation
 
 // View-state mirrors of `omnigent_core::workspace` records. The Rust core decodes, validates
-// and orders everything; these types only carry the result to SwiftUI. Paths are the core's
+// and orders everything; these types only carry the result to the controls. Paths are the core's
 // normalized environment-relative `WorkspacePath` text: no leading slash, `""` for the root.
 
 /// What a filesystem entry is (`workspace::EntryKind`).

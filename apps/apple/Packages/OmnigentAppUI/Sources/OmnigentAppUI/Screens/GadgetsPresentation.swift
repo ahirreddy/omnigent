@@ -1,283 +1,357 @@
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
 import WebKit
 
-/// The sheet and its ephemeral web sign-in belong to this window's current server and viewer.
-struct GadgetsPresentation: ViewModifier {
-  let connection: ConnectionStore
-  @State private var request: GadgetRequest?
-  @State private var webSession: GadgetWebSession?
-  @State private var shelfRevision = 0
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+/// The sheet and its ephemeral sign-in belong to this window's current server and viewer.
+final class GadgetsPresentation {
+  private let connection: ConnectionStore
+  private let revision = NativeValue.local(0)
+  private var context = NativeViewContext()
+  private var webSession: GadgetWebSession?
+  private var sheet: NativeSheet?
+  private weak var current: GadgetLibrary?
+  private var enabledAccount: String?
+
+  init(connection: ConnectionStore) {
+    self.connection = connection
+  }
 
   private var account: String? {
-    connection.connectedServer.map { $0.baseUrl + "\n" + $0.userId }
+    guard connection.pages?.offered?.gadgets == true else { return nil }
+    return connection.connectedServer.map { $0.baseUrl + "\n" + $0.userId }
   }
 
-  func body(content: Content) -> some View {
-    let enabled = connection.pages?.offered?.gadgets == true
-    content
-      .environment(\.openGadgets, enabled ? account.map(opener) : nil)
-      .sheet(item: $request, onDismiss: refreshShelf) { request in
-        if request.webSession.account == account, let offered = connection.pages?.offered,
-          offered.gadgets, let server = connection.connectedServer, let core = connection.core,
-          let url = URL(string: server.baseUrl)
-        {
-          GadgetsSheet(
-            core: core, server: url, sessionID: request.sessionID,
-            websiteData: request.webSession.data,
-            gadgetID: request.gadgetID,
-            sharedAvailable: offered.gadgetSharedList,
-            sharedFromOpened: offered.gadgetSharedFromOpened)
-        }
-      }
-      .onChange(of: account) { clear() }
-      .onChange(of: enabled) { if !enabled { clear() } }
+  func update(in context: inout NativeViewContext) {
+    let viewer = account
+    if enabledAccount != viewer { stop() }
+    enabledAccount = viewer
+    self.context = context
+    context.openGadgets = viewer.map(opener)
+    if let offered = connection.pages?.offered {
+      current?.configure(
+        shared: offered.gadgetSharedList, fromOpened: offered.gadgetSharedFromOpened)
+    }
   }
 
-  private func opener(_ account: String) -> OpenGadgetsAction {
+  func stop() {
+    enabledAccount = nil
+    current = nil
+    sheet?.dismiss()
+    sheet = nil
+    webSession = nil
+  }
+
+  private func opener(_ viewer: String) -> OpenGadgetsAction {
     OpenGadgetsAction(
-      open: { present(account, sessionID: $0, gadgetID: nil) },
-      sidebarRows: {
-        AnyView(
-          GadgetShelfRows(
-            core: connection.core, revision: shelfRevision,
-            open: {
-              present(account, sessionID: nil, gadgetID: $0)
-            }
-          ).id(account))
+      account: viewer, revision: revision.value,
+      open: { [weak self] in self?.present(viewer, sessionID: $0, gadgetID: nil) },
+      openPin: { [weak self] in self?.present(viewer, sessionID: nil, gadgetID: $0) },
+      refresh: { [weak self] in self?.refresh(viewer) },
+      loadPins: { [weak self] in
+        guard self?.account == viewer, self?.enabledAccount == viewer,
+          let core = self?.connection.core
+        else { throw CancellationError() }
+        return try await Self.pinnedGadgets(core)
       })
   }
 
-  private func present(_ account: String, sessionID: String?, gadgetID: String?) {
-    guard account == self.account, connection.pages?.offered?.gadgets == true else { return }
-    let session: GadgetWebSession
-    if let webSession, webSession.account == account {
-      session = webSession
-    } else {
-      session = GadgetWebSession(account: account)
-      webSession = session
-    }
-    request = GadgetRequest(webSession: session, sessionID: sessionID, gadgetID: gadgetID)
+  private func refresh(_ viewer: String) {
+    if account == viewer, enabledAccount == viewer { revision.value += 1 }
   }
 
-  private func refreshShelf() {
-    shelfRevision += 1
-  }
-
-  private func clear() {
-    request = nil
-    webSession = nil
+  private func present(_ viewer: String, sessionID: String?, gadgetID: String?) {
+    guard viewer == enabledAccount, viewer == account, sheet == nil,
+      let offered = connection.pages?.offered, let server = connection.connectedServer,
+      let core = connection.core, let url = URL(string: server.baseUrl)
+    else { return }
+    let session = webSession ?? GadgetWebSession()
+    webSession = session
+    let library = GadgetsSheet(
+      core: core, server: url, sessionID: sessionID, websiteData: session.data,
+      gadgetID: gadgetID, sharedAvailable: offered.gadgetSharedList,
+      sharedFromOpened: offered.gadgetSharedFromOpened)
+    sheet = context.presentSheet(
+      "Gadgets", size: .init(width: 860, height: 620),
+      onDismiss: { [weak self] in
+        guard let self, self.webSession === session else { return }
+        sheet = nil
+        current = nil
+        refresh(viewer)
+      },
+      content: { local in
+        let view = library.makeView(in: local)
+        self.current = view
+        return view
+      })
   }
 }
 
-private struct GadgetWebSession {
-  let account: String
+private final class GadgetWebSession {
   let data = WKWebsiteDataStore.nonPersistent()
 }
 
-private struct GadgetRequest: Identifiable {
-  let webSession: GadgetWebSession
-  let id = UUID()
-  let sessionID: String?
-  let gadgetID: String?
-}
-
-/// The first-party web host provides the same sandboxed frame, permissions and writes as the web app.
-struct GadgetsSheet: View {
+struct GadgetsSheet {
   let core: ClientCore
   let server: URL
   let sessionID: String?
   let websiteData: WKWebsiteDataStore
-  let sharedAvailable: Bool
-  let sharedFromOpened: Bool
-  @Environment(\.dismiss) private var dismiss
-  @State private var directory: GadgetDirectory
-  @State private var page: URL?
-  @State private var refreshID = UUID()
+  var gadgetID: String?
+  var sharedAvailable = false
+  var sharedFromOpened = false
 
-  init(
-    core: ClientCore, server: URL, sessionID: String?, websiteData: WKWebsiteDataStore,
-    gadgetID: String? = nil, sharedAvailable: Bool = false, sharedFromOpened: Bool = false
-  ) {
-    _page = State(initialValue: gadgetID.map { server.appending(components: "gadget", $0) })
-    self.core = core
-    self.server = server
-    self.sessionID = sessionID
-    self.sharedAvailable = sharedAvailable
-    self.sharedFromOpened = sharedFromOpened
-    self.websiteData = websiteData
-    _directory = State(initialValue: sessionID.map { .session(id: $0) } ?? .owned)
-  }
-
-  var body: some View {
-    NavigationStack {
-      Group {
-        if let page {
-          GadgetWebView(url: page, websiteData: websiteData)
-        } else {
-          directoryContent
-        }
-      }
-      .navigationTitle("Gadgets")
-      .toolbar {
-        if page != nil {
-          ToolbarItem(placement: .navigation) {
-            Button("Back to Gadgets", systemImage: "chevron.backward") { page = nil }
-          }
-        }
-        ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-      }
-    }
-    #if os(macOS)
-      .frame(minWidth: 640, idealWidth: 860, minHeight: 420, idealHeight: 620)
-    #endif
-  }
-
-  private var directoryContent: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      HStack {
-        Picker("Show", selection: $directory) {
-          if let sessionID { Text("This session").tag(GadgetDirectory.session(id: sessionID)) }
-          Text("Mine").tag(GadgetDirectory.owned)
-          if sharedAvailable { Text("Shared with you").tag(GadgetDirectory.shared) }
-        }.pickerStyle(.segmented)
-        Button("Refresh", systemImage: "arrow.clockwise") { refreshID = UUID() }.labelStyle(
-          .iconOnly)
-      }
-      HStack {
-        Button("New Gadget…", systemImage: "plus") {
-          page = server.appending(components: "gadget", "new")
-        }
-        Button("Gadget Library") { page = server.appending(component: "gadget") }
-        if let sessionID {
-          Button("Open Session Workspace") { page = server.appending(components: "c", sessionID) }
-        }
-      }
-      GadgetDirectoryList(core: core, directory: directory, sharedFromOpened: sharedFromOpened) {
-        if case .session(let session) = directory {
-          page = server.appending(components: "c", session).appending(queryItems: [
-            URLQueryItem(name: "gadget", value: $0)
-          ])
-        } else {
-          page = server.appending(components: "gadget", $0)
-        }
-      }
-      .id(directory).id(refreshID)
-    }.padding()
-      .onChange(of: sharedAvailable) {
-        if !sharedAvailable, directory == .shared { directory = .owned }
-      }
+  func makeView(in context: NativeViewContext = .init()) -> GadgetLibrary {
+    GadgetLibrary(self, in: context)
   }
 }
 
-private struct GadgetDirectoryList: View {
-  let core: ClientCore
-  let directory: GadgetDirectory
-  let sharedFromOpened: Bool
-  let open: (String) -> Void
-  @State private var rows: [GadgetEntry] = []
-  @State private var loaded = false
-  @State private var cursor: String?
-  @State private var seen: Set<String> = []
-  @State private var busy = false
-  @State private var error: String?
+final class GadgetLibrary: NativeSlot {
+  private let source: GadgetsSheet
+  private let context: NativeViewContext
+  private let sections = NativeSlot()
+  private let directory = NativeSlot()
+  private let table = GadgetDirectoryTable()
+  private let footer = NativeSlot()
+  private var shared = false
+  private var fromOpened = false
+  private var choice: GadgetDirectory
+  private var page: URL?
+  private var loaded = false
+  private var cursor: String?
+  private var seen: Set<String> = []
+  private var error: String?
+  private var load: Task<Void, Never>?
 
-  var body: some View {
-    List {
-      ForEach(rows, id: \.id) { row in
-        Button {
-          open(row.id)
-        } label: {
-          HStack {
-            VStack(alignment: .leading) {
-              Text(row.name)
-              if let subtitle = row.sharedSubtitle {
-                Text(subtitle).font(.caption).foregroundStyle(.secondary)
-              }
-            }
-            Spacer()
-            if row.writeData == false { Text("Read only").foregroundStyle(.secondary) }
-          }.contentShape(Rectangle())
-        }.buttonStyle(.plain)
-      }
-      if let error {
-        Text(error)
-        Button("Retry") { Task { await load() } }
-      } else if busy || !loaded {
-        ProgressView().controlSize(.small)
-      } else if cursor != nil {
-        Button("Load More") { Task { await load() } }
-      } else if rows.isEmpty {
-        Text(emptyMessage).foregroundStyle(.secondary)
-      }
+  init(_ source: GadgetsSheet, in context: NativeViewContext) {
+    self.source = source
+    self.context = context
+    choice = source.sessionID.map { .session(id: $0) } ?? .owned
+    super.init(frame: .zero)
+    table.open = { [weak self] in self?.open($0) }
+    directory.content = makeDirectory()
+    configure(shared: source.sharedAvailable, fromOpened: source.sharedFromOpened)
+    if let id = source.gadgetID {
+      navigate(to: source.server.appending(components: "gadget", id))
+    } else {
+      content = directory
     }
-    .task { await load() }
+    attachmentDidChange = { [weak self] attached in
+      guard let self else { return }
+      if !attached { stop() } else if page == nil, !loaded { read() }
+    }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  func configure(shared: Bool, fromOpened: Bool) {
+    let rebuild = sections.content == nil || self.shared != shared
+    guard rebuild || self.fromOpened != fromOpened else { return }
+    self.shared = shared
+    self.fromOpened = fromOpened
+    if !shared && choice == .shared { select(.owned) }
+    if rebuild {
+      var entries: [(String, GadgetDirectory)] = []
+      if let id = source.sessionID { entries.append(("This session", .session(id: id))) }
+      entries.append(("Mine", .owned))
+      if shared { entries.append(("Shared with you", .shared)) }
+      let selection = NativeValue.local(entries.firstIndex { $0.1 == choice } ?? 0)
+      let selected = NativeValue(
+        get: { selection.value },
+        set: { [weak self] index in
+          guard entries.indices.contains(index) else { return }
+          selection.value = index
+          self?.select(entries[index].1)
+        })
+      sections.content = ContentSegments(
+        "Show", labels: entries.map(\.0), selection: selected, in: context)
+    }
+    updateFooter()
+  }
+
+  private func makeDirectory() -> NativeView {
+    let controls = NativeStack(.horizontal, spacing: 8, alignment: .center)
+    controls.append(sections, share: 1)
+    let refresh = ContentAction("Refresh", symbol: "arrow.clockwise", iconOnly: true, in: context) {
+    }
+    refresh.invoke = { [weak self] in self?.reset() }
+    controls.append(refresh)
+    let server = source.server
+    let actions = NativeStack(.horizontal, spacing: 12, alignment: .center)
+    actions.append(
+      ContentAction("New Gadget…", symbol: "plus", in: context) { [weak self] in
+        self?.navigate(to: server.appending(components: "gadget", "new"))
+      })
+    actions.append(
+      ContentAction("Gadget Library", in: context) { [weak self] in
+        self?.navigate(to: server.appending(component: "gadget"))
+      })
+    if let id = source.sessionID {
+      actions.append(
+        ContentAction("Open Session Workspace", in: context) { [weak self] in
+          self?.navigate(to: server.appending(components: "c", id))
+        })
+    }
+    let body = NativeStack(spacing: 10, insets: .init(16))
+    body.append(controls)
+    body.append(NativeScrollPane(content: actions, axis: .horizontal))
+    body.append(table, share: 1)
+    body.append(footer)
+    return body
+  }
+
+  private func select(_ directory: GadgetDirectory) {
+    guard choice != directory else { return }
+    choice = directory
+    reset()
+  }
+
+  private func reset() {
+    stop()
+    loaded = false
+    error = nil
+    cursor = nil
+    seen.removeAll()
+    table.clear()
+    read()
+  }
+
+  private func open(_ id: String) {
+    if case .session(let session) = choice {
+      navigate(
+        to: source.server.appending(components: "c", session)
+          .appending(queryItems: [URLQueryItem(name: "gadget", value: id)]))
+    } else {
+      navigate(to: source.server.appending(components: "gadget", id))
+    }
+  }
+
+  private func navigate(to url: URL) {
+    stop()
+    page = url
+    let body = NativeStack(spacing: 8)
+    body.append(
+      ContentAction("Back to Gadgets", symbol: "chevron.backward", in: context) { [weak self] in
+        guard let self else { return }
+        page = nil
+        content = directory
+        reset()
+      })
+    body.append(GadgetWebView(url: url, websiteData: source.websiteData, in: context), share: 1)
+    content = body
   }
 
   private var emptyMessage: String {
-    guard directory == .shared else { return "No gadgets in this list." }
-    return sharedFromOpened
+    guard choice == .shared else { return "No gadgets in this list." }
+    return fromOpened
       ? "Nothing yet. Gadgets shared with you show up here after you open their link."
       : "Nothing yet. Gadgets people share with you or your groups show up here."
   }
 
-  private func load() async {
-    guard !busy else { return }
-    busy = true
-    defer { busy = false }
-    do {
-      let page = try await core.gadgetDirectory(directory: directory, after: cursor)
-      guard !Task.isCancelled else { return }
-      if let next = page.nextCursor, seen.contains(next) {
-        error = "The server returned a repeated gadget page. Refresh the list to try again."
-        return
-      }
-      if let next = page.nextCursor { seen.insert(next) }
-      var ids = Set(rows.map(\.id))
-      rows += page.entries.filter { ids.insert($0.id).inserted }
-      cursor = page.nextCursor
-      loaded = true
-      error = nil
-    } catch {
-      if !Task.isCancelled { self.error = error.localizedDescription }
+  private func updateFooter() {
+    if load != nil || !loaded && error == nil {
+      footer.content = LoadingCaptionView(title: "Loading gadgets…")
+    } else if let error {
+      let message = contentLabel(error, font: context.font(.body))
+      let retry = ContentAction("Retry", in: context) { [weak self] in self?.read() }
+      footer.content = NativeStack(spacing: 6, views: [message, retry])
+    } else if cursor != nil {
+      footer.content = ContentAction("Load More", in: context) { [weak self] in self?.read() }
+    } else if table.isEmpty {
+      footer.content = contentLabel(emptyMessage, font: context.font(.body), color: .secondaryText)
+    } else {
+      footer.content = nil
     }
+  }
+
+  private func stop() {
+    load?.cancel()
+    load = nil
+  }
+
+  private func read() {
+    guard contentIsAttached, load == nil, page == nil else { return }
+    load = Task { [weak self, core = source.core, choice, cursor] in
+      defer {
+        if !Task.isCancelled {
+          self?.load = nil
+          self?.updateFooter()
+        }
+      }
+      do {
+        let result = try await core.gadgetDirectory(directory: choice, after: cursor)
+        guard let self, !Task.isCancelled else { return }
+        if let next = result.nextCursor, !seen.insert(next).inserted {
+          error = "The server returned a repeated gadget page. Refresh the list to try again."
+          return
+        }
+        table.append(result.entries)
+        self.cursor = result.nextCursor
+        loaded = true
+        error = nil
+      } catch {
+        if !Task.isCancelled { self?.error = error.localizedDescription }
+      }
+    }
+    updateFooter()
   }
 }
 
-private struct GadgetWebView: View {
-  let url: URL
-  @State private var page: WebPage
-  @State private var error: String?
-  @State private var attempt = UUID()
+/// Keep navigation inside the account's ephemeral web session, including retries.
+private final class GadgetWebView: NativeSlot, WKNavigationDelegate {
+  private let web: WKWebView
+  private let url: URL
+  private let error = NativeSlot()
+  private let context: NativeViewContext
 
-  init(url: URL, websiteData: WKWebsiteDataStore) {
+  init(url: URL, websiteData: WKWebsiteDataStore, in context: NativeViewContext) {
     self.url = url
-    var configuration = WebPage.Configuration()
+    self.context = context
+    let configuration = WKWebViewConfiguration()
     configuration.websiteDataStore = websiteData
-    _page = State(initialValue: WebPage(configuration: configuration))
+    web = WKWebView(frame: .zero, configuration: configuration)
+    super.init(frame: .zero)
+    web.navigationDelegate = self
+    let body = NativeStack(views: [error])
+    body.append(web, share: 1)
+    content = body
+    attachmentDidChange = { [weak self] attached in
+      guard let self else { return }
+      if attached { start() } else { web.stopLoading() }
+    }
   }
 
-  var body: some View {
-    VStack {
-      if let error {
-        Text(error).foregroundStyle(.secondary)
-        Button("Retry") { attempt = UUID() }
-      }
-      WebView(page)
-    }
-    .task(id: attempt) {
-      error = nil
-      do {
-        for try await _ in page.load(url) {}
-      } catch {
-        if !Task.isCancelled, (error as NSError).code != NSURLErrorCancelled {
-          self.error = error.localizedDescription
-        }
-      }
-    }
-    .onDisappear { page.stopLoading() }
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  private func start() {
+    error.content = nil
+    web.load(URLRequest(url: url))
+  }
+
+  private func show(_ failure: any Error) {
+    guard contentIsAttached, (failure as NSError).code != NSURLErrorCancelled else { return }
+    let message = contentLabel(
+      failure.localizedDescription, font: context.font(.body), color: .secondaryText)
+    let retry = ContentAction("Retry", in: context) { [weak self] in self?.start() }
+    error.content = NativeStack(spacing: 6, views: [message, retry])
+  }
+
+  func webView(
+    _ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation?,
+    withError error: any Error
+  ) { show(error) }
+
+  func webView(_ webView: WKWebView, didFail navigation: WKNavigation?, withError error: any Error)
+  {
+    show(error)
   }
 }

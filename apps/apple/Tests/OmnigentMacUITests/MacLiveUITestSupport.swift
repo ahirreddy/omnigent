@@ -49,15 +49,10 @@ struct MacLiveUITestSupport {
     return "ceae1edc3ad8513a5bf6d0bedcbd9f1d"
   }
 
-  /// A saved frame for the main window, as large as the screen allows, so a flow that resizes
-  /// the window does not shape the next flow's. SwiftUI saves it under the scene's type name.
-  nonisolated static let windowFrameArguments = ["OmnigentMac", "OmnigentMacAppStore"].flatMap {
-    [
-      "-NSWindow Frame SwiftUI.PresentedWindowContent<OmnigentDesktop.ServerWindowID, "
-        + "OmnigentDesktop.WindowMinimumSize<\($0).ServerWindowRoot>>-1-AppWindow-1",
-      "0 0 1440 900 0 0 1440 900 ",
-    ]
-  }
+  /// Override the server window's autosaved frame so a resize cannot affect the next flow.
+  nonisolated static let windowFrameArguments = [
+    "-NSWindow Frame OmnigentServerWindow", "0 0 1440 900 0 0 1440 900 ",
+  ]
 
   /// Whether this Mac, which hosts the seeded sessions, has the tmux their terminals run in.
   nonisolated static var hostHasTmux: Bool {

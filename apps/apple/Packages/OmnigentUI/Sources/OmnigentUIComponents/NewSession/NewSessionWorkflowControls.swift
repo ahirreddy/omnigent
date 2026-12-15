@@ -1,41 +1,38 @@
-public import SwiftUI
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// Under the new-session heading while it runs or plans a saved workflow: whether the run starts
 /// with the user reviewing the plan, and Cancel, which leaves the workflow.
-public struct NewSessionWorkflowControls: View {
-  private let reviewPlanFirst: Binding<Bool>?
+public struct NewSessionWorkflowControls {
+  private let reviewPlanFirst: NativeValue<Bool>?
   private let cancel: @MainActor () -> Void
 
   /// Creates the controls.
   /// - Parameters:
   ///   - reviewPlanFirst: A run's review choice; `nil` for a planning chat.
   ///   - cancel: Leaves the workflow for an ordinary new session.
-  public init(reviewPlanFirst: Binding<Bool>?, cancel: @escaping @MainActor () -> Void) {
+  public init(reviewPlanFirst: NativeValue<Bool>?, cancel: @escaping @MainActor () -> Void) {
     self.reviewPlanFirst = reviewPlanFirst
     self.cancel = cancel
   }
 
   /// The controls.
-  public var body: some View {
-    VStack(spacing: Theme.Spacing.small) {
-      if let reviewPlanFirst {
-        VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
-          Toggle("Review the plan before work starts", isOn: reviewPlanFirst)
-            #if os(macOS)
-              .toggleStyle(.checkbox)
-            #endif
-            .accessibilityIdentifier("new-session-workflow-review")
-          Text("The agent shows you its plan and waits for your approval.")
-            .font(.caption).foregroundStyle(.secondary)
-        }
-        .fixedSize(horizontal: false, vertical: true)
-      }
-      Button("Cancel", action: cancel)
-        .buttonStyle(.borderless)
-        .font(.callout)
-        .accessibilityIdentifier("new-session-workflow-cancel")
+  public func makeView(in context: NativeViewContext) -> NativeView {
+    let stack = NativeStack(.vertical, spacing: Theme.Spacing.small)
+    if let reviewPlanFirst {
+      stack.append(
+        ContentToggle(
+          "Review the plan before work starts", isOn: reviewPlanFirst,
+          identifier: "new-session-workflow-review", in: context))
+      stack.append(context.formDetail("The agent shows you its plan and waits for your approval."))
     }
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("new-session-workflow")
+    stack.append(
+      ContentAction("Cancel", in: context, action: cancel).named("new-session-workflow-cancel"))
+    return stack.named("new-session-workflow")
   }
 }

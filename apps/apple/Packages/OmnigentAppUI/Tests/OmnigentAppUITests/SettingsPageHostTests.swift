@@ -4,53 +4,62 @@
   import OmnigentUIComponents
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
+  import Observation
   import Testing
 
   /// A window's content, shaped as the app's: a sidebar's list beside a detail, with state only
   /// its views hold (the page it shows and a draft).
-  private struct WindowContent: View {
-    @State private var page = "first"
-    @State private var draft = ""
+  private final class WindowContent: NativeLayoutView, NSTableViewDataSource, NSTableViewDelegate {
+    private let context: NativeViewContext
+    private let title = NSTextField(labelWithString: "Showing first")
+    private let list = NSTableView()
 
-    var body: some View {
-      NavigationSplitView {
-        // Where the Settings page's own sidebar goes, so a click there has two lists to reach.
-        List(0..<12, id: \.self) { Text(verbatim: "Session \($0)") }
-      } detail: {
-        VStack {
-          Text(verbatim: "Showing \(page)")
-          Button("Next page") { page = "second" }
-          TextField("Draft", text: $draft)
-          EntryPoints()
-        }
-        .padding()
+    init(_ context: NativeViewContext) {
+      self.context = context
+      super.init(frame: .zero)
+      list.addTableColumn(NSTableColumn(identifier: .init("session")))
+      list.headerView = nil
+      list.delegate = self
+      list.dataSource = self
+      let detail = NativeStack(spacing: 8, insets: ContentInsets(16))
+      detail.append(title)
+      detail.append(NSButton(title: "Next page", target: self, action: #selector(nextPage)))
+      let draft = NSTextField()
+      draft.placeholderString = "Draft"
+      detail.append(draft)
+      for (label, action) in [
+        ("Gear", #selector(gear)), ("Appearance", #selector(showAppearance)),
+        ("Terminal link", #selector(terminal)), ("Server settings", #selector(server)),
+      ] {
+        detail.append(NSButton(title: label, target: self, action: action))
       }
+      let split = NativeStack(.horizontal, alignment: .fill)
+      split.append(list, fixed: 248)
+      split.append(detail, share: 1)
+      addSubview(split)
+    }
+
+    func numberOfRows(in tableView: NSTableView) -> Int { 12 }
+
+    func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
+      NSTextField(labelWithString: "Session \(row)")
+    }
+
+    @objc private func nextPage() { title.stringValue = "Showing second" }
+    @objc private func gear() { context.openSettingsPage?() }
+    @objc private func showAppearance() { context.openAppearanceSettings?() }
+    @objc private func terminal() { context.openSettingsAt?(.tab(SettingsNavigator.terminalTab)) }
+    @objc private func server() {
+      context.openSettingsAt?(.server(url: "https://a.test", pane: .importSessions))
     }
   }
 
-  /// The ways a window's content opens Settings, as buttons.
-  private struct EntryPoints: View {
-    @Environment(\.openSettingsAt) private var openSettingsAt
-    @Environment(\.openSettingsPage) private var openSettingsPage
-    @Environment(\.openAppearanceSettings) private var openAppearance
-
-    var body: some View {
-      Button("Gear") { openSettingsPage?() }
-      Button("Appearance") { openAppearance?() }
-      Button("Terminal link") { openSettingsAt?(.tab(SettingsNavigator.terminalTab)) }
-      Button("Server settings") {
-        openSettingsAt?(.server(url: "https://a.test", pane: .importSessions))
-      }
-    }
-  }
-
-  /// What a window shows, for ``SwiftUICore/View/leavesSettings(_:onChangeOf:)``.
+  /// The page under Settings.
   @MainActor
   @Observable
   private final class Place {
     var value = "inbox"
-    var binding: Binding<String> { Binding(get: { self.value }, set: { self.value = $0 }) }
   }
 
   @Suite("A window's Settings page", .serialized, .timeLimit(.minutes(1)))
@@ -62,16 +71,16 @@
       [
         SettingsPageCategory(
           SettingsNavigator.generalTab, systemImage: "gearshape",
-          content: AnyView(Text(verbatim: "General pane"))),
+          content: NSTextField(labelWithString: "General pane")),
         SettingsPageCategory(
           SettingsNavigator.appearanceTab, systemImage: "paintpalette",
-          content: AnyView(Text(verbatim: "Appearance pane"))),
+          content: NSTextField(labelWithString: "Appearance pane")),
         SettingsPageCategory(
           SettingsNavigator.terminalTab, systemImage: "apple.terminal",
-          content: AnyView(Text(verbatim: "Terminal pane"))),
+          content: NSTextField(labelWithString: "Terminal pane")),
         SettingsPageCategory(
           SettingsNavigator.serversTab, systemImage: "network", isWide: true,
-          content: AnyView(Text(verbatim: "Servers pane"))),
+          content: NSTextField(labelWithString: "Servers pane")),
       ]
     }
 
@@ -83,7 +92,7 @@
     /// A window with the content under a real Settings page, and where the content's controls are.
     @MainActor
     private struct Window {
-      let screen: OffscreenWindow<AnyView>
+      let screen: OffscreenWindow<NSView>
       let controls: [CGRect]
 
       /// Clicks one of the content's controls where it was laid out.
@@ -107,7 +116,9 @@
         try screen.click(back)
       }
 
-      var field: NSTextField? { screen.allViews.lazy.compactMap { $0 as? NSTextField }.first }
+      var field: NSTextField? {
+        screen.allViews.lazy.compactMap { $0 as? NSTextField }.first { $0.isEditable }
+      }
     }
 
     /// The content under a real Settings page over the test's categories.
@@ -115,21 +126,25 @@
       SystemSideEffects.reset()
       let navigator = navigator
       let categories = categories
-      let screen = OffscreenWindow(
-        AnyView(
-          WindowContent().settingsPage(navigator) {
-            SettingsPage(
-              categories: categories, selection: Bindable(navigator).tab,
-              back: { navigator.close() })
-          }),
-        width: 900, height: 600)
+      let host = SettingsPageHost(
+        navigator: navigator,
+        page: { context in
+          SettingsPage(
+            categories: categories, selection: NativeValue.constant(navigator).tab,
+            back: { navigator.close() }
+          ).makeView(in: context)
+        })
+      var context = NativeViewContext(view: host)
+      host.configure(&context)
+      host.show(WindowContent(context), in: context)
+      let screen = OffscreenWindow(host, width: 900, height: 600)
       let controls = screen.controlFrames
       try #require(controls.count == 6, "\(controls)")
       return Window(screen: screen, controls: controls)
     }
 
     @Test("Settings takes the whole window: the content is neither drawn nor clicked")
-    func coversTheContent() throws {
+    func coversTheContent() async throws {
       let window = try window()
       let screen = window.screen
       defer { screen.close() }
@@ -138,13 +153,13 @@
       #expect(try !screen.shows("General pane"))
 
       navigator.open()
-      screen.settle()
+      await screen.settleTasks()
       #expect(try screen.shows("General pane"))
       #expect(!screen.drawnViews.contains(field), "the content is hidden under the page")
       try window.click(.nextPage)
 
       navigator.close()
-      screen.settle()
+      await screen.settleTasks()
       #expect(try screen.shows("Showing first"), "the click under the page reached nothing")
       #expect(screen.drawnViews.contains(field))
       #expect(try !screen.shows("General pane"))
@@ -155,7 +170,7 @@
     @Test(
       "Back and Escape return to the content as it was: its page and its draft",
       arguments: ["Back", "Escape"])
-    func returnsToTheContent(leaving: String) throws {
+    func returnsToTheContent(leaving: String) async throws {
       let window = try window()
       let screen = window.screen
       defer { screen.close() }
@@ -166,6 +181,7 @@
       #expect(try screen.shows("Showing second"))
 
       try window.click(.gear)
+      await window.screen.settleTasks()
       #expect(navigator.isPresented)
       try window.clickCategory(2)
       #expect(navigator.tab == SettingsNavigator.terminalTab)
@@ -175,6 +191,7 @@
       } else {
         #expect(try pressShortcut(screen, keyCode: 53, characters: "\u{1B}", modifiers: []))
       }
+      await screen.settleTasks()
       #expect(!navigator.isPresented)
       #expect(try screen.shows("Showing second"))
       #expect(field.stringValue == "half a thought")
@@ -188,11 +205,12 @@
         (Control.gear, "General pane"), (.appearance, "Appearance pane"),
         (.terminal, "Terminal pane"), (.server, "Servers pane"),
       ])
-    func entryPoints(entry: Control, pane: String) throws {
+    func entryPoints(entry: Control, pane: String) async throws {
       let window = try window()
       let screen = window.screen
       defer { screen.close() }
       try window.click(entry)
+      await screen.settleTasks()
       #expect(navigator.isPresented)
       #expect(try screen.shows(pane))
       for other in ["General pane", "Appearance pane", "Terminal pane", "Servers pane"]
@@ -212,32 +230,36 @@
     }
 
     @Test("the gear opens Settings where it was left, not back on General")
-    func reopensWhereItWas() throws {
+    func reopensWhereItWas() async throws {
       let window = try window()
       defer { window.screen.close() }
       try window.click(.terminal)
+      await window.screen.settleTasks()
       try window.clickBack()
+      await window.screen.settleTasks()
       #expect(!navigator.isPresented)
       try window.click(.gear)
+      await window.screen.settleTasks()
       #expect(try window.screen.shows("Terminal pane"))
     }
 
     @Test("going somewhere else in the window leaves Settings")
-    func leavesOnNavigation() throws {
+    func leavesOnNavigation() async throws {
       SystemSideEffects.reset()
       let navigator = navigator
       let place = Place()
-      let screen = OffscreenWindow(
-        Text(verbatim: "Content")
-          .settingsPage(navigator) { Text(verbatim: "Settings page") }
-          .leavesSettings(navigator, onChangeOf: place.binding),
-        width: 400, height: 300)
+      let host = SettingsPageHost(
+        navigator: navigator,
+        page: { _ in NSTextField(labelWithString: "Settings page") })
+      host.show(NSTextField(labelWithString: "Content"))
+      host.leaveOnNavigation { place.value }
+      let screen = OffscreenWindow(host, width: 400, height: 300)
       defer { screen.close() }
       navigator.open(.tab(SettingsNavigator.appearanceTab))
-      screen.settle()
+      await screen.settleTasks()
       #expect(try screen.shows("Settings page"))
       place.value = "session"
-      screen.settle()
+      await screen.settleTasks()
       #expect(!navigator.isPresented)
       #expect(try !screen.shows("Settings page"))
     }

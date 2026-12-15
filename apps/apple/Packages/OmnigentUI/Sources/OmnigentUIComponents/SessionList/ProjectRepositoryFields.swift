@@ -1,4 +1,10 @@
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Where a new project's sessions can run: one of the caller's online hosts, or a new sandbox.
 nonisolated public struct ProjectRunChoice: Hashable, Sendable, Identifiable {
@@ -109,118 +115,137 @@ public struct ProjectCreationActions {
 
 /// New project's "Run on", Folder or Repository: a Folder project's optional working directory,
 /// or the repository, its branch and where a host clones it (`project_repository_creation`).
-struct ProjectRepositoryFields: View {
+struct ProjectRepositoryFields {
   let choices: [ProjectRunChoice]
-  @Binding var draft: ProjectRepositoryDraft
+  @NativeValue var draft: ProjectRepositoryDraft
   let actions: ProjectCreationActions
-  /// The project's name, which a created folder takes.
   let projectName: String
 
-  @State private var browsing: Browse?
-
-  /// What Browse picks: the working directory, or the folder a repository is cloned into.
-  private enum Browse: Identifiable {
-    case workspace, cloneParent
-    var id: Self { self }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    makeView(name: { projectName }, in: context)
   }
 
-  private var choice: ProjectRunChoice? { choices.first { $0.id == draft.targetID } }
-  private var isSandbox: Bool { choice?.isSandbox == true }
-
-  var body: some View {
-    Section {
-      Picker("Run on", selection: runOn) {
-        if choices.isEmpty { Text("No host available").tag(String?.none) }
-        ForEach(choices) { Text($0.title).tag(Optional($0.id)) }
-      }
-      .accessibilityIdentifier("project-run-on")
-      if !isSandbox {
-        Picker("Source", selection: $draft.fromRepository) {
-          Text("Folder").tag(false)
-          Text("Repository").tag(true)
-        }
-        .pickerStyle(.segmented)
-        .accessibilityIdentifier("project-source")
-      }
-    }
-    .onAppear {
-      actions.loadChoices?()
-      if draft.targetID == nil { draft.targetID = choices.first?.id }
-    }
-    .onChange(of: choices) { _, choices in
-      if draft.targetID == nil { draft.targetID = choices.first?.id }
-    }
-    if draft.startsFromRepository(choices) {
-      repository
-    } else if choice != nil {
-      workingDirectory
-    }
-  }
-
-  /// The picker's binding: a choice the user makes is kept as the project's host.
-  private var runOn: Binding<String?> {
-    Binding(
+  func makeView(name: @escaping @MainActor () -> String, in context: NativeViewContext)
+    -> NativeView
+  {
+    if draft.targetID == nil { draft.targetID = choices.first?.id }
+    let form = NativeStack(.vertical, spacing: Theme.Spacing.medium)
+    let hosts = choices.map { ProjectSettingsChoice(id: $0.id, title: $0.title) }
+    let runOn = NativeValue(
       get: { draft.targetID },
       set: {
         draft.targetID = $0
         draft.targetChosen = true
       })
+    form.append(
+      ProjectChoicePicker(
+        "Run on", id: "project-run-on", choices: hosts,
+        selection: runOn, optional: false, in: context))
+    form.append(
+      ObservedContent(
+        reading: { choice?.isSandbox == false },
+        render: { visible in
+          guard visible else { return nil }
+          let selection = NativeValue<Int>(
+            get: { draft.fromRepository ? 1 : 0 },
+            set: { draft.fromRepository = $0 == 1 })
+          let source = ContentSegments(
+            "Source", labels: ["Folder", "Repository"],
+            selection: selection, in: context)
+          source.content?.identify("project-source")
+          return source
+        }))
+    form.append(
+      ObservedContent(
+        reading: { mode },
+        render: { mode in
+          switch mode {
+          case .none: return nil
+          case .folder: return workingDirectory(name: name, in: context)
+          case .repository: return repository(in: context)
+          }
+        }))
+    return form
   }
 
-  /// Folder: where the project's sessions start, picked on the host or made from its name.
-  private var workingDirectory: some View {
-    Section {
-      Toggle("Create a folder using the project name", isOn: $draft.createsFolder)
-        .accessibilityIdentifier("project-create-folder")
-      LabeledContent("Folder") {
-        HStack(spacing: Theme.Spacing.small) {
-          Text(folderShown)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .truncationMode(.middle)
-            .help(folderShown)
-          Button("Browse\u{2026}") { browsing = .workspace }
-            .disabled(draft.createsFolder || actions.browse == nil)
-            .accessibilityIdentifier("project-workspace-browse")
-        }
-      }
-    } header: {
-      Text("Working Directory")
-    } footer: {
-      Text("Optional. Sessions in this project start here.")
-    }
-    .sheet(item: $browsing) { browse in folderBrowser(browse) }
+  private enum Mode: Equatable {
+    case none, folder
+    case repository(ProjectRunChoice?)
   }
 
-  private var folderShown: String {
+  private var choice: ProjectRunChoice? { choices.first { $0.id == draft.targetID } }
+  private var mode: Mode {
+    if draft.startsFromRepository(choices) { return .repository(choice) }
+    return choice == nil ? .none : .folder
+  }
+
+  private func workingDirectory(
+    name: @escaping @MainActor () -> String, in context: NativeViewContext
+  )
+    -> NativeView
+  {
+    let directory = NativeStack(.vertical, spacing: Theme.Spacing.small)
+    directory.append(contentLabel("Working Directory", font: context.font(.headline)))
+    directory.append(
+      SidebarOption(
+        "Create a folder using the project name", value: $draft.createsFolder,
+        id: "project-create-folder", in: context))
+    let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+    row.append(contentLabel("Folder", font: context.font(.body)))
+    row.append(
+      ObservedContent(
+        reading: { folderShown(name()) },
+        render: { path in
+          let label = contentLabel(path, font: context.font(.body), color: .secondaryText, lines: 1)
+          label.lineBreakMode = .byTruncatingMiddle
+          label.explain(path)
+          return label
+        }), share: 1)
+    row.append(
+      ObservedContent(
+        reading: { draft.createsFolder },
+        render: { creates in
+          let browse = ContentAction("Browse…", in: context) {
+            browseFolder(working: true, in: context)
+          }
+          browse.isEnabled = !creates && actions.browse != nil && context.isEnabled
+          browse.identify("project-workspace-browse")
+          return browse
+        }))
+    directory.append(row)
+    directory.append(
+      contentLabel(
+        "Optional. Sessions in this project start here.",
+        font: context.font(.caption1), color: .secondaryText))
+    return directory
+  }
+
+  private func folderShown(_ displayed: String) -> String {
     if draft.createsFolder {
-      let name = projectName.trimmingCharacters(in: .whitespacesAndNewlines)
+      let name = displayed.trimmingCharacters(in: .whitespacesAndNewlines)
       return ProjectRepositoryDraft.join("~", name.isEmpty ? "Project name" : name)
     }
     return draft.workspace.isEmpty ? "Not selected" : draft.workspace
   }
 
-  @ViewBuilder private func folderBrowser(_ browse: Browse) -> some View {
-    if let hostID = draft.targetID, let load = actions.browse {
-      FolderBrowserView(
-        initialPath: browse == .workspace
-          ? (draft.workspace.isEmpty ? nil : draft.workspace) : draft.cloneParent,
-        load: { await load(hostID, $0) },
-        choose: { path in
-          switch browse {
-          case .workspace: draft.workspace = path
-          case .cloneParent:
-            draft.cloneParent = path
-            draft.destinationEdited = false
-            draft.destination = cloneDestination(draft.url)
-          }
-          browsing = nil
-        },
-        cancel: { browsing = nil })
+  private func browseFolder(working: Bool, in context: NativeViewContext) {
+    guard let host = draft.targetID, let browse = actions.browse else { return }
+    let workspace = draft.workspace.isEmpty ? nil : draft.workspace
+    _ = context.projectFolder(
+      host: host, initialPath: working ? workspace : draft.cloneParent,
+      browse: browse
+    ) { path in
+      guard host == draft.targetID else { return }
+      if working {
+        draft.workspace = path
+      } else {
+        draft.cloneParent = path
+        draft.destinationEdited = false
+        draft.destination = cloneDestination(draft.url)
+      }
     }
   }
 
-  /// The repository's folder inside the chosen parent.
   private func cloneDestination(_ url: String) -> String {
     guard let suggested = actions.cloneDestination?(url),
       let name = suggested.split(separator: "/").last
@@ -228,62 +253,100 @@ struct ProjectRepositoryFields: View {
     return ProjectRepositoryDraft.join(draft.cloneParent, String(name))
   }
 
-  private var repository: some View {
-    Section {
-      if let picker = actions.repositoryPicker, let pickerActions = actions.repositoryPickerActions
-      {
-        // As the web's SandboxRepositoryPicker: the caller's GitHub repositories or a URL.
+  private var location: NativeValue<String> {
+    NativeValue(
+      get: { draft.url },
+      set: { url in
+        guard draft.url != url else { return }
+        draft.url = url
+        if !draft.destinationEdited { draft.destination = cloneDestination(url) }
+      })
+  }
+
+  private func chooseRepository(_ section: NativeStack, in context: NativeViewContext) {
+    if let picker = actions.repositoryPicker, let change = actions.repositoryPickerActions {
+      let editor = RepositoryPickerSlot(frame: .zero)
+      let events = change { repositories in
+        location.value = repositories.first?.url ?? ""
+        draft.branch = repositories.first?.branch ?? ""
+      }
+      editor.observe(in: context) {
         let chosen =
           draft.url.isEmpty ? [] : [SandboxRepoChoice(url: draft.url, branch: draft.branch)]
-        SandboxRepositoriesEditor(
-          state: picker(chosen),
-          actions: pickerActions { repos in
-            draft.url = repos.first?.url ?? ""
-            draft.branch = repos.first?.branch ?? ""
-          })
-      } else {
-        TextField("Repository URL", text: $draft.url, prompt: Text("https://github.com/org/repo"))
-          .autocorrectionDisabled()
-          .accessibilityIdentifier("project-repository-url")
-        TextField("Branch", text: $draft.branch, prompt: Text("Default branch"))
-          .autocorrectionDisabled()
-          .accessibilityIdentifier("project-repository-branch")
+        return SandboxRepositoriesEditor(state: picker(chosen), actions: events)
       }
-      if !isSandbox {
-        HStack(spacing: Theme.Spacing.small) {
-          TextField(
-            "Clone into",
-            text: Binding(
-              get: { draft.destination },
-              set: {
-                draft.destination = $0
-                draft.destinationEdited = true
-              }),
-            prompt: Text("~/repository")
+      section.append(editor)
+    } else {
+      section.append(
+        context.projectField(
+          "Repository URL", prompt: "https://github.com/org/repo",
+          id: "project-repository-url", value: location))
+      section.append(
+        context.projectField(
+          "Branch", prompt: "Default branch",
+          id: "project-repository-branch", value: $draft.branch))
+    }
+  }
+
+  private func repository(in context: NativeViewContext) -> NativeView {
+    let section = NativeStack(.vertical, spacing: Theme.Spacing.small)
+    section.append(contentLabel("Repository", font: context.font(.headline)))
+    chooseRepository(section, in: context)
+    let sandbox = choice?.isSandbox == true
+    if !sandbox {
+      let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+      let value = NativeValue(
+        get: { draft.destination },
+        set: {
+          draft.destination = $0
+          draft.destinationEdited = true
+        })
+      row.append(
+        context.projectField(
+          "Clone into", prompt: "~/repository",
+          id: "project-clone-into", value: value), share: 1)
+      let browse = ContentAction("Browse…", in: context) {
+        browseFolder(working: false, in: context)
+      }
+      browse.isEnabled = context.isEnabled && actions.browse != nil
+      browse.identify("project-clone-browse")
+      row.append(browse)
+      section.append(row)
+    }
+    section.append(
+      ObservedContent(
+        reading: { actions.problem?(draft.url, draft.branch) },
+        render: { message in
+          guard let message else { return nil }
+          return contentLabel(
+            message, font: context.font(.callout), color: Theme.failure.resolve(in: context)
           )
-          .autocorrectionDisabled()
-          .accessibilityIdentifier("project-clone-into")
-          Button("Browse\u{2026}") { browsing = .cloneParent }
-            .disabled(actions.browse == nil)
-            .accessibilityIdentifier("project-clone-browse")
-        }
+          .named("project-repository-problem")
+        }))
+    let note =
+      sandbox
+      ? "Saved with this project. The repository will be prepared when you start a session."
+      : "Cloned onto \(choice?.title ?? "the host") before the project is saved."
+    section.append(contentLabel(note, font: context.font(.caption1), color: .secondaryText))
+    return section
+  }
+}
+
+/// A branch list or a late provider response updates the existing picker and its active text field.
+private final class RepositoryPickerSlot: NativeSlot {
+  private let observation = NativeObservation()
+
+  func observe(
+    in context: NativeViewContext, model: @escaping @MainActor () -> SandboxRepositoriesEditor
+  ) {
+    observation.observe { [weak self] in
+      guard let self else { return }
+      let editor = model()
+      if let content {
+        editor.update(content, in: context)
+      } else {
+        content = editor.makeView(in: context)
       }
-      if let problem = actions.problem?(draft.url, draft.branch) {
-        Text(problem).font(.callout).foregroundStyle(Theme.failure)
-          .accessibilityIdentifier("project-repository-problem")
-      }
-    } header: {
-      Text("Repository")
-    } footer: {
-      Text(
-        isSandbox
-          ? "Saved with this project. The repository will be prepared when you start a session."
-          : "Cloned onto \(choice?.title ?? "the host") before the project is saved.")
     }
-    .onChange(of: draft.url) { _, url in
-      guard !draft.destinationEdited else { return }
-      draft.destination = cloneDestination(url)
-    }
-    .sheet(item: $browsing) { browse in folderBrowser(browse) }
   }
 }

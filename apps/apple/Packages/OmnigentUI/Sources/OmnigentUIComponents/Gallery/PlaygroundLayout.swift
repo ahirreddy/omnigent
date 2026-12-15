@@ -1,144 +1,191 @@
-public import SwiftUI
+public import OmnigentPlatform
 
-/// The full app with sample data: the web-structured shell (sidebar and detail), the session
-/// page with its right panel, the new-session page, the Inbox and Canvas, plus the server
-/// settings, theme gallery and component gallery. Used by the playground app and the previews.
-public struct PlaygroundView: View {
-  @Bindable private var model: PlaygroundModel
-  private let slots: WorkspaceSlots
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
-  /// Creates the view.
-  /// - Parameters:
-  ///   - model: The playground state.
-  ///   - slots: Files and Changes content for the right panel.
+/// The full app with sample data, used by the playground app and previews.
+public struct PlaygroundView {
+  let model: PlaygroundModel
+  let slots: @MainActor () -> WorkspaceSlots
+
+  /// Pairs the sample workspace with a fixed set of workspace slots.
   public init(model: PlaygroundModel, slots: WorkspaceSlots = WorkspaceSlots()) {
     self.model = model
-    self.slots = slots
+    self.slots = { slots }
   }
 
-  /// The layout for the model's scenario.
-  public var body: some View {
-    Group {
-      switch model.scenario {
-      case .decisions:
-        DecisionPlayground()
-      case .tabs:
-        TabsPlayground()
-      case .tabSplit:
-        TabsPlayground(split: true)
-      case .subagents:
-        SubagentPlayground()
-      case .phoneReading:
-        PhoneReadingPlayground()
-      case .cliStyle:
-        NavigationStack { CLIPlayground() }
-      case .inboxTriage:
-        NavigationStack { InboxTriagePlayground() }
-      case .composer:
-        NavigationStack { ComposerPlayground() }
-      case .gallery:
-        GalleryCatalogView()
-      case .themes:
-        ThemeGalleryView()
-      case .serverSettings:
-        ServerSettingsView(
-          state: PreviewData.serverSettings, selectedServer: .constant("dbx"),
-          actions: ServerSettingsActions())
-      case .compact:
-        compactLayout
-      case .streaming, .terminal, .approvals, .longTranscript, .newSession, .inbox, .empty, .errors,
-        .palette:
-        shell
-      }
-    }
-    .commandPalette(
-      state: model.paletteState, actions: model.paletteActions,
-      initiallyPresented: model.scenario == .palette
-    )
-    .transcriptAppearance(model.preferences.transcript.appearance())
-    .omnigentTheme(model.preferences.theme, appearance: model.preferences.mode)
+  /// Reads the current workspace tabs as their selection or document list changes.
+  public init(model: PlaygroundModel, workspace: @escaping @MainActor () -> WorkspaceSlots) {
+    self.model = model
+    self.slots = workspace
   }
 
-  private var importSessions: @MainActor () -> Void { {} }
-
-  /// The app's shell with its titlebar tab strip, holding one tab for the shown destination.
-  private var shell: some View {
-    AppShell(
-      sidebar: model.sidebar, selection: $model.selection, searchText: $model.search,
-      actions: model.sidebarActions,
-      tabs: (model.shellTabs, TabActions(newTab: { model.selection = .newSession }))
-    ) { destination in
-      detail(destination)
-    }
+  /// Builds the playground workspace from the current sample data.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    PlaygroundRoot(self, in: context)
   }
 
-  @ViewBuilder
-  private func detail(_ destination: SidebarDestination?) -> some View {
-    switch destination {
-    case .newSession, .nestedSession, nil:
-      NewSessionPage(
-        draft: $model.startDraft, composer: model.startComposer, actions: model.startActions,
-        importSessions: model.sidebar.list.sessions.isEmpty ? importSessions : nil)
-    case .inbox:
-      InboxView(state: model.inbox, actions: model.inboxActions)
-    case .canvas:
-      CanvasView(
-        state: PreviewData.canvas(model.sidebar.list.sessions),
-        actions: CanvasActions { id in model.selection = .session(id) })
-    case .automations:
-      AutomationsView(state: PreviewData.automations, actions: AutomationsActions())
-    case .workflows:
-      WorkflowsView(state: PreviewData.workflows, actions: WorkflowsActions())
-    case .usage:
-      UsageView(state: PreviewData.usage, actions: UsageActions(formatCost: PreviewData.cost))
-    case .extensionPage:
-      ExtensionPageView(
-        state: PreviewData.extensionPage, channel: ExtensionFrameChannel(), actions: .inert)
-    case .grid:
-      ContentUnavailableView("Session Grid", systemImage: "square.grid.2x2")
-    case .project:
-      PreviewData.projectBoard { id in model.selection = .session(id) }
-    case .session:
-      conversation
-    }
-  }
-
-  private var conversation: some View {
-    ConversationScreen(
-      state: model.conversation, composer: model.composer, draft: $model.draft,
-      showsInspector: $model.showsInspector, inspectorTab: $model.inspectorTab, mode: $model.mode,
-      fork: $model.fork, actions: model.conversationActions,
-      composerActions: model.composerActions,
-      extras: ConversationExtras(
-        sessionActions: model.sidebarActions.sessions, slots: slots,
-        share: (model.share, model.shareActions), forkActions: model.forkActions)
-    ) {
-      TerminalPlaceholderView(harness: model.conversation.header.settings?.harness)
-    }
-  }
-
-  private var compactLayout: some View {
-    HStack {
-      Spacer(minLength: 0)
-      NavigationStack {
-        conversation
-      }
-      .layoutWidth(.compact)
-      .environment(\.horizontalSizeClass, .compact)
-      .environment(\.composerLayoutStyle, .touch)
-      .frame(width: 390)
-      .clipShape(RoundedRectangle(cornerRadius: 36, style: .continuous))
-      .overlay {
-        RoundedRectangle(cornerRadius: 36, style: .continuous).strokeBorder(
-          .separator, lineWidth: 2)
-      }
-      .padding(24)
-      Spacer(minLength: 0)
-    }
-    .background(.background.secondary)
+  /// Applies the latest workspace model and slots to the existing playground.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? PlaygroundRoot)?.apply(self, in: context)
   }
 }
 
+private final class PlaygroundRoot: NativeSlot {
+  private struct Snapshot: Equatable {
+    let scenario: PlaygroundScenario
+    let theme: OmnigentTheme
+    let mode: AppearancePreference
+    let transcript: TranscriptAppearance
+  }
+
+  private let observation = NativeObservation()
+  private var configuration: PlaygroundView
+  private var context: NativeViewContext
+  private var showPalette = false
+  private var active: PlaygroundScenario?
+
+  init(_ configuration: PlaygroundView, in context: NativeViewContext) {
+    self.configuration = configuration
+    self.context = context
+    super.init(frame: .zero)
+    attachmentDidChange = { [weak self] attached in
+      if attached { self?.presentInitialPalette() }
+    }
+    apply(configuration, in: context)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  func apply(_ input: PlaygroundView, in context: NativeViewContext) {
+    configuration = input
+    observation.bind {
+      let preferences = input.model.preferences
+      return Snapshot(
+        scenario: input.model.scenario, theme: preferences.theme,
+        mode: preferences.mode, transcript: preferences.transcript.appearance())
+    } update: { [weak self] snapshot in
+      guard let self else { return }
+      self.context = context
+      self.context.presentationAnchor = self
+      self.context.omnigentTheme = snapshot.theme
+      self.context.appearanceSettings(input.model.preferences)
+      if let scheme = snapshot.mode.colorScheme { self.context.colorScheme = scheme }
+      #if os(macOS)
+        self.appearance = snapshot.mode.colorScheme.flatMap {
+          NSAppearance(named: $0 == .dark ? .darkAqua : .aqua)
+        }
+      #else
+        self.overrideUserInterfaceStyle =
+          snapshot.mode.colorScheme.map { $0 == .dark ? .dark : .light } ?? .unspecified
+      #endif
+      self.showPalette = snapshot.scenario == .palette && self.active != .palette
+      self.active = snapshot.scenario
+      self.content = self.page(snapshot.scenario)
+      self.presentInitialPalette()
+    }
+  }
+
+  private func page(_ scenario: PlaygroundScenario) -> NativeView {
+    switch scenario {
+    case .decisions: return DecisionPlayground().makeView(in: context)
+    case .tabs: return TabsPlayground().makeView(in: context)
+    case .tabSplit: return TabsPlayground(split: true).makeView(in: context)
+    case .subagents: return SubagentPlayground().makeView(in: context)
+    case .phoneReading: return PhoneReadingPlayground().makeView(in: context)
+    case .cliStyle: return CLIPlayground().makeView(in: context)
+    case .inboxTriage: return InboxTriagePlayground().makeView(in: context)
+    case .composer: return ComposerPlayground().makeView(in: context)
+    default: return scenarioPage(scenario)
+    }
+  }
+
+  private func scenarioPage(_ scenario: PlaygroundScenario) -> NativeView {
+    switch scenario {
+    case .gallery: return GalleryCatalogView().makeView(in: context)
+    case .themes: return ThemeGalleryView().makeView(in: context)
+    case .serverSettings:
+      return ServerSettingsView(
+        state: PreviewData.serverSettings, selectedServer: .local("dbx"),
+        actions: ServerSettingsActions()
+      ).makeView(in: context)
+    case .compact:
+      return compactPage()
+    default: return shell()
+    }
+  }
+
+  private func shell() -> NativeView {
+    let model = configuration.model
+    let slots = configuration.slots
+    let values = NativeValue.constant(model)
+    let tabs = ShellTabs(
+      isShown: { true },
+      content: {
+        (model.shellTabs, TabActions(newTab: { model.selection = .newSession }))
+      })
+    let page = AppShell(
+      sidebar: { model.sidebar }, selection: values.selection, searchText: { values.search },
+      actions: model.sidebarActions, tabs: tabs,
+      updateDetail: { view, environment in
+        (view as? PlaygroundDestination)?.update(in: environment)
+      },
+      detail: { environment in
+        PlaygroundDestination(model: model, slots: slots, in: environment)
+      })
+    return page.makeView(in: context)
+  }
+
+  private func compactPage() -> NativeView {
+    var environment = context
+    environment.layoutWidth = .compact
+    environment.composerLayoutStyle = .touch
+    let sample = PlaygroundDestination(
+      model: configuration.model, slots: configuration.slots, in: environment)
+    let area = ContentColumn(sample, maximum: 390, insets: .init(24))
+    #if os(iOS)
+      sample.traitOverrides.horizontalSizeClass = .compact
+    #endif
+    sample.catalogLayer.cornerRadius = 36
+    sample.catalogLayer.masksToBounds = true
+    sample.catalogLayer.borderWidth = 2
+    sample.catalogLayer.borderColor = NativeColor.secondaryText.withAlphaComponent(0.5).cgColor
+    return area
+  }
+
+  private func presentInitialPalette() {
+    guard showPalette, contentIsAttached else { return }
+    showPalette = false
+    Task { @MainActor [weak self] in self?.presentPalette() }
+  }
+
+  @objc private func presentPalette() {
+    let model = configuration.model
+    context.presentSheet("Command Palette", size: .init(width: 640, height: 540)) { context in
+      model.palette(in: context)
+    }
+  }
+
+  #if os(macOS)
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+      if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+        event.charactersIgnoringModifiers == "k"
+      {
+        presentPalette()
+        return true
+      }
+      return super.performKeyEquivalent(with: event)
+    }
+  #else
+    override var keyCommands: [UIKeyCommand] {
+      [UIKeyCommand(input: "k", modifierFlags: .command, action: #selector(presentPalette))]
+    }
+  #endif
+}
 extension PlaygroundModel {
   /// The shell's one tab: the shown session (its status line as the tooltip), the new-session
   /// page, the Inbox or the Canvas.
@@ -171,76 +218,5 @@ extension PlaygroundModel {
       tab = TabItemState(id: "shell", kind: .newSession, title: "New Session")
     }
     return TabsState(tabs: [tab], selectedID: tab.id)
-  }
-}
-
-/// Every built-in theme side by side, light and dark: sidebar tint, canvas, accent, brand
-/// accent, link and status samples.
-public struct ThemeGalleryView: View {
-  /// Creates the gallery.
-  public init() {}
-
-  /// The gallery.
-  public var body: some View {
-    ScrollView {
-      LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 16)], spacing: 16) {
-        ForEach(OmnigentTheme.builtIn + [CustomTheme.default.theme()]) { theme in
-          VStack(alignment: .leading, spacing: 6) {
-            Text(theme.name).font(.headline)
-            Text(theme.blurb).font(.caption).foregroundStyle(.secondary)
-            HStack(spacing: 8) {
-              ThemeSample(theme: theme).environment(\.colorScheme, .light)
-              ThemeSample(theme: theme).environment(\.colorScheme, .dark)
-            }
-          }
-        }
-      }
-      .padding(20)
-    }
-    .navigationTitle("Themes")
-  }
-}
-
-private struct ThemeSample: View {
-  let theme: OmnigentTheme
-
-  var body: some View {
-    HStack(spacing: 0) {
-      VStack(alignment: .leading, spacing: 6) {
-        Label("New session", systemImage: "plus.bubble").font(.caption)
-        HStack {
-          Text("Session").font(.caption)
-          Spacer()
-          Circle().fill(Theme.unread).frame(width: 6, height: 6)
-        }
-        Text("Needs you")
-          .font(.caption2.weight(.semibold))
-          .foregroundStyle(Theme.brandAccent)
-          .padding(.horizontal, 5)
-          .background(Theme.brandAccent.opacity(0.15), in: Capsule())
-      }
-      .padding(8)
-      .frame(width: 110, alignment: .topLeading)
-      .frame(maxHeight: .infinity, alignment: .top)
-      .themeSidebar()
-      VStack(alignment: .leading, spacing: 6) {
-        Text("Worked for 1m 46s").font(.caption).foregroundStyle(.secondary)
-        Text("Links look like this.").font(.caption).foregroundStyle(Theme.link)
-        HStack(spacing: 4) {
-          Button("Share") {}.buttonStyle(.bordered).controlSize(.small)
-          Button("Send") {}.primaryActionStyle().controlSize(.small)
-          Circle().fill(Theme.success).frame(width: 7, height: 7)
-          Circle().fill(Theme.warning).frame(width: 7, height: 7)
-          Circle().fill(Theme.failure).frame(width: 7, height: 7)
-        }
-      }
-      .padding(8)
-      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-      .themeCanvas()
-    }
-    .frame(height: 110)
-    .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.medium))
-    .overlay { RoundedRectangle(cornerRadius: Theme.Radius.medium).strokeBorder(.separator) }
-    .omnigentTheme(theme)
   }
 }

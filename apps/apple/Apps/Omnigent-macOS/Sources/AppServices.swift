@@ -174,9 +174,13 @@ final class AppServices {
     }
   }
 
+}
+
+extension AppServices {
   /// The app is quitting: save every window's tabs and the composer drafts now.
   func willTerminate() {
     isTerminating = true
+    if !isDemo { recentServers.rememberLastWindow(in: desktop.registry) }
     tabPersistence?.flush()
     flushDrafts()
   }

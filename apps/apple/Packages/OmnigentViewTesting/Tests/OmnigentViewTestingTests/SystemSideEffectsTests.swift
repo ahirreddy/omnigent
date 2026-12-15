@@ -1,39 +1,37 @@
 #if os(macOS)
   import AppKit
   import CoreGraphics
-  import SwiftUI
   import Testing
 
   @testable import OmnigentViewTesting
 
-  /// A view that presents each kind of modal from a default-style button.
-  private struct Presenter: View {
-    @State private var showsSheet = false
-    @State private var showsDialog = false
-    @State private var showsAlert = false
-    let log: (String) -> Void
-
-    var body: some View {
-      VStack(spacing: 0) {
-        Button("Sheet") { showsSheet = true }.frame(height: 40)
-        Button("Dialog") { showsDialog = true }.frame(height: 40)
-        Button("Alert") { showsAlert = true }.frame(height: 40)
-        Menu("Menu") { Button("Item") { log("item") } }.frame(height: 40)
+  @MainActor
+  private func presenter(log: @escaping (String) -> Void) -> NSView {
+    let present = EventButton("Sheet")
+    present.performAction = { sender in
+      let sheet = NSPanel(
+        contentRect: CGRect(x: 0, y: 0, width: 160, height: 80), styleMask: [.titled],
+        backing: .buffered, defer: false)
+      sheet.isReleasedWhenClosed = false
+      sheet.contentView = EventButton("Close") { [weak sheet] in
+        guard let sheet else { return }
+        log("close")
+        sheet.sheetParent?.endSheet(sheet)
       }
-      .sheet(isPresented: $showsSheet) {
-        Button("Close") {
-          log("close")
-          showsSheet = false
-        }
-        .frame(width: 200, height: 100)
-      }
-      .confirmationDialog("Sure?", isPresented: $showsDialog) {
-        Button("Do it") { log("dialog") }
-      }
-      .alert("Careful", isPresented: $showsAlert) {
-        Button("OK") { log("alert") }
-      }
+      unsafe sender.window?.beginSheet(sheet)
     }
+    let warning = EventButton("Alert")
+    warning.performAction = { sender in
+      guard let parent = unsafe sender.window else { return }
+      let alert = NSAlert()
+      alert.messageText = "Careful"
+      alert.addButton(withTitle: "OK")
+      alert.beginSheetModal(for: parent) { _ in log("alert") }
+    }
+    return EventColumn([
+      present, confirmationButton("Dialog") { log("dialog") }, warning,
+      menuButton("Menu") { log("item") },
+    ])
   }
 
   /// Records the titles of the menu items sent to it.
@@ -164,7 +162,7 @@
     @Test("sheets, dialogs, alerts and menus never become visible", .timeLimit(.minutes(1)))
     func invisibleModals() throws {
       var log: [String] = []
-      let screen = OffscreenWindow(Presenter { log.append($0) }, width: 200, height: 200)
+      let screen = OffscreenWindow(presenter { log.append($0) }, width: 200, height: 200)
       defer { screen.close() }
       #expect(visibleWindows().isEmpty)
       #expect(screen.window.alphaValue == 0)
@@ -198,7 +196,7 @@
       }
       RunLoop.main.add(sample, forMode: .common)
       defer { sample.invalidate() }
-      let menu = try screen.openMenu(CGPoint(x: 100, y: 160))
+      let menu = try screen.openMenu(CGPoint(x: 100, y: 140))
       #expect(menu.items.map(\.title).contains("Item"))
       #expect(seenDuringMenu.isEmpty, "\(seenDuringMenu)")
     }
@@ -214,7 +212,7 @@
 
     @Test("an alert sheet can open for real, unseen, and answers with the button pressed")
     func realAlertSheet() throws {
-      let screen = OffscreenWindow(Text("Page"), width: 300, height: 200)
+      let screen = OffscreenWindow(NSTextField(labelWithString: "Page"), width: 300, height: 200)
       defer {
         screen.close()
         SystemSideEffects.reset()

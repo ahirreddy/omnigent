@@ -1,6 +1,6 @@
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   import UIKit
 
@@ -8,7 +8,7 @@
   @testable import OmnigentUITestSupport
 
   extension TranscriptCollectionTextInputTests {
-    private func inlineTable(_ transform: (inout EnvironmentValues) -> Void = { _ in }) throws
+    private func inlineTable(_ transform: (inout NativeViewContext) -> Void = { _ in }) throws
       -> (MessageTextTableControls, InProcessWindow)
     {
       let (row, window) = try shownTextRow(
@@ -22,7 +22,7 @@
       return (controls, window)
     }
 
-    private final class PresentationHost: UIHostingController<AnyView> {
+    private final class PresentationHost: UIViewController {
       var exported: UIDocumentPickerViewController?
 
       override func present(
@@ -40,12 +40,9 @@
       conversation.state.rows.insert(
         TranscriptFixture.answer("grid", "| A | B |\n| --- | --- |\n| 1 | 2 |", responseID: "grid"),
         at: 0)
-      let root = TableTranscriptView(
-        state: conversation.state, liveRows: nil, actions: .init(), scrollToLatestRequest: 0
-      )
-      .environment(\.messageTextRenderer, .textKit)
-      .environment(\.layoutWidth, .compact)
-      let host = PresentationHost(rootView: AnyView(root))
+      let host = PresentationHost()
+      host.view = TranscriptView(state: conversation.state)
+        .makeView(in: NativeViewContext().setting(\.layoutWidth, .compact))
       let window = try InProcessWindow(controller: host)
       await window.settle()
       let controls = try #require(window.views(MessageTextTableControls.self).first)
@@ -68,9 +65,8 @@
     func tableColumnsAfterResize() throws {
       var visited: [URL] = []
       let style = textRowStyle { values in
-        values.openURL = OpenURLAction { url in
+        values.openURL = { url in
           visited.append(url)
-          return .handled
         }
       }
       let source =
@@ -195,7 +191,7 @@
         copy.sendAction(action)
         #expect(UIPasteboard.general.string == expected)
       }
-      let (larger, second) = try inlineTable { $0.dynamicTypeSize = .accessibility1 }
+      let (larger, second) = try inlineTable { $0.dynamicTypeSize = .init(.accessibilityMedium) }
       defer { second.close() }
       let smallIcon = try #require(copy.currentImage)
       let largeIcon = try #require(larger.buttons[.copy]?.currentImage)

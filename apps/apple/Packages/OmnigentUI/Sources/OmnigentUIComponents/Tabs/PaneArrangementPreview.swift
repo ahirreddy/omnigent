@@ -1,4 +1,4 @@
-import SwiftUI
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
@@ -18,16 +18,20 @@ struct PaneArrangementPreview {
 }
 
 #if os(macOS)
-  extension PaneArrangementPreview: NSViewRepresentable {
-    func makeNSView(context: Context) -> PanePreviewView { PanePreviewView(frame: .zero) }
-    func updateNSView(_ view: PanePreviewView, context: Context) {
+  extension PaneArrangementPreview: NativeControlConfiguration {
+    typealias Coordinator = Void
+    typealias Control = PanePreviewView
+    func makeControl(context: Context) -> PanePreviewView { PanePreviewView(frame: .zero) }
+    func refresh(_ view: PanePreviewView, context: Context) {
       view.show(self, in: context.environment)
     }
   }
 #else
-  extension PaneArrangementPreview: UIViewRepresentable {
-    func makeUIView(context: Context) -> PanePreviewView { PanePreviewView(frame: .zero) }
-    func updateUIView(_ view: PanePreviewView, context: Context) {
+  extension PaneArrangementPreview: NativeControlConfiguration {
+    typealias Coordinator = Void
+    typealias Control = PanePreviewView
+    func makeControl(context: Context) -> PanePreviewView { PanePreviewView(frame: .zero) }
+    func refresh(_ view: PanePreviewView, context: Context) {
       view.show(self, in: context.environment)
     }
   }
@@ -60,7 +64,7 @@ final class PanePreviewView: PanePreviewViewBase {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-  func show(_ preview: PaneArrangementPreview, in environment: EnvironmentValues) {
+  func show(_ preview: PaneArrangementPreview, in environment: NativeViewContext) {
     select = preview.select
     move = preview.move
     let keys = preview.layout.keys

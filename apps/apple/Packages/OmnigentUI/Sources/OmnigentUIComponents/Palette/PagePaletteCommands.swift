@@ -1,5 +1,11 @@
 import Foundation
-public import SwiftUI
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// An action a visible page contributes to QuickPick, using the handler from its own control.
 public struct PagePaletteAction {
@@ -46,16 +52,52 @@ final class PagePaletteSource: Equatable {
   }
 }
 
-enum PagePalettePreference: PreferenceKey {
-  static let defaultValue: [PagePaletteSource] = []
-  static func reduce(value: inout [PagePaletteSource], nextValue: () -> [PagePaletteSource]) {
-    value += nextValue()
-  }
-}
-
 /// The sources physically mounted in this window. A closed or hidden page loses its actions.
 final class PagePaletteSources {
-  var visible: [PagePaletteSource] = []
+  private var providers: [PagePaletteSource] = []
+  private var pages: [Page] = []
+  var windowSessions: PagePaletteSource?
+
+  private struct Page {
+    weak var view: NativeView?
+    let source: PagePaletteSource
+
+    var isVisible: Bool {
+      #if os(macOS)
+        guard let view, unsafe view.window != nil else { return false }
+        return !view.isHiddenOrHasHiddenAncestor
+      #else
+        guard view?.window != nil else { return false }
+        var ancestor = view
+        while let current = ancestor {
+          if current.isHidden || current.alpha == 0 { return false }
+          ancestor = current.superview
+        }
+        return true
+      #endif
+    }
+  }
+
+  var visible: [PagePaletteSource] {
+    get {
+      pages.removeAll { $0.view == nil }
+      return providers + pages.filter(\.isVisible).map(\.source)
+        + [windowSessions].compactMap { $0 }
+    }
+    set { providers = newValue }
+  }
+
+  func update(_ view: NativeView, actions: (@MainActor () -> [PagePaletteAction])?) {
+    pages.removeAll { $0.view == nil || ($0.view === view && actions == nil) }
+    guard let actions else { return }
+    if let page = pages.first(where: { $0.view === view }) {
+      page.source.actions = actions
+    } else {
+      let source = PagePaletteSource()
+      source.actions = actions
+      pages.append(Page(view: view, source: source))
+    }
+  }
 
   func entries(for state: PaletteViewState) -> [PaletteEntry] {
     guard state.quickPickAvailable, state.usesFuzzySearch else { return [] }
@@ -82,34 +124,21 @@ final class PagePaletteSources {
   }
 }
 
-extension View {
-  /// Offers the page's actions while it is the visible, focused pane.
-  public func pagePaletteActions(_ actions: @escaping @MainActor () -> [PagePaletteAction])
-    -> some View
-  {
-    modifier(PagePalettePublisher(actions: actions))
+extension NativeViewContext {
+  var pagePaletteSources: PagePaletteSources? {
+    get { self[PaletteSourceKey.self] }
+    set { self[PaletteSourceKey.self] = newValue }
   }
 
-  func sessionPaletteSource(_ actions: @escaping @MainActor (String) -> [PagePaletteAction])
-    -> some View
-  {
-    modifier(PagePalettePublisher(actions: { [] }, sessionActions: actions))
+  private enum PaletteSourceKey: NativeContextKey {
+    static let defaultValue: PagePaletteSources? = nil
   }
-}
 
-private struct PagePalettePublisher: ViewModifier {
-  let actions: @MainActor () -> [PagePaletteAction]
-  var sessionActions: (@MainActor (String) -> [PagePaletteAction])?
-  @State private var source = PagePaletteSource()
-  @Environment(\.isTabContentHidden) private var isHidden
-  @Environment(\.isActiveTabPane) private var isActivePane
-
-  func body(content: Content) -> some View {
-    source.actions = actions
-    source.sessionActions = sessionActions
-    let visible = !isHidden && isActivePane
-    return content.transformPreference(PagePalettePreference.self) { sources in
-      if visible { sources.append(source) }
-    }
+  /// Offers actions while the view is mounted in the active pane. Capture view owners weakly.
+  public func pagePaletteActions(
+    on view: NativeView, _ actions: @escaping @MainActor () -> [PagePaletteAction]
+  ) {
+    let active = isActiveTabPane && !isTabContentHidden
+    pagePaletteSources?.update(view, actions: active ? actions : nil)
   }
 }

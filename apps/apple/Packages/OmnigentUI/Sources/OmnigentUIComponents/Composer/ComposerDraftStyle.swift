@@ -1,5 +1,3 @@
-import SwiftUI
-
 #if os(macOS)
   import AppKit
 #elseif os(iOS)
@@ -19,10 +17,6 @@ struct ComposerDraftStyle: Equatable {
   let leading: CGFloat
   let lineHeight: CGFloat
   var cli: CLIColors?
-
-  var font: Font {
-    .system(size: fontSize, design: cli == nil ? .default : .monospaced)
-  }
 
   #if os(macOS) || os(iOS)
     var nativeFont: PlatformFont {

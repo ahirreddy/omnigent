@@ -1,6 +1,6 @@
 #if os(iOS)
-  public import SwiftUI
-  import UIKit
+  public import OmnigentPlatform
+  public import UIKit
 
   /// The last visible pane pictures for one connected window and signed-in viewer.
   @MainActor
@@ -134,41 +134,24 @@
     }
   }
 
-  extension EnvironmentValues {
+  extension NativeViewContext {
     /// The active window's account-scoped tab overview pictures.
-    @Entry public var tabPreviewCapture: TabPreviewCapture?
-  }
+    public var tabPreviewCapture: TabPreviewCapture? {
+      get { self[TabPreviewCaptureOption.self] }
+      set { self[TabPreviewCaptureOption.self] = newValue }
+    }
 
-  extension View {
-    /// Marks the on-screen bounds eligible for this tab's overview picture.
-    /// - Parameters:
-    ///   - id: The stable tab ID.
-    ///   - allowed: Whether this content is eligible for a picture.
-    /// - Returns: The tab with its visible preview source.
-    public func tabPreviewSource(_ id: String, allowed: Bool) -> some View {
-      background {
-        TabPreviewSource(id: id, allowed: allowed).allowsHitTesting(false).accessibilityHidden(true)
-      }
+    private enum TabPreviewCaptureOption: NativeContextKey {
+      static let defaultValue: TabPreviewCapture? = nil
     }
   }
 
-  private struct TabPreviewSource: UIViewRepresentable {
-    let id: String
-    let allowed: Bool
-    @Environment(\.tabPreviewCapture) var capture
-    @Environment(\.isActiveTabPane) var focused
-    @Environment(\.isTabContentHidden) var hidden
-
-    func makeUIView(context: Context) -> UIView {
-      let view = UIView()
-      view.isUserInteractionEnabled = false
-      return view
-    }
-
-    func updateUIView(_ view: UIView, context: Context) {
-      guard let capture else { return }
+  extension NativeViewContext {
+    /// Only the focused, visible pane can contribute a picture. Forget content that became private.
+    public func registerTabPreview(of view: UIView, id: String, allowed: Bool) {
+      guard let capture = tabPreviewCapture else { return }
       if !allowed { capture.forget(id) }
-      capture.register(view, id: id, visible: allowed && focused && !hidden)
+      capture.register(view, id: id, visible: allowed && isActiveTabPane && !isTabContentHidden)
     }
   }
 #endif

@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -19,12 +19,8 @@
         rows: (0..<30).map { [AttributedString("Row \($0)"), "Notes", "Ready"] },
         alignments: [.leading, .center, .trailing])
       let log = HostLog()
-      let view = MarkdownTableControlsRow(table: table).environment(
-        \.openURL,
-        OpenURLAction {
-          log.add($0.absoluteString)
-          return .handled
-        })
+      let context = NativeViewContext().setting(\.openURL, { log.add($0.absoluteString) })
+      let view = MarkdownTableBlock(table: table).makeView(in: context)
       let screen = OffscreenWindow(view, width: 480, height: 280)
       defer { screen.close() }
       let expand = try #require(button("expand", in: screen))
@@ -63,7 +59,7 @@
     func expandedExports() async throws {
       SystemSideEffects.reset()
       let table = MarkdownTable(header: ["City"], rows: [["Portland, OR"]], alignments: [.leading])
-      let screen = OffscreenWindow(MarkdownTableControlsRow(table: table))
+      let screen = OffscreenWindow(MarkdownTableBlock(table: table).makeView(in: .init()))
       defer { screen.close() }
       let expand = try #require(button("expand", in: screen))
       try screen.click(expand)
@@ -86,22 +82,27 @@
       #expect(screen.activeWindow === panel)
     }
 
-    @Test("Expanded file citations keep their Markdown renderer")
-    func citationFallback() throws {
+    @Test("Expanded tables preserve selectable file citations")
+    func citationSelection() throws {
       var cite = AttributedString("Sources/Guide.swift")
       cite[WorkspacePathAttribute.self] = "Sources/Guide.swift"
       let table = MarkdownTable(header: ["File"], rows: [[cite]], alignments: [.leading])
-      let screen = OffscreenWindow(MarkdownTableControlsRow(table: table))
+      let screen = OffscreenWindow(MarkdownTableBlock(table: table).makeView(in: .init()))
       defer { screen.close() }
       let expand = try #require(button("expand", in: screen))
       try screen.click(expand)
       #expect(screen.activeWindow !== screen.window)
-      #expect(!(screen.activeWindow is MacExpandedMarkdownTable))
+      #expect(screen.activeWindow is MacExpandedMarkdownTable)
+      let field = try #require(
+        screen.allViews.compactMap { $0 as? NSTextField }.first {
+          $0.stringValue == "Sources/Guide.swift"
+        })
+      #expect(field.isSelectable && !field.isEditable)
       try screen.press(keyCode: 53, characters: "\u{1b}")
     }
 
     private func clickLink(
-      _ url: URL, in heading: NSTextField, panel: NSPanel, screen: OffscreenWindow<some View>
+      _ url: URL, in heading: NSTextField, panel: NSPanel, screen: OffscreenWindow<NSView>
     ) throws {
       let link = try #require(
         heading.cell?.accessibilityChildren()?.compactMap { $0 as? any NSAccessibilityProtocol }
@@ -111,7 +112,7 @@
       try screen.click(CGPoint(x: rect.midX, y: rect.midY))
     }
 
-    private func button(_ name: String, in screen: OffscreenWindow<some View>) -> NSButton? {
+    private func button(_ name: String, in screen: OffscreenWindow<NSView>) -> NSButton? {
       screen.allViews.compactMap { $0 as? NSButton }.first {
         $0.accessibilityIdentifier() == "markdown.table.\(name)"
       }

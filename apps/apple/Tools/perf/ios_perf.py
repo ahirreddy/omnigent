@@ -13,10 +13,8 @@ apps/apple/docs/performance.md.
 
 Scenarios: open, switch, scroll, type, stream, list-scroll, search, keyboard, rotate,
 sidebar, settings, usage, panel, new-session, browser (after open). ``--sample`` also runs
-``sample`` on each. ``--lists stack,table,text`` compares transcript lists in one job: each run
-launches once per list (``-omnigent:transcript-list <list>``; ``table`` is the collection with
-SwiftUI rows, ``text`` the default, settled messages drawn as text rows), and the medians are
-per list.
+``sample`` on each. ``--lists rich,styled,plain`` compares output renderings in the native
+collection, with one launch and separate medians for each rendering.
 Each scenario reports the main thread's CPU (``main_cpu_ms`` from ``ps``, ``cpu`` from the
 app) and its run-loop pass times (``loop.*``, FrameMonitor's RunLoopPassStats).
 """
@@ -45,16 +43,26 @@ PREDICATE = 'subsystem == "ai.omnigent.perf"'
 QUIET_MS_PER_S = 100.0
 
 
-# The launch arguments of the transcript lists ``--lists`` names; another name is a list itself.
-LIST_ARGS = {
-    "table": ["-omnigent:transcript-list", "table", "-omnigent:message-text", "swiftui"],
-    "text": ["-omnigent:transcript-list", "table", "-omnigent:message-text", "textkit"],
-}
+def list_args(name: str, style: str = "chat") -> list[str]:
+    """Select the output rendering for the active style in TranscriptPreferences."""
+    if name == "text":
+        name = "styled" if style == "cli" else "rich"
+    if name not in ("rich", "styled", "plain"):
+        raise ValueError(
+            f"unsupported transcript preset {name!r}: stack and hosted table rows were removed. "
+            "Compare native collection output with rich,styled,plain."
+        )
+    return [f"-omnigent:{style}-output-rendering", name]
 
 
-def list_args(name: str) -> list[str]:
-    """The launch arguments that show transcript list ``name``."""
-    return LIST_ARGS.get(name, ["-omnigent:transcript-list", name])
+def rendering_variants(names: str | None, style: str) -> list[tuple[str, list[str]]]:
+    """Validate the requested comparisons before starting a simulator log stream."""
+    if not names:
+        return [("", [])]
+    variants = [(name, list_args(name, style)) for name in names.split(",")]
+    if len({tuple(args) for _, args in variants}) != len(variants):
+        raise ValueError("--lists must name distinct output renderings")
+    return variants
 
 
 def long_session(index: int) -> str:
@@ -133,7 +141,7 @@ class LogStream:
 class Device:
     def __init__(self, udid: str, style: str, sample: bool) -> None:
         self.udid, self.style, self.sample_on = udid, style, sample
-        # Launch arguments every launch adds, such as the transcript list.
+        # Launch arguments every launch adds, such as the output rendering.
         self.launch_args: list[str] = []
         self.log = LogStream(udid)
         self.log.start()
@@ -463,29 +471,36 @@ def main() -> None:
     )
     parser.add_argument("--sample", action="store_true")
     parser.add_argument(
-        "--lists", help="transcript lists to compare, comma-separated (stack,table,text)"
+        "--lists",
+        help="output renderings to compare (rich,styled,plain). "
+        "text selects the style's native default (chat rich, CLI styled)",
     )
     options = parser.parse_args()
+    try:
+        lists = rendering_variants(options.lists, options.style)
+    except ValueError as error:
+        parser.error(str(error))
     device = Device(options.udid, options.style, options.sample)
-    if options.command == "launch":
-        repeat(options.runs, lambda: {"launch": launch_scenario(device)})
-        return
     names = (
         options.scenarios
         if options.command == "run"
         else SUITE + (IPAD_EXTRA if options.ipad else [])
     )
     transcript = options.transcript or (2 if options.ipad else 1)
-    lists = options.lists.split(",") if options.lists else [None]
 
     def run_lists() -> dict[str, dict[str, float]]:
         results: dict[str, dict[str, float]] = {}
-        for transcript_list in lists:
-            device.launch_args = list_args(transcript_list) if transcript_list else []
-            if transcript_list:
-                print(f" list {transcript_list}")
-            for name, stats in scenarios(device, names, options.ipad, transcript).items():
-                results[f"{name} [{transcript_list}]" if transcript_list else name] = stats
+        for rendering, args in lists:
+            device.launch_args = args
+            if rendering:
+                print(f" rendering {rendering}")
+            measurements = (
+                {"launch": launch_scenario(device)}
+                if options.command == "launch"
+                else scenarios(device, names, options.ipad, transcript)
+            )
+            for name, stats in measurements.items():
+                results[f"{name} [{rendering}]" if rendering else name] = stats
         return results
 
     repeat(options.runs, run_lists)

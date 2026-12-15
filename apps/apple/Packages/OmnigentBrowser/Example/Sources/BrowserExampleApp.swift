@@ -2,26 +2,74 @@ internal import AppKit
 internal import Foundation
 internal import OmnigentBrowser
 internal import OmnigentBrowserChromium
-internal import SwiftUI
 
 /// Sample host for the OmnigentBrowser engines.
 ///
 /// Arguments: `--engine chromium|system` overrides the stored choice for this launch,
 /// `--screenshot <path>` writes a PNG of the window once the page loads and then quits.
 @main
-struct BrowserExampleApp: App {
-  @State private var model = ExampleModel()
+final class BrowserExampleApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
+  private var windows: [NSWindow: ExampleModel] = [:]
 
-  var body: some Scene {
-    WindowGroup("Omnigent Browser Example") {
-      BrowserView(controller: model.controller)
-        .frame(minWidth: 960, minHeight: 640)
-        .task { await model.runScreenshotIfRequested() }
-    }
+  static func main() {
+    let app = NSApplication.shared
+    let delegate = BrowserExampleApp()
+    app.delegate = delegate
+    withExtendedLifetime(delegate) { app.run() }
+  }
+
+  func applicationDidFinishLaunching(_ notification: Notification) {
+    let menu = NSMenu()
+    let application = NSMenu()
+    application.addItem(
+      withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    menu.addItem(withTitle: "", action: nil, keyEquivalent: "").submenu = application
+    let file = NSMenu(title: "File")
+    file.addItem(withTitle: "New Window", action: #selector(newWindow), keyEquivalent: "n").target =
+      self
+    file.addItem(
+      withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+    menu.addItem(withTitle: "", action: nil, keyEquivalent: "").submenu = file
+    let edit = NSMenu(title: "Edit")
+    edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+    edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+    edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+    edit.addItem(
+      withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+    menu.addItem(withTitle: "", action: nil, keyEquivalent: "").submenu = edit
+    NSApp.mainMenu = menu
+    newWindow()
+  }
+
+  @objc private func newWindow() {
+    let model = ExampleModel()
+    let window = NSWindow(
+      contentRect: CGRect(x: 0, y: 0, width: 960, height: 640),
+      styleMask: [.titled, .resizable, .closable, .miniaturizable], backing: .buffered, defer: false
+    )
+    windows[window] = model
+    window.isReleasedWhenClosed = false
+    window.delegate = self
+    window.title = "Omnigent Browser Example"
+    window.contentMinSize = CGSize(width: 960, height: 640)
+    window.contentView = BrowserView(controller: model.controller)
+    window.center()
+    window.makeKeyAndOrderFront(nil)
+    Task { await model.runScreenshotIfRequested() }
+  }
+
+  func windowWillClose(_ notification: Notification) {
+    if let window = notification.object as? NSWindow { windows.removeValue(forKey: window) }
+  }
+
+  func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows visible: Bool)
+    -> Bool
+  {
+    if !visible { newWindow() }
+    return true
   }
 }
 
-@Observable
 final class ExampleModel {
   let provider = DefaultBrowserEngineProvider.withChromium()
   let preferences: BrowserPreferences

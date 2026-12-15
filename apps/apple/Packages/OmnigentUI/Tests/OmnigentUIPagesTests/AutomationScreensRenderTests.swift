@@ -1,6 +1,6 @@
 #if os(macOS)
   import Foundation
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -9,137 +9,162 @@
   @Suite("Automation screens with hostile data", .serialized)
   struct AutomationScreensRenderTests {
     nonisolated static let screens: [ScreenCase] = [
-      ScreenCase("automations-realistic", realistic: true) {
-        AutomationsView(state: PreviewData.automations, actions: everyListAction)
+      ScreenCase("automations-realistic", realistic: true) { environment in
+        AutomationsView(state: PreviewData.automations, actions: listActions).makeView(
+          in: environment)
       },
-      ScreenCase("automations-none-yet", realistic: true, narrowOnly: true) {
+      ScreenCase("automations-none-yet", realistic: true, narrowOnly: true) { environment in
         AutomationsView(
-          state: AutomationsViewState(rows: [], hasAny: false), actions: everyListAction)
+          state: AutomationsViewState(rows: [], hasAny: false), actions: listActions
+        ).makeView(in: environment)
       },
-      ScreenCase("automations-none-match", narrowOnly: true) {
+      ScreenCase("automations-none-match", narrowOnly: true) { environment in
         AutomationsView(
-          state: AutomationsViewState(rows: [], hasAny: true), actions: everyListAction)
+          state: AutomationsViewState(rows: [], hasAny: true), actions: listActions
+        ).makeView(in: environment)
       },
-      ScreenCase("automations-loading", narrowOnly: true) {
+      ScreenCase("automations-loading", narrowOnly: true) { environment in
         AutomationsView(
           state: AutomationsViewState(rows: [], hasAny: false, isLoading: true),
-          actions: everyListAction)
+          actions: listActions
+        ).makeView(in: environment)
       },
-      ScreenCase("automations-load-error", narrowOnly: true) {
+      ScreenCase("automations-load-error", narrowOnly: true) { environment in
         AutomationsView(
           state: AutomationsViewState(rows: [], hasAny: true, loadError: HostileData.unbroken),
-          actions: everyListAction)
+          actions: listActions
+        ).makeView(in: environment)
       },
-      ScreenCase("automations-hostile") {
-        AutomationsView(state: hostileList, actions: everyListAction)
+      ScreenCase("automations-hostile") { environment in
+        AutomationsView(state: hostileList, actions: listActions).makeView(in: environment)
       },
-      ScreenCase("automations-long-error", narrowOnly: true) {
+      ScreenCase("automations-long-error", narrowOnly: true) { environment in
         AutomationsView(
           state: AutomationsViewState(
-            rows: [], hasAny: true, actionError: HostileData.unbroken), actions: everyListAction)
+            rows: [], hasAny: true, actionError: HostileData.unbroken), actions: listActions
+        ).makeView(in: environment)
       },
-      ScreenCase("automation-detail-realistic", realistic: true) {
-        AutomationDetailView(state: realisticDetail, actions: everyDetailAction)
+      ScreenCase("automation-detail-realistic", realistic: true) { environment in
+        AutomationDetailView(state: realisticDetail, actions: everyDetailAction).makeView(
+          in: environment)
       },
-      ScreenCase("automation-detail-blank", narrowOnly: true) {
+      ScreenCase("automation-detail-blank", narrowOnly: true) { environment in
         AutomationDetailView(state: detail(name: "", text: ""), actions: AutomationDetailActions())
+          .makeView(in: environment)
       },
-      ScreenCase("automation-detail-runs-loading", narrowOnly: true) {
+      ScreenCase("automation-detail-runs-loading", narrowOnly: true) { environment in
         var state = realisticDetail
         state.isLoadingRuns = true
-        return AutomationDetailView(state: state, actions: everyDetailAction)
+        return AutomationDetailView(state: state, actions: everyDetailAction).makeView(
+          in: environment)
       },
-      ScreenCase("automation-detail-runs-error", narrowOnly: true) {
+      ScreenCase("automation-detail-runs-error", narrowOnly: true) { environment in
         var state = realisticDetail
         state.runsError = HostileData.unbroken
-        return AutomationDetailView(state: state, actions: everyDetailAction)
+        return AutomationDetailView(state: state, actions: everyDetailAction).makeView(
+          in: environment)
       },
-      ScreenCase("automation-detail-hostile") {
-        AutomationDetailView(state: hostileDetail, actions: everyDetailAction)
+      ScreenCase("automation-detail-hostile") { environment in
+        AutomationDetailView(state: hostileDetail, actions: everyDetailAction).makeView(
+          in: environment)
       },
-      ScreenCase("automation-detail-long-text", narrowOnly: true) {
+      ScreenCase("automation-detail-long-text", narrowOnly: true) { environment in
         var state = detail(name: HostileData.unbroken, text: HostileData.unbroken)
         state.actionError = HostileData.unbroken
-        return AutomationDetailView(state: state, actions: everyDetailAction)
+        return AutomationDetailView(state: state, actions: everyDetailAction).makeView(
+          in: environment)
       },
-      ScreenCase("automation-editor-realistic", realistic: true) {
+      ScreenCase("automation-editor-realistic", realistic: true) { environment in
         AutomationEditorSheet(
           draft: .constant(
             AutomationDraftState(name: "Daily brief", prompt: "Summarize", agentID: "a1")),
-          context: context(), save: {}, cancel: {})
+          context: context(), save: {}, cancel: {}
+        ).makeView(in: environment)
       },
-      ScreenCase("automation-editor-blank", narrowOnly: true) {
+      ScreenCase("automation-editor-blank", narrowOnly: true) { environment in
         AutomationEditorSheet(
           draft: .constant(AutomationDraftState()),
           context: AutomationEditorContext(
-            agents: [], supportsSessionModes: false, describe: { _ in "" }), save: {}, cancel: {})
+            agents: [], supportsSessionModes: false, describe: { _ in "" }), save: {}, cancel: {}
+        ).makeView(in: environment)
       },
-      ScreenCase("automation-editor-kept-rule", narrowOnly: true) {
+      ScreenCase("automation-editor-kept-rule", narrowOnly: true) { environment in
         AutomationEditorSheet(
           draft: .constant(
             AutomationDraftState(schedule: nil, keptRule: HostileData.unbroken)),
-          context: context(editing: true), save: {}, cancel: {})
+          context: context(editing: true), save: {}, cancel: {}
+        ).makeView(in: environment)
       },
-      ScreenCase("automation-editor-sandbox", narrowOnly: true) {
+      ScreenCase("automation-editor-sandbox", narrowOnly: true) { environment in
         var draft = AutomationDraftState(name: "Sweep", prompt: "Go", agentID: "a1")
         draft.runsInSandbox = true
         draft.continuesSession = true
         return AutomationEditorSheet(
-          draft: .constant(draft), context: context(editing: true), save: {}, cancel: {})
+          draft: .constant(draft), context: context(editing: true), save: {}, cancel: {}
+        ).makeView(in: environment)
       },
-      ScreenCase("automation-editor-hostile") {
+      ScreenCase("automation-editor-hostile") { environment in
         AutomationEditorSheet(
-          draft: .constant(hostileDraft), context: hostileContext, save: {}, cancel: {})
+          draft: .constant(hostileDraft), context: hostileContext, save: {}, cancel: {}
+        ).makeView(in: environment)
       },
-      ScreenCase("automation-editor-trigger", narrowOnly: true) {
+      ScreenCase("automation-editor-trigger", narrowOnly: true) { environment in
         var editorContext = context()
         editorContext.trigger = triggerTemplate
         editorContext.triggerPrompt = HostileData.unbroken
         return AutomationEditorSheet(
           draft: .constant(triggerDraft(event: "created", condition: "assignee")),
-          context: editorContext, save: {}, cancel: {})
+          context: editorContext, save: {}, cancel: {}
+        ).makeView(in: environment)
       },
       // A trigger saved against an older template: its event and field no longer exist.
-      ScreenCase("automation-editor-trigger-unknown-fields", narrowOnly: true) {
+      ScreenCase("automation-editor-trigger-unknown-fields", narrowOnly: true) { environment in
         var editorContext = context()
         editorContext.trigger = triggerTemplate
         return AutomationEditorSheet(
           draft: .constant(triggerDraft(event: "gone", condition: "gone")), context: editorContext,
-          save: {}, cancel: {})
+          save: {}, cancel: {}
+        ).makeView(in: environment)
       },
       ScreenCase("schedule-custom-yearly-until-future", realistic: true) {
-        GroupedFormHost {
+        GroupedFormHost { environment in
           ScheduleFields(
             choice: .constant(
               ScheduleChoice(
                 preset: .custom, frequency: .yearly, monthDays: [1, 15], month: 12,
-                end: .until(.distantFuture))))
+                end: .until(.distantFuture)))
+          ).makeView(in: environment)
         }
       },
       ScreenCase("schedule-weekly-count", narrowOnly: true) {
-        GroupedFormHost {
+        GroupedFormHost { environment in
           ScheduleFields(
             choice: .constant(
-              ScheduleChoice(preset: .weekly, weekdays: Set(0..<7), end: .count(9_999))))
+              ScheduleChoice(preset: .weekly, weekdays: Set(0..<7), end: .count(9_999)))
+          ).makeView(in: environment)
         }
       },
       ScreenCase("schedule-hourly-unanchored", narrowOnly: true) {
-        GroupedFormHost {
+        GroupedFormHost { environment in
           ScheduleFields(
             choice: .constant(ScheduleChoice(preset: .hourly, minute: 59, end: .count(1))),
-            anchoredScheduling: false)
+            anchoredScheduling: false
+          ).makeView(in: environment)
         }
       },
       ScreenCase("schedule-out-of-range", narrowOnly: true) {
-        GroupedFormHost { ScheduleFields(choice: .constant(outOfRangeSchedule)) }
+        GroupedFormHost { environment in
+          ScheduleFields(choice: .constant(outOfRangeSchedule)).makeView(in: environment)
+        }
       },
       ScreenCase("schedule-custom-monthly-negative-count", narrowOnly: true) {
-        GroupedFormHost {
+        GroupedFormHost { environment in
           ScheduleFields(
             choice: .constant(
               ScheduleChoice(
                 preset: .custom, frequency: .monthly, interval: Int.max, monthDays: [-1, 0, 99],
-                end: .count(-1))))
+                end: .count(-1)))
+          ).makeView(in: environment)
         }
       },
     ]
@@ -151,7 +176,7 @@
   }
 
   extension AutomationScreensRenderTests {
-    private static var everyListAction: AutomationsActions {
+    private static var listActions: AutomationsActions {
       var actions = AutomationsActions()
       actions.filter = { _, _ in }
       actions.create = {}
@@ -262,7 +287,6 @@
       return context
     }
 
-    /// Long enough to hold every section, with a row for each kind of picker option.
     private static var hostileContext: AutomationEditorContext {
       var context = context(describe: HostileData.unbroken, editing: true)
       let options = (0..<HostileData.rowCount).map {

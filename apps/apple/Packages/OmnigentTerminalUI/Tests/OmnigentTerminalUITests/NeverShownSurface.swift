@@ -1,7 +1,6 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
 
   @testable import OmnigentTerminalUI
@@ -56,18 +55,17 @@
     override func noResponder(for eventSelector: Selector) {}
   }
 
-  /// Renders a view through `NSHostingView` in a never-shown window.
+  /// Renders a view in a never-shown window.
   @MainActor
   enum OffscreenRender {
     /// Lays out and draws `view`; returns the bitmap's pixel count.
     @discardableResult
     static func draw(
-      _ view: some View, width: CGFloat = 500, height: CGFloat = 400,
+      _ host: NSView, width: CGFloat = 500, height: CGFloat = 400,
       settle: TimeInterval = 0.05
     ) -> Int {
       SystemSideEffects.install()
       _ = NSApplication.shared
-      let host = NSHostingView(rootView: view.frame(width: width, height: height))
       let size = CGSize(width: width, height: height)
       let window = NSWindow(
         contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless],

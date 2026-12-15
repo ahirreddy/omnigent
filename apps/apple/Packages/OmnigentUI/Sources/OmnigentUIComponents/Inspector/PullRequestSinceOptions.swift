@@ -1,4 +1,4 @@
-import SwiftUI
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
@@ -78,7 +78,7 @@ struct PullRequestSinceOptions {
     index < prefix.count ? prefix[index] : .commit(state.commits[index - prefix.count])
   }
 
-  func size(for proposal: ProposedViewSize, style: Style) -> CGSize {
+  func size(for proposal: ControlSizeLimit, style: Style) -> CGSize {
     let width = max(280, min(420, proposal.width ?? 360))
     let notes = prefix.reduce(CGFloat.zero) { $0 + style.height(of: $1, width: width) }
     return CGSize(
@@ -93,20 +93,20 @@ struct PullRequestSinceOptions {
     let failure: PlatformColor
     let tint: PlatformColor
 
-    init(_ environment: EnvironmentValues) {
+    init(_ environment: NativeViewContext) {
       #if os(iOS)
         let traits = UITraitCollection(
-          preferredContentSizeCategory: UIContentSizeCategory(environment.dynamicTypeSize))
+          preferredContentSizeCategory: environment.dynamicTypeSize.category)
         font = .preferredFont(forTextStyle: .callout, compatibleWith: traits)
         caption = .preferredFont(forTextStyle: .caption1, compatibleWith: traits)
       #else
         font = .preferredFont(forTextStyle: .callout)
         caption = .preferredFont(forTextStyle: .caption1)
       #endif
-      text = PlatformColor(ThemeColor.primary.resolve(in: environment))
-      secondary = PlatformColor(ThemeColor.secondary.resolve(in: environment))
-      failure = PlatformColor(Theme.failure.resolve(in: environment))
-      tint = PlatformColor(ThemeColor.controlTint.resolve(in: environment))
+      text = ThemeColor.primary.resolve(in: environment)
+      secondary = ThemeColor.secondary.resolve(in: environment)
+      failure = Theme.failure.resolve(in: environment)
+      tint = ThemeColor.controlTint.resolve(in: environment)
     }
 
     var rowHeight: CGFloat {

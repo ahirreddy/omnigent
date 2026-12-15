@@ -1,32 +1,25 @@
-import AppKit
-public import SwiftUI
+public import AppKit
 
-extension DesktopController {
-  /// Shows the local server and host logs, preserving the originating scene's route to server windows.
-  /// - Parameter openWindow: The originating scene's window opener.
-  public func showServerLogs(using openWindow: OpenWindowAction) {
-    showServerLogs { openWindow(value: $0) }
-  }
-
-  func showServerLogs(openServerWindow: @escaping (ServerWindowID) -> Void) {
-    router.attachWindowOpener(openServerWindow)
-    serverLogs.present()
-  }
-}
-
-/// The developer edition's singleton logs window, loaded only when someone asks for it.
-final class MacServerLogsWindow: NSWindowController, NSWindowDelegate {
+/// The singleton logs window, loaded only when requested.
+public final class LocalServerLogsWindow: NSWindowController, NSWindowDelegate {
+  /// The window identifier and key for saving its frame.
+  public static let id = "omnigent.local-server.logs"
   private let manager: LocalServerManager
 
-  init(manager: LocalServerManager) {
+  /// Creates a logs controller for the local server and optionally connects window routing.
+  public init(
+    manager: LocalServerManager, router: DesktopRouter? = nil,
+    openServerWindow: ((ServerWindowID) -> Void)? = nil
+  ) {
     self.manager = manager
+    if let openServerWindow { router?.attachWindowOpener(openServerWindow) }
     super.init(window: nil)
   }
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
 
-  override func loadWindow() {
+  public override func loadWindow() {
     let window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 860, height: 520),
       styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered,
@@ -34,24 +27,26 @@ final class MacServerLogsWindow: NSWindowController, NSWindowDelegate {
     window.isReleasedWhenClosed = false
     window.isRestorable = false
     window.tabbingMode = .disallowed
-    window.identifier = NSUserInterfaceItemIdentifier(LocalServerLogsWindow.id)
+    window.identifier = NSUserInterfaceItemIdentifier(Self.id)
     window.title = String(localized: "Server Logs")
-    window.contentView = MacServerLogsView(manager: manager)
+    window.contentView = LocalServerLogsView(manager: manager)
     window.contentMinSize = NSSize(width: 520, height: 280)
     window.center()
-    if window.setFrameAutosaveName(LocalServerLogsWindow.id) {
-      _ = window.setFrameUsingName(LocalServerLogsWindow.id)
+    if window.setFrameAutosaveName(Self.id) {
+      _ = window.setFrameUsingName(Self.id)
     }
     self.window = window
     window.delegate = self
   }
 
-  func present() {
+  /// Opens the logs window or brings it and its sheets forward.
+  public func present() {
     if window == nil { loadWindow() }
     window?.presentWithSheets()
   }
 
-  func windowWillClose(_ notification: Notification) {
+  /// Releases the closed logs window so the next presentation loads fresh content.
+  public func windowWillClose(_ notification: Notification) {
     if notification.object as? NSWindow === window { window = nil }
   }
 }

@@ -1,7 +1,5 @@
 #if os(iOS)
-  import Observation
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
   import UIKit
 
@@ -10,25 +8,22 @@
   @MainActor
   @Suite("UIKit connection progress", .serialized)
   struct MobileConnectingCardTests {
-    @Observable final class Connection {
+    final class Connection {
       var phase = SignInPhase.discovering(serverUrl: "https://first.example.com/private")
       var compact = true
       var cancellations: [String] = []
     }
 
-    private struct Flow: View {
-      let connection: Connection
-
-      var body: some View {
-        var actions = AuthActions.inert
-        let request = connection.compact ? "first" : "second"
-        actions.cancel = { connection.cancellations.append(request) }
-        return AuthFlowView(
-          state: AuthViewState(phase: connection.phase), actions: actions, validator: .preview
-        )
-        .environment(\.horizontalSizeClass, connection.compact ? .compact : .regular)
-        .environment(\.layoutDirection, connection.compact ? .leftToRight : .rightToLeft)
-      }
+    private func update(_ view: AuthView, connection: Connection) {
+      var actions = AuthActions.inert
+      let request = connection.compact ? "first" : "second"
+      actions.cancel = { connection.cancellations.append(request) }
+      view.options.width = connection.compact ? .compact : .regular
+      view.options.direction = connection.compact ? .leftToRight : .rightToLeft
+      AuthFlowView(
+        state: AuthViewState(phase: connection.phase), actions: actions, validator: .preview
+      )
+      .update(view)
     }
 
     @Test(
@@ -36,7 +31,9 @@
     )
     func progressAndCancel() async throws {
       let connection = Connection()
-      let window = try InProcessWindow(Flow(connection: connection), width: 500, height: 600)
+      let view = AuthView()
+      update(view, connection: connection)
+      let window = try InProcessWindow(view: view, width: 500, height: 600)
       defer { window.close() }
       await window.settle()
       let card = try #require(window.views(MobileConnectingCard.Card.self).first)
@@ -50,6 +47,7 @@
       #expect(abs(button.frame.width - card.bounds.width) < 1)
       connection.compact = false
       connection.phase = .connecting(baseUrl: "https://second.example.com/private")
+      update(view, connection: connection)
       await window.settle()
       #expect(window.views(MobileConnectingCard.Card.self).first === card)
       #expect(window.views(UIActivityIndicatorView.self).first === progress)

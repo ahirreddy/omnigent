@@ -1,6 +1,5 @@
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
   import UIKit
   @testable import OmnigentWorkspaceUI
@@ -82,13 +81,13 @@
       model.restore(first)
       var opened: [ContentMatch] = []
       var mentions: [String] = []
+      let view = ContentSearchPanel(
+        model: model, source: source, actions: WorkspaceActions(mention: { mentions.append($0) }),
+        onOpen: { opened.append($0) }
+      ).makeView()
+      view.semanticContentAttribute = width > 600 ? .forceRightToLeft : .forceLeftToRight
       let screen = try InProcessWindow(
-        ContentSearchPanel(
-          model: model, source: source, actions: WorkspaceActions(mention: { mentions.append($0) }),
-          onOpen: { opened.append($0) }
-        )
-        .environment(\.layoutDirection, width > 600 ? .rightToLeft : .leftToRight),
-        width: CGFloat(width), height: 450,
+        view: view, width: CGFloat(width), height: 450,
         horizontalSizeClass: width < 600 ? .compact : .regular)
       defer { screen.close() }
       await screen.settle()
@@ -130,9 +129,10 @@
       let model = ContentSearchModel(source: source)
       model.restore(data)
       var opened: [ContentMatch] = []
-      let screen = try InProcessWindow(
-        ContentSearchPanel(
-          model: model, source: source, actions: .none, onOpen: { opened.append($0) }))
+      let view = ContentSearchPanel(
+        model: model, source: source, actions: .none, onOpen: { opened.append($0) }
+      ).makeView()
+      let screen = try InProcessWindow(view: view)
       defer { screen.close() }
       await screen.settle()
       let table = try #require(screen.views(UITableView.self).first)

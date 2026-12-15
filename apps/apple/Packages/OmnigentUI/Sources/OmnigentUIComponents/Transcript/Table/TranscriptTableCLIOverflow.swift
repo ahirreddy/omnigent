@@ -2,8 +2,7 @@
   import AppKit
 
   extension TranscriptTableCLICell {
-    /// Shows `document`'s wide tables in copies that scroll sideways, as SwiftUI scrolls
-    /// ``CLITableView``; another document's copies go.
+    /// Gives each wide table in `document` a horizontal scroller and removes stale copies.
     func placeOverflows(_ document: CLITextDocument) {
       if overflowsDocument !== document {
         removeOverflows()

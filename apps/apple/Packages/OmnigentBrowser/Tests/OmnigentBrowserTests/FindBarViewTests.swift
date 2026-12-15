@@ -16,7 +16,7 @@
   @Suite("Find bar, off screen", .serialized)
   @MainActor
   struct FindBarViewTests {
-    private func makeBar(_ fixture: TabFixture) -> OffscreenWindow<BrowserFindBar> {
+    private func makeBar(_ fixture: TabFixture) -> OffscreenWindow<NSView> {
       fixture.model.showFindBar()
       return OffscreenWindow(BrowserFindBar(model: fixture.model), width: 640, height: 44)
     }

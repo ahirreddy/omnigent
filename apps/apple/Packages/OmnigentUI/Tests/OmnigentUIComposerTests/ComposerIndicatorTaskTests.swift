@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -15,7 +15,7 @@
   struct ComposerIndicatorTaskTests {
     private let log = ComposerActionLog()
 
-    private func tray(_ tray: ComposerTray) -> OffscreenWindow<ComposerScreen> {
+    private func tray(_ tray: ComposerTray) -> OffscreenWindow<NSView> {
       openComposer(ComposerScreenModel(state: ComposerViewState(tray: tray)), log.actions)
     }
 
@@ -49,7 +49,8 @@
       let screen = OffscreenWindow(
         CLIStatusLine(
           state: ComposerViewState(tray: tray), actions: log.actions, warnings: [],
-          showsWarnings: .constant(false)),
+          showsWarnings: .constant(false)
+        ).makeView(in: .init()),
         width: 390, height: 120)
       defer { screen.close() }
       #expect(try screen.shows("Restore sync"))
@@ -59,7 +60,7 @@
     }
 
     @Test("the background-task count opens its list, and an emptied list closes it")
-    func backgroundTasks() throws {
+    func backgroundTasks() async throws {
       var tray = ComposerTray()
       tray.indicators = ComposerTaskIndicators(
         backgroundTasks: 2,
@@ -75,7 +76,7 @@
       try screen.click(screen.clickPoint(count))
       #expect(MainLoop.settle(until: { screen.popoverWindow != nil }))
       model.state.tray?.indicators.backgroundTasks = 0
-      #expect(MainLoop.settle(until: { screen.popoverWindow == nil }))
+      #expect(try await screen.eventually { screen.popoverWindow == nil })
     }
 
     @Test("the pull request chip opens the tab; without a handler it can't be pressed")
@@ -104,7 +105,7 @@
         id: "1", number: 12, title: "Fix the thing", repo: "omnigent", url: "https://x",
         status: .open,
         detail: "")
-      let screen = OffscreenWindow(ComposerPullRequestPreview(pullRequests: [request]))
+      let screen = OffscreenWindow(ComposerPullRequestPreview(pullRequests: [request]).makeView())
       defer { screen.close() }
       #expect(try screen.shows("omnigent #12"))
       #expect(try screen.shows("Fix the thing"))
@@ -121,19 +122,22 @@
       let screen = self.tray(tray)
       defer { screen.close() }
       let chip = try #require(screen.chips.first)
-
-      try screen.hover(screen.clickPoint(chip))
-      try screen.endHover()
+      let tracking = try #require(
+        screen.allViews.compactMap { $0 as? ComposerHover }.first {
+          $0.convert($0.bounds, to: screen.host).contains(screen.clickPoint(chip))
+        })
+      try tracking.hoveredByPointer(true)
+      try tracking.hoveredByPointer(false)
       // Past the chip's delay before the preview opens, in real time.
       try await Task.sleep(for: .milliseconds(450))
       await screen.settleTasks()
       #expect(screen.popoverWindow == nil)
 
-      try screen.hover(screen.clickPoint(chip))
+      try tracking.hoveredByPointer(true)
       #expect(screen.popoverWindow == nil)
       // The preview opens once the pointer has rested, however late this machine's timers run.
       #expect(try await screen.eventually { screen.popoverWindow != nil })
-      try screen.endHover()
+      try tracking.hoveredByPointer(false)
       #expect(try await screen.eventually { screen.popoverWindow == nil })
     }
 
@@ -150,7 +154,8 @@
 
     @Test("the context details name every part and say what wasn't reported")
     func contextDetails() throws {
-      let full = OffscreenWindow(ExecutionContextDetails(context: ComposerSamples.context))
+      let full = OffscreenWindow(
+        ExecutionContextDetails(context: ComposerSamples.context).makeView(in: .init()))
       defer { full.close() }
       #expect(try full.shows("Mac Studio \u{00B7} online"))
       #expect(try full.shows("/Users/ahir/src/omnigent"))
@@ -160,7 +165,7 @@
       offline.isHostOnline = false
       offline.unavailableReason = "Connect this host."
       offline.branch = nil
-      let warned = OffscreenWindow(ExecutionContextDetails(context: offline))
+      let warned = OffscreenWindow(ExecutionContextDetails(context: offline).makeView(in: .init()))
       defer { warned.close() }
       #expect(try warned.shows("Connect this host."))
       #expect(try warned.shows("Mac Studio \u{00B7} offline"))
@@ -168,53 +173,58 @@
 
       var unknown = ComposerSamples.context
       unknown.isHostOnline = nil
-      let plain = OffscreenWindow(ExecutionContextDetails(context: unknown))
+      let plain = OffscreenWindow(ExecutionContextDetails(context: unknown).makeView(in: .init()))
       defer { plain.close() }
       #expect(try plain.shows("Mac Studio"))
     }
 
     // MARK: Pickers a command opens
 
+    private func choose(_ command: String, in screen: OffscreenWindow<NSView>) async throws {
+      try #require(await screen.eventually { screen.window.attachedSheet != nil })
+      let button = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == command
+        })
+      #expect(button.isEnabled)
+      try screen.click(button)
+      try #require(await screen.eventually { screen.window.attachedSheet == nil })
+    }
+
     @Test("/permissions asks in a dialog and switches to the answer")
-    func approvalPicker() throws {
-      SystemSideEffects.reset()
-      defer { SystemSideEffects.reset() }
-      SystemSideEffects.answer(alert: .alertSecondButtonReturn)
+    func approvalPicker() async throws {
       let model = ComposerScreenModel(
         state: ComposerViewState(approvalModes: ComposerSamples.codexModes()))
       let screen = openComposer(model, log.actions)
       defer { screen.close() }
       model.state.approvalPickerRequest += 1
-      #expect(MainLoop.settle(until: { log.events == ["mode:approve-for-me"] }))
-      #expect(SystemSideEffects.record.alertMessages == ["Codex approvals"])
+      try await choose("composer-approval-picker-approve-for-me", in: screen)
+      #expect(log.events == ["mode:approve-for-me"])
     }
 
     @Test("Choose Model asks in a dialog and takes the default or a model")
-    func modelPicker() throws {
-      SystemSideEffects.reset()
-      defer { SystemSideEffects.reset() }
+    func modelPicker() async throws {
       let model = ComposerScreenModel(
         state: ComposerViewState(configuration: ComposerSamples.codexConfiguration))
       let screen = openComposer(model, log.actions)
       defer { screen.close() }
       model.state.modelPickerRequest += 1
-      #expect(MainLoop.settle(until: { SystemSideEffects.record.alertMessages == ["Model"] }))
-      SystemSideEffects.answer(alert: .alertSecondButtonReturn)
+      try await choose("composer-model-picker-default", in: screen)
       model.state.modelPickerRequest += 1
-      #expect(
-        MainLoop.settle(until: { log.events == ["model:default", "model:gpt-5.2-codex"] }))
+      try await choose("composer-model-picker-gpt-5.2-codex", in: screen)
+      #expect(log.events == ["model:default", "model:gpt-5.2-codex"])
     }
 
     @Test("a picker request with nothing to pick asks nothing")
-    func pickerWithoutChoices() throws {
-      SystemSideEffects.reset()
+    func pickerWithoutChoices() async throws {
       let model = ComposerScreenModel(state: ComposerViewState())
       let screen = openComposer(model, log.actions)
       defer { screen.close() }
       model.state.approvalPickerRequest += 1
       model.state.modelPickerRequest += 1
-      screen.settle(0.3)
-      #expect(SystemSideEffects.record.alertMessages.isEmpty)
+      await screen.settleTasks()
+      #expect(screen.window.attachedSheet == nil)
+      #expect(log.events.isEmpty)
     }
   }
 
@@ -227,9 +237,9 @@
           repo: "example/project", url: "https://example.com/pull/\(index)", status: .open)
       }
       var chosen: [String] = []
-      let screen = OffscreenWindow(
-        ComposerPullRequestPreview(pullRequests: requests) { chosen.append($0) },
-        width: 360, height: 300)
+      let preview = ComposerPullRequestPreview(pullRequests: requests) { chosen.append($0) }
+        .makeView()
+      let screen = OffscreenWindow(preview, width: 360, height: 300)
       defer { screen.close() }
       let table = try #require(screen.allViews.compactMap { $0 as? LinkedRequestTable }.first)
       #expect(table.numberOfRows == requests.count)
@@ -250,15 +260,16 @@
       #expect(button.accessibilityLabel()?.contains(requests[index].title) == true)
       requests[index].title = "Updated change"
       requests[index].url = "https://example.com/review/updated"
-      screen.host.rootView = ComposerPullRequestPreview(pullRequests: requests) {
-        chosen.append($0)
-      }
+      preview.apply(
+        ComposerPullRequestPreview(pullRequests: requests) {
+          chosen.append($0)
+        })
       screen.settle()
       #expect(try currentButton() === button)
       #expect(button.accessibilityLabel()?.contains("Updated change") == true)
       #expect(button.accessibilityPerformPress())
       #expect(chosen.last == requests[index].url)
-      screen.host.rootView = ComposerPullRequestPreview(pullRequests: requests)
+      preview.apply(ComposerPullRequestPreview(pullRequests: requests))
       screen.settle()
       #expect(try !currentButton().isEnabled)
       try screen.press(keyCode: 49, characters: " ")
@@ -273,9 +284,9 @@
           repo: "example/project", url: "https://example.com/pull/\(index)", status: .open)
       }
       var chosen: [String] = []
-      let screen = OffscreenWindow(
-        ComposerPullRequestPreview(pullRequests: requests) { chosen.append($0) },
-        width: 360, height: 300)
+      let preview = ComposerPullRequestPreview(pullRequests: requests) { chosen.append($0) }
+        .makeView()
+      let screen = OffscreenWindow(preview, width: 360, height: 300)
       defer { screen.close() }
       let table = try #require(screen.allViews.compactMap { $0 as? LinkedRequestTable }.first)
       let clip = try #require(table.enclosingScrollView?.contentView)
@@ -291,9 +302,10 @@
       }
       let initial = try offset()
       func check() throws {
-        screen.host.rootView = ComposerPullRequestPreview(pullRequests: requests) {
-          chosen.append($0)
-        }
+        preview.apply(
+          ComposerPullRequestPreview(pullRequests: requests) {
+            chosen.append($0)
+          })
         screen.settle()
         let updated = try offset()
         #expect(abs(updated - initial) < 0.5)

@@ -1,9 +1,9 @@
 import Foundation
 import Observation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
 
 /// One open Project settings sheet: the store, the fields being edited, and the agent's models,
 /// re-read when the agent or host changes.
@@ -29,8 +29,8 @@ final class ProjectSettingsFlow: Identifiable {
   }
 
   /// The fields; picking another agent clears its model and effort, as the web.
-  var draftBinding: Binding<ProjectSettingsDraft> {
-    Binding(get: { self.draft }, set: { self.edit($0) })
+  var draftBinding: NativeValue<ProjectSettingsDraft> {
+    NativeValue(get: { self.draft }, set: { self.edit($0) })
   }
 
   /// Reads the stored settings and the catalog, fills in the fields, then lists the models.

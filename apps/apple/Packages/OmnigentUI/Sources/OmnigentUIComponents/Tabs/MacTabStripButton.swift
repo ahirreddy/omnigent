@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   final class MacTabStripButton: NSButton {
     let tabID: String
@@ -9,10 +9,10 @@
     private let controls: MacTabInlineControls
     private var tab: TabItemState?
     private var liveStatus: String?
-    private var profileColor: Color.Resolved?
+    private var profileColor: NativeColor?
     private var selected = false
     private var shown = false
-    private var environment = EnvironmentValues()
+    private var environment = NativeViewContext()
     private var isCloseHovered = false
     private var badge: NSTextField?
     private var hover: TabHoverCard.Anchor?
@@ -57,13 +57,13 @@
     }
 
     func show(
-      _ tab: TabItemState, strip: MacTabStripGroup, environment: EnvironmentValues, refresh: Bool
+      _ tab: TabItemState, strip: MacTabStripGroup, environment: NativeViewContext, refresh: Bool
     ) {
       let active = tab.id == strip.activeID
       let selected = active && strip.isFocused
       let shown = !selected && (active || tab.paneNumber != nil)
       let status = selected ? environment.tabStatusDetails?.detail(of: tab.id) : nil
-      let color = tab.profileColor?.resolve(in: environment)
+      let color = tab.profileColor?.resolved(in: environment)
       self.environment = environment
       guard
         refresh || self.tab != tab || self.selected != selected || self.shown != shown
@@ -82,11 +82,9 @@
       setAccessibilitySelected(selected)
       setAccessibilityHelp(TabItemView.help(tab, liveStatus: status))
       setAccessibilityIdentifier("tab-\(tab.kind.rawValue)-\(tabID)")
-      base = NSColor(
-        ThemeColor.surface.opacity(selected ? 1 : (shown ? 0.5 : 0)).resolve(in: environment))
-      border = NSColor(
-        ThemeColor.border.opacity(selected ? 1 : (shown ? 0.6 : 0)).resolve(in: environment))
-      highlight = NSColor(ThemeColor.hover.resolve(in: environment))
+      base = ThemeColor.surface.opacity(selected ? 1 : (shown ? 0.5 : 0)).resolve(in: environment)
+      border = ThemeColor.border.opacity(selected ? 1 : (shown ? 0.6 : 0)).resolve(in: environment)
+      highlight = ThemeColor.hover.resolve(in: environment)
       preview = TabHoverDetails(
         tab, liveStatus: status, hasSplit: strip.hasSplit)
       stripDragging = strip.drag != nil

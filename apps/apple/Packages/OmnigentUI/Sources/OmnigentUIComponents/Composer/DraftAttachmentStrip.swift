@@ -1,4 +1,5 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
 
 struct DraftAttachmentStrip {
   let attachments: [DraftAttachment]
@@ -48,12 +49,12 @@ final class DraftAttachmentItems: NSObject {
   private var files: [String: DraftAttachment] = [:]
   private var widths: [String: CGFloat] = [:]
 
-  init(_ strip: DraftAttachmentStrip, environment: EnvironmentValues) {
+  init(_ strip: DraftAttachmentStrip, environment: NativeViewContext) {
     self.strip = strip
     style = DraftAttachmentStyle(environment)
   }
 
-  func update(_ next: DraftAttachmentStrip, environment: EnvironmentValues) -> Bool {
+  func update(_ next: DraftAttachmentStrip, environment: NativeViewContext) -> Bool {
     let nextStyle = DraftAttachmentStyle(environment)
     let metricsChanged =
       style.textSize != nextStyle.textSize || style.bold != nextStyle.bold

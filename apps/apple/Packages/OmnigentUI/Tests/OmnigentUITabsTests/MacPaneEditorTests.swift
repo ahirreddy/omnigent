@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -16,10 +16,8 @@
       var placed: [String] = []
     }
 
-    private struct Entry: View {
-      let state: Workspace
-
-      var body: some View {
+    private func entry(state: Workspace) -> NSView {
+      ObservedTabControl {
         PaneArrangerButton(
           layout: state.layout, focused: state.focused, title: { $0 },
           select: { state.focused = $0 },
@@ -35,13 +33,13 @@
     }
 
     private func control<T: NSView>(
-      _ id: String, in screen: OffscreenWindow<Entry>, as type: T.Type
+      _ id: String, in screen: OffscreenWindow<NSView>, as type: T.Type
     ) throws -> T {
       try #require(
         screen.drawnViews.compactMap { $0 as? T }.first { $0.accessibilityIdentifier() == id })
     }
 
-    private func open(_ screen: OffscreenWindow<Entry>) async throws -> MacPaneEditorSheet.Panel {
+    private func open(_ screen: OffscreenWindow<NSView>) async throws -> MacPaneEditorSheet.Panel {
       try screen.clickControl(at: 0)
       let attached = await screen.waitUntil {
         screen.window.attachedSheet is MacPaneEditorSheet.Panel
@@ -54,9 +52,9 @@
     func ownershipAndDismissal() async throws {
       let one = Workspace()
       let two = Workspace()
-      let first = OffscreenWindow(Entry(state: one), width: 600, height: 500)
+      let first = OffscreenWindow(entry(state: one), width: 600, height: 500)
       defer { first.close() }
-      let second = OffscreenWindow(Entry(state: two), width: 600, height: 500)
+      let second = OffscreenWindow(entry(state: two), width: 600, height: 500)
       defer { second.close() }
       let sheet = try await open(first)
       let other = try await open(second)
@@ -76,7 +74,7 @@
     @Test("the destination menu uses the current tabs and the current pane")
     func destinationRefresh() async throws {
       let state = Workspace()
-      let screen = OffscreenWindow(Entry(state: state), width: 600, height: 500)
+      let screen = OffscreenWindow(entry(state: state), width: 600, height: 500)
       defer { screen.close() }
       let sheet = try await open(screen)
       let popup = try control("arrange-partner", in: screen, as: NSPopUpButton.self)

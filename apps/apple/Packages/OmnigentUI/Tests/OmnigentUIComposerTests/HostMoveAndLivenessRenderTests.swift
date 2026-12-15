@@ -1,6 +1,6 @@
 #if os(macOS)
   import Foundation
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -47,65 +47,78 @@
     }
 
     nonisolated static let screens: [ScreenCase] = [
-      ScreenCase("switch-host-realistic", realistic: true) {
+      ScreenCase("switch-host-realistic", realistic: true) { context in
         HostMoveSheet(
           kind: .switchHost(currentHostID: "old"),
           actions: actions(hosts: .success(realisticHosts)),
-          close: {})
+          close: {}
+        ).makeView(in: context)
       },
-      ScreenCase("resume-realistic", realistic: true, narrowOnly: true) {
+      ScreenCase("resume-realistic", realistic: true, narrowOnly: true) { context in
         HostMoveSheet(
           kind: .resume(preferredHostID: "lab", workspace: "/Users/ahir/src"),
-          actions: actions(hosts: .success(realisticHosts)), close: {})
+          actions: actions(hosts: .success(realisticHosts)), close: {}
+        ).makeView(in: context)
       },
-      ScreenCase("switch-host-no-targets", narrowOnly: true) {
+      ScreenCase("switch-host-no-targets", narrowOnly: true) { context in
         HostMoveSheet(
-          kind: .switchHost(currentHostID: nil), actions: actions(hosts: .success([])), close: {})
+          kind: .switchHost(currentHostID: nil), actions: actions(hosts: .success([])), close: {}
+        ).makeView(in: context)
       },
-      ScreenCase("resume-load-failed", narrowOnly: true) {
+      ScreenCase("resume-load-failed", narrowOnly: true) { context in
         HostMoveSheet(
           kind: .resume(preferredHostID: nil, workspace: nil),
           actions: actions(hosts: .failure(FolderBrowseError(message: HostileData.unbroken))),
-          close: {})
+          close: {}
+        ).makeView(in: context)
       },
-      ScreenCase("switch-host-hostile") {
+      ScreenCase("switch-host-hostile") { context in
         HostMoveSheet(
           kind: .switchHost(currentHostID: HostileData.unbroken),
-          actions: actions(hosts: .success(hostileHosts), home: HostileData.unbroken), close: {})
+          actions: actions(hosts: .success(hostileHosts), home: HostileData.unbroken), close: {}
+        ).makeView(in: context)
       },
-      ScreenCase("resume-hostile", narrowOnly: true) {
+      ScreenCase("resume-hostile", narrowOnly: true) { context in
         HostMoveSheet(
           kind: .resume(preferredHostID: "missing", workspace: HostileData.bidirectional),
-          actions: actions(hosts: .success(hostileHosts), home: nil), close: {})
+          actions: actions(hosts: .success(hostileHosts), home: nil), close: {}
+        ).makeView(in: context)
       },
-      ScreenCase("liveness-asleep", height: nil, realistic: true) {
+      ScreenCase("liveness-asleep", height: nil, realistic: true) { context in
         SessionLivenessRow(notice: notice(.asleep), actions: livenessActions(routes: false))
+          .makeView(in: context)
       },
       // Draws nothing at all, so it gets a height: a zero-height view has no bitmap.
-      ScreenCase("liveness-online-is-empty", height: 80, narrowOnly: true) {
-        SessionLivenessRow(notice: notice(.online), actions: SessionLivenessActions())
+      ScreenCase("liveness-online-is-empty", height: 80, narrowOnly: true) { context in
+        SessionLivenessRow(notice: notice(.online), actions: SessionLivenessActions()).makeView(
+          in: context)
       },
-      ScreenCase("liveness-starting", height: nil, narrowOnly: true) {
-        SessionLivenessRow(notice: notice(.starting), actions: SessionLivenessActions())
+      ScreenCase("liveness-starting", height: nil, narrowOnly: true) { context in
+        SessionLivenessRow(notice: notice(.starting), actions: SessionLivenessActions()).makeView(
+          in: context)
       },
-      ScreenCase("liveness-host-offline", height: nil) {
+      ScreenCase("liveness-host-offline", height: nil) { context in
         SessionLivenessRow(
-          notice: notice(.hostOffline(isOwner: true)), actions: livenessActions(routes: true))
+          notice: notice(.hostOffline(isOwner: true)), actions: livenessActions(routes: true)
+        ).makeView(in: context)
       },
-      ScreenCase("reconnect-realistic", realistic: true) {
+      ScreenCase("reconnect-realistic", realistic: true) { context in
         ReconnectSessionSheet(
           notice: notice(.hostOffline(isOwner: true)), actions: livenessActions(routes: true),
-          show: { _ in })
+          show: { _ in }
+        ).makeView(in: context)
       },
-      ScreenCase("reconnect-viewer-no-actions", narrowOnly: true) {
+      ScreenCase("reconnect-viewer-no-actions", narrowOnly: true) { context in
         ReconnectSessionSheet(
           notice: notice(.hostOffline(isOwner: false)), actions: SessionLivenessActions(),
-          show: { _ in })
+          show: { _ in }
+        ).makeView(in: context)
       },
-      ScreenCase("reconnect-stranded-hostile") {
+      ScreenCase("reconnect-stranded-hostile") { context in
         ReconnectSessionSheet(
           notice: notice(.stranded, text: HostileData.unbroken),
-          actions: livenessActions(routes: false), show: { _ in })
+          actions: livenessActions(routes: false), show: { _ in }
+        ).makeView(in: context)
       },
     ]
 
@@ -127,7 +140,8 @@
         browse: { _, _ in .failure(FolderBrowseError(message: "unused")) },
         submit: { _ in .moved })
       try await ViewSettler.settleLettingTasksRun(
-        HostMoveSheet(kind: .switchHost(currentHostID: "here"), actions: loading, close: {}))
+        HostMoveSheet(kind: .switchHost(currentHostID: "here"), actions: loading, close: {})
+          .makeView(in: .init()))
       #expect(homesRead == ["lab"], "the session's own host and offline hosts aren't offered")
     }
   }

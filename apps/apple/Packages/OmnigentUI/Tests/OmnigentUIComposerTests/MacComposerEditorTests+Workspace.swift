@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -18,12 +18,12 @@
       let draft = "Type 🙂 here"
       let model = ComposerScreenModel(draft: draft, state: ComposerSamples.idle)
       let focus = MacWorkspaceComposerFocus()
-      func root(_ owner: AnyObject) -> AnyView {
-        AnyView(
-          pane(model, owner: owner)
-            .restoresWorkspaceComposer(focus))
+      func root(_ owner: AnyObject) -> NSView {
+        mounted(focus, panes: [(model, owner)])
       }
-      let screen = OffscreenWindow(root(model))
+      let container = NativeLayoutView(frame: .zero)
+      container.addSubview(root(model))
+      let screen = OffscreenWindow(container)
       defer { screen.close() }
       screen.focusEditor()
       let original = try #require(screen.textView as? MacComposerTextEditor.Input)
@@ -34,14 +34,14 @@
           "仮", selectedRange: NSRange(location: 1, length: 0), replacementRange: selection)
       }
       let other = NSTextView(frame: CGRect(x: 0, y: 0, width: 40, height: 20))
-      screen.host.rootView = AnyView(Color.clear)
+      container.subviews = []
       await screen.settleTasks()
       if change == .differentText { model.draft += "!" }
       if change == .anotherResponder {
         screen.window.contentView?.addSubview(other)
         try #require(screen.window.makeFirstResponder(other))
       }
-      screen.host.rootView = root(change == .differentOwner ? NSObject() : model)
+      container.addSubview(root(change == .differentOwner ? NSObject() : model))
       await screen.settleTasks()
       let replacement = try #require(
         screen.allViews.compactMap { $0 as? MacComposerTextEditor.Input }.first)
@@ -57,13 +57,32 @@
       }
     }
 
-    private func pane(_ model: ComposerScreenModel, owner: AnyObject) -> some View {
-      ComposerScreen(model: model, actions: ComposerActionLog().actions)
-        .environment(\.usesAppKitComposer, true)
-        .workspaceComposerOwner(owner)
+    private func mounted(
+      _ focus: MacWorkspaceComposerFocus, panes: [(ComposerScreenModel, AnyObject)],
+      tab: String? = nil
+    ) -> NSView {
+      let mount = MacWorkspaceComposerHost(focus)
+      let host = NativeLayoutView(frame: .zero)
+      host.attachmentDidChange = mount.attached
+      let stack = NSStackView()
+      stack.distribution = .fillEqually
+      stack.alignment = .height
+      host.addSubview(stack)
+      var context = NativeViewContext()
+      mount.update(&context, selectedTab: tab)
+      for (model, owner) in panes {
+        context.workspaceComposerOwner = owner
+        let editor = MacComposerTextEditor(
+          text: NativeValue.constant(model).draft, source: ComposerTokenSource(),
+          style: ComposerDraftStyle(fontSize: 14, leading: 2, lineHeight: 18), placeholder: "",
+          minLines: 1, maxLines: 10, focus: .constant(false), expansion: nil,
+          paste: { _ in false }, shortcut: { _, _, _, _ in .ignored })
+        stack.addArrangedSubview(editor.makeView(in: context))
+      }
+      return host
     }
 
-    private func input(_ model: ComposerScreenModel, in screen: OffscreenWindow<AnyView>) throws
+    private func input(_ model: ComposerScreenModel, in screen: OffscreenWindow<NSView>) throws
       -> MacComposerTextEditor.Input
     {
       try #require(
@@ -77,22 +96,20 @@
       let trailing = ComposerScreenModel(draft: "Second draft", state: ComposerSamples.idle)
       let target = focusedLeading ? leading : trailing
       let focus = MacWorkspaceComposerFocus()
-      func root() -> AnyView {
-        AnyView(
-          HStack {
-            pane(leading, owner: leading)
-            pane(trailing, owner: trailing)
-          }.restoresWorkspaceComposer(focus))
+      func root() -> NSView {
+        mounted(focus, panes: [(leading, leading), (trailing, trailing)])
       }
-      let screen = OffscreenWindow(root(), width: 1600, height: 600)
+      let container = NativeLayoutView(frame: .zero)
+      container.addSubview(root())
+      let screen = OffscreenWindow(container, width: 1600, height: 600)
       defer { screen.close() }
       let before = try input(target, in: screen)
       let range = NSRange(location: 1, length: 2)
       try #require(screen.window.makeFirstResponder(before))
       before.setSelectedRange(range)
-      screen.host.rootView = AnyView(Color.clear)
+      container.subviews = []
       await screen.settleTasks()
-      screen.host.rootView = root()
+      container.addSubview(root())
       await screen.settleTasks()
       let after = try input(target, in: screen)
       #expect(after !== before)
@@ -107,28 +124,24 @@
       let original = ComposerScreenModel(draft: "First draft", state: ComposerSamples.idle)
       let other = ComposerScreenModel(draft: "Other draft", state: ComposerSamples.idle)
       let focus = MacWorkspaceComposerFocus()
-      func root(_ model: ComposerScreenModel?, tab: String?) -> AnyView {
-        AnyView(
-          Group {
-            if let model {
-              pane(model, owner: model).id(ObjectIdentifier(model))
-            } else {
-              Color.clear
-            }
-          }.restoresWorkspaceComposer(focus, selectedTab: { tab }))
+      func root(_ model: ComposerScreenModel?, tab: String?) -> NSView {
+        mounted(focus, panes: model.map { [($0, $0)] } ?? [], tab: tab)
       }
-      let screen = OffscreenWindow(root(original, tab: "first"))
+      let container = NativeLayoutView(frame: .zero)
+      container.addSubview(root(original, tab: "first"))
+      let screen = OffscreenWindow(container)
       defer { screen.close() }
       let before = try input(original, in: screen)
       let range = NSRange(location: 1, length: 2)
       try #require(screen.window.makeFirstResponder(before))
       before.setSelectedRange(range)
-      screen.host.rootView = AnyView(Color.clear)
+      container.subviews = []
       await screen.settleTasks()
-      screen.host.rootView = root(
-        visitsEmptyPage ? nil : other, tab: visitsEmptyPage ? nil : "first")
+      container.addSubview(
+        root(
+          visitsEmptyPage ? nil : other, tab: visitsEmptyPage ? nil : "first"))
       await screen.settleTasks()
-      screen.host.rootView = root(original, tab: "first")
+      container.subviews = [root(original, tab: "first")]
       await screen.settleTasks()
       let after = try input(original, in: screen)
       #expect(after !== before)

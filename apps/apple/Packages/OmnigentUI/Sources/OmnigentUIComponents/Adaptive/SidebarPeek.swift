@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 /// A collapsed sidebar peeking over the content, as in Arc: resting the pointer on the window's
 /// leading edge reveals it, and moving out of it hides it again. Pinning the sidebar ends the

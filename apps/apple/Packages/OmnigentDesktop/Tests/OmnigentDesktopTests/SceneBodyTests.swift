@@ -1,26 +1,13 @@
 #if os(macOS)
   import AppKit
+  import OmnigentPlatform
   import Foundation
   import OmnigentViewTesting
-  import OmnigentViewTextReading
+  import Observation
   import Synchronization
-  import SwiftUI
   import Testing
 
   @testable import OmnigentDesktop
-
-  /// Finds a value inside a scene, which SwiftUI otherwise only reads while it runs an app.
-  /// Reference types aren't entered: they lead out of the scene, and can form cycles.
-  func firstValue<Wanted>(of _: Wanted.Type, in root: Any, labeled label: String? = nil) -> Wanted?
-  {
-    let mirror = Mirror(reflecting: root)
-    for child in mirror.children {
-      if let wanted = child.value as? Wanted, label == nil || child.label == label { return wanted }
-      guard Mirror(reflecting: child.value).displayStyle != .class else { continue }
-      if let found = firstValue(of: Wanted.self, in: child.value, labeled: label) { return found }
-    }
-    return nil
-  }
 
   /// The scenes and menus the app declares, read without running them as an app.
   @MainActor
@@ -28,35 +15,34 @@
   struct SceneBodyTests {
     init() { DesktopSideEffects.reset() }
 
-    private typealias WindowRoot = PresentedWindowContent<ServerWindowID, WindowMinimumSize<Text>>
-
-    @Test("a system-opened server window starts on the default server, at the minimum size")
+    @Test("a server window uses the shared style, minimum and the supplied server")
     func serverWindow() throws {
-      let server = try url("https://team.test")
-      let scene = ServerWindowScene(
-        "Omnigent", defaultServerURL: { server },
-        content: { window in Text(window.wrappedValue.serverURL?.host() ?? "no server") })
-      let body = scene.body
-      let type = String(describing: Swift.type(of: body))
-      #expect(type.contains("UnifiedWindowToolbarStyle"))
-      #expect(type.contains("WindowMinimumSize<Text>"))
-      let makeRoot = try #require(
-        firstValue(of: (() -> WindowRoot).self, in: body, labeled: "lazy"))
-      let screen = OffscreenWindow(makeRoot(), width: 800, height: 700)
-      defer { screen.close() }
-      #expect(try screen.shownText().joined().contains("team.test"))
+      let id = ServerWindowID.newWindow(serverURL: try url("https://team.test"))
+      let window = ServerWindowScene.makeWindow(id)
+      defer { window.close() }
+      #expect(window.toolbarStyle == .unified)
+      #expect(window.contentMinSize == ServerWindowMetrics.minimumSize)
+      #expect(window.identifier?.rawValue == id.instance.uuidString)
+      let root = WindowMinimumSize(ServerWindowMetrics.minimumSize) {
+        NSTextField(labelWithString: id.serverURL?.host() ?? "no server")
+      }
+      window.contentView = root
+      #expect((root.subviews.first as? NSTextField)?.stringValue == "team.test")
+      #expect(root.intrinsicContentSize.height >= ServerWindowMetrics.minimumSize.height)
     }
 
-    @Test("Server Logs shows the manager's logs and hands the router its window opener")
+    @Test("Server Logs loads the manager's native logs pane on demand")
     func logsWindow() throws {
       let fixture = try DesktopFixture()
       defer { fixture.cleanUp() }
-      let scene = LocalServerLogsWindow(
+      let controller = LocalServerLogsWindow(
         manager: fixture.manager, router: fixture.desktop.router)
-      #expect(LocalServerLogsWindow.id == "omnigent.local-server.logs")
-      let opener = try #require(firstValue(of: RouterWindowOpener.self, in: scene.body))
-      #expect(opener.router === fixture.desktop.router)
-      #expect(firstValue(of: LocalServerLogsView.self, in: scene.body) != nil)
+      #expect(controller.window == nil)
+      controller.loadWindow()
+      let window = try #require(controller.window)
+      defer { window.close() }
+      #expect(window.identifier?.rawValue == "omnigent.local-server.logs")
+      #expect(window.contentView is LocalServerLogsView)
     }
 
     @Test("the menu bar icon starts from the server and the sessions needing the user")
@@ -64,14 +50,9 @@
       let fixture = try DesktopFixture()
       defer { fixture.cleanUp() }
       let sessions = FakeMenuBarSessionSource(unreadCount: 3)
-      let scene = OmnigentMenuBarExtra(desktop: fixture.desktop, sessions: sessions)
-      let label = try #require(firstValue(of: OmnigentMenuBarLabel.self, in: scene.body))
-      #expect(label.state == MenuBarLabelState(isServerRunning: false, unreadCount: 3))
-      #expect(firstValue(of: OmnigentMenuBarContent.self, in: scene.body) != nil)
-
-      let quiet = OmnigentMenuBarExtra(desktop: fixture.desktop)
-      let quietLabel = try #require(firstValue(of: OmnigentMenuBarLabel.self, in: quiet.body))
-      #expect(quietLabel.state.unreadCount == 0)
+      let label = OmnigentMenuBarLabel.state(for: fixture.desktop, sessions: sessions)
+      #expect(label == MenuBarLabelState(isServerRunning: false, unreadCount: 3))
+      #expect(OmnigentMenuBarLabel.state(for: fixture.desktop, sessions: nil).unreadCount == 0)
     }
 
     @Test("the status item's constant write-backs don't disturb the preference's observers")
@@ -103,22 +84,22 @@
       let commands = OmnigentDesktopCommands(
         actions: DesktopCommandActions(
           defaultServerURL: { nil }, checkForUpdates: {}, localServer: fixture.manager))
-      let body = commands.body
-      let type = String(describing: Swift.type(of: body))
-      let menus = [
-        "NewWindowMenuItems", "FindMenu", "ViewMenuItems", "HelpMenuItems", "UpdateMenuItems",
-      ]
-      for menu in menus { #expect(type.contains(menu)) }
-      let server = try #require(firstValue(of: ServerMenuItems.self, in: body))
-      #expect(server.localServer === fixture.manager)
-      #expect(server.window == nil)
+      let menu = commands.mainMenu()
+      #expect(
+        menu.items.map(\.title) == ["Omnigent", "File", "Edit", "View", "Server", "Window", "Help"])
+      let server = try #require(menu.item(withTitle: "Server")?.submenu)
+      #expect(server.item(withTitle: "Start Server on This Mac") != nil)
+      #expect(server.item(withTitle: "Change Server…")?.isEnabled == false)
+      #expect(menu.item(withTitle: "File")?.submenu?.item(withTitle: "New Window") != nil)
+      #expect(menu.item(withTitle: "View")?.submenu?.item(withTitle: "Reconnect") != nil)
+      #expect(menu.items.first?.submenu?.item(withTitle: "Check for Updates…") != nil)
     }
 
-    private func hostedMenu(of items: some View) throws -> (OffscreenWindow<some View>, NSMenu) {
+    private func hostedMenu(of items: some DesktopMenuSection) throws -> (
+      OffscreenWindow<NSView>, NSMenu
+    ) {
       let screen = OffscreenWindow(MenuHost { items }, width: 200, height: 80)
-      let frame = try #require(screen.controlFrames.first)
-      // The menu's own title is its first, untitled item.
-      return (screen, try screen.openMenu(CGPoint(x: frame.midX, y: frame.midY)))
+      return (screen, try #require(try screen.contextMenu(at: CGPoint(x: 10, y: 10))))
     }
 
     @Test("Check for Updates\u{2026} runs the app's update check, and is not listed without one")
@@ -134,13 +115,9 @@
       #expect(checks == 1)
 
       let fixed = DesktopCommandActions(defaultServerURL: { nil })
-      let (other, without) = try hostedMenu(
-        of: Group {
-          UpdateMenuItems(actions: fixed)
-          Button("About") {}
-        })
-      defer { other.close() }
-      #expect(without.items.map(\.title).filter { !$0.isEmpty } == ["About"])
+      let without = OmnigentDesktopCommands(actions: fixed).mainMenu()
+      #expect(without.items.first?.submenu?.item(withTitle: "About Omnigent") != nil)
+      #expect(without.items.first?.submenu?.item(withTitle: "Check for Updates…") == nil)
     }
   }
 #endif

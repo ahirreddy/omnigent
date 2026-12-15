@@ -2,7 +2,6 @@
   import AppKit
   import OmnigentViewTesting
   import QuartzCore
-  import SwiftUI
   import Testing
 
   @testable import OmnigentUIComponents
@@ -93,7 +92,7 @@
       columns.sidebar = split.sidebarItem
       #expect(!columns.applySidebarRequest(.automatic, in: split.window))
       #expect(!columns.applySidebarRequest(.detailOnly, in: nil))
-      for visibility in [NavigationSplitViewVisibility.detailOnly, .all] {
+      for visibility in [SidebarVisibility.detailOnly, .all] {
         #expect(columns.applySidebarRequest(visibility, in: split.window))
         #expect(split.sidebarItem.isCollapsed == (visibility == .detailOnly))
         #expect(!columns.applySidebarRequest(visibility, in: split.window))

@@ -1,16 +1,22 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 extension ApprovalRisk {
   /// The chip's tint: neutral, then primary, then the theme's warning for full access.
-  var tint: AnyShapeStyle {
+  var tint: ThemeColor {
     switch self {
-    case .readOnly, .ask: AnyShapeStyle(.secondary)
-    case .autoEdit, .autoApprove: AnyShapeStyle(.primary)
-    case .fullAccess: AnyShapeStyle(Theme.warning)
+    case .readOnly, .ask: .secondary
+    case .autoEdit, .autoApprove: .system(.primaryText)
+    case .fullAccess: Theme.warning
     }
   }
 
-  /// The symbol's color in the Mac's row, one per level so the level reads at a glance.
   var symbolColor: ThemeColor {
     switch self {
     case .readOnly: Theme.info
@@ -36,18 +42,16 @@ extension ApprovalRisk {
 /// The approval-mode chip: a shield symbol tinted by risk and the mode's name (a state, never an
 /// action). Single-choice menu; ⇧Tab in the editor cycles the switchable modes. It sits apart
 /// from the host and sandbox, and from the model picker.
-struct ApprovalModeChip: View {
+struct ApprovalModeChip {
   let modes: ApprovalModes
   let select: (@MainActor (ApprovalModeOption) -> Void)?
   var isCompact = false
-  @Environment(\.composerLayoutStyle) private var layout
 
-  var body: some View {
-    NativeApprovalMenu(
-      modes: modes, style: layout == .card ? .footer : .touch(compact: isCompact), select: select
-    )
-    .modifier(ComposerControlChrome())
-    .disabled(select == nil)
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let style: NativeApprovalMenu.Style =
+      context.composerLayoutStyle == .card ? .footer : .touch(compact: isCompact)
+    return NativeApprovalMenu(modes: modes, style: style, select: select)
+      .makeView(in: context.setting(\.isEnabled, context.isEnabled && select != nil))
   }
 
   /// The first word: "Auto-edit", "Full", "Ask".
@@ -58,49 +62,80 @@ struct ApprovalModeChip: View {
 
 /// The brief notice after ⇧Tab switches the mode: its symbol, name and what it allows. Announced
 /// to VoiceOver; it fades on its own.
-struct ApprovalModeHUD: View {
+struct ApprovalModeHUD {
   let option: ApprovalModeOption
 
-  var body: some View {
-    HStack(spacing: Theme.Spacing.small) {
-      Image(systemName: option.risk.systemImage)
-        .foregroundStyle(option.risk.tint)
-        .accessibilityHidden(true)
-      Text(option.label).font(.callout.weight(.semibold))
-      if let detail = option.detail {
-        Text(detail).font(.callout).foregroundStyle(.secondary).lineLimit(1)
-      }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let line = NativeStack(
+      .horizontal, spacing: Theme.Spacing.small,
+      insets: .init(horizontal: Theme.Spacing.medium, vertical: Theme.Spacing.small))
+    line.backdrop = ThemeBackdrop(.glass(), in: context, radius: 22)
+    line.append(
+      contentIcon(option.risk.systemImage, size: 15, color: option.risk.tint.resolve(in: context)))
+    line.append(
+      contentLabel(option.label, font: context.font(.callout, weight: .semibold), lines: 1))
+    if let detail = option.detail {
+      line.append(
+        contentLabel(detail, font: context.font(.callout), color: .secondaryText, lines: 1))
     }
-    .padding(.horizontal, Theme.Spacing.medium)
-    .padding(.vertical, Theme.Spacing.small)
-    .glassSurface(in: Capsule())
-    .accessibilityElement(children: .combine)
-    .accessibilityIdentifier("composer-approval-mode-hud")
+    return line.named("composer-approval-mode-hud")
   }
 }
 
-/// The approval-mode choice `/permissions` opens: one button per mode the harness can switch
-/// to, including when the composer chip is outside the current layout.
-struct ApprovalModePicker: ViewModifier {
-  let modes: ApprovalModes?
-  let request: Int
-  @Binding var isPresented: Bool
-  let select: (@MainActor (ApprovalModeOption) -> Void)?
+/// The same choice list serves toolbar requests from the card and the CLI.
+struct ComposerPickerRequests {
+  private var lastApproval: Int?
+  private var lastModel: Int?
 
-  func body(content: Content) -> some View {
-    content
-      .onChange(of: request) { isPresented = modes != nil && select != nil }
-      .confirmationDialog(
-        modes?.title ?? "Approvals", isPresented: $isPresented, titleVisibility: .visible
-      ) {
-        ForEach(modes?.options.filter(\.isSwitchable) ?? []) { option in
-          Button(option.id == modes?.selectedID ? "\(option.label) (current)" : option.label) {
-            select?(option)
-          }
-          .accessibilityIdentifier("composer-approval-picker-\(option.id)")
+  mutating func apply(
+    _ state: ComposerViewState, actions: ComposerActions, in context: NativeViewContext
+  ) {
+    defer {
+      lastApproval = state.approvalPickerRequest
+      lastModel = state.modelPickerRequest
+    }
+    guard context.isEnabled, !context.isTabContentHidden else { return }
+    if let lastApproval, state.approvalPickerRequest != lastApproval,
+      let modes = state.approvalModes, let select = actions.extras.selectApprovalMode
+    {
+      context.presentSheet(modes.title, size: CGSize(width: 410, height: 380)) { sheet in
+        let choices = NativeStack(spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.large))
+        choices.append(
+          sheet.formDetail("Shift-Tab also switches modes. The sandbox and model are separate."))
+        for option in modes.options where option.isSwitchable {
+          let title = option.id == modes.selectedID ? "\(option.label) (current)" : option.label
+          choices.append(
+            ContentAction(title, symbol: option.risk.systemImage, in: sheet) {
+              sheet.dismiss()
+              select(option)
+            }.named("composer-approval-picker-\(option.id)"))
         }
-      } message: {
-        Text("Shift-Tab also switches modes. The sandbox and model are separate.")
+        return NativeScrollPane(content: choices)
       }
+    } else if let lastModel, state.modelPickerRequest != lastModel,
+      let configuration = state.configuration,
+      let select = actions.selectModel, !configuration.visibleModels.isEmpty
+    {
+      context.presentSheet("Model", size: CGSize(width: 420, height: 500)) { sheet in
+        let choices = NativeStack(spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.large))
+        let values = sheet.setting(\.isEnabled, configuration.acceptsChanges)
+        if let reason = configuration.busyReason { choices.append(sheet.formDetail(reason)) }
+        choices.append(
+          ContentAction(configuration.defaultModelTitle, in: values) {
+            sheet.dismiss()
+            select(nil)
+          }.named("composer-model-picker-default"))
+        for model in configuration.visibleModels {
+          let title =
+            model.id == configuration.pickedModelId ? "\(model.label) (current)" : model.label
+          choices.append(
+            ContentAction(title, in: values) {
+              sheet.dismiss()
+              select(model.id)
+            }.named("composer-model-picker-\(model.id)"))
+        }
+        return NativeScrollPane(content: choices)
+      }
+    }
   }
 }

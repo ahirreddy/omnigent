@@ -1,4 +1,11 @@
-public import SwiftUI
+import Foundation
+public import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// The last viewport of one conversation tab in this window.
 @MainActor
@@ -14,9 +21,16 @@ public final class TranscriptReadingPlace {
   fileprivate var saved: (session: String, position: Position)?
 }
 
-extension EnvironmentValues {
+extension NativeViewContext {
   /// The tab owns its reading position while its transcript is unmounted.
-  @Entry public var transcriptReadingPlace: TranscriptReadingPlace?
+  public var transcriptReadingPlace: TranscriptReadingPlace? {
+    get { self[TranscriptReadingPlaceOption.self] }
+    set { self[TranscriptReadingPlaceOption.self] = newValue }
+  }
+
+  private enum TranscriptReadingPlaceOption: NativeContextKey {
+    static let defaultValue: TranscriptReadingPlace? = nil
+  }
 }
 
 #if os(macOS) || os(iOS)

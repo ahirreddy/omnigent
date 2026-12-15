@@ -3,7 +3,7 @@
   import Observation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -101,52 +101,72 @@
     func replacedLink() async throws {
       let focus = TranscriptFocus()
       let id = TranscriptFixture.header.id
-      let state = ConversationViewState(header: TranscriptFixture.header)
+      let conversation = LiveConversation(
+        ConversationViewState(header: TranscriptFixture.header, rows: TranscriptFixture.turns(6)))
       var shown: [String] = []
-      let screen = OffscreenWindow(
-        Color.clear
-          .modifier(
-            // Long against a run-loop pass that ends late on a busy machine.
-            TranscriptMessageFocus(
-              state: state, pages: false, locate: { $0 }, readRows: { (rows: [], revision: 0) },
-              loadOlder: {}, show: { shown.append($0) }, settle: .milliseconds(300))
-          )
-          .environment(\.transcriptFocus, focus), width: 100, height: 100)
+      let observation = NativeObservation()
+      observation.bind {
+        focus.flashedRowID
+      } update: { rowID in
+        if let rowID { shown.append(rowID) }
+      }
+      defer { observation.cancel() }
+      focus.focus("u1", in: id)
+      let screen = transcriptScreen(
+        { context in
+          TableTranscriptHost(conversation: conversation, actions: ConversationActions())
+            .makeView(in: context.setting(\.transcriptFocus, focus))
+        }, width: 600, height: 420)
       defer { screen.close() }
-      focus.focus("old", in: id)
-      try await screen.letTasksRun(passes: 1)
-      focus.focus("new", in: id)
-      try await spin { !shown.isEmpty }
-      #expect(shown == ["new"])
+      await Task.yield()
+      focus.focus("u3", in: id)
+      #expect(await screen.waitUntil { shown.last == "u3" })
+      #expect(shown == ["u3"])
+      #expect(focus.messageID(in: id) == nil)
+      #expect(try screen.shows("Question 3"))
     }
 
     @Test("A folded reasoning row names how long it thought, once the stream ends")
-    func reasoningDuration() throws {
-      let streaming = EditedValue(true)
-      struct Host: View {
-        let streaming: EditedValue<Bool>
-        var body: some View {
-          ReasoningRowView(
-            row: TranscriptFixture.activityRow(.reasoning, isStreaming: streaming.value),
-            activity: Activity(kind: .reasoning, title: "Thinking", summary: ""))
-        }
-      }
-      let screen = OffscreenWindow(Host(streaming: streaming), width: 500, height: 200)
+    func reasoningDuration() async throws {
+      let row = TranscriptFixture.activityRow(.reasoning, title: "Thinking", isStreaming: true)
+      let conversation = LiveConversation(
+        ConversationViewState(header: TranscriptFixture.header, rows: [row]))
+      let host = TableTranscriptHost(conversation: conversation, actions: ConversationActions())
+      let screen = transcriptScreen({ host.makeView(in: $0) }, width: 500, height: 200)
       defer { screen.close() }
-      #expect(try screen.shows("Thinking\u{2026}"))
-      streaming.value = false
-      screen.settle(0.1)
-      #expect(try screen.shows("Thought for 0"))
+      #expect(try await screen.waitUntil { try screen.shows("Thinking\u{2026}") })
+      conversation.state.rows[0].isStreaming = false
+      conversation.state.revision += 1
+      #expect(try await screen.waitUntil { try screen.shows("Thought for 0") })
       #expect(try !screen.shows("a few seconds"))
+    }
+
+    @Test("Reasoning duration survives cell reuse and clears with its session")
+    func reasoningLifetime() throws {
+      let disclosures = TranscriptDisclosures()
+      var thought = TranscriptFixture.activityRow(.reasoning, isStreaming: true)
+      var live = TranscriptReasoningState(disclosures: disclosures)
+      live.show(thought)
+      #expect(live.duration == nil)
+      thought.isStreaming = false
+      var settled = TranscriptReasoningState(disclosures: disclosures)
+      settled.show(thought)
+      let elapsed = try #require(settled.duration)
+      live.show(thought)
+      #expect(live.duration == elapsed)
+      disclosures.reset()
+      live.show(thought)
+      #expect(live.duration == nil)
     }
 
     @Test("A whitespace selection offers nothing")
     func blankSelection() async throws {
       let log = HostLog()
-      let screen = transcriptScreen(
-        Text("     ").textSelection(.enabled).padding(.top, 60).padding(.leading, 20)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .transcriptSelectionPopup(reply: { log.add($0) }, ask: nil))
+      let screen = transcriptScreen { context in
+        selectionHost(
+          insets: .init(top: 60, leading: 20), reply: { log.add($0) }, ask: nil, in: context,
+          text: contentLabel("     ", font: context.font(.body), selectable: true))
+      }
       defer { screen.close() }
       try screen.click(CGPoint(x: 30, y: 67), clickCount: 3)
       let editor = screen.window.firstResponder as? NSTextView
@@ -187,18 +207,18 @@
       #expect(rect.width > 10 && rect.height > 10)
     }
 
-    @Test("Output that arrives during a scroll waits, and catches up when the scroll ends")
-    func catchesUpAfterScroll() async throws {
+    @Test(
+      "Output that arrives during a scroll waits, and catches up when the scroll ends",
+      arguments: [TranscriptListKind.stack, .table])
+    func catchesUpAfterScroll(list: TranscriptListKind) async throws {
       let rows = (0..<10).flatMap { index in
         [TranscriptFixture.user("u\(index)"), TranscriptFixture.answer("a\(index)")]
       }
       let conversation = LiveConversation(
         ConversationViewState(header: TranscriptFixture.header, rows: rows))
-      let screen = transcriptScreen(
-        // Over a bar, as the transcript is over the composer in the app.
-        LiveTranscriptHost(conversation: conversation, actions: ConversationActions())
-          .safeAreaBar(edge: .bottom, spacing: 0) { Color.clear.frame(height: 68) },
-        width: 500, height: 300)
+      let host = DockedTranscriptHost(
+        conversation: conversation, pane: TranscriptPane(width: 500, dock: 68), list: list)
+      let screen = transcriptScreen({ host.makeView(in: $0) }, width: 500, height: 300)
       defer { screen.close() }
       // Past the opening's framing wait, so the transcript follows.
       try await letOpeningEnd(screen)

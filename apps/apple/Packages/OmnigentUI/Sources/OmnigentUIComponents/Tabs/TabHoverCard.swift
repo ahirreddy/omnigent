@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 extension TabItemView {
   /// The selected tab includes the live session status in its tooltip.
@@ -8,26 +8,6 @@ extension TabItemView {
     if let subtitle = tab.subtitle { parts.append(subtitle) }
     if let status = tab.statusDetail ?? liveStatus ?? tab.status.label { parts.append(status) }
     return parts.joined(separator: " \u{00B7} ")
-  }
-}
-
-extension View {
-  @ViewBuilder
-  func tabHoverDetails(_ tab: TabItemState, isHovered: Bool, hasSplit: Bool, liveStatus: String?)
-    -> some View
-  {
-    #if os(macOS)
-      self
-        .accessibilityHint(TabItemView.help(tab, liveStatus: liveStatus))
-        .background {
-          if isHovered {
-            TabHoverCard(details: TabHoverDetails(tab, liveStatus: liveStatus, hasSplit: hasSplit))
-              .allowsHitTesting(false)
-          }
-        }
-    #else
-      self.help(TabItemView.help(tab, liveStatus: liveStatus))
-    #endif
   }
 }
 
@@ -68,20 +48,7 @@ extension View {
   }
 
   /// An anchored preview in the content of the tab's existing window, outside the toolbar.
-  struct TabHoverCard: NSViewRepresentable {
-    let details: TabHoverDetails
-
-    func makeNSView(context: Context) -> Anchor { Anchor() }
-
-    func updateNSView(_ anchor: Anchor, context: Context) {
-      if anchor.details != details {
-        anchor.details = details
-        anchor.updateCard()
-      }
-    }
-
-    static func dismantleNSView(_ anchor: Anchor, coordinator: ()) { anchor.dismiss() }
-
+  enum TabHoverCard {
     final class Anchor: NSView {
       var details: TabHoverDetails?
       private var pending: Task<Void, Never>?

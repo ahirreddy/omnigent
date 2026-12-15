@@ -1,4 +1,10 @@
-public import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// The files the viewer can render as well as show as source, as the web's file viewer: Markdown,
 /// HTML and SVG (in WebKit), Jupyter notebooks, and CSV and TSV files as a table.
@@ -41,88 +47,26 @@ public enum FileViewMode: String, CaseIterable, Identifiable, Sendable {
   }
 }
 
-/// Renders Markdown for the file viewer's preview with the host's Markdown view. Renderers with
-/// the same `id` are equal, so the environment does not invalidate on every update.
-public struct WorkspaceMarkdownRenderer: Equatable {
-  let id: String
-  let preparePreview: (@Sendable (String) async -> WorkspaceMarkdownPreview?)?
-  let renderMatches: (@MainActor (String, String) -> AnyView)?
-  let render: @MainActor (String) -> AnyView
-
-  /// A renderer.
-  /// - Parameters:
-  ///   - id: Names the renderer; equal ids are the same renderer.
-  ///   - preparePreview: Prepares large previews off the UI thread, in independently drawn groups.
-  ///   - renderMatches: Renders Markdown with every visible occurrence of a Find query marked.
-  ///   - render: Renders Markdown text.
-  public init(
-    id: String, preparePreview: (@Sendable (String) async -> WorkspaceMarkdownPreview?)? = nil,
-    renderMatches: (@MainActor (String, String) -> AnyView)? = nil,
-    render: @escaping @MainActor (String) -> AnyView
-  ) {
-    self.preparePreview = preparePreview
-    self.renderMatches = renderMatches
-    self.id = id
-    self.render = render
-  }
-
-  /// Renderers with the same id are equal.
-  public static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
-}
-
-extension EnvironmentValues {
-  /// The file viewer's Markdown renderer; `nil` falls back to the system's inline Markdown.
-  @Entry public var workspaceMarkdownRenderer: WorkspaceMarkdownRenderer?
-}
-
 /// A previewable file rendered.
-struct FilePreviewView: View {
+struct FilePreviewView: WorkspaceScreen {
   let kind: FilePreviewKind
   let text: String
   /// A data file's table, which the core parsed.
   var table: DataTablePreview?
   /// Comments on an HTML file's rendered text.
   var htmlReview: HTMLPreviewReview?
-  @Environment(\.workspaceMarkdownRenderer) private var renderMarkdown
 
-  var body: some View {
-    switch kind {
-    case .dataTable:
-      if let table {
-        // Sorting and filters belong to these columns; a rewrite with others starts afresh.
-        DataTableView(table: table).id(table.columns.map(\.name))
-      } else {
-        ContentUnavailableView(
-          "No Rows", systemImage: "tablecells",
-          description: Text("This file has no rows. Switch to Source to see the raw file."))
-      }
-    case .markdown:
-      MarkdownPreviewPane(text: text, renderer: renderMarkdown, markdown: markdown)
-    case .html:
-      HTMLPreviewPane(html: text, comments: htmlReview)
-    case .notebook:
-      switch NotebookCells.parse(text) {
-      case .success(let cells):
-        ScrollView {
-          LazyVStack(alignment: .leading, spacing: 12) {
-            ForEach(cells) { cell in
-              NotebookCellView(cell: cell, markdown: markdown)
-            }
-          }
-          .padding(20)
-          .frame(maxWidth: .infinity, alignment: .leading)
-        }
-      case .failure(let failure):
-        ContentUnavailableView(
-          "Cannot Preview Notebook", systemImage: "doc.questionmark",
-          description: Text("\(failure.message) Show the source instead."))
-      }
-    }
+  func makeView() -> NativeView { makeView(in: NativeViewContext()) }
+
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let pane = FilePreviewPane(frame: .zero)
+    update(pane, context: context)
+    return pane
   }
 
-  private func markdown(_ text: String) -> AnyView {
-    if let renderMarkdown { return renderMarkdown.render(text) }
-    return AnyView(Text(Self.inlineMarkdown(text)))
+  func update(_ view: NativeView, context: NativeViewContext?) {
+    guard let pane = view as? FilePreviewPane else { return }
+    pane.bind(context) { [weak pane] in pane?.show(self) }
   }
 
   /// `text` with its inline Markdown applied; text that doesn't parse still reads as plain text.
@@ -142,36 +86,155 @@ struct FilePreviewView: View {
   }
 }
 
-/// One notebook cell: Markdown rendered, code monospaced with its text outputs beneath.
-private struct NotebookCellView: View {
-  let cell: NotebookCell
-  let markdown: (String) -> AnyView
+private final class FilePreviewPane: WorkspaceSurface {
+  private var child: NativeView?
+  private var kind: FilePreviewKind?
+  private var previous: Source?
 
-  var body: some View {
-    switch cell.kind {
-    case .markdown:
-      markdown(cell.source)
-    case .code:
-      VStack(alignment: .leading, spacing: 6) {
-        Text(verbatim: cell.source)
-          .font(WorkspaceTheme.code)
-          .textSelection(.enabled)
-          .padding(10)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
-        ForEach(Array(cell.outputs.enumerated()), id: \.offset) { _, output in
-          Text(verbatim: output)
-            .font(WorkspaceTheme.code)
-            .foregroundStyle(.secondary)
-            .textSelection(.enabled)
-            .padding(.horizontal, 10)
-        }
+  private struct Source: Equatable {
+    let data: Data
+    let renderer: String?
+    let dark: Bool
+    let size: InterfaceTextSize
+    let rtl: Bool
+    let enabled: Bool
+    let scale: CGFloat
+  }
+
+  func show(_ preview: FilePreviewView) {
+    if kind != preview.kind {
+      child?.removeFromSuperview()
+      child = nil
+      kind = preview.kind
+      previous = nil
+    }
+    switch preview.kind {
+    case .dataTable:
+      if let table = preview.table {
+        let pane = child as? DataTablePane ?? DataTablePane(frame: .zero)
+        install(pane)
+        DataTableView(table: table).update(pane, context: context)
+      } else {
+        unavailable(
+          "No Rows", symbol: "tablecells",
+          message: "This file has no rows. Switch to Source to see the raw file.")
       }
-    case .raw:
-      Text(verbatim: cell.source).font(WorkspaceTheme.code).textSelection(.enabled)
+    case .html:
+      let page = HTMLPreviewPane(html: preview.text, comments: preview.htmlReview)
+      if let child {
+        page.update(child, context: context)
+      } else {
+        install(page.makeView(in: context))
+      }
+    case .markdown, .notebook:
+      let next = Source(
+        data: Data(preview.text.utf8), renderer: context.workspaceMarkdownRenderer?.id,
+        dark: context.isDark, size: context.dynamicTypeSize, rtl: rtl, enabled: context.isEnabled,
+        scale: CodeTypography.shared.scale)
+      guard next != previous else { return }
+      previous = next
+      if preview.kind == .markdown {
+        let pane = child as? MarkdownPreviewPane ?? MarkdownPreviewPane(frame: .zero)
+        install(pane)
+        pane.show(preview.text, context: context)
+      } else {
+        showNotebook(preview.text)
+      }
     }
   }
+
+  private func install(_ next: NativeView) {
+    guard child !== next else { return }
+    child?.removeFromSuperview()
+    child = next
+    addSubview(next)
+    requestLayout()
+  }
+
+  private func unavailable(_ title: String, symbol: String, message: String) {
+    let status = child as? WorkspaceStatus ?? WorkspaceStatus(frame: .zero)
+    install(status)
+    status.use(context)
+    status.show(title, symbol: symbol, detail: message)
+  }
+
+  private func showNotebook(_ text: String) {
+    switch NotebookCells.parse(text) {
+    case .success(let cells):
+      let sections = child as? PreviewSections ?? PreviewSections(frame: .zero)
+      install(sections)
+      sections.show(
+        count: cells.count, spacing: 12, estimate: 120, context: context
+      ) { [context] index in
+        cells[index].render(context)
+      }
+    case .failure(let failure):
+      unavailable(
+        "Cannot Preview Notebook", symbol: "doc.questionmark",
+        message: "\(failure.message) Show the source instead.")
+    }
+  }
+
+  override func placeContents() { child?.place(in: bounds) }
 }
+
+extension NotebookCell {
+  @MainActor func render(_ context: NativeViewContext) -> NativeView {
+    switch kind {
+    case .markdown:
+      if let renderer = context.workspaceMarkdownRenderer {
+        return renderer.render(source, context)
+      }
+      return WorkspaceLabel(inline: FilePreviewView.inlineMarkdown(source))
+    case .raw: return code(source)
+    case .code:
+      let input = NativeStack(.vertical, insets: ContentInsets(10), views: [code(source)])
+      #if os(macOS)
+        input.wantsLayer = true
+        input.layer?.cornerRadius = 6
+        input.layer?.backgroundColor = NSColor.quaternaryLabelColor.withAlphaComponent(0.08).cgColor
+      #else
+        input.layer.cornerRadius = 6
+        input.backgroundColor = .quaternarySystemFill
+      #endif
+      let body = NativeStack(.vertical, spacing: 6, views: [input])
+      for output in outputs {
+        body.append(
+          NativeStack(
+            .vertical, insets: ContentInsets(horizontal: 10, vertical: 0),
+            views: [code(output, secondary: true)]))
+      }
+      return body
+    }
+  }
+
+  @MainActor private func code(_ text: String, secondary: Bool = false) -> NativeView {
+    #if os(macOS)
+      let field = WorkspaceLabel(text, style: .code, secondary: secondary)
+      field.isSelectable = true
+    #else
+      let field = NotebookText()
+      field.font = WorkspaceTextStyle.code.font
+      field.textContainerInset = .zero
+      field.textContainer.lineFragmentPadding = 0
+      field.isEditable = false
+      field.isSelectable = true
+      field.isScrollEnabled = false
+      field.backgroundColor = .clear
+      field.textColor = secondary ? .secondaryLabel : .label
+      field.text = text
+    #endif
+    return field
+  }
+}
+
+#if os(iOS)
+  private final class NotebookText: UITextView, NativeMeasuring {
+    func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+      sizeThatFits(CGSize(width: limit.width ?? 320, height: .greatestFiniteMagnitude))
+    }
+  }
+#endif
 
 /// One notebook cell: its kind, joined source and text outputs.
 nonisolated struct NotebookCell: Identifiable, Hashable {
@@ -228,79 +291,5 @@ nonisolated enum NotebookCells {
   private static func joined(_ value: Any?) -> String {
     if let lines = value as? [String] { return lines.joined() }
     return value as? String ?? ""
-  }
-}
-
-struct ImagePreview: View {
-  let format: ImageFormat
-  let data: Data
-  let byteCount: UInt64
-
-  var body: some View {
-    if let decoded = WorkspacePlatform.image(from: data) {
-      VStack(spacing: 8) {
-        decoded.image
-          .resizable()
-          .interpolation(.none)
-          .scaledToFit()
-          .frame(maxWidth: max(decoded.size.width, 64) * 4, maxHeight: 420)
-          .background(Checkerboard())
-          .border(.separator)
-          .accessibilityLabel("Image preview")
-        Text("\(Int(decoded.size.width)) x \(Int(decoded.size.height)) \(format.rawValue)")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-      }
-      .padding(24)
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
-    } else {
-      ContentUnavailableView(
-        "Cannot Display Image", systemImage: "photo.badge.exclamationmark",
-        description: Text("This \(format.rawValue) image could not be decoded."))
-    }
-  }
-}
-
-/// The transparency checkerboard behind images.
-private struct Checkerboard: View {
-  var body: some View {
-    Canvas { context, size in
-      let cell: CGFloat = 8
-      for row in 0..<Int(size.height / cell) + 1 {
-        for column in 0..<Int(size.width / cell) + 1 where (row + column).isMultiple(of: 2) {
-          context.fill(
-            Path(
-              CGRect(x: CGFloat(column) * cell, y: CGFloat(row) * cell, width: cell, height: cell)),
-            with: .color(.gray.opacity(0.18)))
-        }
-      }
-    }
-  }
-}
-
-/// Keeps an editable file on screen until its pending mode change is resolved.
-struct FileModeChangeGuard: ViewModifier {
-  @Binding var pending: FileViewMode?
-  let editor: FileEditor?
-  let select: (FileViewMode) -> Void
-
-  func body(content: Content) -> some View {
-    content.alert(
-      "Save changes before switching views?",
-      isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
-      presenting: pending
-    ) { choice in
-      Button("Save") {
-        Task {
-          await editor?.save()
-          if editor?.isDirty != true { select(choice) }
-        }
-      }
-      Button("Don't Save", role: .destructive) {
-        editor?.revert()
-        select(choice)
-      }
-      Button("Cancel", role: .cancel) { pending = nil }
-    }
   }
 }

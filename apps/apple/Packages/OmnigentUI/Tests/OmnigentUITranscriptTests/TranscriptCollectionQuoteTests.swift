@@ -1,6 +1,6 @@
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   import UIKit
 
@@ -29,7 +29,7 @@
       var actions = ConversationActions()
       actions.replyWithSelection = { log.add("reply " + $0) }
       if sideChat { actions.askInSideChat = { log.add("ask " + $0) } }
-      let screen = try await collectionScreen(conversation, actions: actions, renderer: .textKit)
+      let screen = try await collectionScreen(conversation, actions: actions)
       defer { screen.window.close() }
       let sheet = try await openSelectedWord(in: screen, requirePresentation: useSystemActions)
       let text = sheet.textView
@@ -103,7 +103,7 @@
       let log = HostLog()
       var actions = ConversationActions()
       actions.replyWithSelection = { log.add($0) }
-      let screen = try await collectionScreen(conversation, actions: actions, renderer: .textKit)
+      let screen = try await collectionScreen(conversation, actions: actions)
       defer { screen.window.close() }
       let row = try #require(
         screen.window.views(TranscriptCollectionTextView.self).first { $0.shown?.id == "selected" })

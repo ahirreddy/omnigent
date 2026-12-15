@@ -108,7 +108,8 @@ public final class TerminalSurfaceController {
   @ObservationIgnored private(set) var surface: ghostty_surface_t?
   @ObservationIgnored private let sink: SurfaceInputSink
   @ObservationIgnored private var tasks: [Task<Void, Never>] = []
-  /// Output held until the view reports its first size (see `show`).
+  @ObservationIgnored var queueGrid: TerminalGridSize?
+  /// Output held until the renderer has a grid (see `show`).
   @ObservationIgnored private var outputBeforeFirstSize: [UInt8] = []
   /// How much output waits for a size. Past it the view is not coming soon, and the output is
   /// parsed as it is rather than kept growing.
@@ -270,7 +271,7 @@ public final class TerminalSurfaceController {
   /// arrive before the view is laid out, and a screen parsed then stays blank after the first
   /// size. Later output queues behind what is still held, so the order is kept.
   private func show(_ bytes: [UInt8]) {
-    guard gridSize != nil, outputBeforeFirstSize.isEmpty else {
+    guard gridSize != nil || queueGrid != nil, outputBeforeFirstSize.isEmpty else {
       outputBeforeFirstSize.append(contentsOf: bytes)
       if outputBeforeFirstSize.count > heldOutputLimit { showHeldOutput() }
       return
@@ -285,7 +286,7 @@ public final class TerminalSurfaceController {
   }
 
   /// Parses what waited for the first size.
-  private func showHeldOutput() {
+  func showHeldOutput() {
     let held = outputBeforeFirstSize
     outputBeforeFirstSize = []
     parse(held)
@@ -359,6 +360,7 @@ public final class TerminalSurfaceController {
     guard let grid = TerminalGridSize(columns: Int(size.columns), rows: Int(size.rows)),
       grid != gridSize
     else { return }
+    queueGrid = nil
     gridSize = grid
     if !outputBeforeFirstSize.isEmpty {
       // On its own turn: this runs during layout, and parsing drains libghostty's callbacks.

@@ -1,30 +1,24 @@
 #if os(macOS)
   import AppKit
+  import OmnigentPlatform
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
-  /// The shortcuts sheet over a window that can close it, as the app presents it.
-  private struct ShortcutsHost: View {
-    let isShown: EditedValue<Bool>
-
-    var body: some View {
-      Color.clear.keyboardShortcutSheet(isPresented: isShown.binding) {
-        KeyboardShortcutsSheet(nestedAgents: true, terminalSplit: true)
-      }
-    }
-  }
-
   @Suite("Keyboard shortcuts sheet, clicked", .serialized)
   @MainActor
   struct KeyboardShortcutsSheetTests {
-    private func sheet(_ isShown: EditedValue<Bool>) throws -> OffscreenWindow<ShortcutsHost> {
+    private func sheet(_ isShown: EditedValue<Bool>, defaults: UserDefaults = .standard) throws
+      -> OffscreenWindow<NSView>
+    {
       SystemSideEffects.reset()
-      let screen = OffscreenWindow(ShortcutsHost(isShown: isShown), width: 800, height: 800)
+      let anchor = NSView()
+      let screen = OffscreenWindow(anchor, width: 800, height: 800)
+      KeyboardShortcutsSheet(nestedAgents: true, terminalSplit: true, defaults: defaults)
+        .present(in: NativeViewContext(view: anchor)) { isShown.value = false }
       try #require(MainLoop.settle(until: { screen.window.attachedSheet != nil }))
       return screen
     }
@@ -47,8 +41,7 @@
       let store = try #require(UserDefaults(suiteName: "shortcuts-\(UUID())"))
       store.set(false, forKey: ComposerPreferences.submitWithCommandReturnKey)
       let isShown = EditedValue(true)
-      let screen = OffscreenWindow(
-        ShortcutsHost(isShown: isShown).defaultAppStorage(store), width: 800, height: 800)
+      let screen = try sheet(isShown, defaults: store)
       defer { screen.close() }
       try #require(MainLoop.settle(until: { screen.window.attachedSheet != nil }))
       let panel = try #require(screen.window.attachedSheet as? MacShortcutPanel)

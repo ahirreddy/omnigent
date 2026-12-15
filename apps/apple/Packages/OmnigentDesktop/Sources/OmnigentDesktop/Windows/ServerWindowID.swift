@@ -1,11 +1,7 @@
 public import Foundation
 
-/// The value a server window presents: `WindowGroup(for: ServerWindowID.self)`.
-///
-/// Each window is bound to at most one server. `instance` keeps two windows on the same server
-/// distinct, because `openWindow(value:)` brings an existing window with an equal value to the
-/// front instead of opening another. SwiftUI persists the value for window restoration, so it
-/// holds only the instance and server, never credentials or navigation state.
+/// A restorable window identity. Separate windows may use the same server.
+/// Only the instance and bound URL are persisted, never credentials or navigation state.
 nonisolated public struct ServerWindowID: Hashable, Codable, Sendable, Identifiable {
   /// Stable identity of the window across server changes and relaunches.
   public var instance: UUID

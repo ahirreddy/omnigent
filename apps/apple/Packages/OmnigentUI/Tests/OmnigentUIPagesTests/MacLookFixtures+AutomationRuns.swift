@@ -1,5 +1,5 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
 
 @testable import OmnigentUIComponents
 
@@ -7,7 +7,7 @@ import SwiftUI
 /// Control-Tab's switcher.
 extension LookFixtures {
   /// The recent-sessions switcher with its second session selected.
-  static var recentSwitcher: some View {
+  static func recentSwitcher(in values: NativeViewContext) -> NativeView {
     let rows = [
       RecentSessionRow(id: "a", title: "Fix the flaky login test", agent: "Claude Code"),
       RecentSessionRow(id: "b", title: "Draft the release notes", agent: "Codex"),
@@ -15,18 +15,19 @@ extension LookFixtures {
       RecentSessionRow(id: "d", title: "Answer product questions", agent: "Pi"),
     ]
     let state = RecentSessionsSwitcherState(rows: rows, active: "a", offset: 1)
-    return Group {
-      if let state {
-        RecentSessionsSwitcherView(state: state, select: { _ in }, commit: {})
-      }
+    let stack = NativeStack(insets: .init(Theme.Spacing.large), alignment: .center)
+    if let state {
+      let switcher = RecentSessionsSwitcherView(state: state, select: { _ in }, commit: {})
+      stack.append(switcher.makeView(in: values))
     }
-    .padding(Theme.Spacing.large)
-    .omnigentAppearance(.omni)
+    return stack
   }
 
   /// The run history: a working run with its tasks and Stop, a finished one that says what its
   /// agent last wrote, and one whose task failed. `highlighted` is the run Run now just started.
-  static func automationRunTasks(highlighted: String? = nil) -> some View {
+  static func automationRunTasks(highlighted: String? = nil, in values: NativeViewContext)
+    -> NativeView
+  {
     var state = AutomationUXFixtures.detail
     let started = now.addingTimeInterval(-900)
     var working = AutomationRunRow(id: "r1", indicator: .inFlight, timestamp: "Today, 9:00 AM")
@@ -62,7 +63,7 @@ extension LookFixtures {
     actions.runTasks.openTask = { _, _ in }
     actions.runTasks.openWorkflow = { _ in }
     actions.runTasks.runControl = { _, _ in }
-    return AutomationDetailView(state: state, actions: actions).omnigentAppearance(.omni)
+    return AutomationDetailView(state: state, actions: actions).makeView(in: values)
   }
 
   private static func runTasks(
@@ -89,25 +90,23 @@ extension LookFixtures {
   }
 
   /// A trigger's Instructions tab with a saved workflow chosen and room for its details.
-  static var triggerWorkflow: some View {
+  static func triggerWorkflow(in values: NativeViewContext) -> NativeView {
     var draft = AutomationUXFixtures.triggerDraft
     draft.workflow = AutomationOption(id: "wf_triage", name: "Triage new tickets")
     draft.workflowDetailsID = "wf_triage"
     draft.trigger?.instructions = "Only tickets labeled needs-triage."
-    return Form {
-      AutomationTriggerInstructions(
-        trigger: .constant(draft.trigger ?? AutomationTriggerDraft(source: "", event: "")),
-        template: AutomationUXFixtures.triggerTemplate,
-        renderedPrompt: "Every check, list the new tickets in ENG labeled needs-triage.",
-        workflowField: AutomationWorkflowField(
-          draft: .constant(draft),
-          workflows: [
-            AutomationOption(id: "wf_triage", name: "Triage new tickets"),
-            AutomationOption(id: "wf_release", name: "Draft release notes"),
-          ]),
-        instructionsAreDetails: true, editAsPrompt: {})
-    }
-    .formStyle(.grouped)
-    .omnigentAppearance(.omni)
+    var context = AutomationUXFixtures.triggerContext
+    context.triggerPrompt = "Every check, list the new tickets in ENG labeled needs-triage."
+    context.offersWorkflows = true
+    context.workflows = [
+      AutomationOption(id: "wf_triage", name: "Triage new tickets"),
+      AutomationOption(id: "wf_release", name: "Draft release notes"),
+    ]
+    let editor = AutomationEditorSheet(draft: .local(draft), context: context, save: {}, cancel: {})
+    let form = AutomationTriggerFields(
+      editor: .local(editor),
+      trigger: .local(draft.trigger ?? AutomationTriggerDraft(source: "", event: "")),
+      template: AutomationUXFixtures.triggerTemplate)
+    return settings(form.instructions(in: values))
   }
 }

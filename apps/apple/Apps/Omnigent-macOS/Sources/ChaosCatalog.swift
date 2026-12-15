@@ -166,8 +166,8 @@
 
     private static var isTreeBuilt = false
 
-    /// Turns on the enhanced interface VoiceOver asks for, without which SwiftUI leaves its
-    /// accessibility tree empty. The attribute is set by name, through AppKit's older messages.
+    /// Turns on the enhanced accessibility interface requested by VoiceOver.
+    /// The attribute is set by name, through AppKit's older messages.
     static func buildAccessibilityTree() {
       guard !isTreeBuilt else { return }
       isTreeBuilt = true

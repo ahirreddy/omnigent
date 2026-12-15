@@ -1,4 +1,10 @@
-public import SwiftUI
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// What the server's title search found for the Nests picker.
 nonisolated public struct NestSearchResults: Hashable, Sendable {
@@ -62,14 +68,13 @@ public struct NestPickerActions {
 
 /// Moves a session into another nest, searching the server beyond the loaded rows (the web's
 /// `NestPickerMenu`): the loaded nests whose title matches, then the server's matches.
-public struct NestPickerSheet: View {
+public struct NestPickerSheet {
   private let session: SessionSummary
   private let local: [SessionSummary]
   private let isShared: (String) -> Bool
   private let results: NestSearchResults
-  @Binding private var query: String
+  @NativeValue private var query: String
   private let actions: NestPickerActions
-  @State private var searchFocused = false
 
   /// Creates the picker.
   /// - Parameters:
@@ -81,7 +86,7 @@ public struct NestPickerSheet: View {
   ///   - actions: The actions.
   public init(
     session: SessionSummary, local: [SessionSummary], isShared: @escaping (String) -> Bool,
-    results: NestSearchResults, query: Binding<String>, actions: NestPickerActions
+    results: NestSearchResults, query: NativeValue<String>, actions: NestPickerActions
   ) {
     self.session = session
     self.local = local
@@ -122,105 +127,99 @@ public struct NestPickerSheet: View {
     return entries
   }
 
-  /// The sheet.
-  public var body: some View {
-    sheet
-      .accessibilityElement(children: .contain)
-      .accessibilityLabel("Move to nest")
-      .accessibilityIdentifier("nest-picker")
+  /// Creates the picker with a persistent search field and a native, reusable table.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let pane = NestPickerPane(context: context)
+    update(pane, in: context)
+    return pane
   }
 
-  #if os(macOS)
-    /// A Mac sheet: the title, the search field, the list in its bordered box, then the buttons.
-    private var sheet: some View {
-      VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
-        Text("Move to Nest").font(.headline)
-        SearchField(
-          "Search nests", text: $query, identifier: "nest-search", isFocused: $searchFocused,
-          escape: {
-            actions.dismiss()
-            return true
-          }
-        )
-        .accessibilityLabel("Search nests")
-        content
-          .frame(maxWidth: .infinity, minHeight: 160, maxHeight: 320, alignment: .top)
-          // A list in a sheet sits in a bordered box, as an AppKit table in its scroll view.
-          .overlay { Rectangle().strokeBorder(.separator).allowsHitTesting(false) }
-        HStack {
-          if let leave = actions.leave {
-            Button("Remove from Nest", action: leave)
-          }
-          Spacer()
-          Button("Cancel", role: .cancel, action: actions.dismiss)
-            .keyboardShortcut(.cancelAction)
-        }
-      }
-      .padding(Theme.Spacing.large)
-      .frame(minWidth: 420)
-      .onAppear { searchFocused = true }
+  /// Refreshes server results while preserving the keyboard and scroll position.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    guard let pane = view as? NestPickerPane else { return }
+    pane.update(actions, in: context)
+    pane.observation.bind {
+      query
+    } update: { [weak pane] _ in
+      guard let pane else { return }
+      let search = SearchField(
+        "Search nests", text: $query, identifier: "nest-search",
+        isFocused: pane.focus,
+        escape: {
+          actions.dismiss()
+          return true
+        })
+      pane.search.mount(search, in: context)
+      #if os(macOS)
+        pane.list.show(entries, actions: actions, in: context)
+      #else
+        pane.list.mount(MobileNestPickerList(entries: entries, actions: actions), in: context)
+      #endif
     }
-  #else
-    /// An iOS sheet: the list under a navigation bar with the search field and Cancel.
-    private var sheet: some View {
-      NavigationStack {
-        content
-          .searchable(
-            text: $query, placement: .navigationBarDrawer(displayMode: .always),
-            prompt: "Search nests"
-          )
-          .navigationTitle("Move to Nest")
-          .navigationBarTitleDisplayMode(.inline)
-          .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-              Button("Cancel", role: .cancel, action: actions.dismiss)
-            }
-            if let leave = actions.leave {
-              ToolbarItem(placement: .bottomBar) {
-                Button("Remove from Nest", action: leave)
-              }
-            }
-          }
-      }
-    }
-  #endif
+  }
+}
 
-  private var content: some View {
-    #if os(iOS)
-      MobileNestPickerList(entries: entries, actions: actions)
+private final class NestPickerPane: NativeLayoutView {
+  let observation = NativeObservation()
+  let search = NativeSlot(frame: .zero)
+  #if os(macOS)
+    let focus = NativeValue.local(true)
+    let list = MacNestPickerList()
+  #else
+    let focus = NativeValue.local(false)
+    let list = NativeSlot(frame: .zero)
+  #endif
+  private let content = NativeStack(
+    spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.large))
+  private let cancel: ContentAction
+  private let leave: ContentAction
+
+  init(context: NativeViewContext) {
+    cancel = SidebarDialog.button("Cancel", role: .cancel, in: context) {}
+    leave = ContentAction("Remove from Nest", in: context) {}
+    super.init(frame: .zero)
+    addSubview(content)
+    identify("nest-picker")
+    let title = contentLabel("Move to Nest", font: context.font(.headline))
+    let footer = NativeStack(.horizontal)
+    #if os(macOS)
+      setAccessibilityRole(.group)
+      setAccessibilityLabel("Move to nest")
+      content.append(title)
+      footer.append(leave)
+      footer.appendSpace()
+      footer.append(cancel)
     #else
-      List(entries) { entry in
-        switch entry {
-        case .destination(let row):
-          Button {
-            actions.join(row)
-          } label: {
-            Label {
-              Text(entry.title).lineLimit(1).truncationMode(.tail)
-            } icon: {
-              Image(systemName: "square.on.square").foregroundStyle(Color.secondary)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-          }
-          .buttonStyle(.plain)
-          .accessibilityIdentifier("nest-destination-\(row.id)")
-        case .searching:
-          HStack(spacing: Theme.Spacing.small) {
-            ProgressView().controlSize(.small)
-            Text(entry.title).foregroundStyle(.secondary)
-          }
-        case .empty:
-          Text(entry.title).foregroundStyle(.secondary)
-        case .page:
-          Button(entry.title, action: actions.more)
-            .buttonStyle(.plain)
-            .foregroundStyle(.tint)
-            .accessibilityIdentifier("nest-search-more")
-        }
-      }
-      .listStyle(.plain)
+      accessibilityLabel = "Move to nest"
+      let header = NativeStack(.horizontal)
+      header.append(cancel)
+      header.appendSpace()
+      header.append(title)
+      header.appendSpace()
+      content.append(header)
+      footer.appendSpace()
+      footer.append(leave)
+      footer.appendSpace()
     #endif
+    content.append(search)
+    content.append(list, share: 1)
+    content.append(footer)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  func update(_ actions: NestPickerActions, in context: NativeViewContext) {
+    cancel.invoke = actions.dismiss
+    cancel.isEnabled = context.isEnabled
+    leave.invoke = actions.leave ?? {}
+    leave.isHidden = actions.leave == nil
+    leave.isEnabled = context.isEnabled
+    content.invalidateMeasurement()
+  }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    CGSize(width: limit.width ?? 420, height: limit.height ?? 450)
   }
 }
 
@@ -249,6 +248,23 @@ enum NestPickerEntry: Identifiable {
     case .searching: "Searching\u{2026}"
     case .empty: "No other nests"
     case .page(let retry): retry ? "Retry" : "Show More"
+    }
+  }
+}
+
+extension NestPickerEntry {
+  var isAction: Bool {
+    switch self {
+    case .destination, .page: true
+    case .searching, .empty: false
+    }
+  }
+
+  var accessibilityID: String? {
+    switch self {
+    case .destination(let row): "nest-destination-\(row.id)"
+    case .page: "nest-search-more"
+    case .searching, .empty: nil
     }
   }
 }

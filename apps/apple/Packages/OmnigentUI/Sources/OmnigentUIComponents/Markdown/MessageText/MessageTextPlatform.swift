@@ -1,5 +1,3 @@
-import SwiftUI
-
 #if os(macOS)
   import AppKit
 
@@ -95,8 +93,7 @@ nonisolated enum MessageTextPlatform {
     #endif
   }
 
-  /// A snapshot drawn in `color` where it isn't clear, as a template image is in SwiftUI;
-  /// `nil` when no bitmap can be made.
+  /// A template image tinted with `color`, preserving transparency.
   static func tinted(_ image: CGImage, color: PlatformColor) -> CGImage? {
     let rect = CGRect(x: 0, y: 0, width: image.width, height: image.height)
     guard let space = CGColorSpace(name: CGColorSpace.sRGB),
@@ -121,7 +118,7 @@ nonisolated enum MessageTextPlatform {
     #endif
   }
 
-  /// A monochrome symbol at `size` in `color`, its cut-outs kept clear, as SwiftUI draws one.
+  /// A monochrome symbol with transparent cutouts.
   static func symbol(
     _ name: String, size: CGFloat, color: PlatformColor, description: String
   ) -> PlatformImage? {
@@ -145,7 +142,8 @@ nonisolated enum MessageTextPlatform {
         return nil
       }
       let image = symbol.withTintColor(color, renderingMode: .alwaysOriginal)
-      image.accessibilityLabel = description
+      // Attachments also render off the main actor. UIKit owns the image’s accessibility state.
+      if Thread.isMainThread { MainActor.assumeIsolated { image.accessibilityLabel = description } }
       return image
     #endif
   }

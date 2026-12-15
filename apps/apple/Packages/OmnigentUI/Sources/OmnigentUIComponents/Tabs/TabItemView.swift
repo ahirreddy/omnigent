@@ -1,13 +1,5 @@
-import OmnigentPlatform
-import SwiftUI
+import CoreGraphics
 
-#if os(macOS)
-  import AppKit
-#else
-  import UIKit
-#endif
-
-/// Strip sizes.
 enum TabMetrics {
   #if os(macOS)
     static let height: CGFloat = 30
@@ -40,146 +32,8 @@ enum TabMetrics {
   static let spacing: CGFloat = 2
 }
 
-/// One tab: icon, title, status and a close button on hover (always on the selected tab).
-/// Pinned tabs show the icon only. A tab that cannot close (a session's primary chat) has no
-/// close button. In a split window the other pane's tab shows a lighter selection.
-struct TabItemView: View {
-  let tab: TabItemState
-  let isSelected: Bool
-  let width: CGFloat?
-  let actions: TabActions
-  let canCloseToRight: Bool
-  /// The tab is shown in the split window's other pane, the one without focus.
-  var isVisibleInOtherPane = false
-  /// The window is split, for the context menu's pane items.
-  var isSplit = false
-  /// The tab sits in the titlebar, where the toolbar would answer a secondary click itself.
-  var isInTitlebar = false
-  var numberedPanes: [TabItemState] = []
-  var isDraggingTab = false
-
-  @State private var isHovered = false
-  @State private var isCloseHovered = false
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @Environment(\.tabStatusDetails) private var statusDetails
-
-  var body: some View {
-    HStack(spacing: Theme.Spacing.small - 2) {
-      if let number = tab.paneNumber { PaneNumberBadge(number).accessibilityHidden(true) }
-      if let mode = tab.viewMode, let setViewMode = actions.setViewMode, !tab.isPinned {
-        TabViewModeSwitch(mode: mode) { setViewMode(tab.id, $0) }
-      }
-      #if os(macOS)
-        MacTabFace(
-          tab: tab, selected: isSelected, shown: isVisibleInOtherPane,
-          showsIcon: !showsModeSwitch, marks: marks
-        )
-        .equatable()
-        .frame(width: tab.isPinned ? Theme.Control.icon : nil, height: TabMetrics.height)
-        .frame(maxWidth: tab.isPinned ? nil : .infinity)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-      #else
-        if !showsModeSwitch { TabIcon(tab: tab, isSelected: isSelected) }
-        if !tab.isPinned {
-          Text(tab.displayTitle)
-            .font(.callout.weight(isSelected || isVisibleInOtherPane ? .medium : .regular))
-            .foregroundStyle(isSelected ? .primary : .secondary)
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-      #endif
-      #if os(macOS)
-        if marks.close { closeButton.fixedSize() }
-      #else
-        if !tab.isPinned {
-          HStack(spacing: Theme.Spacing.extraSmall) {
-            if marks.audio { audioMark }
-            TabStatusMark(status: marks.status)
-            if marks.close { closeButton }
-          }
-          .fixedSize()
-          .layoutPriority(1)
-        }
-      #endif
-    }
-    .padding(.horizontal, tab.isPinned ? 0 : Theme.Spacing.small + 2)
-    .frame(width: width, height: TabMetrics.height)
-    .background { background }
-    .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous))
-    .onHover { inside in
-      isHovered = inside
-      if !inside { isCloseHovered = false }
-    }
-    .animation(reduceMotion ? nil : Theme.Motion.feedback, value: isHovered)
-    .onTapGesture { actions.select(tab.id) }
-    .accessibilityAddTraits(.isButton)
-    .contextMenu { menuItems }
-    #if os(macOS)
-      .background {
-        if isInTitlebar { TitlebarTabMenu(willOpen: { isHovered = false }, items: { menuItems }) }
-      }
-    #endif
-    .accessibilityElement(children: .contain)
-    .tabHoverDetails(
-      tab, isHovered: isHovered && !isCloseHovered && !isDraggingTab,
-      hasSplit: isSplit || numberedPanes.count > 1,
-      liveStatus: isSelected ? statusDetails?.detail(of: tab.id) : nil
-    )
-    .accessibilityLabel(Self.accessibilityLabel(tab))
-    .accessibilityValue(accessibilityValue)
-    .accessibilityAddTraits(isSelected ? .isSelected : [])
-    .accessibilityAction { actions.select(tab.id) }
-    .accessibilityIdentifier("tab-\(tab.kind.rawValue)-\(tab.id)")
-  }
-
-  private var showsModeSwitch: Bool {
-    !tab.isPinned && tab.viewMode != nil && actions.setViewMode != nil
-  }
-
-  private var marks: TabFaceMarks {
-    TabFaceMarks(tab: tab, selected: isSelected, hovered: isHovered)
-  }
-
-  private var menuItems: TabContextMenu {
-    TabContextMenu(
-      tab: tab, actions: actions, canCloseToRight: canCloseToRight, isSplit: isSplit,
-      numberedPanes: numberedPanes)
-  }
-
-  private var audioMark: some View {
-    Image(systemName: "speaker.wave.2.fill")
-      .font(.caption)
-      .foregroundStyle(.secondary)
-      .accessibilityLabel("Playing audio")
-  }
-
-  private var closeButton: some View {
-    TabCloseButton(
-      id: tab.id, title: tab.displayTitle, close: actions.close, hover: { isCloseHovered = $0 })
-  }
-
-  @ViewBuilder private var background: some View {
-    let shape = RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous)
-    if isSelected {
-      shape.fill(ThemeColor.surface)
-        .overlay { shape.fill(ThemeColor.hover.opacity(isHovered ? 1 : 0)) }
-        .overlay { shape.strokeBorder(ThemeColor.border, lineWidth: 0.5) }
-        .shadow(color: .black.opacity(0.06), radius: 1, y: 0.5)
-    } else if isVisibleInOtherPane {
-      shape.fill(ThemeColor.surface.opacity(0.5))
-        .overlay { shape.fill(ThemeColor.hover.opacity(isHovered ? 1 : 0)) }
-        .overlay { shape.strokeBorder(ThemeColor.border.opacity(0.6), lineWidth: 0.5) }
-    } else {
-      shape.fill(ThemeColor.hover.opacity(isHovered ? 1 : 0))
-    }
-  }
-
-  private var accessibilityValue: String {
-    Self.accessibilityValue(tab, isVisibleInOtherPane: isVisibleInOtherPane)
-  }
-
+/// Accessibility metadata shared by the desktop and touch controls.
+enum TabItemView {
   /// The tab's name for VoiceOver: its title, then the agent's badge, so the badge is heard
   /// with the tab.
   /// - Parameter tab: The tab.
@@ -210,99 +64,12 @@ struct TabItemView: View {
   }
 }
 
-/// The kind's icon, with a status dot when the tab is pinned (it has no room for the mark).
-struct TabIcon: View {
-  let tab: TabItemState
-  let isSelected: Bool
-
-  var body: some View {
-    symbol
-      .frame(width: Theme.Control.icon, height: Theme.Control.icon)
-      .overlay(alignment: .topTrailing) {
-        if tab.isPinned, let color = tab.status.pinnedDotColor {
-          Circle().fill(color).frame(width: 6, height: 6).offset(x: 3, y: -2)
-        }
-      }
-      .overlay(alignment: .topLeading) {
-        if let agent = tab.agentControl { TabAgentBadge(control: agent) }
-      }
-      .overlay(alignment: .bottomTrailing) {
-        if let profile = tab.profileColor {
-          Circle().fill(profile).frame(width: 6, height: 6)
-            .overlay { Circle().strokeBorder(ThemeColor.surface, lineWidth: 1) }
-            .offset(x: 3, y: 2)
-        }
-      }
-      .accessibilityHidden(true)
-  }
-
-  @ViewBuilder private var symbol: some View {
-    if let favicon = tab.favicon.flatMap(Self.image) {
-      favicon.resizable().interpolation(.high).scaledToFit().accessibilityHidden(true)
-    } else {
-      Image(systemName: tab.kind.systemImage)
-        .accessibilityHidden(true)
-        .font(.system(size: 12, weight: .medium))
-        .foregroundStyle(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
-    }
-  }
-
-  private static func image(_ data: Data) -> Image? {
-    #if os(macOS)
-      NSImage(data: data).map(Image.init(nsImage:))
-    #else
-      UIImage(data: data).map(Image.init(uiImage:))
-    #endif
-  }
-
-}
-
 /// Pin, Duplicate, Move to New Window, the split view, Copy Link and the Close commands. A tab
 /// that cannot close keeps the items, disabled, as menus do on the Mac.
-struct TabContextMenu: View {
+struct TabContextMenu {
   let tab: TabItemState
   let actions: TabActions
   let canCloseToRight: Bool
   var isSplit = false
   var numberedPanes: [TabItemState] = []
-  var isDraggingTab = false
-
-  @Environment(\.copyWithConfirmation) var copy
-
-  var body: some View { TabContextMenuItems(entries: commands(copy: copy)) }
-
 }
-
-extension View {
-  /// On touch, grows the hit area of a `width` by `height` view to 44 pt without moving
-  /// anything; the Mac keeps the view's own frame.
-  /// - Parameters:
-  ///   - width: The view's width.
-  ///   - height: The view's height.
-  /// - Returns: The view with the larger hit area.
-  @ViewBuilder func touchTarget(width: CGFloat, height: CGFloat) -> some View {
-    #if os(iOS)
-      modifier(TouchTarget(width: width, height: height))
-    #else
-      self
-    #endif
-  }
-}
-
-#if os(iOS)
-  private struct TouchTarget: ViewModifier {
-    let width: CGFloat
-    let height: CGFloat
-
-    func body(content: Content) -> some View {
-      let horizontal = max(0, (TabMetrics.touchTarget - width) / 2)
-      let vertical = max(0, (TabMetrics.touchTarget - height) / 2)
-      content
-        .padding(.horizontal, horizontal)
-        .padding(.vertical, vertical)
-        .contentShape(Rectangle())
-        .padding(.horizontal, -horizontal)
-        .padding(.vertical, -vertical)
-    }
-  }
-#endif

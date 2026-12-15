@@ -1,53 +1,27 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
-
-  nonisolated enum MacPullRequestChoiceRow: Hashable {
-    case heading(String)
-    case notice(String, failed: Bool)
-    case choice(PullRequestChip, typed: Bool = false)
-
-    enum ID: Equatable {
-      case heading(String)
-      case notice
-      case typed
-      case choice(String)
-    }
-
-    var id: ID {
-      switch self {
-      case .heading(let title): .heading(title)
-      case .notice: .notice
-      case .choice(let item, let typed): typed ? .typed : .choice(item.id)
-      }
-    }
-
-    var item: PullRequestChip? {
-      if case .choice(let item, _) = self { return item }
-      return nil
-    }
-  }
+  import OmnigentPlatform
 
   private struct MacChoiceHeightKey: Hashable {
-    let row: MacPullRequestChoiceRow
+    let row: RequestChoiceRow
     let width: CGFloat
   }
 
-  struct MacPullRequestChoiceList: NSViewRepresentable {
-    let rows: [MacPullRequestChoiceRow]
+  struct MacPullRequestChoiceList: NativeControlConfiguration {
+    let rows: [RequestChoiceRow]
     let selected: Set<String>
     let label: String
     let toggle: (String, Bool) -> Void
 
-    @ScaledMetric(relativeTo: .body) private var bodySize = NSFont.preferredFont(
+    private let bodySize = NSFont.preferredFont(
       forTextStyle: .body
     ).pointSize
-    @ScaledMetric(relativeTo: .caption) private var captionSize = NSFont.preferredFont(
+    private let captionSize = NSFont.preferredFont(
       forTextStyle: .caption1
     ).pointSize
 
     init(
-      rows: [MacPullRequestChoiceRow], selected: Set<String>, label: String,
+      rows: [RequestChoiceRow], selected: Set<String>, label: String,
       toggle: @escaping (String, Bool) -> Void
     ) {
       self.rows = rows
@@ -57,19 +31,20 @@
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
-    func makeNSView(context: Context) -> NSScrollView { context.coordinator.scroll }
+    typealias Control = NSScrollView
+    func makeControl(context: Context) -> NSScrollView { context.coordinator.scroll }
 
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
+    func refresh(_ scroll: NSScrollView, context: Context) {
       let style = MacChoiceStyle(
         bodySize: bodySize, captionSize: captionSize,
         rtl: context.environment.layoutDirection == .rightToLeft,
-        failure: NSColor(Theme.failure.resolve(in: context.environment)))
+        failure: Theme.failure.resolve(in: context.environment))
       context.coordinator.update(self, style: style, enabled: context.environment.isEnabled)
     }
 
     final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
       let table = MacPullRequestChoiceTable()
-      private var rows: [MacPullRequestChoiceRow] = []
+      private var rows: [RequestChoiceRow] = []
       private var selected: Set<String> = []
       private var heights = BoundedCache<MacChoiceHeightKey, CGFloat>(limit: 512)
       private var style: MacChoiceStyle?
@@ -167,7 +142,7 @@
         guard rows.indices.contains(row), let style else { return 24 }
         return height(rows[row], style: style)
       }
-      private func height(_ row: MacPullRequestChoiceRow, style: MacChoiceStyle) -> CGFloat {
+      private func height(_ row: RequestChoiceRow, style: MacChoiceStyle) -> CGFloat {
         let key = MacChoiceHeightKey(row: row, width: table.tableColumns[0].width)
         return heights.value(for: key) { style.geometry(for: key.row, width: key.width).height }
       }

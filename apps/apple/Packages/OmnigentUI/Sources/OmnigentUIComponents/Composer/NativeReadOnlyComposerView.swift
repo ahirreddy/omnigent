@@ -1,4 +1,4 @@
-import SwiftUI
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
@@ -56,16 +56,19 @@ final class NativeReadOnlyComposerView: ReadOnlyComposerBase {
   @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
 
-  func show(_ content: NativeReadOnlyComposer, environment: EnvironmentValues) {
+  func show(_ content: NativeReadOnlyComposer, environment: NativeViewContext) {
     button.show(action: content.fork, environment: environment)
-    let font = content.cliPoints.map { Font.system(size: $0, design: .monospaced) } ?? .footnote
+    let font =
+      content.cliPoints.map { NativeFont.monospacedSystemFont(ofSize: $0, weight: .regular) }
+      ?? environment.font(.footnote)
     let color =
-      content.cliPoints == nil ? Color.secondary : environment.cliPalette.placeholder.color
+      content.cliPoints == nil
+      ? NativeColor.secondaryText : environment.cliPalette.placeholder.color
     let next = Appearance(
       text: content.reason
         ?? String(localized: "This session is read-only.", locale: environment.locale),
-      font: font.resolve(in: environment.fontResolutionContext).ctFont as PlatformFont,
-      color: PlatformColor(color),
+      font: font,
+      color: color,
       lineSpacing: (content.cliPoints ?? 0) * CLIFontSize.lineSpacingRatio,
       rtl: environment.layoutDirection == .rightToLeft, offersFork: content.fork != nil,
       buttonSize: button.intrinsicContentSize)

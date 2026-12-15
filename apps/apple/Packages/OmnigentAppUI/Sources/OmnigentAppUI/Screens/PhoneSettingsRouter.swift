@@ -1,7 +1,6 @@
 import Foundation
 import Observation
 import OmnigentUIComponents
-import SwiftUI
 
 /// A page of the iPhone and iPad Settings screen that isn't a server pane: the Mac Settings
 /// window's General, Appearance and Terminal tabs, plus Notifications.
@@ -97,7 +96,7 @@ final class PhoneSettingsRouter {
   /// The screen is presented.
   var isPresented = false
   /// The pushed pages: ``PhoneSettingsPage`` and ``ServerSettingsPane`` values.
-  var path = NavigationPath()
+  var path: [PhoneSettingsRoute.Page] = []
   /// What Settings search holds.
   var searchQuery = ""
   /// The search field is active (the palette's Search Settings… opens the screen in it).
@@ -106,7 +105,7 @@ final class PhoneSettingsRouter {
   let navigator = SettingsNavigator()
   /// The scene's signed-in server, which the screen shows unless a destination names another.
   @ObservationIgnored var sceneServer: @MainActor () -> String? = { nil }
-  /// Opens the screen at a destination (``EnvironmentValues/openSettingsAt``).
+  /// Opens the screen at a destination (``NativeViewContext/openSettingsAt``).
   @ObservationIgnored private(set) var openAt: OpenSettingsDestinationAction?
   /// The server menu's Settings item.
   @ObservationIgnored let screen = SettingsScreenPresenter()
@@ -142,7 +141,7 @@ final class PhoneSettingsRouter {
     } else {
       // A page pushed with the presentation keeps the state it was pushed with: push it once
       // the root list is on screen (``screenAppeared()``).
-      path = NavigationPath()
+      path = []
       pendingPage = page
       isPresented = true
     }
@@ -157,13 +156,7 @@ final class PhoneSettingsRouter {
 
   @ObservationIgnored private var pendingPage: PhoneSettingsRoute.Page?
 
-  private static func path(_ page: PhoneSettingsRoute.Page?) -> NavigationPath {
-    var path = NavigationPath()
-    switch page {
-    case .app(let page): path.append(page)
-    case .server(let pane): path.append(pane)
-    case nil: break
-    }
-    return path
+  private static func path(_ page: PhoneSettingsRoute.Page?) -> [PhoneSettingsRoute.Page] {
+    page.map { [$0] } ?? []
   }
 }

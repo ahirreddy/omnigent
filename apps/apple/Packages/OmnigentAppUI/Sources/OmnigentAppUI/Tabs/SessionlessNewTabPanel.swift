@@ -1,16 +1,16 @@
 #if os(macOS)
   import AppKit
   import OmnigentUIComponents
-  import SwiftUI
+  import OmnigentPlatform
 
-  struct SessionlessNewTabPanel: View {
+  struct SessionlessNewTabPanel: PageContent {
     let tabs: WindowTabs
     let close: () -> Void
 
-    var body: some View {
+    private var panel: MacAttachedPanel<SessionlessTabPanel> {
       let options = tabs.sessionlessTabOptions()
       let issue = tabs.session.remoteBrowserLaunchIssue
-      MacAttachedPanel<SessionlessTabPanel> { dismiss in
+      return MacAttachedPanel { dismiss in
         SessionlessTabPanel(dismiss: dismiss)
       } update: { panel, environment in
         panel.show(
@@ -20,6 +20,14 @@
       } dismissed: {
         close()
       }
+    }
+
+    func makeView(in context: NativeViewContext) -> NativeView {
+      panel.makeView(in: context)
+    }
+
+    func update(_ view: NativeView, in context: NativeViewContext) {
+      (view as? BoundControl<MacAttachedPanel<SessionlessTabPanel>>)?.apply(panel, in: context)
     }
   }
 

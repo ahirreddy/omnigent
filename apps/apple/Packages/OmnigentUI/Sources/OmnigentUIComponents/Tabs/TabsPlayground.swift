@@ -1,82 +1,125 @@
 import Observation
-public import SwiftUI
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// The playground's "tabs" scenario: the shell with a strip of every tab kind (a pinned chat
 /// that needs you, a running chat, the agent's terminal, a shell with activity, a side chat, a
 /// loading browser page with audio, an agent's browser and the new-tab page), all working on
 /// sample data. The chats are their sessions' primary chats, so they have no close button, and
 /// any tab opens in a split view from its context menu, View > Show Split View or a drag.
-public struct TabsPlayground: View {
-  @State private var model: TabsPlaygroundModel
-  @State private var selection: SidebarDestination?
-  @State private var search = ""
-  @Environment(\.remoteBrowserPreview) private var remoteBrowser
+public struct TabsPlayground {
+  let model: TabsPlaygroundModel
 
   /// Creates the scenario.
   /// - Parameter split: Start with the chat and the docs page side by side.
   public init(split: Bool = false) {
-    _model = State(initialValue: TabsPlaygroundModel(split: split))
+    model = TabsPlaygroundModel(split: split)
   }
 
-  /// The scenario.
-  public var body: some View {
-    AppShell(
-      sidebar: PreviewData.sidebar, selection: $selection, searchText: $search,
+  /// Builds the interactive tab workspace.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let surface = PlaygroundShell()
+    surface.show(self, in: context)
+    return surface
+  }
+
+  /// Refreshes the workspace from the current scenario.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? PlaygroundShell)?.show(self, in: context)
+  }
+}
+
+private final class PlaygroundShell: NativeSlot {
+  private let observation = NativeObservation()
+  private let search = NativeValue<String>.local("")
+  private let selection = NativeValue<SidebarDestination?>.local(nil)
+  private let detail = NativeSlot()
+  private var split: NativeView?
+
+  func show(_ scenario: TabsPlayground, in context: NativeViewContext) {
+    observation.observe { [weak self] in self?.refresh(scenario, in: context) }
+  }
+
+  private func refresh(_ scenario: TabsPlayground, in context: NativeViewContext) {
+    let model = scenario.model
+    var context = context
+    context.tabCommands = model.commands
+    let destination = NativeValue<SidebarDestination?>(
+      get: { [selection] in selection.value },
+      set: { [selection] next in
+        selection.value = next
+        if case .session(let key) = next { model.openChat(key) }
+      })
+    let shell = AppShell(
+      sidebar: PreviewData.sidebar, selection: destination, searchText: search,
       actions: SidebarActions(sessions: SessionListActions()),
       tabs: (model.state, model.actions)
-    ) { _ in
-      content
-    }
-    .onChange(of: selection) { _, destination in
-      if case .session(let id) = destination { model.openChat(id) }
-    }
-    .focusedSceneValue(\.tabCommands, model.commands)
-  }
-
-  @ViewBuilder private var content: some View {
-    if model.state.selected != nil {
-      TabSplitView(split: model.split, actions: model.actions) { pane in
-        if let tab = model.tab(in: pane) { tabContent(tab) }
-      }
+    ) { [detail] _, _ in detail }
+    if let content {
+      shell.update(content, in: context)
     } else {
-      NewTabPage(state: NewTabPageState(), actions: NewTabPageActions())
+      content = shell.makeView(in: context)
+    }
+    if let current = model.state.selected {
+      let keys = [model.split?.leadingID, model.split?.trailingID, current.id].compactMap { $0 }
+      let tabs = model.tabs.filter { keys.contains($0.id) }
+      let source = TabSplitView(
+        tabs, shownID: current.id, split: model.split, actions: model.actions
+      ) { tab, context in
+        scenario.page(tab, in: context)
+      }
+      if let split {
+        source.update(split, in: context)
+      } else {
+        split = source.makeView(in: context)
+      }
+      detail.content = split
+    } else {
+      split = nil
+      detail.content = NewTabPage(state: NewTabPageState(), actions: NewTabPageActions()).makeView(
+        in: context)
     }
   }
+}
 
-  private func tabContent(_ tab: TabItemState) -> some View {
-    Group {
-      switch tab.kind {
-      case .chat:
-        ConversationScreen(
-          state: PreviewData.shellConversation, composer: PreviewData.sessionComposer,
-          draft: .constant(""), showsInspector: .constant(false),
-          actions: ConversationActions(), composerActions: ComposerActions(send: {}))
-      case .terminal, .agentTerminal:
-        SampleTerminal(title: tab.title, isAgent: tab.kind == .agentTerminal)
-      case .sideChat:
-        SideChatTabView(
-          state: SideChatTabState(
-            phase: .loaded(
-              question: "Why does the refresh test flake on CI?",
-              answer: """
-                The test waits on a fixed 50 ms timer, but the CI runners are slower. \
-                Waiting for the refresh event instead removes the race.
-                """),
-            sessionTitle: "Refactor token refresh and add tests"),
-          openConversation: { model.openChat(PreviewData.sessionID) })
-      case .browser, .agentBrowser:
-        SamplePage(tab: tab)
-      case .pullRequest: Text(TabKind.pullRequest.label)
-      case .remoteBrowser:
-        if let remoteBrowser { remoteBrowser } else { SamplePage(tab: tab) }
-      case .newTab, .newSession, .inbox, .canvas, .automations, .workflows, .usage, .project, .grid,
-        .extensionPage:
-        NewTabPage(
-          state: TabsPlaygroundModel.newTabState,
-          actions: newTabActions)
-      }
+extension TabsPlayground {
+  fileprivate func page(_ tab: TabItemState, in context: NativeViewContext) -> NativeView {
+    switch tab.kind {
+    case .chat:
+      ConversationScreen(
+        state: PreviewData.shellConversation, composer: PreviewData.sessionComposer,
+        draft: .constant(""), showsInspector: .constant(false),
+        actions: ConversationActions(), composerActions: ComposerActions(send: {})
+      ).makeView(in: context)
+    case .terminal, .agentTerminal:
+      SampleTerminal(title: tab.title, isAgent: tab.kind == .agentTerminal).makeView(in: context)
+    case .sideChat:
+      SideChatTabView(
+        state: SideChatTabState(
+          phase: .loaded(
+            question: "Why does the refresh test flake on CI?",
+            answer: """
+              The test waits on a fixed 50 ms timer, but the CI runners are slower. \
+              Waiting for the refresh event instead removes the race.
+              """),
+          sessionTitle: "Refactor token refresh and add tests"),
+        openConversation: { model.openChat(PreviewData.sessionID) }
+      ).makeView(in: context)
+    case .browser, .agentBrowser:
+      SamplePage(tab: tab).makeView(in: context)
+    case .pullRequest: contentLabel(TabKind.pullRequest.label, font: context.font(.body))
+    case .remoteBrowser:
+      context.remoteBrowserPreview?() ?? SamplePage(tab: tab).makeView(in: context)
+    case .newTab, .newSession, .inbox, .canvas, .automations, .workflows, .usage, .project, .grid,
+      .extensionPage:
+      NewTabPage(state: TabsPlaygroundModel.newTabState, actions: newTabActions).makeView(
+        in: context)
     }
-    .id(tab.id)
   }
 }
 
@@ -306,80 +349,3 @@ final class TabsPlaygroundModel {
 }
 
 /// A shell's look, for the scenario.
-private struct SampleTerminal: View {
-  let title: String
-  let isAgent: Bool
-
-  var body: some View {
-    let lines =
-      isAgent
-      ? [
-        "\u{256D}\u{2500} Claude Code \u{2500}\u{256E}", "> Re-running the expiry test",
-        "  \u{2713} cargo test -p omnigent-core refresh (14 passed)",
-        "  \u{2026} writing tests/refresh_expiry.rs",
-      ]
-      : [
-        "~/src/omnigent/client-core main", "$ cargo test -p omnigent-core",
-        "   Compiling omnigent-core",
-        "running 214 tests", "test refresh::expiry ... ok", "$ \u{2588}",
-      ]
-    VStack(alignment: .leading, spacing: 2) {
-      ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-        Text(verbatim: line)
-      }
-      Spacer(minLength: 0)
-    }
-    .font(.system(.callout, design: .monospaced))
-    .foregroundStyle(.primary)
-    .padding(Theme.Spacing.large)
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    // The terminal surface's own dark background (`SessionTerminalView`).
-    .background(Color(white: 0.04))
-    .environment(\.colorScheme, .dark)
-    .navigationTitle(title)
-  }
-}
-
-/// A web page's look, for the scenario.
-private struct SamplePage: View {
-  let tab: TabItemState
-
-  var body: some View {
-    VStack(spacing: 0) {
-      HStack(spacing: Theme.Spacing.small) {
-        Group {
-          Image(systemName: "chevron.left")
-          Image(systemName: "chevron.right")
-          Image(systemName: "arrow.clockwise")
-        }
-        .accessibilityHidden(true)
-        Text(tab.link?.absoluteString ?? "https://example.com")
-          .font(.callout)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.horizontal, Theme.Spacing.small)
-          .padding(.vertical, Theme.Spacing.extraSmall)
-          .background(ThemeColor.hover, in: Capsule())
-      }
-      .foregroundStyle(.secondary)
-      .padding(Theme.Spacing.small)
-      if tab.kind == .agentBrowser {
-        Label("The agent is browsing. This view is read-only.", systemImage: "eye")
-          .font(.callout)
-          .frame(maxWidth: .infinity)
-          .padding(Theme.Spacing.small)
-          .background(Theme.info.opacity(0.12))
-      }
-      Divider()
-      VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
-        Text(tab.title).font(.largeTitle.weight(.semibold))
-        Text("Omnigent runs coding agents on your servers and keeps you in the loop.")
-          .foregroundStyle(.secondary)
-        Spacer()
-      }
-      .padding(Theme.Spacing.section)
-      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-      .background(.background)
-    }
-    .navigationTitle(tab.title)
-  }
-}

@@ -1,35 +1,5 @@
 #if os(iOS)
-  import SwiftUI
   import UIKit
-
-  struct MobileFileTreeToolbar: UIViewRepresentable {
-    let model: FileTreeModel
-    let root: String
-    let showsFilters: Bool
-    let folderMenu: FileTreeFolderMenu
-    let folderDraft: String?
-    let isRefreshing: Bool
-    let refresh: () -> Void
-    let openFolder: (String) -> Void
-    let cancelFolder: () -> Void
-
-    func makeUIView(context: Context) -> MobileFileTreeControls { MobileFileTreeControls() }
-
-    func updateUIView(_ view: MobileFileTreeControls, context: Context) {
-      view.show(self, direction: context.environment.layoutDirection)
-    }
-
-    func sizeThatFits(
-      _ proposal: ProposedViewSize, uiView: MobileFileTreeControls, context: Context
-    ) -> CGSize? {
-      let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? 300
-      return CGSize(
-        width: width,
-        height: uiView.height(
-          width: width, root: !root.isEmpty, folder: folderDraft != nil, filters: showsFilters,
-          folderMenu: folderMenu.isAvailable))
-    }
-  }
 
   final class MobileFileTreeControls: UIView, UITextFieldDelegate {
     let rootLabel = UILabel()
@@ -38,13 +8,13 @@
     let exclude = UITextField()
     let path = UITextField()
     let filters = UIButton(type: .system)
-    let order = MobileFileTreeMenuButton()
+    let order = WorkspaceMenuButton()
     let hiddenFiles = UIButton(type: .system)
     let refresh = UIButton(type: .system)
-    let folder = MobileFileTreeMenuButton()
+    let folder = WorkspaceMenuButton()
     let open = UIButton(type: .system)
     let cancel = UIButton(type: .system)
-    private var content: MobileFileTreeToolbar?
+    private var content: FileTreeToolbar?
     private var focusFolder = false
 
     override init(frame: CGRect) {
@@ -84,7 +54,7 @@
       order.commands = { [weak self] in
         guard let model = self?.content?.model else { return [] }
         return FileTreeSort.allCases.map { sort in
-          FileTreeToolbarCommand(
+          WorkspaceCommand(
             title: sort.title, symbol: sort.symbol, selected: sort == model.sort
           ) { model.sort = sort }
         }
@@ -116,7 +86,7 @@
       button.accessibilityIdentifier = "workspace.tree." + id
       button.accessibilityLabel = name
       button.setImage(UIImage(systemName: symbol), for: .normal)
-      if !(button is MobileFileTreeMenuButton) {
+      if !(button is WorkspaceMenuButton) {
         connect(button)
       }
       addSubview(button)
@@ -131,7 +101,7 @@
       }
     }
 
-    func show(_ next: MobileFileTreeToolbar, direction: LayoutDirection) {
+    func show(_ next: FileTreeToolbar, direction: UIUserInterfaceLayoutDirection) {
       let hadFolder = content?.folderDraft != nil
       content = next
       let model = next.model

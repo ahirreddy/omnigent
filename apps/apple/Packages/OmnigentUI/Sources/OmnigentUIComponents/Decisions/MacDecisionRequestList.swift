@@ -1,11 +1,13 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
-  struct MacDecisionRequestList: NSViewRepresentable {
+  struct MacDecisionRequestList: NativeControlConfiguration {
     let rows: [DecisionSummaryRow]
 
-    func makeNSView(context: Context) -> InnerScrollView {
+    typealias Coordinator = Void
+    typealias Control = InnerScrollView
+    func makeControl(context: Context) -> InnerScrollView {
       let scroll = InnerScrollView()
       scroll.drawsBackground = false
       scroll.hasVerticalScroller = true
@@ -14,12 +16,12 @@
       return scroll
     }
 
-    func updateNSView(_ scroll: InnerScrollView, context: Context) {
+    func refresh(_ scroll: InnerScrollView, context: Context) {
       guard let document = scroll.documentView as? MacDecisionListDocument else { return }
       document.apply(rows, environment: context.environment)
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: InnerScrollView, context: Context)
+    func measure(_ proposal: ControlSizeLimit, control nsView: InnerScrollView, context: Context)
       -> CGSize?
     {
       guard let document = nsView.documentView as? MacDecisionListDocument else { return nil }
@@ -37,7 +39,7 @@
     override var isFlipped: Bool { true }
     var idealWidth: CGFloat { (ordered.map(\.idealWidth).max() ?? 0) + inset * 2 }
 
-    func apply(_ rows: [DecisionSummaryRow], environment: EnvironmentValues) {
+    func apply(_ rows: [DecisionSummaryRow], environment: NativeViewContext) {
       let font = MessageCodeFont()
       var next: [String: MacDecisionRequestView] = [:]
       ordered = rows.map { row in
@@ -99,7 +101,7 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-    func show(_ row: DecisionSummaryRow, codeFont: MessageCodeFont, environment: EnvironmentValues)
+    func show(_ row: DecisionSummaryRow, codeFont: MessageCodeFont, environment: NativeViewContext)
     {
       rtl = environment.layoutDirection == .rightToLeft
       let prefix = environment.decisionIDPrefix
@@ -152,7 +154,7 @@
       status = next
     }
 
-    private func showRequester(_ card: DecisionCard, environment: EnvironmentValues) {
+    private func showRequester(_ card: DecisionCard, environment: NativeViewContext) {
       let actions = environment.conversationActions
       let next: NSView?
       openRequester = nil

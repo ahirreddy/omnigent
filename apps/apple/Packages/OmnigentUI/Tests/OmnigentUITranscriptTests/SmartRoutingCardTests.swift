@@ -1,6 +1,6 @@
 #if os(macOS) || os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
@@ -38,10 +38,10 @@
         TranscriptFixture.toolResult("list-result", callID: "list"),
       ]
       let state = ConversationViewState(header: TranscriptFixture.header, rows: rows)
-      let root = TableTranscriptView(
+      let root = TranscriptView(
         state: state, liveRows: nil, actions: .init(), scrollToLatestRequest: 0)
       #if os(macOS)
-        let window = transcriptScreen(root, width: 590, height: 640)
+        let window = transcriptScreen({ root.makeView(in: $0) }, width: 590, height: 640)
         defer { window.close() }
         try await letOpeningEnd(window)
         let list = try #require(
@@ -50,7 +50,7 @@
         let index = try #require(controller.model.index(of: "tool:route"))
         let card = try #require(controller.realizedCell(at: index) as? TranscriptRoutingCard)
       #else
-        let window = try InProcessWindow(root, width: 360, height: 640)
+        let window = try InProcessWindow(view: root.makeView(), width: 360, height: 640)
         defer { window.close() }
         await window.settle(.milliseconds(300))
         let list = try #require(
@@ -84,7 +84,7 @@
       let disclosures = TranscriptDisclosures()
       let cell = TranscriptRoutingCard(style: .init(environment: .init()), disclosures: disclosures)
       #if os(macOS)
-        let window = OffscreenWindow(Color.clear, width: 340, height: 600)
+        let window = OffscreenWindow(NSView(), width: 340, height: 600)
         window.host.addSubview(cell)
       #else
         let window = try InProcessWindow(view: cell, width: 340, height: 600)
@@ -135,7 +135,7 @@
 
     #if os(macOS)
       private func checkRawResponse(
-        _ cell: TranscriptRoutingCard, in window: OffscreenWindow<Color>,
+        _ cell: TranscriptRoutingCard, in window: OffscreenWindow<NSView>,
         show: (String, Int, CGFloat) -> Void
       ) async throws {
         let panel = try #require(

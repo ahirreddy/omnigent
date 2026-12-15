@@ -1,7 +1,10 @@
-import SwiftUI
+import Accessibility
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
+#else
+  import UIKit
 #endif
 
 /// The composer editor's own keys; they act only while it has focus.
@@ -21,16 +24,16 @@ struct ComposerKeyboard {
   let rules: ComposerSendRules
   let completions: ComposerCompletions
   let commandReturnOwner: CommandReturnOwner?
-  @Binding var draft: String
-  @Binding var dismissedCompletionsDraft: String?
-  @Binding var highlighted: Int
-  @Binding var recall: PromptRecall
-  @Binding var modeHUD: ApprovalModeOption?
+  @NativeValue var draft: String
+  @NativeValue var dismissedCompletionsDraft: String?
+  @NativeValue var highlighted: Int
+  @NativeValue var recall: PromptRecall
+  @NativeValue var modeHUD: ApprovalModeOption?
   let perform: (ComposerSendIntent) -> Void
 
   /// The alternate send chord, including when Command-Return is the primary chord.
-  private func isSendAll(_ modifiers: EventModifiers) -> Bool {
-    let chord: EventModifiers = state.submitWithCommandReturn ? [.command, .shift] : .command
+  private func isSendAll(_ modifiers: ShortcutModifiers) -> Bool {
+    let chord: ShortcutModifiers = state.submitWithCommandReturn ? [.command, .shift] : .command
     return modifiers == chord
   }
 
@@ -54,7 +57,7 @@ struct ComposerKeyboard {
     }
   }
 
-  func handleReturn(_ modifiers: EventModifiers) -> KeyPress.Result {
+  func handleReturn(_ modifiers: ShortcutModifiers) -> ShortcutResult {
     if !modifiers.contains(.command), let item = completions.item(at: highlighted) {
       apply(item)
       return .handled
@@ -84,7 +87,7 @@ struct ComposerKeyboard {
     return .handled
   }
 
-  private func alternateWhileRunning() -> KeyPress.Result {
+  private func alternateWhileRunning() -> ShortcutResult {
     let hasDraft = rules.hasContent
     if hasDraft, state.prefersSteer || !state.canSteer {
       guard actions.extras.queueDraft != nil else { return .ignored }
@@ -105,14 +108,9 @@ struct ComposerKeyboard {
     return .handled
   }
 
-  /// What a keyboard sends for Shift-Tab: the backtab character, not a tab with Shift held.
-  static let backtab = KeyEquivalent("\u{19}")
-  /// The keys ``handleTab(_:)`` answers.
-  static let tabKeys: Set<KeyEquivalent> = [.tab, backtab]
-
   /// Shift-Tab: moves to the next approval mode and says which.
   /// - Returns: Whether there was a mode to move to.
-  func cycleApprovalMode() -> Bool {
+  private func cycleApprovalMode() -> Bool {
     guard let modes = state.approvalModes, let next = modes.next,
       let select = actions.extras.selectApprovalMode
     else { return false }
@@ -124,10 +122,9 @@ struct ComposerKeyboard {
     return true
   }
 
-  func handleTab(_ key: KeyEquivalent, modifiers: EventModifiers) -> KeyPress.Result {
-    let isShiftTab = key == Self.backtab || modifiers.contains(.shift)
-    if isShiftTab, cycleApprovalMode() { return .handled }
-    if !isShiftTab, let item = completions.item(at: highlighted) {
+  func handleTab(_ modifiers: ShortcutModifiers) -> ShortcutResult {
+    if modifiers == .shift { return cycleApprovalMode() ? .handled : .ignored }
+    if modifiers.isEmpty, let item = completions.item(at: highlighted) {
       attach(item)
       return .handled
     }
@@ -147,7 +144,7 @@ struct ComposerKeyboard {
       || (state.isRunning && actions.interrupt != nil && !state.isStopping)
   }
 
-  func handleEscape() -> KeyPress.Result {
+  func handleEscape() -> ShortcutResult {
     if state.quickAnswer != nil, let dismiss = actions.extras.dismissQuickAnswer {
       dismiss()
       return .handled
@@ -172,10 +169,10 @@ struct ComposerKeyboard {
   }
 
   func handleArrow(
-    _ key: KeyEquivalent, modifiers: EventModifiers, atBoundary: Bool,
+    _ key: ShortcutKey, modifiers: ShortcutModifiers, atBoundary: Bool,
     editor: ComposerPasteReferences
   )
-    -> KeyPress.Result
+    -> ShortcutResult
   {
     #if os(macOS)
       guard editor.activeEditor?.hasMarkedText() != true else { return .ignored }
@@ -193,7 +190,7 @@ struct ComposerKeyboard {
     return isUp ? recallOlder() : recallNewer()
   }
 
-  private func recallOlder() -> KeyPress.Result {
+  private func recallOlder() -> ShortcutResult {
     if !rules.hasContent, !recall.isBrowsing(draft),
       let queued = actions.extras.history.takeLastQueued?()
     {
@@ -210,7 +207,7 @@ struct ComposerKeyboard {
     return .handled
   }
 
-  private func recallNewer() -> KeyPress.Result {
+  private func recallNewer() -> ShortcutResult {
     guard let prompts = actions.extras.history.prompts?(),
       let newer = recall.newer(draft: draft, prompts: prompts)
     else { return .ignored }

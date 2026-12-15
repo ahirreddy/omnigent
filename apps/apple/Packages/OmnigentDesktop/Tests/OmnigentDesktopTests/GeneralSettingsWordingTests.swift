@@ -1,7 +1,6 @@
 import AppKit
 import OmnigentViewTesting
 import OmnigentViewTextReading
-import SwiftUI
 import Testing
 
 @testable import OmnigentDesktop
@@ -19,8 +18,8 @@ struct GeneralSettingsWordingTests {
 
     let screen = OffscreenWindow(
       GeneralSettingsTab(
-        preferences: preferences, managed: ManagedPreferences(domains: []), recentServers: [],
-        browserSettings: EmptyView()),
+        preferences: preferences, managed: ManagedPreferences(domains: []), recentServers: []
+      ).makeView(),
       width: 500, height: 300)
     defer { screen.close() }
     screen.settle()

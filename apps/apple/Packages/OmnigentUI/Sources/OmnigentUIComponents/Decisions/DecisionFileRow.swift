@@ -173,3 +173,30 @@ final class DecisionFileRow: DecisionFilesBase {
     for (text, frame) in zip(content.suffix, layout.suffix) { text.draw(in: frame) }
   }
 }
+
+extension DecisionFileChange {
+  /// Lines added, when known and not zero.
+  var shownAdded: Int? { added.flatMap { $0 == 0 ? nil : $0 } }
+  /// Lines removed, when known and not zero.
+  var shownRemoved: Int? { removed.flatMap { $0 == 0 ? nil : $0 } }
+}
+
+/// A file path read basename first: "SessionRow.swift" in "Omni/iOS".
+nonisolated struct DecisionPath: Hashable, Sendable {
+  /// The last component.
+  let name: String
+  /// Everything before it, or `nil` for a bare name.
+  let directory: String?
+
+  init(_ path: String) {
+    let trimmed = path.hasSuffix("/") ? String(path.dropLast()) : path
+    guard let slash = trimmed.lastIndex(of: "/") else {
+      name = trimmed
+      directory = nil
+      return
+    }
+    name = String(trimmed[trimmed.index(after: slash)...])
+    let parent = String(trimmed[..<slash])
+    directory = parent.isEmpty ? "/" : parent
+  }
+}

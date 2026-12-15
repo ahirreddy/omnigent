@@ -1,15 +1,15 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   final class MacInspectorTabControl: NSView {
     private struct Palette: Equatable {
-      let background: Color
-      let surface: Color
-      let primary: Color
-      let secondary: Color
+      let background: NativeColor
+      let surface: NativeColor
+      let primary: NativeColor
+      let secondary: NativeColor
 
-      init(_ environment: EnvironmentValues) {
+      init(_ environment: NativeViewContext) {
         background = ThemeColor.hover.resolve(in: environment)
         surface = ThemeColor.surface.resolve(in: environment)
         primary = ThemeColor.primary.resolve(in: environment)
@@ -56,7 +56,7 @@
 
     func update(
       tabs next: [InspectorTab], selected: InspectorTab?, label: (InspectorTab) -> String,
-      select: @escaping (InspectorTab) -> Void, environment: EnvironmentValues
+      select: @escaping (InspectorTab) -> Void, environment: NativeViewContext
     ) {
       self.select = select
       let colors = Palette(environment)
@@ -76,7 +76,7 @@
         }
         if changedTabs || styleChanged || (previous == tab) != (selected == tab) {
           let active = selected == tab
-          let color = NSColor(active ? colors.primary : colors.secondary)
+          let color = active ? colors.primary : colors.secondary
           button.updateFace(font: active ? Self.selectedFont : Self.font, color: color)
           button.setAccessibilitySelected(active)
         }
@@ -157,7 +157,7 @@
 
     override func draw(_ dirtyRect: NSRect) {
       guard let palette else { return }
-      NSColor(palette.background).setFill()
+      palette.background.setFill()
       NSBezierPath(roundedRect: bounds, xRadius: Theme.Radius.small, yRadius: Theme.Radius.small)
         .fill()
       if let selection, let button = buttons[selection] {
@@ -168,7 +168,7 @@
         shadow.shadowBlurRadius = 1
         shadow.shadowOffset = CGSize(width: 0, height: -0.5)
         shadow.set()
-        NSColor(palette.surface).setFill()
+        palette.surface.setFill()
         NSBezierPath(roundedRect: button.frame, xRadius: radius, yRadius: radius).fill()
         NSGraphicsContext.restoreGraphicsState()
       }

@@ -1,11 +1,11 @@
 import Foundation
 import OmnigentCoreFFI
 import OmnigentDesktop
+import OmnigentPlatform
 import OmnigentTestSupport
 import OmnigentViewTesting
 import OmnigentViewTextReading
 import OmnigentWorkspaceUI
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -21,7 +21,8 @@ struct SupportingScreensTests {
     final class Dismissed { var count = 0 }
     let dismissed = Dismissed()
     let screen = OffscreenWindow(
-      TabFailureBanner(message: "The shell could not start") { dismissed.count += 1 }, width: 500,
+      TabFailureBanner(message: "The shell could not start") { dismissed.count += 1 }.makeView(
+        in: .init()), width: 500,
       height: 80)
     defer { screen.close() }
     #expect(try screen.shows("The shell could not start"))
@@ -52,8 +53,8 @@ struct SupportingScreensTests {
     final class Retried { var count = 0 }
     let retried = Retried()
     let down = OffscreenWindow(
-      ConnectionStatusBanner(state: .unreachable(detail: "refused")) { retried.count += 1 },
-      width: 500, height: 80)
+      ConnectionStatusBanner(state: .unreachable(detail: "refused")) { retried.count += 1 }
+        .makeView(in: .init()), width: 500, height: 80)
     defer { down.close() }
     #expect(try down.shows("Can\u{2019}t reach the server"))
     #expect(try down.shows("refused"))
@@ -61,7 +62,8 @@ struct SupportingScreensTests {
     #expect(retried.count == 1)
 
     let back = OffscreenWindow(
-      ConnectionStatusBanner(state: .reconnected) { retried.count += 1 }, width: 500, height: 80)
+      ConnectionStatusBanner(state: .reconnected) { retried.count += 1 }.makeView(in: .init()),
+      width: 500, height: 80)
     defer { back.close() }
     #expect(try back.shows("Reconnected"))
     #expect(!(try back.shows("Retry Now")))
@@ -136,16 +138,17 @@ struct SupportingScreensTests {
     menuBar.unregister(instance)
     #expect(menuBar.sessionsNeedingAttention.isEmpty)
 
-    let screen = OffscreenWindow(
-      Color.clear.menuBarSessions(connection, serverURL: url, instance: instance, in: menuBar),
-      width: 200, height: 100)
-    try await pause(screen)
+    let binding = NativeValue<URL?>.local(url)
+    let registration = MenuBarSessionRegistration(
+      connection, serverURL: { binding.value }, instance: instance, in: menuBar)
     #expect(menuBar.sessionsNeedingAttention.count == listed)
-    screen.host.rootView = Color.clear.menuBarSessions(
-      connection, serverURL: nil, instance: instance, in: menuBar)
-    try await settle(screen, until: "the server to go") {
-      menuBar.sessionsNeedingAttention.isEmpty
+    binding.value = nil
+    try await eventually("the server to go") { menuBar.sessionsNeedingAttention.isEmpty }
+    binding.value = url
+    try await eventually("the server to return") {
+      menuBar.sessionsNeedingAttention.count == listed
     }
-    screen.close()
+    registration.stop()
+    #expect(menuBar.sessionsNeedingAttention.isEmpty)
   }
 }

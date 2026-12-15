@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -43,7 +43,7 @@
 
     @Test("An assistive client reads the rows far above the window too")
     func rowsFarFromTheWindowAreRead() async throws {
-      let window = try await Self.open(Self.session(), probe: AssistiveClientProbe())
+      let window = try await Self.open(Self.session())
       defer { window.close() }
 
       try window.withAccessibilityTree {
@@ -110,9 +110,8 @@
       watch.start()
       defer { watch.stop() }
 
-      let assistiveClient = AssistiveClientProbe()
       let conversation = session()
-      let window = try await open(conversation, probe: assistiveClient)
+      let window = try await open(conversation)
       defer { window.close() }
 
       try window.withAccessibilityTree {
@@ -120,7 +119,7 @@
           readAccessibility(under: window.window)
           window.settle(0.3)
         }
-        guard assistiveClient.isOn else {
+        guard AssistiveClientNotice.isWritten else {
           end(.noAssistiveClient, "reading the window did not switch accessibility on")
         }
 
@@ -153,15 +152,16 @@
       }
     }
 
-    /// The transcript in a window, opened at its end, with `probe` told who reads it.
+    /// The transcript in a window, opened at its end.
     private static func open(
-      _ conversation: LiveConversation, probe: AssistiveClientProbe
-    ) async throws -> OffscreenWindow<AnyView> {
+      _ conversation: LiveConversation
+    ) async throws -> OffscreenWindow<NSView> {
       let window = transcriptScreen(
-        DockedTranscriptHost(
-          conversation: conversation, pane: TranscriptPane(width: 900, dock: dock)
-        )
-        .background { AssistiveClientReader(probe: probe) },
+        { context in
+          DockedTranscriptHost(
+            conversation: conversation, pane: TranscriptPane(width: 900, dock: dock), list: .table
+          ).makeView(in: context)
+        },
         width: 1200, height: height)
       try await letOpeningEnd(window)
       return window
@@ -169,7 +169,7 @@
 
     /// Whether the reader is away from the end: the pill offers the way back, and reads
     /// "New output" once output has arrived below them.
-    private static func isAway(_ window: OffscreenWindow<AnyView>) throws -> Bool {
+    private static func isAway(_ window: OffscreenWindow<NSView>) throws -> Bool {
       try window.shows("Jump to latest") || window.shows("New output")
     }
 
@@ -196,18 +196,4 @@
     }
   }
 
-  /// Whether the window's views are being read by an assistive client.
-  @MainActor
-  private final class AssistiveClientProbe {
-    var isOn = false
-  }
-
-  private struct AssistiveClientReader: View {
-    let probe: AssistiveClientProbe
-    @Environment(\.accessibilityEnabled) private var isOn
-
-    var body: some View {
-      Color.clear.onChange(of: isOn, initial: true) { _, isOn in probe.isOn = isOn }
-    }
-  }
 #endif

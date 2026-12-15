@@ -1,172 +1,235 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
 
-/// The agent's liveness under the composer: "Connecting…" while a turn wakes it, a quiet
-/// asleep line (the next message relaunches it), or for an unreachable session the web's
-/// "Host is offline — click to reconnect" with the reconnect sheet, and from it Switch Host or
-/// Resume on a Machine.
-struct SessionLivenessRow: View {
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+struct SessionLivenessRow {
   let notice: SessionLivenessNotice
   let actions: SessionLivenessActions
-  /// The row's own sheet state when the conversation keeps none.
-  @State private var localSheets = SessionLivenessSheets()
-
-  private var sheets: SessionLivenessSheets { actions.sheets ?? localSheets }
 
   private enum Mark {
     case spinner
-    case symbol(String, AnyShapeStyle)
+    case symbol(String, ThemeColor)
   }
 
   /// What leads the line: a spinner while something is on its way, else a symbol.
   private var mark: Mark {
     if notice.failedLaunch != nil {
-      return .symbol("exclamationmark.triangle.fill", AnyShapeStyle(Theme.failure))
+      return .symbol("exclamationmark.triangle.fill", Theme.failure)
     }
     switch notice.liveness {
     case .starting: return .spinner
     case .launching(let launch) where launch.standing == .progress: return .spinner
-    case .launching: return .symbol("exclamationmark.circle", AnyShapeStyle(Theme.attention))
-    default: return .symbol("moon.zzz", AnyShapeStyle(.secondary))
+    case .launching: return .symbol("exclamationmark.circle", Theme.attention)
+    default: return .symbol("moon.zzz", .secondary)
     }
   }
 
-  private var lineStyle: AnyShapeStyle {
-    notice.failedLaunch == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(Theme.failure)
+  private var lineStyle: ThemeColor {
+    notice.failedLaunch == nil ? .secondary : Theme.failure
   }
 
-  var body: some View {
-    Group {
-      if let line = notice.line {
-        HStack(spacing: Theme.Spacing.small) {
-          switch mark {
-          case .spinner: ProgressView().controlSize(.small)
-          case .symbol(let name, let style):
-            Image(systemName: name).foregroundStyle(style).accessibilityHidden(true)
-          }
-          Text(line).font(.footnote).foregroundStyle(lineStyle).lineLimit(2)
-        }
-        .accessibilityElement(children: .combine)
-      } else if notice.liveness.isUnreachable {
-        Button {
-          sheets.shown = .reconnect
-        } label: {
-          // A failed sandbox launch says why, where another session says it is disconnected.
-          let title = notice.failedLaunch?.line ?? notice.title
-          Label("\(title) \u{2014} reconnect\u{2026}", systemImage: "wifi.slash")
-            .font(.callout)
-            .foregroundStyle(Theme.failure)
-            .lineLimit(2)
-        }
-        .buttonStyle(.borderless)
-        .help("How to reconnect this session")
-        .accessibilityIdentifier("composer-liveness-reconnect")
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let host = LivenessHost(frame: .zero)
+    host.update(self, in: context)
+    return host
+  }
+
+  fileprivate func line(in context: NativeViewContext, sheets: SessionLivenessSheets) -> NativeView?
+  {
+    let row = NativeStack(
+      .horizontal, spacing: Theme.Spacing.small,
+      insets: .init(horizontal: Theme.Spacing.medium, vertical: 0), alignment: .center)
+    row.appendSpace()
+    if let line = notice.line {
+      switch mark {
+      case .spinner: row.append(inspectorSpinner(compact: true))
+      case .symbol(let name, let style):
+        row.append(contentIcon(name, size: 14, color: style.resolve(in: context)))
       }
-    }
-    .frame(maxWidth: .infinity)
-    .padding(.horizontal, Theme.Spacing.medium)
-    .accessibilityIdentifier("composer-liveness")
-    .sheet(item: Bindable(sheets).shown) { sheet in
-      switch sheet {
-      case .reconnect:
-        ReconnectSessionSheet(notice: notice, actions: actions) { sheets.shown = $0 }
-      case .switchHost, .resume:
-        if let route = sheet == .switchHost ? actions.switchHost : actions.resume {
-          HostMoveSheet(kind: route.kind, actions: route.actions) { sheets.shown = nil }
-        }
+      row.append(
+        contentLabel(
+          line, font: context.font(.footnote), color: lineStyle.resolve(in: context), lines: 2))
+    } else if notice.liveness.isUnreachable {
+      let title = notice.failedLaunch?.line ?? notice.title
+      let button = ContentAction("\(title) — reconnect…", symbol: "wifi.slash", in: context) {
+        sheets.shown = .reconnect
       }
+      #if os(macOS)
+        button.contentTintColor = Theme.failure.resolve(in: context)
+      #else
+        button.tintColor = Theme.failure.resolve(in: context)
+      #endif
+      button.explain("How to reconnect this session")
+      row.append(button.named("composer-liveness-reconnect"))
+    } else {
+      return nil
     }
+    row.appendSpace()
+    return row.named("composer-liveness")
   }
 }
 
-/// How to bring an unreachable session back (the web's `ReconnectSessionDialog`): the command
-/// to run on the machine, Check Again, moving to another machine, and forking to continue in a
-/// copy.
-struct ReconnectSessionSheet: View {
-  let notice: SessionLivenessNotice
-  let actions: SessionLivenessActions
-  /// Closes the sheet, or replaces it with another (`nil` closes).
-  let show: @MainActor (SessionLivenessSheet?) -> Void
+/// Keep the sheet alive through connection status changes and wait for dismissal before replacing it.
+final class LivenessHost: NativeSlot {
+  private let local = SessionLivenessSheets()
+  private let observation = NativeObservation()
+  private var model: SessionLivenessRow?
+  private var values = NativeViewContext()
+  private var sheets: SessionLivenessSheets { model?.actions.sheets ?? local }
+  private weak var active: NativeSheet?
+  private var showing: SessionLivenessSheet?
+  private var pendingFork: (@MainActor () -> Void)?
 
-  var body: some View {
-    NavigationStack {
-      Form {
-        Section {
-          Text(notice.message).fixedSize(horizontal: false, vertical: true)
-        }
-        if let reconnect = actions.reconnectThisMachine {
-          ReconnectThisMachineSection(reconnect: reconnect, checkAgain: actions.checkAgain)
-        }
-        if let command = notice.command {
-          Section("Command") {
-            Text(command)
-              .font(Theme.codeFont)
-              .textSelection(.enabled)
-              .fixedSize(horizontal: false, vertical: true)
-              .accessibilityIdentifier("reconnect-session-command")
-            CopyButton(
-              text: command, label: "Copy Command", identifier: "reconnect-session-copy",
-              showsLabel: true)
-          }
-        }
-        moveSection
-        Section {
-          if let checkAgain = actions.checkAgain {
-            Button("Check Again", systemImage: "arrow.clockwise") {
-              checkAgain()
-              show(nil)
-            }
-            .accessibilityIdentifier("reconnect-session-check")
-          }
-          if let fork = actions.fork {
-            Button("Fork Session\u{2026}", systemImage: "arrow.triangle.branch") {
-              show(nil)
-              fork()
-            }
-            .accessibilityIdentifier("reconnect-session-fork")
-          }
-        } footer: {
-          if actions.fork != nil {
-            Text(
-              actions.switchHost == nil
-                ? "Can\u{2019}t bring that machine back? Fork the session to continue in a copy."
-                : "Or fork the session to continue in a copy.")
-          }
-        }
-      }
-      .formStyle(.grouped)
-      .navigationTitle(notice.title)
-      #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-      #endif
-      .toolbar {
-        ToolbarItem(placement: .cancellationAction) {
-          Button("Done") { show(nil) }
-        }
-      }
+  func update(_ row: SessionLivenessRow, in context: NativeViewContext) {
+    model = row
+    values = context
+    values.presentationAnchor = self
+    content = row.line(in: context, sheets: sheets)
+    attachmentDidChange = { [weak self] attached in
+      guard let self else { return }
+      if attached { self.watch() } else { self.observation.cancel() }
     }
-    #if os(macOS)
-      .frame(minWidth: 460, minHeight: 320)
-    #endif
-    .accessibilityIdentifier("reconnect-session-sheet")
+    if contentIsAttached { watch() }
   }
 
-  /// The way out when the machine may not come back: move to another host (owners of a session
-  /// whose host is offline), or start on one of the user's machines (a session bound to none).
-  @ViewBuilder private var moveSection: some View {
-    if actions.switchHost != nil {
-      Section {
-        Button("Switch Host\u{2026}", systemImage: "arrow.left.arrow.right") { show(.switchHost) }
-          .accessibilityIdentifier("reconnect-session-switch-host")
-      } footer: {
-        Text("Can\u{2019}t bring that machine back? Move the session to another one instead.")
-      }
-    } else if actions.resume != nil {
-      Section {
-        Button("Resume on a Machine\u{2026}", systemImage: "desktopcomputer") { show(.resume) }
-          .accessibilityIdentifier("reconnect-session-resume")
-      } footer: {
-        Text("Pick one of your machines and a directory to continue the conversation there.")
-      }
+  private func watch() {
+    observation.bind(
+      { [weak self] in self?.sheets.shown },
+      update: { [weak self] next in
+        self?.reconcile(next)
+      })
+  }
+
+  private func reconcile(_ next: SessionLivenessSheet?) {
+    guard let model, contentIsAttached else { return }
+    if let active {
+      if next != showing { active.dismiss() }
+      return
     }
+    guard let next else { return }
+    let actions = model.actions
+    let route = next == .switchHost ? actions.switchHost : actions.resume
+    guard next == .reconnect || route != nil else {
+      sheets.shown = nil
+      return
+    }
+    let title =
+      next == .reconnect
+      ? model.notice.title : (next == .switchHost ? "Switch Host" : "Resume on a Machine")
+    showing = next
+    active = values.presentSheet(
+      title, size: .init(width: 540, height: 540),
+      showsDone: next == .reconnect,
+      onDismiss: { [weak self, sheets] in
+        if sheets.shown == next { sheets.shown = nil }
+        self?.didDismiss()
+      },
+      content: { sheet in
+        if next != .reconnect, let route {
+          return HostMoveSheet(kind: route.kind, actions: route.actions, close: sheet.dismiss)
+            .makeView(in: sheet)
+        }
+        var reconnect = actions
+        if let fork = actions.fork {
+          reconnect.fork = { [weak self] in self?.pendingFork = fork }
+        }
+        return ReconnectSessionSheet(notice: model.notice, actions: reconnect) { [sheets] target in
+          sheets.shown = target
+        }.makeView(in: sheet)
+      })
+    if active == nil {
+      showing = nil
+      sheets.shown = nil
+    }
+  }
+
+  private func didDismiss() {
+    active = nil
+    showing = nil
+    let fork = pendingFork
+    pendingFork = nil
+    fork?()
+    reconcile(sheets.shown)
+  }
+}
+
+struct ReconnectSessionSheet {
+  let notice: SessionLivenessNotice
+  let actions: SessionLivenessActions
+  let show: @MainActor (SessionLivenessSheet?) -> Void
+
+  private func appendHostOptions(to stack: NativeStack, in context: NativeViewContext) {
+    if actions.switchHost != nil {
+      stack.append(
+        context.formSection(views: [
+          ContentAction("Switch Host…", symbol: "arrow.left.arrow.right", in: context) {
+            show(.switchHost)
+          }
+          .named("reconnect-session-switch-host"),
+          context.formDetail(
+            "Can’t bring that machine back? Move the session to another one instead."),
+        ]))
+    } else if actions.resume != nil {
+      stack.append(
+        context.formSection(views: [
+          ContentAction("Resume on a Machine…", symbol: "desktopcomputer", in: context) {
+            show(.resume)
+          }
+          .named("reconnect-session-resume"),
+          context.formDetail(
+            "Pick one of your machines and a directory to continue the conversation there."),
+        ]))
+    }
+  }
+
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let stack = NativeStack(spacing: Theme.Spacing.large, insets: .init(Theme.Spacing.large))
+    stack.append(contentLabel(notice.message, font: context.font(.body)))
+    if let reconnect = actions.reconnectThisMachine {
+      stack.append(
+        ReconnectThisMachineSection(reconnect: reconnect, checkAgain: actions.checkAgain)
+          .makeView(in: context))
+    }
+    if let command = notice.command {
+      stack.append(
+        context.formSection(
+          "Command",
+          views: [
+            contentLabel(
+              command,
+              font: .monospacedSystemFont(
+                ofSize: context.font(.body).pointSize,
+                weight: .regular), selectable: true
+            ).named("reconnect-session-command"),
+            contentCopy(command, label: "Copy Command", showsLabel: true, in: context)
+              .named("reconnect-session-copy"),
+          ]))
+    }
+    appendHostOptions(to: stack, in: context)
+    if let checkAgain = actions.checkAgain {
+      stack.append(
+        ContentAction("Check Again", symbol: "arrow.clockwise", in: context) {
+          checkAgain()
+          show(nil)
+        }.named("reconnect-session-check"))
+    }
+    if let fork = actions.fork {
+      stack.append(
+        ContentAction("Fork Session…", symbol: "arrow.triangle.branch", in: context) {
+          show(nil)
+          fork()
+        }.named("reconnect-session-fork"))
+      stack.append(
+        context.formDetail(
+          actions.switchHost == nil
+            ? "Can’t bring that machine back? Fork the session to continue in a copy."
+            : "Or fork the session to continue in a copy."))
+    }
+    return NativeScrollPane(content: stack).named("reconnect-session-sheet")
   }
 }

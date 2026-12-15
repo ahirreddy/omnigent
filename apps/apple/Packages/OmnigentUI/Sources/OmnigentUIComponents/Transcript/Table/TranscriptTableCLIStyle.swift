@@ -1,23 +1,7 @@
+import OmnigentPlatform
+
 #if os(macOS)
   import AppKit
-  import SwiftUI
-
-  /// Whether CLI rows draw in CLI text cells while the TextKit renderer is on:
-  /// `omnigent:transcript-cli-text`. `text` (the default) draws settled CLI messages and turn
-  /// footers as TextKit text; `hosted` keeps every CLI row SwiftUI's.
-  nonisolated enum TranscriptTableCLITextSetting: String, Sendable {
-    case text
-    case hosted
-
-    static let key = "omnigent:transcript-cli-text"
-
-    /// The setting this launch's defaults choose.
-    static let launchValue = Self(defaults: .standard)
-
-    init(defaults: UserDefaults) {
-      self = defaults.string(forKey: Self.key).flatMap(Self.init(rawValue:)) ?? .text
-    }
-  }
 
   /// The style CLI text cells draw in, read from the transcript's environment: the CLI font and
   /// palette, the output rendering, the column, and the documents' and drawings' styles.
@@ -38,15 +22,10 @@
     private(set) var rasterStyle: MessageTextRasterStyle?
     /// The CLI content and column style, independent of the surrounding window entering live resize.
     private(set) var contentSerial = 0
-    let setting: TranscriptTableCLITextSetting
 
-    init(
-      environment: TranscriptTableEnvironment, textStyle: TranscriptTableTextStyle,
-      setting: TranscriptTableCLITextSetting = .launchValue
-    ) {
+    init(environment: TranscriptTableEnvironment, textStyle: TranscriptTableTextStyle) {
       self.environment = environment
       self.textStyle = textStyle
-      self.setting = setting
     }
 
     /// Rises with this style's changes and the chat style's (the scale, a live resize).
@@ -59,9 +38,9 @@
       guard let values = environment.values else { return false }
       let appearance = values.transcriptAppearance
       let isEnabled =
-        setting == .text && values.messageTextRenderer == .textKit && appearance.isCLI
+        appearance.isCLI
         && appearance.outputRendering != .rich
-      let accent = values.controlAccent.resolve(in: values)
+      let accent = values.controlAccent.resolved(in: values).components
       let text = CLITextStyle(
         points: CGFloat(appearance.fontSize), scale: max(1, values.displayScale),
         palette: values.cliPalette, promptCommands: values.promptCommands,
@@ -75,7 +54,7 @@
       else { return false }
       if text != self.text || palette == nil {
         var style = MessageTextStyle(environment: values, code: MessageCodeFont())
-        style.link = text.palette.link.color.resolve(in: values)
+        style.link = text.palette.link.color.resolved(in: values)
         palette = MessageTextPalette(style)
         let clear = CGColor(gray: 0, alpha: 0)
         rasterStyle = MessageTextRasterStyle(

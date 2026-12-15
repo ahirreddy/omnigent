@@ -4,7 +4,6 @@
   import OmnigentGhosttyKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentTerminalUI
@@ -122,10 +121,10 @@
         throw .invalidConfiguration(["refused"])
       }
       let before = runtime.appearance
-      let opposite: ColorScheme = before.colorScheme == .dark ? .light : .dark
+      let opposite: NSAppearance.Name = before.colorScheme == .dark ? .aqua : .darkAqua
       let screen = OffscreenWindow(
-        SessionTerminalView(controller: surface.controller).environment(\.colorScheme, opposite),
-        width: 600, height: 400)
+        SessionTerminalView(controller: surface.controller), width: 600, height: 400,
+        appearance: opposite)
       defer { screen.close() }
       screen.settle(0.2)
       #expect(runtime.appearance == before)

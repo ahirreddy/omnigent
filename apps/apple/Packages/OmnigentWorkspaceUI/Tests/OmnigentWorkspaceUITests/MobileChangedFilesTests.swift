@@ -1,6 +1,5 @@
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
   import UIKit
   @testable import OmnigentWorkspaceUI
@@ -24,7 +23,9 @@
       var actions = WorkspaceActions.none
       actions.download = { downloads.append($0) }
       let screen = try InProcessWindow(
-        ChangedFilesList(model: model, source: source, actions: actions) { opened.append($0.path) },
+        view: ChangedFilesList(model: model, source: source, actions: actions) {
+          opened.append($0.path)
+        }.makeView(),
         width: CGFloat(width), height: 400, horizontalSizeClass: width < 600 ? .compact : .regular)
       defer { screen.close() }
       await screen.settle()
@@ -70,7 +71,9 @@
       model.selection = files[120].path
       var opened: [String] = []
       let screen = try InProcessWindow(
-        ChangedFilesList(model: model, source: source, actions: .none) { opened.append($0.path) })
+        view: ChangedFilesList(model: model, source: source, actions: .none) {
+          opened.append($0.path)
+        }.makeView())
       defer { screen.close() }
       await screen.settle()
       let table = try #require(screen.views(UITableView.self).first)

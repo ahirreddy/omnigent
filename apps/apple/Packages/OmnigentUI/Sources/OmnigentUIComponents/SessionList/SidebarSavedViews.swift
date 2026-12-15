@@ -1,5 +1,5 @@
 public import Foundation
-import SwiftUI
+import OmnigentPlatform
 
 /// The filters applied together to the sidebar’s owner and display choices.
 nonisolated public struct SidebarSessionFilters: Codable, Hashable, Sendable {
@@ -183,51 +183,14 @@ nonisolated struct SidebarSavedMenuState: Hashable {
   }
 }
 
-struct SidebarSavedViewMenu: View {
-  @Environment(\.locale) private var locale
+struct SidebarSavedViewMenu {
   let state: SidebarSavedMenuState
   let actions: SidebarSavedViewActions
 
-  var body: some View {
-    Menu("Filters") {
-      Picker("Pull request", selection: binding(\.pullRequest)) {
-        ForEach(SidebarSessionFilters.PullRequest.allCases, id: \.self) { Text($0.label).tag($0) }
-      }
-      Picker("Status", selection: binding(\.status)) { choices(state.statusChoices) }
-      Picker("Harness", selection: binding(\.harness)) { choices(state.harnessChoices) }
-      Picker("Project", selection: binding(\.project)) { choices(state.projectChoices) }
-      Button("Clear Filters") { actions.choose(SidebarSessionFilters()) }
-        .disabled(state.savedFilters == SidebarSessionFilters())
-    }
-    Menu("Saved Views") {
-      ForEach(state.savedViews) { view in
-        Button {
-          actions.apply(view.id)
-        } label: {
-          if state.matches(view) {
-            Label(view.name, systemImage: "checkmark")
-          } else {
-            Text(view.name)
-          }
-        }
-      }
-      Button("Save Current View…", action: actions.save)
-      if !state.savedViews.isEmpty {
-        Menu("Delete Saved View") {
-          ForEach(state.savedViews) { view in Button(view.name) { actions.delete(view.id) } }
-        }
-      }
-    }
-  }
-
-  private func choices(_ options: [SidebarSavedMenuState.FilterChoice]) -> some View {
-    ForEach(options) { Text($0.label(locale: locale)).tag($0.id) }
-  }
-
-  func binding<Value>(_ key: WritableKeyPath<SidebarSessionFilters, Value>) -> Binding<
+  func binding<Value>(_ key: WritableKeyPath<SidebarSessionFilters, Value>) -> NativeValue<
     Value
   > {
-    Binding(
+    NativeValue(
       get: { state.savedFilters[keyPath: key] },
       set: { value in
         var changed = state.savedFilters

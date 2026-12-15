@@ -1,7 +1,8 @@
+import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
 
 #if os(macOS)
   import AppKit
@@ -10,7 +11,7 @@ import SwiftUI
 /// Control-Tab's recent-sessions switcher on the Mac (web `RecentSessionsSwitcher`): Control-Tab
 /// opens it on the session after the open one, each further Tab moves down (Shift up), and
 /// releasing Control opens the selection; Esc, or the window losing focus, cancels.
-struct RecentSessionsSwitching: ViewModifier {
+@MainActor final class RecentSessionsSwitching {
   let connection: ConnectionStore
   /// The open session.
   let active: @MainActor () -> String?
@@ -23,13 +24,32 @@ struct RecentSessionsSwitching: ViewModifier {
     var released = false
   }
 
-  @State private var pending: PendingSwitch?
-  @State private var direction = 1
-  @State private var holding = true
-  @State private var state: RecentSessionsSwitcherState?
+  private var pending: PendingSwitch?
+  private var direction = 1
+  private var holding = true
+  private var state: RecentSessionsSwitcherState?
   #if os(macOS)
-    @State private var monitor = SwitcherKeyMonitor()
+    private let monitor = SwitcherKeyMonitor()
+    private let keys = SidebarSessionKeyView()
+    private var context = NativeViewContext()
+    private let visits = NativeObservation()
+    private let availability = NativeObservation()
+    private var account: String?
+    private var lastVisit: String?
+    private var overlay: NSView?
   #endif
+
+  init(
+    connection: ConnectionStore, active: @escaping @MainActor () -> String?,
+    visited: @escaping @MainActor () -> [String], sidebarOrder: @escaping @MainActor () -> [String],
+    open: @escaping @MainActor (String) -> Void
+  ) {
+    self.connection = connection
+    self.active = active
+    self.visited = visited
+    self.sidebarOrder = sidebarOrder
+    self.open = open
+  }
 
   /// Live visits first, then the sidebar's remaining rows in their displayed order.
   @MainActor static func rows(_ list: SessionListStore, visited: [String], sidebar: [String])
@@ -45,144 +65,202 @@ struct RecentSessionsSwitching: ViewModifier {
     }
   }
 
-  private var windowActions: RecentSessionsAction {
-    var actions = RecentSessionsAction { begin($0, holding: true) }
-    actions.choose = { begin(1, holding: false) }
-    actions.canChoose = { sessionRows().contains { $0.id != active() } }
-    actions.canStepSidebar = {
-      connection.pages?.quickPickEnabled == true
-        && SidebarNavigationOrder.step(from: active(), by: 1, in: sidebarOrder()) != nil
-    }
-    actions.stepSidebar = { offset in
-      if let id = SidebarNavigationOrder.step(from: active(), by: offset, in: sidebarOrder()) {
-        open(id)
-      }
-    }
-    return actions
-  }
-
-  func body(content: Content) -> some View {
+  func update(_ context: inout NativeViewContext, window: ConnectedServerView) {
     #if os(macOS)
-      content
-        .environment(\.paletteRecentSessions, windowActions)
-        .background {
-          RecentSessionVisitRecorder(account: connection.connectedServer?.accountId, active: active)
+      self.context = context
+      keys.numbered = SidebarSessionShortcuts(open: window.openNumberedSession)
+      keys.step = { [weak self] offset in
+        guard let self, connection.pages?.quickPickEnabled == true else { return false }
+        begin(offset, holding: true)
+        return true
+      }
+      keys.resign = { [weak self] in self?.cancel() }
+      if let anchor = context.presentationAnchor, unsafe keys.superview !== anchor {
+        anchor.addSubview(keys)
+      }
+      let actions = windowActions
+      context.paletteRecentSessions = actions
+      context.recentSessions = actions
+      visits.observe { [weak self] in
+        guard let self else { return }
+        let account = connection.connectedServer?.accountId
+        if self.account != account {
+          self.account = account
+          lastVisit = nil
+          cancel()
         }
-        .onKeyPress(keys: ["[", "]"]) { press in
-          guard connection.pages?.quickPickEnabled == true, press.modifiers == .control else {
-            return .ignored
-          }
-          begin(press.key == "]" ? 1 : -1, holding: true)
-          return .handled
-        }
-        .focusedSceneValue(\.recentSessions, windowActions)
-        .overlay(alignment: .top) {
-          if pending != nil {
-            ProgressView("Loading sessions…").padding().background(
-              .regularMaterial, in: .rect(cornerRadius: 10))
-          } else if let state {
-            GeometryReader { geometry in
-              RecentSessionsSwitcherView(
-                state: state, select: { self.state?.selected = $0 }, commit: commit
-              )
-              .onChange(of: connection.sessionList.placementRevision) { reconcile() }
-              .padding(.horizontal, 24)
-              .frame(maxWidth: .infinity)
-              .padding(.top, geometry.size.height / 4)
-            }
-          }
-        }
-        .onChange(of: connection.sessionList.isLoaded) { resumePending() }
-        .onChange(of: connection.sessionList.lastError) { resumePending() }
-        .onChange(of: connection.connectedServer?.accountId) { cancel() }
-        .onChange(of: state != nil || pending != nil) { _, isOpen in
-          guard isOpen else { return monitor.stop() }
-          monitor.start(handle)
-          // Control may be up already after a quick Control-Tab.
-          if holding && !NSEvent.modifierFlags.contains(.control) { commit() }
-        }
-        .onReceive(Self.windowResigned) { _ in cancel() }
-        .onDisappear { monitor.stop() }
-    #else
-      content
+        let current = active()
+        guard current != lastVisit else { return }
+        lastVisit = current
+        RecentSessionVisits.record(
+          current, account: account, defaults: self.context.settingsDefaults)
+      }
+      refreshOverlay()
     #endif
   }
 
-  private func begin(_ offset: Int, holding: Bool) {
-    if state == nil, pending == nil { self.holding = holding }
-    step(offset)
+  func arrange(in rect: CGRect) {
+    #if os(macOS)
+      guard let overlay else { return }
+      let width = max(0, min(480, rect.width - 48))
+      let top = pending != nil ? rect.minY + 16 : rect.minY + rect.height / 4
+      let height = pending != nil ? 54 : overlay.contentSizeThatFits(width: width).height
+      overlay.place(
+        in: CGRect(
+          x: rect.midX - width / 2, y: top, width: width,
+          height: min(max(0, rect.maxY - top), height)))
+    #endif
   }
 
-  private func sessionRows() -> [RecentSessionRow] {
-    let list = connection.sessionList
-    if connection.pages?.quickPickEnabled == true {
-      let history = RecentSessionVisits.read(account: connection.connectedServer?.accountId)
-      return Self.rows(list, visited: history + visited(), sidebar: sidebarOrder())
-    } else {
-      let active = list.sessionsByID.values.filter { !$0.isArchived }.sorted {
-        $0.updatedAt > $1.updatedAt
-      }
-      return Self.rows(
-        list, visited: [], sidebar: active.prefix(RecentSessionsSwitcherState.limit).map(\.id))
-    }
+  func stop() {
+    #if os(macOS)
+      visits.cancel()
+      keys.numbered = nil
+      keys.removeFromSuperview()
+      cancel()
+    #endif
   }
 
-  private func step(_ offset: Int) {
-    if pending != nil {
-      pending?.additional += offset
-      return
-    }
-    let list = connection.sessionList
-    if connection.pages?.quickPickEnabled == true, !list.isLoaded, list.lastError == nil,
-      list.sessionsByID.isEmpty
-    {
-      pending = PendingSwitch(first: offset)
-      return
-    }
-    if state == nil {
-      direction = offset
-      state = RecentSessionsSwitcherState(rows: sessionRows(), active: active(), offset: offset)
-    } else {
-      state?.step(by: offset)
-    }
-  }
-
-  private func cancel() {
-    state = nil
-    pending = nil
-  }
-
-  private func resumePending() {
-    guard let pending, connection.sessionList.isLoaded || connection.sessionList.lastError != nil
-    else { return }
-    self.pending = nil
-    step(pending.first)
-    state?.step(by: pending.additional)
-    if pending.released { commit() }
-  }
-
-  private func reconcile() {
-    guard var switcher = state else { return }
-    let list = connection.sessionList
-    switcher.keepAvailable(direction: direction) { list.session($0)?.isArchived == false }
-    state = switcher.rows.isEmpty ? nil : switcher
-  }
-
-  private func commit() {
-    if pending != nil {
-      pending?.released = true
-      return
-    }
-    reconcile()
-    let target = state?.selectedID
-    state = nil
-    if let target, target != active() { open(target) }
-  }
-
+}
+extension RecentSessionsSwitching {
   #if os(macOS)
-    /// A window losing focus cancels the switcher.
-    private static var windowResigned: NotificationCenter.Publisher {
-      NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)
+    private var windowActions: RecentSessionsAction {
+      var actions = RecentSessionsAction { [weak self] in self?.begin($0, holding: true) }
+      actions.choose = { [weak self] in self?.begin(1, holding: false) }
+      actions.canChoose = { [weak self] in
+        guard let self else { return false }
+        return sessionRows().contains { $0.id != active() }
+      }
+      actions.canStepSidebar = { [connection, active, sidebarOrder] in
+        connection.pages?.quickPickEnabled == true
+          && SidebarNavigationOrder.step(from: active(), by: 1, in: sidebarOrder()) != nil
+      }
+      actions.stepSidebar = { [active, sidebarOrder, open] offset in
+        if let id = SidebarNavigationOrder.step(from: active(), by: offset, in: sidebarOrder()) {
+          open(id)
+        }
+      }
+      return actions
+    }
+
+    private func begin(_ offset: Int, holding: Bool) {
+      let starting = state == nil && pending == nil
+      if starting { self.holding = holding }
+      step(offset)
+      guard starting, state != nil || pending != nil else { return }
+      monitor.start { [weak self] in self?.handle($0) ?? false }
+      availability.observe { [weak self] in
+        guard let self else { return }
+        _ = connection.sessionList.placementRevision
+        if pending != nil { resumePending() } else { reconcile() }
+        refreshOverlay()
+      }
+      // A fast Control-Tab may finish before the window installs its key monitor.
+      if holding && !NSEvent.modifierFlags.contains(.control) { commit() }
+    }
+
+    private func refreshOverlay() {
+      guard let anchor = context.presentationAnchor else { return }
+      if let state {
+        let panel = RecentSessionsSwitcherView(
+          state: state,
+          select: { [weak self] index in
+            guard let self, self.state?.selected != index else { return }
+            self.state?.selected = index
+            refreshOverlay()
+          }, commit: { [weak self] in self?.commit() })
+        if let overlay, !(overlay is LoadingCaptionView) {
+          panel.update(overlay, in: context)
+        } else {
+          overlay?.removeFromSuperview()
+          overlay = panel.makeView(in: context)
+        }
+      } else if pending != nil {
+        if overlay == nil {
+          let loading = LoadingCaptionView(title: String(localized: "Loading sessions…"))
+          loading.wantsLayer = true
+          loading.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+          loading.layer?.cornerRadius = 10
+          overlay = loading
+        }
+      } else {
+        cancel()
+        return
+      }
+      if let overlay, unsafe overlay.superview !== anchor { anchor.addSubview(overlay) }
+      arrange(in: anchor.bounds)
+    }
+
+    private func sessionRows() -> [RecentSessionRow] {
+      let list = connection.sessionList
+      if connection.pages?.quickPickEnabled == true {
+        let history = RecentSessionVisits.read(
+          account: connection.connectedServer?.accountId, defaults: context.settingsDefaults)
+        return Self.rows(list, visited: history + visited(), sidebar: sidebarOrder())
+      } else {
+        let active = list.sessionsByID.values.filter { !$0.isArchived }.sorted {
+          $0.updatedAt > $1.updatedAt
+        }
+        return Self.rows(
+          list, visited: [], sidebar: active.prefix(RecentSessionsSwitcherState.limit).map(\.id))
+      }
+    }
+
+    private func step(_ offset: Int) {
+      if pending != nil {
+        pending?.additional += offset
+        return
+      }
+      let list = connection.sessionList
+      if connection.pages?.quickPickEnabled == true, !list.isLoaded, list.lastError == nil,
+        list.sessionsByID.isEmpty
+      {
+        pending = PendingSwitch(first: offset)
+        return
+      }
+      if state == nil {
+        direction = offset
+        state = RecentSessionsSwitcherState(rows: sessionRows(), active: active(), offset: offset)
+      } else {
+        state?.step(by: offset)
+        refreshOverlay()
+      }
+    }
+
+    private func cancel() {
+      state = nil
+      pending = nil
+      monitor.stop()
+      availability.cancel()
+      overlay?.removeFromSuperview()
+      overlay = nil
+    }
+
+    private func resumePending() {
+      guard let pending, connection.sessionList.isLoaded || connection.sessionList.lastError != nil
+      else { return }
+      self.pending = nil
+      step(pending.first)
+      state?.step(by: pending.additional)
+      if pending.released { commit() }
+    }
+
+    private func reconcile() {
+      guard var switcher = state else { return }
+      let list = connection.sessionList
+      switcher.keepAvailable(direction: direction) { list.session($0)?.isArchived == false }
+      state = switcher.rows.isEmpty ? nil : switcher
+    }
+
+    private func commit() {
+      if pending != nil {
+        pending?.released = true
+        return
+      }
+      reconcile()
+      let target = state?.selectedID
+      cancel()
+      if let target, target != active() { open(target) }
     }
 
     /// While the switcher shows: Control's release opens the selection, Tab and the arrows move
@@ -214,6 +292,8 @@ struct RecentSessionsSwitching: ViewModifier {
   /// The key monitor the switcher holds while it shows.
   @MainActor final class SwitcherKeyMonitor {
     private var token: Any?
+
+    isolated deinit { stop() }
 
     /// Watches key presses and Control; `handle` returns whether it took the event.
     func start(_ handle: @escaping @MainActor (NSEvent) -> Bool) {

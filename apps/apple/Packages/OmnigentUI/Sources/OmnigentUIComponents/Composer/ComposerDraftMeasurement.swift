@@ -53,6 +53,12 @@
 
     private var heights: [Bounds: CGFloat] = [:]
 
+    /// A trailing empty line needs a glyph in the measuring copy to reserve room for the caret.
+    private func measurementText(for draft: String) -> String {
+      guard let last = draft.last else { return " " }
+      return last.isNewline ? draft + " " : draft
+    }
+
     private func measure(
       _ draft: String, width: CGFloat, limit: CGFloat, font: PlatformFont, leading: CGFloat
     ) -> CGFloat {
@@ -63,7 +69,7 @@
         let style = NSMutableParagraphStyle()
         style.lineSpacing = leading
         let text = NSAttributedString(
-          string: EditorHeightLayout.measurementText(for: draft),
+          string: measurementText(for: draft),
           attributes: [.font: font, .paragraphStyle: style])
         framesetter = CTFramesetterCreateWithAttributedString(text)
         length = text.length

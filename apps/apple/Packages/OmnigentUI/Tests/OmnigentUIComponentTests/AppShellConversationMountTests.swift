@@ -1,8 +1,7 @@
 #if os(macOS) && DEBUG
   import AppKit
-  import Observation
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -12,46 +11,52 @@
     let id: String
   }
 
-  /// The window's tabs, which a test adds to as opening another conversation does.
+  private final class ConversationSize: NativeSlot {
+    var measured: ((CGSize) -> Void)?
+
+    override func arrange(in rect: CGRect) {
+      measured?(rect.size)
+      super.arrange(in: rect)
+    }
+  }
+
   @MainActor
-  @Observable
   private final class OpenTabs {
-    var ids = ["first"]
-    var shown = "first"
-  }
+    private(set) var sizes: [String: [CGSize]] = [:]
+    private let mount = NativeSlot(frame: .zero)
+    private var ids: [OpenTab] = []
+    private var context = NativeViewContext()
 
-  /// Every size each tab's conversation was laid out at.
-  @MainActor
-  private final class LaidOutSizes {
-    var byID: [String: [CGSize]] = [:]
-  }
+    func open(_ id: String) {
+      ids.append(OpenTab(id: id))
+      let pages = KeptAliveTabs(ids, shownID: id) { [weak self] tab, context in
+        let conversation = LiveConversation(
+          ConversationViewState(
+            header: TranscriptFixture.header, rows: TranscriptFixture.turns(400)))
+        let host = TableTranscriptHost(conversation: conversation, actions: ConversationActions())
+        let view = ConversationSize(content: host.makeView(in: context))
+        view.measured = { [weak self] size in
+          guard let self, sizes[tab.id]?.last != size else { return }
+          sizes[tab.id, default: []].append(size)
+        }
+        return view
+      }
+      if let content = mount.content {
+        pages.update(content, in: context)
+      } else {
+        mount.content = pages.makeView(in: context)
+      }
+    }
 
-  /// The shell with a long conversation in each kept tab, as the app's window has them.
-  private struct ShellWithConversations: View {
-    let tabs: OpenTabs
-    let sizes: LaidOutSizes
-
-    var body: some View {
+    func shell(in context: NativeViewContext) -> NSView {
       AppShell(
         sidebar: SidebarSamples.empty, selection: .constant(nil), searchText: .constant(""),
         actions: SidebarActions(sessions: SessionListActions())
-      ) { _ in
-        KeptAliveTabs(tabs.ids.map(OpenTab.init(id:)), shownID: tabs.shown) { tab in
-          ObservationScope("tab") {
-            LiveTranscriptHost(
-              conversation: LiveConversation(
-                ConversationViewState(
-                  header: TranscriptFixture.header, rows: TranscriptFixture.turns(400))),
-              actions: ConversationActions()
-            )
-            .onGeometryChange(for: CGSize.self) {
-              $0.size
-            } action: { size in
-              sizes.byID[tab.id, default: []].append(size)
-            }
-          }
-        }
-      }
+      ) { _, context in
+        self.context = context
+        self.open("first")
+        return self.mount
+      }.makeView(in: context)
     }
   }
 
@@ -63,11 +68,10 @@
     @Test("It is built at the column's size, with the rows a tab opened later builds")
     func opensAtTheColumnsSize() async throws {
       let tabs = OpenTabs()
-      let sizes = LaidOutSizes()
-      var opened: OffscreenWindow<AnyView>?
+      var opened: OffscreenWindow<NSView>?
       let windowOpening = RenderTally.recording {
         let window = transcriptScreen(
-          ShellWithConversations(tabs: tabs, sizes: sizes), width: 1200, height: 800)
+          tabs.shell(in:), width: 1200, height: 800)
         window.settle(0.5)
         opened = window
       }
@@ -77,13 +81,12 @@
 
       // A tab opened in the settled window is laid out once, at the column's size.
       let tabOpening = RenderTally.recording {
-        tabs.ids.append("second")
-        tabs.shown = "second"
+        tabs.open("second")
         window.settle(0.5)
       }
-      let column = try #require(sizes.byID["second"]?.last)
-      #expect(sizes.byID["second"] == [column])
-      let firstSizes = sizes.byID["first", default: []]
+      let column = try #require(tabs.sizes["second"]?.last)
+      #expect(tabs.sizes["second"] == [column])
+      let firstSizes = tabs.sizes["first", default: []]
       #expect(firstSizes.last == column)
       #expect(firstSizes.allSatisfy { $0.width > UnmeasuredMinimum.column.width }, "\(firstSizes)")
       let screenOfRows = tabOpening["row", default: 0]

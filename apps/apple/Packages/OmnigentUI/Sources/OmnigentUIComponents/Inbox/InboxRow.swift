@@ -1,75 +1,18 @@
-import SwiftUI
+import CoreGraphics
+import Foundation
+import OmnigentPlatform
+import OmnigentWorkspaceUI
 
-struct InboxRow: View {
+struct InboxRow {
   let item: InboxItem
   let now: Date?
   let actions: InboxActions
   let isSelected: Bool
   let select: () -> Void
-  @Binding var isExpanded: Bool
-  @Binding var reply: String
-  var requestedReply: Binding<String?> = .constant(nil)
-  @FocusState private var replyFocused: Bool
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @State private var commandReturnSends = ComposerPreferences.commandReturnSends
-
-  var detailOnly = false
+  @NativeValue var isExpanded: Bool
+  @NativeValue var reply: String
+  var requestedReply: NativeValue<String?> = .constant(nil)
   var reviewingDecision = false
-
-  var body: some View {
-    if detailOnly {
-      expandedContent
-    } else {
-      fullRow
-    }
-  }
-
-  private var fullRow: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      Button {
-        withAnimation(reduceMotion ? nil : Theme.Motion.disclosure) { toggle() }
-      } label: {
-        InboxRowSummary(item: item, now: now)
-          .contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-      .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
-      .accessibilityIdentifier("inbox-toggle-\(item.id)")
-      if isExpanded { detail }
-    }
-    .padding(.vertical, Theme.Spacing.medium)
-    .hoverHighlight()
-    .commandReturnPreference($commandReturnSends)
-    .countsRenders("inbox row")
-    .listRowBackground(
-      RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous)
-        .fill(isSelected ? AnyShapeStyle(Theme.selection) : AnyShapeStyle(.clear))
-    )
-    .contextMenu { rowActions }
-    #if os(iOS)
-      .swipeActions(edge: .leading, allowsFullSwipe: false) {
-        if item.approvesDirectly, let card = item.decision, let respond = actions.respond {
-          // The row's primary action, as the card's Approve button; not a "needs you" signal.
-          Button("Approve", systemImage: "checkmark") { respond(card, .approve) }
-          .tint(Theme.accent)
-          .accessibilityIdentifier("inbox-swipe-approve-\(item.id)")
-        }
-        if let open = actions.open {
-          Button("Open", systemImage: "arrow.up.forward.app") { open(item) }
-          .accessibilityIdentifier("inbox-swipe-open-\(item.id)")
-        }
-      }
-      .swipeActions(edge: .trailing) {
-        if let markRead = actions.markRead, item.isUnread {
-          Button("Mark read", systemImage: "envelope.open") { markRead(item) }
-          .accessibilityIdentifier("inbox-swipe-read-\(item.id)")
-        }
-      }
-    #endif
-    .accessibilityElement(children: .contain)
-    .accessibilityAddTraits(isSelected ? .isSelected : [])
-    .accessibilityIdentifier("inbox-\(item.id)")
-  }
 
   func toggle() {
     select()
@@ -77,148 +20,30 @@ struct InboxRow: View {
     if isExpanded, item.kind == .suggestion, item.isUnread { actions.markRead?(item) }
   }
 
-  var expandedContent: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) { detail }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .commandReturnPreference($commandReturnSends)
-      #if os(macOS)
-        .contextMenu { rowActions }
-      #endif
+  /// Standalone gallery rows and keyboard tests use the same native cells as the Inbox.
+  func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let view = InboxSingleRow(frame: .zero)
+    view.show(self, in: context)
+    return view
   }
+}
 
-  /// The selected binary approval answers Command-Return (E does the same from the list).
-  private var ownsApproveShortcut: Bool {
-    isSelected && item.approvesDirectly
-  }
+private final class InboxSingleRow: NativeSlot {
+  private let observation = NativeObservation()
 
-  @ViewBuilder private var detail: some View {
-    if let decision = item.decision {
-      // Resolve in place: one line with Approve and Reject, Review for the whole card.
-      DecisionCardView(
-        card: decision, phase: item.phase, isReadOnly: item.isReadOnly, style: .compact,
-        context: [item.agentName, item.sessionTitle].filter { !$0.isEmpty }
-          .joined(separator: " \u{00B7} "),
-        respond: actions.respond.map { respond in { respond(decision, $0) } },
-        validate: actions.validateForm.map { validate in { validate(decision, $0) } },
-        draft: nil, initiallyExpanded: reviewingDecision
-      )
-      .decisionApproveShortcut(ownsApproveShortcut ? decision.id : nil)
-      .environment(\.decisionIDPrefix, "inbox-")
-      .environment(
-        \.conversationActions, ConversationActions(openSession: actions.openTaggedSession))
-    } else if item.isUnresolved {
-      Text("Open the session to review this request. Details are not available yet.")
-        .font(.callout).foregroundStyle(.secondary)
-    } else if let comment = item.comment {
-      commentDetail(comment)
-    } else if let suggestion = item.suggestion {
-      InboxSuggestionDetail(item: item, suggestion: suggestion, actions: actions)
-    } else if let failure = item.automationFailure {
-      InboxAutomationFailureDetail(item: item, failure: failure, actions: actions)
-    } else {
-      replyDetail
-    }
-    if item.suggestion == nil, item.automationFailure == nil {
-      HStack { rowActions }.buttonStyle(.borderless).tint(.secondary)
-    }
-  }
-
-  private func commentDetail(_ comment: InboxComment) -> some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.extraSmall) {
-      Text(
-        "\(Text(comment.author).foregroundStyle(.primary)) commented on \(Text(comment.path).font(Theme.Typography.code))"
-      )
-      .font(.callout).foregroundStyle(.secondary)
-      if let anchor = comment.anchor {
-        Text(anchor.trimmingCharacters(in: .whitespacesAndNewlines))
-          .font(Theme.Typography.code).foregroundStyle(.secondary).lineLimit(1)
-      }
-      Text(comment.body).font(Theme.Typography.label).textSelection(.enabled)
-        .fixedSize(horizontal: false, vertical: true)
-    }
-    .accessibilityIdentifier("inbox-comment-\(item.id)")
-  }
-
-  @ViewBuilder private var replyDetail: some View {
-    switch item.reply {
-    case .sent:
-      Label("Reply sent. The agent\u{2019}s answer will show up here.", systemImage: "checkmark")
-        .font(.callout).foregroundStyle(.secondary)
-        .accessibilityIdentifier("inbox-reply-sent-\(item.id)")
-        .onAppear { reply = "" }
-    case .idle, .sending, .failed:
-      if let fullText = item.fullText { FullReplyButton(text: fullText, itemID: item.id) }
-      if item.canReply, let send = actions.reply {
-        replyField(send)
-        if case .failed(let message) = item.reply {
-          Label(message, systemImage: "exclamationmark.triangle").font(.callout)
-            .foregroundStyle(Theme.failure)
-            .accessibilityIdentifier("inbox-reply-error-\(item.id)")
-        }
-      }
-    }
-  }
-
-  private func replyField(_ send: @escaping @MainActor (InboxItem, String) -> Void) -> some View {
-    let sending = item.reply == .sending
-    return HStack(alignment: .bottom) {
-      TextField("Reply to \(item.sessionTitle)", text: $reply, axis: .vertical)
-        .lineLimit(1...6)
-        .textFieldStyle(.roundedBorder)
-        .disabled(sending)
-        .onSubmit { if !commandReturnSends { submit(send) } }
-        .onKeyPress(.return, phases: .down) { press in returnKey(press, send) }
-        .onChange(of: reply) {
-          if case .failed = item.reply { actions.editReply?(item) }
-        }
-        .focused($replyFocused)
-        .onChange(of: requestedReply.wrappedValue, initial: true) { _, request in
-          if request == item.id {
-            replyFocused = true
-            requestedReply.wrappedValue = nil
-          }
-        }
-        .accessibilityIdentifier("inbox-reply-\(item.id)")
-      Button {
-        submit(send)
-      } label: {
-        if sending { ProgressView().controlSize(.small) } else { Text("Send") }
-      }
-      .buttonStyle(.borderedProminent)
-      .disabled(reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || sending)
-      .accessibilityIdentifier("inbox-send-\(item.id)")
-    }
-  }
-
-  /// The send shortcut setting, as the composer: Command-Return always sends; with the setting
-  /// on, a plain Return starts a new line instead.
-  private func returnKey(_ press: KeyPress, _ send: @MainActor (InboxItem, String) -> Void)
-    -> KeyPress.Result
-  {
-    if press.modifiers == .command {
-      submit(send)
-      return .handled
-    }
-    guard commandReturnSends, press.modifiers.isEmpty else { return .ignored }
-    reply += "\n"
-    return .handled
-  }
-
-  private func submit(_ send: @MainActor (InboxItem, String) -> Void) {
-    guard !reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, item.reply != .sending
-    else { return }
-    send(item, reply)
-  }
-
-  @ViewBuilder private var rowActions: some View {
-    if let open = actions.open {
-      Button(item.comment == nil ? "Open session" : "Open file") { open(item) }
-        .disabled(item.reply == .sending)
-        .accessibilityIdentifier("inbox-open-\(item.id)")
-    }
-    if let markRead = actions.markRead, item.isUnread {
-      Button("Mark as read") { markRead(item) }
-        .accessibilityIdentifier("inbox-mark-read-\(item.id)")
+  func show(_ row: InboxRow, in context: NativeViewContext) {
+    let state = InboxViewState(items: [row.item], now: row.now)
+    let commandReturn = StoredPreference(
+      ComposerPreferences.submitWithCommandReturnKey, default: false,
+      store: context.settingsDefaults)
+    observation.observe { [weak self] in
+      let feed = InboxFeed(
+        groups: [.init(title: "", items: state.items)],
+        selection: row.isSelected ? row.item.id : nil,
+        expanded: row.isExpanded ? [row.item.id] : [], now: row.now, actions: row.actions,
+        paging: .init(state: state, actions: row.actions, filter: .all, hasItems: true),
+        row: { _ in row }, commandReturnSends: commandReturn.value)
+      self?.mount(feed, in: context)
     }
   }
 }

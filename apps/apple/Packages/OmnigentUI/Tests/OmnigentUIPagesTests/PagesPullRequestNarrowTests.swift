@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -32,14 +32,14 @@
         providerName: "GitHub")
     }
 
-    private func screen(width: CGFloat) -> OffscreenWindow<some View> {
+    private func screen(width: CGFloat) -> OffscreenWindow<NSView> {
       SystemSideEffects.reset()
       let log = log
       return OffscreenWindow(
         PullRequestDetailView(
           content: .ready(state), extras: extras, listCount: 1_234,
           open: { log.record("open \($0.absoluteString)") }
-        ), width: width, height: 500)
+        ).makeView(in: .init()), width: width, height: 500)
     }
 
     @Test("every control stays inside the panel", arguments: [260.0, 320.0, 420.0])

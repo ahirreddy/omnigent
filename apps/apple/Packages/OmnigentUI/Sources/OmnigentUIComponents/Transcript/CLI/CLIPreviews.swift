@@ -1,4 +1,11 @@
-public import SwiftUI
+import Foundation
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// Sample CLI conversations, matching the reference Codex CLI screenshots.
 nonisolated public enum CLIPreviewScenario: String, Hashable, Sendable, CaseIterable,
@@ -13,10 +20,10 @@ nonisolated public enum CLIPreviewScenario: String, Hashable, Sendable, CaseIter
   /// An answer still streaming, with a tool running.
   case streaming
 
-  /// The scenario itself.
+  /// The scenario itself serves as its stable gallery identifier.
   public var id: Self { self }
 
-  /// The display title.
+  /// The name shown in the preview picker.
   public var title: String {
     switch self {
     case .markdown: "Markdown and tables"
@@ -228,135 +235,161 @@ enum CLIPreviewData {
 
 /// Public builders for the CLI style, for the gallery and snapshot tests.
 public enum CLIPreviews {
-  /// A whole conversation screen in CLI style.
-  /// - Parameters:
-  ///   - scenario: The sample conversation.
-  ///   - rendering: Output rendering.
-  ///   - width: Content width.
-  ///   - theme: Theme.
-  /// - Returns: The screen, themed.
+  /// Builds a complete CLI conversation with the chosen rendering, content width and theme.
   public static func screen(
     _ scenario: CLIPreviewScenario, rendering: OutputRendering = .styled,
-    width: TranscriptContentWidth = .edgeToEdge, theme: OmnigentTheme = .nord
-  ) -> some View {
-    CLIPreviewScreen(scenario: scenario)
-      .transcriptAppearance(
-        TranscriptAppearance(style: .cli, contentWidth: width, outputRendering: rendering)
-      )
-      .omnigentTheme(theme)
+    width: TranscriptContentWidth = .edgeToEdge, theme: OmnigentTheme = .nord,
+    in context: NativeViewContext = .init()
+  ) -> NativeView {
+    var settings = context
+    settings.omnigentTheme = theme
+    settings.transcriptAppearance = TranscriptAppearance(
+      style: .cli, contentWidth: width, outputRendering: rendering)
+    return CLIPreviewScreen(scenario: scenario).makeView(in: settings)
   }
 
   /// The transcript alone in CLI style.
-  /// - Parameters:
-  ///   - scenario: The sample conversation.
-  ///   - rendering: Output rendering.
-  ///   - theme: Theme.
-  /// - Returns: The transcript, themed.
   public static func transcript(
     _ scenario: CLIPreviewScenario, rendering: OutputRendering = .styled,
-    theme: OmnigentTheme = .nord
-  ) -> some View {
-    TranscriptView(state: CLIPreviewData.conversation(scenario))
-      .transcriptAppearance(TranscriptAppearance(style: .cli, outputRendering: rendering))
-      .omnigentTheme(theme)
+    theme: OmnigentTheme = .nord, in context: NativeViewContext = .init()
+  ) -> NativeView {
+    var settings = context
+    settings.omnigentTheme = theme
+    settings.transcriptAppearance = TranscriptAppearance(style: .cli, outputRendering: rendering)
+    settings.applyCLIPalette()
+    return TranscriptView(state: CLIPreviewData.conversation(scenario)).makeView(in: settings)
   }
 
   /// The CLI composer with its status line.
-  /// - Parameters:
-  ///   - scenario: The sample state.
-  ///   - theme: Theme.
-  /// - Returns: The composer, themed.
   public static func composer(
-    _ scenario: CLIPreviewScenario = .markdown, theme: OmnigentTheme = .nord
-  ) -> some View {
-    CLIComposer(
-      draft: .constant(""), state: CLIPreviewData.composer(scenario),
-      actions: ComposerActions(send: {})
-    )
-    .background { CLICanvas() }
-    .cliPalette()
-    .transcriptAppearance(TranscriptAppearance(style: .cli))
-    .omnigentTheme(theme)
+    _ scenario: CLIPreviewScenario = .markdown, theme: OmnigentTheme = .nord,
+    in context: NativeViewContext = .init()
+  ) -> NativeView {
+    var settings = context
+    settings.omnigentTheme = theme
+    settings.transcriptAppearance = TranscriptAppearance(style: .cli)
+    settings.applyCLIPalette()
+    let editor = CLIComposer(
+      draft: .local(""), state: CLIPreviewData.composer(scenario),
+      actions: ComposerActions(send: {}))
+    let column = NativeStack(views: [editor.makeView(in: settings)])
+    column.backdrop = ThemeBackdrop(.canvas, in: settings)
+    return column
   }
 }
 
-/// A sample conversation screen; answering the approval and sending work.
-struct CLIPreviewScreen: View {
+struct CLIPreviewScreen {
   let scenario: CLIPreviewScenario
-  @State private var state: ConversationViewState
-  @State private var draft = ""
-  @State private var showsInspector = false
 
-  init(scenario: CLIPreviewScenario) {
-    self.scenario = scenario
-    _state = State(initialValue: CLIPreviewData.conversation(scenario))
+  func makeView(in context: NativeViewContext) -> NativeView {
+    PreviewConversation(scenario: scenario, context: context)
+  }
+}
+
+/// Approval responses, draft and sent messages survive changes to typography and style.
+private final class PreviewConversation: NativeSlot {
+  let scenario: CLIPreviewScenario
+  private var state: ConversationViewState
+  private let draft = NativeValue.local("")
+  private let inspector = NativeValue.local(false)
+  var context: NativeViewContext {
+    didSet { update() }
   }
 
-  var body: some View {
-    NavigationStack {
-      ConversationScreen(
-        state: state, composer: CLIPreviewData.composer(scenario), draft: $draft,
-        showsInspector: $showsInspector,
-        actions: ConversationActions(
-          openSession: { _ in },
-          respond: { card, response in
-            state.decisionPhases[card.id] = .answered(summary: response.summary)
-            state.revision += 1
-          },
-          forkFrom: { _ in }),
-        composerActions: ComposerActions(send: { send() }))
+  init(scenario: CLIPreviewScenario, context: NativeViewContext) {
+    self.scenario = scenario
+    self.context = context
+    state = CLIPreviewData.conversation(scenario)
+    super.init(frame: .zero)
+    update()
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  private func update() {
+    let conversation = ConversationScreen(
+      state: state, composer: CLIPreviewData.composer(scenario), draft: draft,
+      showsInspector: inspector,
+      actions: ConversationActions(
+        openSession: { _ in },
+        respond: { [weak self] card, response in
+          guard let self else { return }
+          state.decisionPhases[card.id] = .answered(summary: response.summary)
+          state.revision += 1
+          update()
+        },
+        forkFrom: { _ in }),
+      composerActions: ComposerActions(send: { [weak self] in self?.send() }))
+    if let content {
+      conversation.update(content, in: context)
+    } else {
+      content = conversation.makeView(in: context)
     }
   }
 
   private func send() {
-    let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    let text = draft.value.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty else { return }
     state.rows.append(Row(id: "local-\(state.rows.count)", role: .user, text: text))
     state.sendCount += 1
     state.revision += 1
-    draft = ""
+    draft.value = ""
+    update()
   }
 }
 
-/// The playground's CLI scenario: a sample conversation with the style, output rendering, width
-/// and theme switchable in place.
-public struct CLIPlayground: View {
-  @State private var scenario = CLIPreviewScenario.agents
-  @State private var style = TranscriptStyle.cli
-  @State private var rendering = OutputRendering.styled
-  @State private var width = TranscriptContentWidth.edgeToEdge
-  @State private var fontSize = TranscriptAppearance.defaultFontSize
-
+/// A conversation with scenario, style, output, width and type-size controls.
+public struct CLIPlayground {
   /// Creates the playground.
   public init() {}
 
-  /// The playground.
-  public var body: some View {
-    CLIPreviewScreen(scenario: scenario)
-      .id(scenario)
-      .transcriptAppearance(
-        TranscriptAppearance(
-          style: style, contentWidth: width, outputRendering: rendering, fontSize: fontSize)
-      )
-      .toolbar {
-        ToolbarItemGroup(placement: .primaryAction) {
-          Picker("Scenario", selection: $scenario) {
-            ForEach(CLIPreviewScenario.allCases) { Text($0.title).tag($0) }
-          }
-          Picker("Style", selection: $style) {
-            ForEach(TranscriptStyle.allCases) { Text($0.title).tag($0) }
-          }
-          .pickerStyle(.segmented)
-          Picker("Output", selection: $rendering) {
-            ForEach(OutputRendering.allCases) { Text($0.title).tag($0) }
-          }
-          .pickerStyle(.segmented)
-          Picker("Width", selection: $width) {
-            ForEach(TranscriptContentWidth.allCases) { Text($0.title).tag($0) }
-          }
-          Stepper("\(Int(fontSize)) pt", value: $fontSize, in: TranscriptAppearance.fontSizes)
-        }
+  /// Creates a toolbar with horizontal scrolling on smaller devices.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let scenario = NativeValue.local(CLIPreviewScenario.agents)
+    let style = NativeValue.local(TranscriptStyle.cli)
+    let rendering = NativeValue.local(OutputRendering.styled)
+    let width = NativeValue.local(TranscriptContentWidth.edgeToEdge)
+    let font = NativeValue.local(TranscriptAppearance.defaultFontSize)
+    let controls = SettingsColumn(in: context)
+    let row = NativeStack(.horizontal, spacing: Theme.Spacing.medium, insets: .init(8))
+    row.append(
+      controls.choice(
+        "Scenario", identifier: "cli-scenario", selection: scenario, showsLabel: false,
+        choices: CLIPreviewScenario.allCases, title: \.title))
+    row.append(
+      controls.choice(
+        "Style", identifier: "cli-style", selection: style, segmented: true, showsLabel: false,
+        choices: TranscriptStyle.allCases, title: \.title))
+    row.append(
+      controls.choice(
+        "Output", identifier: "cli-output", selection: rendering, segmented: true,
+        showsLabel: false,
+        choices: OutputRendering.allCases, title: \.title))
+    row.append(
+      controls.choice(
+        "Width", identifier: "cli-width", selection: width, showsLabel: false,
+        choices: TranscriptContentWidth.allCases, title: \.title))
+    row.append(
+      controls.pointSize(
+        "CLI font size", identifier: "cli-size", value: font, range: TranscriptAppearance.fontSizes,
+        showsLabel: false))
+    let preview = NativeSlot(frame: .zero)
+    controls.stack.append(SidewaysScrollView(content: row))
+    controls.onUpdate { settings in
+      var values = settings
+      values.transcriptAppearance = TranscriptAppearance(
+        style: style.value, contentWidth: width.value, outputRendering: rendering.value,
+        fontSize: font.value)
+      if let pane = preview.content as? PreviewConversation, pane.scenario == scenario.value {
+        pane.context = values
+      } else {
+        preview.content = CLIPreviewScreen(scenario: scenario.value).makeView(in: values)
       }
-      .accessibilityIdentifier("cli-playground")
+    }
+    controls.apply(context)
+    let page = NativeStack(views: [controls])
+    page.append(preview, share: 1)
+    return page.named("cli-playground")
   }
 }

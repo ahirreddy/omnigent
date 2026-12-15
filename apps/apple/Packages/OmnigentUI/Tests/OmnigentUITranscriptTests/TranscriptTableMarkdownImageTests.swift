@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -88,7 +88,7 @@
 
     private func checkSelection(
       _ cell: TranscriptTableTextCell, row: TranscriptTableRow, version: Int,
-      in screen: OffscreenWindow<AnyView>
+      in screen: OffscreenWindow<NSView>
     ) throws {
       cell.style.surface = .textKit
       cell.show(row, version: version, width: 410)
@@ -105,7 +105,7 @@
     }
 
     private func checkPreviewAndSave(
-      _ view: MacChatImageView, bytes: Data, screen: OffscreenWindow<AnyView>
+      _ view: MacChatImageView, bytes: Data, screen: OffscreenWindow<NSView>
     ) async throws {
       #expect(view.preview.accessibilityPerformPress())
       let panel = try #require(screen.window.attachedSheet as? MacChatImagePanel)
@@ -135,7 +135,7 @@
       }
       let style = textCellStyle(environment)
       let cell = TranscriptTableTextCell(style: style)
-      let screen = OffscreenWindow(Color.clear, width: 510, height: 450)
+      let screen = OffscreenWindow(NSView(), width: 510, height: 450)
       defer { screen.close() }
       cell.frame = screen.host.bounds
       screen.host.addSubview(cell)
@@ -184,7 +184,7 @@
       }
       let style = textCellStyle(environment)
       let cell = TranscriptTableTextCell(style: style)
-      let screen = OffscreenWindow(Color.clear, width: 500, height: 340)
+      let screen = OffscreenWindow(NSView(), width: 500, height: 340)
       defer { screen.close() }
       screen.host.addSubview(cell)
       let row = textCellRow(content("images/chart.png"))

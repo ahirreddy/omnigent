@@ -1,29 +1,23 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
 
-/// A mirrored request keeps its verified target link while its name is being discovered.
-struct DecisionRequesterLine: View {
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+struct DecisionRequesterLine {
   let card: DecisionCard
-  @Environment(\.conversationActions) private var actions
-  @Environment(\.decisionIDPrefix) private var idPrefix
 
-  var body: some View {
-    if card.isMirrored {
-      let label = Self.label(for: card)
-      if let open = actions.openChild ?? actions.openSession {
-        Button {
-          open(card.targetSessionId)
-        } label: {
-          Text(verbatim: label)
-        }
-        .font(.caption)
-        .buttonStyle(.borderless)
-        .foregroundStyle(.tint)
-        .accessibilityAddTraits(.isLink)
-        .accessibilityIdentifier("\(idPrefix)decision-requester-\(card.id)")
-      } else {
-        Text(verbatim: label).font(.caption).foregroundStyle(.secondary)
-      }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    guard card.isMirrored else { return NativeSlot(frame: .zero) }
+    let label = Self.label(for: card)
+    if let open = context.conversationActions.openChild ?? context.conversationActions.openSession {
+      return ContentAction(label, in: context) { open(card.targetSessionId) }.named(
+        "\(context.decisionIDPrefix)decision-requester-\(card.id)")
     }
+    return contentLabel(label, font: context.font(.caption1), color: .secondaryText)
   }
 
   static func label(for card: DecisionCard) -> String {

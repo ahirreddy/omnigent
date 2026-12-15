@@ -1,388 +1,276 @@
-public import SwiftUI
+public import OmnigentPlatform
 
 #if os(macOS)
-  import AppKit
+  public import AppKit
+#else
+  public import UIKit
 #endif
 
-/// The web's two-column window: the sidebar (navigation, quick filters, sessions) and the detail
-/// column for the selected destination, with the right panel as the detail's inspector. On
-/// iPhone it adapts navigation to the available display and hinge posture.
-///
-/// With tabs, the tab strip sits in the detail column's titlebar row where there is room (Mac,
-/// iPad at regular width), like Safari's compact tabs: the sidebar toggle, the tabs (which take
-/// the free width), New Tab and the overview menu, then the screen's compact trailing items. The
-/// selected tab carries the title and status, so the toolbar shows no title. Compact widths show
-/// a Tabs button that opens the tab overview, and the detail shows the selected tab.
-public struct AppShell<Detail: View>: View {
-  private let sidebar: () -> SidebarViewState
-  /// Passed to the sidebar and the detail, which show it. The shell's body never reads it: a
-  /// view that does runs again each time it changes.
-  @Binding private var selection: SidebarDestination?
-  private let searchText: () -> Binding<String>
-  private let actions: SidebarActions
-  private let tabs: ShellTabs?
-  private let detail: ShellDetail<Detail>
+/// The tabs in the current pane and the actions they offer.
+public typealias TabStripContent = (state: TabsState, actions: TabActions)
 
-  /// The sidebar's visibility, which the body never reads: a collapse the split view makes
-  /// renders only the strip and the peek, which read ``TitlebarStripSpace/isSidebarHidden``.
-  @State private var columns: ShellColumns
-  /// Counts the visibility changes the split view has yet to show (SwiftUI's sidebar button,
-  /// ``SidebarToggle``), each of which renders the shell once, so the split view takes it.
-  @State private var shellToggles = 0
-  private var stripSpace: TitlebarStripSpace { columns.stripSpace }
-  /// A tab dragged from the strip onto the content, for the split view's drop targets.
-  @State private var tabDrag = TabDragTracker()
-  @Environment(\.sidebarToggle) private var sidebarToggle
+/// A window with independently updating navigation, tabs and selected content.
+public struct AppShell {
+  fileprivate let sidebar: () -> SidebarViewState
+  fileprivate let selection: NativeValue<SidebarDestination?>
+  fileprivate let searchText: () -> NativeValue<String>
+  fileprivate let actions: SidebarActions
+  fileprivate let tabs: ShellTabs?
+  fileprivate let visibility: WindowSidebarVisibility?
+  fileprivate let detail: (SidebarDestination?, NativeViewContext) -> NativeView
+  fileprivate let updateDetail: ((NativeView, SidebarDestination?, NativeViewContext) -> Void)?
 
-  #if os(iOS)
-    @Environment(\.hingePosture) private var posture
-  #endif
-
-  /// Creates the shell.
-  /// - Parameters:
-  ///   - sidebar: Sidebar state.
-  ///   - selection: The selected destination.
-  ///   - searchText: Session search.
-  ///   - actions: Sidebar actions.
-  ///   - tabs: The window's tabs and their actions; `nil` shows the detail without tabs.
-  ///   - detail: The detail column for a destination.
+  /// Creates a shell for a sidebar snapshot.
   public init(
-    sidebar: SidebarViewState, selection: Binding<SidebarDestination?>, searchText: Binding<String>,
-    actions: SidebarActions, tabs: TabStripContent? = nil,
-    @ViewBuilder detail: @escaping (SidebarDestination?) -> Detail
+    sidebar: SidebarViewState, selection: NativeValue<SidebarDestination?>,
+    searchText: NativeValue<String>, actions: SidebarActions, tabs: TabStripContent? = nil,
+    updateDetail: ((NativeView, SidebarDestination?, NativeViewContext) -> Void)? = nil,
+    detail: @escaping (SidebarDestination?, NativeViewContext) -> NativeView
   ) {
     self.sidebar = { sidebar }
-    _columns = State(initialValue: ShellColumns(launchingWith: nil))
-    _selection = selection
+    self.selection = selection
     self.searchText = { searchText }
     self.actions = actions
-    self.tabs = tabs.map { tabs in ShellTabs(isShown: { true }, content: { tabs }) }
-    self.detail = .selected(detail)
+    self.tabs = tabs.map { snapshot in ShellTabs(isShown: { true }, content: { snapshot }) }
+    visibility = nil
+    self.detail = detail
+    self.updateDetail = updateDetail
   }
 
-  /// Creates a shell that reads the sidebar, the tabs and the detail where it shows them: a
-  /// change to a session's row, the search text, a tab's title or the selection then renders the
-  /// sidebar, the strip or the detail, not the window.
-  /// - Parameters:
-  ///   - sidebar: Sidebar state, read by the sidebar.
-  ///   - selection: The selected destination, read by the sidebar.
-  ///   - searchText: Session search, read by the sidebar: making a binding reads its value.
-  ///   - actions: Sidebar actions.
-  ///   - tabs: The window's tabs, read by the titlebar; `nil` shows no tabs.
-  ///   - sidebarVisibility: Visibility saved by the desktop window.
-  ///   - detail: The detail column, which reads what it shows itself.
+  /// Creates a shell whose detail maintains its own mounted pages when selection changes.
   public init(
-    sidebar: @escaping () -> SidebarViewState, selection: Binding<SidebarDestination?>,
-    searchText: @escaping () -> Binding<String>, actions: SidebarActions,
+    sidebar: @escaping () -> SidebarViewState, selection: NativeValue<SidebarDestination?>,
+    searchText: @escaping () -> NativeValue<String>, actions: SidebarActions,
     tabs: ShellTabs? = nil, sidebarVisibility: WindowSidebarVisibility? = nil,
-    @ViewBuilder detail: @escaping () -> Detail
+    updateDetail: ((NativeView, NativeViewContext) -> Void)? = nil,
+    detail: @escaping (NativeViewContext) -> NativeView
   ) {
     self.sidebar = sidebar
-    _columns = State(initialValue: ShellColumns(launchingWith: sidebarVisibility))
-    _selection = selection
+    self.selection = selection
     self.searchText = searchText
     self.actions = actions
     self.tabs = tabs
-    self.detail = .unselected(detail)
+    visibility = sidebarVisibility
+    self.detail = { _, context in detail(context) }
+    self.updateDetail = updateDetail.map { update in { view, _, context in update(view, context) } }
   }
 
-  /// The shell.
-  @ViewBuilder public var body: some View {
+  /// Mounts the columns once for the lifetime of a window.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let shell = ShellBody(
+      columns: ShellColumns(launchingWith: visibility ?? context.windowSidebarVisibility))
+    shell.apply(self, in: context)
+    return shell
+  }
+
+  /// Rebinds the existing window without replacing its split controller.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? ShellBody)?.apply(self, in: context)
+  }
+}
+
+private final class ShellBody: NativeLayoutView {
+  private let panes: WorkspaceColumns
+  private let canvas = ThemeBackdrop(.canvas, in: .init())
+  private let sidebar = NativeObservation()
+  private let selection = NativeObservation()
+  private let strip = NativeObservation()
+  private let overview = SessionOverviewSpace()
+  private let drag = TabDragTracker()
+  private let toggle = SidebarToggle()
+  private var input: AppShell?
+  private var context = NativeViewContext()
+  private var activeCommands: NativeViewContext?
+  private var currentTabs: TabStripContent?
+  private var initialStrip = false
+  private var currentSidebar: SidebarViewState?
+  private var previousDestination: SidebarDestination?
+
+  init(columns: ShellColumns) {
+    panes = WorkspaceColumns(columns: columns)
+    super.init(frame: .zero)
+    panes.detail.addSubview(canvas)
+    canvas.frame = panes.detail.bounds
+    addSubview(panes)
+    panes.onLayoutChange = { [weak self] in self?.refreshLayout() }
+    #if os(macOS)
+      panes.onPeekChange = { [weak self] in self?.showSidebar() }
+    #endif
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  func apply(_ shell: AppShell, in context: NativeViewContext) {
+    #if DEBUG
+      FrameMonitor.count("shell")
+      RenderTally.count("shell")
+    #endif
+    input = shell
+    self.context = context
+    canvas.configure(.canvas, in: context)
+    self.context.presentationAnchor = context.presentationAnchor ?? self
+    self.context.tabDragTracker = drag
+    self.context.sessionOverviewSpace = overview
+    self.context.sidebarToggle = context.sidebarToggle ?? toggle
+    self.context.sidebarToggle?.toggle = { [weak panes] in panes?.toggle() }
+    self.context.workspaceCommands = { [weak self] commands in
+      guard let self else { return }
+      self.activeCommands = commands
+      self.publishCommands(in: context)
+    }
+    self.context.publishConversationToolbar = { [weak panes] items in panes?.showConversation(items)
+    }
+    self.context.titlebarTrailingItems = { [weak panes] count in
+      guard let space = panes?.columns.stripSpace, space.trailingItems != count else { return }
+      space.trailingItems = count
+    }
+    self.context.sessionTitle = { [weak panes] title, subtitle in
+      panes?.title(title, subtitle: subtitle)
+    }
+    #if os(macOS)
+      panes.installToolbarIfNeeded()
+    #endif
+    panes.prepare(in: self.context)
+    observe(shell, in: context)
+  }
+
+  private func observe(_ shell: AppShell, in context: NativeViewContext) {
+    sidebar.bind {
+      shell.sidebar()
+    } update: { [weak self] state in
+      guard let self else { return }
+      self.currentSidebar = state
+      self.context.setSessionListCommands(state, actions: shell.actions)
+      self.showSidebar()
+      self.publishCommands(in: context)
+    }
+    selection.cancel()
+    initialStrip = true
+    strip.start {
+      guard let tabs = shell.tabs, tabs.isShown() else { return nil as TabStripContent? }
+      return tabs.content()
+    } deliver: { [weak self] tabs in
+      guard let self else { return }
+      let visibilityChanged = (self.currentTabs == nil) != (tabs == nil)
+      self.currentTabs = tabs
+      self.showTabs()
+      if !self.initialStrip, visibilityChanged { self.showDetail() }
+    }
+    initialStrip = false
+    selection.bind {
+      shell.selection.value
+    } update: { [weak self] destination in
+      guard let self else { return }
+      self.panes.selected(destination)
+      self.showDetail()
+    }
+  }
+
+  private func publishCommands(in context: NativeViewContext) {
+    var commands = activeCommands ?? self.context
+    commands.sessionListCommands = self.context.sessionListCommands
+    context.workspaceCommands?(commands)
+  }
+
+  private func refreshLayout() {
+    showTabs()
+    showSidebar()
+    showDetail()
+  }
+
+  private func showTabs() {
+    #if DEBUG
+      if currentTabs != nil {
+        FrameMonitor.count("strip")
+        RenderTally.count("strip")
+      }
+    #endif
+    panes.showTabs(currentTabs, in: context)
+  }
+
+  private func showDetail() {
+    guard let input else { return }
+    let destination = input.selection.value
+    let values = panes.detailContext(context)
+    defer { previousDestination = destination }
+    if let view = panes.detail.content, let update = input.updateDetail {
+      update(view, destination, values)
+    } else if panes.detail.content != nil, previousDestination == destination {
+      return
+    } else {
+      panes.detail.content = input.detail(destination, values)
+    }
+  }
+
+  private func showSidebar() {
+    guard let state = currentSidebar, let input else { return }
+    #if DEBUG
+      FrameMonitor.count("sidebar")
+      RenderTally.count("sidebar")
+    #endif
+    var sidebar = SidebarView(
+      state: state, selection: panes.destination(input.selection),
+      searchText: input.searchText(), actions: input.actions)
     #if os(iOS)
-      if posture != .unavailable {
-        PhoneWorkspaceShell(posture: posture, selection: $selection) { selection, section, close in
-          ObservationScope("sidebar") {
-            let state = sidebar()
-            SidebarView(
-              state: state, selection: selection, searchText: searchText(), actions: actions
-            )
-            .phoneNavigation(section, close: close)
-            .sessionListCommands(state, actions: actions)
-          }
-        } detail: {
-          detailPage
-        }
-        .environment(tabDrag)
-        .adaptiveLayoutWidth()
-        .modifier(SessionOverviewWindowWidth())
-      } else {
-        standardShell
+      if context.hasDeviceHinge {
+        sidebar = sidebar.phoneNavigation(panes.section) { [weak panes] in panes?.closeSidebar() }
       }
-    #else
-      standardShell
     #endif
+    panes.showSidebar(sidebar, in: context)
   }
 
-  private var standardShell: some View {
-    _ = shellToggles
-    let columns = settledColumns
-    sidebarToggle?.toggle = { columns.wrappedValue = SidebarToggle.toggled(columns.wrappedValue) }
-    return NavigationSplitView(columnVisibility: columns) {
-      sidebarColumn
-        .navigationSplitViewColumnWidth(
-          min: AppShellMetrics.sidebarMinWidth, ideal: AppShellMetrics.sidebarIdealWidth,
-          max: AppShellMetrics.sidebarMaxWidth
-        )
-        #if os(iOS)
-          // The sidebar has no title (its header names the server), so a large-title bar
-          // drew an empty band above it on iPhone.
-          .navigationBarTitleDisplayMode(.inline)
-        #endif
-    } detail: {
-      NavigationStack {
-        detailPage
-      }
-      .unmeasuredMinimum(UnmeasuredMinimum.column)
-      // A shown sidebar takes its width from the content (split panes too) on Mac.
-      .detailBesideSidebar()
-      #if os(macOS)
-        .sidebarSlide(self.columns)
-      #endif
-      .environment(tabDrag)
-      .onGeometryChange(for: CGFloat.self) {
-        $0.size.width
-      } action: { width in
-        LoopProbe.record("detail width", "\(stripSpace.detailWidth) -> \(width)")
-        if stripSpace.detailWidth != width { stripSpace.detailWidth = width }
-      }
-    }
-    .adaptiveLayoutWidth()
-    .modifier(SessionOverviewWindowWidth())
-    #if os(macOS)
-      .sidebarSlideTransactions()
-    #endif
-    .countsRenders("shell")
-    #if os(macOS)
-      .modifier(
-        SidebarPeekBesideShell(space: stripSpace, startsShown: SidebarLaunchState.current == .peek)
-        {
-          sidebarColumn
-        })
-    #endif
+  override func arrange(in rect: CGRect) {
+    if overview.isWide != (rect.width >= 1280) { overview.isWide = rect.width >= 1280 }
+    panes.place(in: rect)
   }
+}
 
-  private var detailPage: some View {
-    detailColumn
-      .belowTitlebar()
-      .adaptiveLayoutWidth()
-      .modifier(TitlebarTabs(tabs: tabs, space: stripSpace))
-      .onPreferenceChange(TitlebarTrailingItems.self) { [stripSpace] items in
-        stripSpace.trailingItems = items
-      }
-  }
-
-  /// The sidebar, reading its state in a view of its own.
-  private var sidebarColumn: some View {
-    ObservationScope("sidebar") {
-      let state = sidebar()
-      SidebarView(state: state, selection: $selection, searchText: searchText(), actions: actions)
-        .sessionListCommands(state, actions: actions)
+extension NativeSlot {
+  func showSidebar(_ sidebar: SidebarView, in context: NativeViewContext) {
+    if let content {
+      sidebar.update(content, in: context)
+    } else {
+      content = sidebar.makeView(in: context)
     }
   }
 
-  /// The detail column. Only a detail built for the selection reads it, in a view of its own.
-  @ViewBuilder private var detailColumn: some View {
-    switch detail {
-    case .selected(let detail): SelectedDetail(selection: $selection, detail: detail)
-    case .unselected(let detail): detail()
+  func showStrip(_ tabs: TabStripContent?, in context: NativeViewContext) {
+    guard let tabs else {
+      content = nil
+      return
+    }
+    let strip = TabStrip(
+      state: tabs.state, actions: tabs.actions, isInTitlebar: true, includesControls: false)
+    if let content {
+      strip.update(content, in: context)
+    } else {
+      content = strip.makeView(in: context)
+    }
+  }
+
+  func showConversation(_ items: ConversationToolbarItems?, in context: NativeViewContext) {
+    guard let items else {
+      content = nil
+      return
+    }
+    let controls = ConversationToolbar(items: items)
+    if let content {
+      controls.update(content, in: context)
+    } else {
+      content = controls.makeView(in: context)
     }
   }
 }
 
-/// The tab strip's tabs and what they do.
-public typealias TabStripContent = (state: TabsState, actions: TabActions)
-
-extension AppShell {
-  /// The sidebar's visibility, with the window laid out on each side of a change on Mac. An
-  /// animated change that meets a resize in one layout pass animates the window's root view, and
-  /// SwiftUI then resizes the window to that size in every later pass until AppKit throws.
-  /// A change the split view has yet to show renders the shell, so the split view takes it.
-  private var settledColumns: Binding<NavigationSplitViewVisibility> {
-    let columns = columns
-    let space = stripSpace
-    let toggles = $shellToggles
-    return Binding {
-      columns.visibility
-    } set: { visibility, transaction in
-      guard visibility != columns.visibility else { return }
-      #if os(macOS)
-        let window = unsafe columns.sidebar?.viewController.viewIfLoaded?.window
-        // AppKit is already laying out its one-step collapse when it reports that same state.
-        let settlingWindow =
-          columns.needsLayoutAroundToggle(
-            to: visibility, holdsAnimations: SidebarSlide.holdsAnimations,
-            liveResize: window?.inLiveResize == true) ? window : nil
-        settlingWindow?.layoutIfNeeded()
-        let applied = columns.applySidebarRequest(visibility, in: settlingWindow)
-      #endif
-      columns.visibility = visibility
-      var transaction = transaction
-      #if os(macOS)
-        if applied || SidebarSlide.holdsAnimations {
-          transaction.animation = nil
-          transaction.disablesAnimations = true
-        }
-      #endif
-      withTransaction(transaction) {
-        space.isSidebarHidden = visibility == .detailOnly
-        if !columns.splitViewShows(visibility) { toggles.wrappedValue += 1 }
-      }
-      #if os(macOS)
-        if !applied { settlingWindow?.layoutIfNeeded() }
-      #endif
-    }
+extension NativeViewContext {
+  /// Opens the session chooser on pages without a tab strip.
+  public var sessionlessNewTab: (@MainActor (NativeViewContext) -> NativeView)? {
+    get { self[NewTabButton.self] }
+    set { self[NewTabButton.self] = newValue }
   }
 
-}
-
-/// What the titlebar's tab strip is sized from. Only the strip reads it, so resizing the window,
-/// animating a column or showing a tab with other toolbar items re-renders the strip instead of
-/// the shell and everything it builds.
-@MainActor
-@Observable
-final class TitlebarStripSpace {
-  /// The detail column's width.
-  var detailWidth: CGFloat = 0
-  /// Whether the sidebar is hidden, which the strip and the sidebar's peek read.
-  var isSidebarHidden: Bool
-  /// The button widths the shown screen's trailing toolbar items take, if it reports them.
-  var trailingItems: Int?
-  #if os(macOS)
-    /// The part of the detail width outside the strip after AppKit placed the toolbar.
-    var measuredRoom: (reserved: CGFloat, sidebarHidden: Bool)?
-  #endif
-
-  /// Uses the estimate until the toolbar has laid out its controls in this sidebar state.
-  func stripWidth(sidebarHidden: Bool) -> CGFloat {
-    #if os(macOS)
-      if let room = measuredRoom, room.sidebarHidden == sidebarHidden {
-        return max(TitlebarMetrics.minimumStrip, (detailWidth - room.reserved).rounded(.down))
-      }
-    #endif
-    return TitlebarMetrics.stripWidth(
-      detailWidth: detailWidth, isSidebarHidden: sidebarHidden, trailingItems: trailingItems)
-  }
-
-  /// Counts the times the strip was offered to the toolbar again, as a new item, after the
-  /// toolbar left it out. Only the titlebar's items read it.
-  var stripOffer = 0
-  /// The strip width the last offer was made at, until the toolbar takes the strip.
-  @ObservationIgnored var offeredWidth: CGFloat?
-
-  init(isSidebarHidden: Bool = false) {
-    self.isSidebarHidden = isSidebarHidden
-  }
-}
-
-/// The tab strip at the width the titlebar has for it.
-struct TitlebarTabStrip: View {
-  let tabs: () -> TabStripContent
-  let space: TitlebarStripSpace
-
-  var body: some View {
-    let tabs = tabs()
-    let isSidebarHidden = space.isSidebarHidden
-    let stripWidth = space.stripWidth(sidebarHidden: isSidebarHidden)
-    TabStrip(
-      state: tabs.state, actions: tabs.actions, isInTitlebar: true, includesControls: false
-    )
-    .frame(width: stripWidth)
-    #if os(macOS)
-      .background {
-        TitlebarStripAnchor(space: space, isSidebarHidden: isSidebarHidden, width: stripWidth)
-      }
-    #endif
-    .countsRenders("strip")
-  }
-}
-
-/// Room around the tab strip in the titlebar row.
-enum TitlebarMetrics {
-  #if os(macOS)
-    /// Traffic lights and the sidebar toggle, when the sidebar is hidden.
-    static let collapsedLeading: CGFloat = 150
-    /// The trailing cluster (viewers, Info, the session menu, the right-panel toggle) and the
-    /// toolbar's own margins.
-    static let trailingReserve: CGFloat = 236
-  #else
-    static let collapsedLeading: CGFloat = 64
-    /// The navigation bar's trailing group needs more room than the Mac toolbar's.
-    static let trailingReserve: CGFloat = 300
-  #endif
-  /// The strip never gets narrower than this; the toolbar then moves trailing items to its
-  /// overflow menu.
-  static let minimumStrip: CGFloat = 220
-  /// New Tab and the overview menu, beside the trailing items.
-  static let newTabControls: CGFloat = 64
-
-  /// Toolbar items take their ideal width, so the strip is given the detail column's width less
-  /// what sits around it: the traffic lights and sidebar toggle when the sidebar is hidden, and
-  /// the screen's trailing items (as many as it reports, else room for all of them).
-  /// - Parameters:
-  ///   - detailWidth: The detail column's width.
-  ///   - isSidebarHidden: The sidebar is hidden.
-  ///   - trailingItems: The screen's trailing button widths, if it reports them.
-  /// - Returns: The strip's width.
-  static func stripWidth(detailWidth: CGFloat, isSidebarHidden: Bool, trailingItems: Int?)
-    -> CGFloat
-  {
-    let leading = isSidebarHidden ? collapsedLeading : 0
-    let trailing = trailingItems.map { trailingWidth(items: $0) } ?? trailingReserve
-    let width = detailWidth - leading - trailing - newTabControls
-    return max(minimumStrip, width.rounded(.down))
-  }
-
-  /// Room for `items` trailing toolbar buttons and the toolbar's margins.
-  /// - Parameter items: Button widths (a viewer stack counts as two).
-  /// - Returns: The width to keep clear of the strip.
-  static func trailingWidth(items: Int) -> CGFloat {
-    #if os(macOS)
-      32 + 36 * CGFloat(items)
-    #else
-      trailingReserve
-    #endif
-  }
-}
-
-/// How many button widths the detail's trailing toolbar items take, so the titlebar's tab strip
-/// reaches them instead of stopping short. `nil` when the detail does not say.
-struct TitlebarTrailingItems: PreferenceKey {
-  static let defaultValue: Int? = nil
-
-  static func reduce(value: inout Int?, nextValue: () -> Int?) {
-    value = nextValue() ?? value
-  }
-}
-
-extension View {
-  /// Tells the titlebar's tab strip how many trailing toolbar buttons this tab's page shows while
-  /// it is on screen in the focused pane, so the tabs reach them: zero for a page with none.
-  /// - Parameter count: Button widths.
-  /// - Returns: The view.
-  public func titlebarTrailingItems(_ count: Int) -> some View {
-    modifier(ShownTabTrailingItems(count: count))
-  }
-}
-
-/// Hides the toolbar's title when the selected tab shows it. The bars are the system's: Liquid
-/// Glass backs their controls (solid under Reduce Transparency, bordered under Increase
-/// Contrast). On iOS content scrolls under them; on Mac it stops below them (`belowTitlebar()`),
-/// and the soft edge is for a bar pinned in the content, such as the transcript's plan.
-struct TitlelessToolbar: ViewModifier {
-  let isActive: Bool
-
-  func body(content: Content) -> some View {
-    // One view either way: a branch here would build the whole detail again, kept chats
-    // included, each time the tabs come or go.
-    edged(content.toolbar(removing: isActive ? .title : nil))
-  }
-
-  private func edged(_ content: some View) -> some View {
-    #if os(iOS)
-      // Inline titles: the large-title band above a short transcript drew empty.
-      content.navigationBarTitleDisplayMode(.inline)
-    #else
-      content.scrollEdgeEffectStyle(.soft, for: .top)
-    #endif
+  private enum NewTabButton: NativeContextKey {
+    static let defaultValue: (@MainActor (NativeViewContext) -> NativeView)? = nil
   }
 }

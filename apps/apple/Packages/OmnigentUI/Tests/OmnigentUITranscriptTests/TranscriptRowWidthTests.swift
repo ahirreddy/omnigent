@@ -1,15 +1,15 @@
 import Foundation
-import SwiftUI
 import Testing
 
 @testable import OmnigentUIComponents
+@testable import OmnigentUITestSupport
 
 /// The rows take a new width at the scroll view's top, and the reader is put back after.
 @MainActor
 @Suite("Transcript row width", .serialized)
 struct TranscriptRowWidthTests {
-  static let top = "\(TranscriptView.topID) 0.0"
-  static let end = "\(TranscriptView.bottomID) 1.0"
+  static let top = "\(StackReferenceView.topID) 0.0"
+  static let end = "\(StackReferenceView.bottomID) 1.0"
   /// The scroll to the end by its edge, and letting go of that edge.
   static let edge = "edge"
   static let released = "released"
@@ -317,7 +317,7 @@ extension TranscriptRowWidthTests {
 
     let (latest, latestScrolls) = readingState()
     latest.rowWidthOffered(900)
-    latest.jumped(to: TranscriptView.bottomID)
+    latest.jumped(to: StackReferenceView.bottomID)
     latest.topReached(true)
     latest.rowsResized()
     end(latest, at: .edge)

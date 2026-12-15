@@ -1,5 +1,5 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
   /// The window presents this overview above the tab pages. The collection keeps the card zoom.
@@ -19,7 +19,7 @@
     private let bars = MobileTabOverviewBars()
     private var searchCoordinator: SearchField.Coordinator?
     private var presentation: TabGridOverview?
-    private var environment = EnvironmentValues()
+    private var environment = NativeViewContext()
     private var searchIndex = TabOverviewSearchIndex()
     private var query = ""
     private var matches: [TabItemState] = []
@@ -33,7 +33,7 @@
       view.accessibilityViewIsModal = true
       let search = SearchField(
         "Search tabs",
-        text: Binding(
+        text: NativeValue(
           get: { [weak self] in self?.query ?? "" },
           set: { [weak self] in self?.search($0) }), identifier: "tab-overview-search",
         submit: { [weak self] in self?.submit() })
@@ -48,7 +48,7 @@
       grid.didMove(toParent: self)
     }
 
-    func show(_ next: TabGridOverview, environment: EnvironmentValues) {
+    func show(_ next: TabGridOverview, environment: NativeViewContext) {
       loadViewIfNeeded()
       let changed = presentation?.state.tabs != next.state.tabs
       self.environment = environment

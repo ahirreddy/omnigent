@@ -2,7 +2,6 @@ import AppKit
 import OmnigentAppUI
 import OmnigentDesktop
 import OmnigentViewTesting
-import SwiftUI
 import Testing
 
 #if OMNIGENT_CHROMIUM
@@ -61,7 +60,8 @@ import Testing
       ("Advanced", "Reset Window Position"),
     ]
 
-    private func settings(_ scratch: TestScratch, _ navigator: SettingsNavigator) -> some View {
+    private func settings(_ scratch: TestScratch, _ navigator: SettingsNavigator) -> AppSettingsView
+    {
       #if OMNIGENT_CHROMIUM
         AppSettingsView(
           services: scratch.services, updater: SparkleUpdater { _ in }, navigator: navigator)
@@ -71,10 +71,10 @@ import Testing
     }
 
     private func screen(_ scratch: TestScratch, _ navigator: SettingsNavigator)
-      -> OffscreenWindow<some View>
+      -> OffscreenWindow<NSView>
     {
       ChaosTargets.buildAccessibilityTree()
-      return OffscreenWindow(settings(scratch, navigator), width: 1000, height: 760)
+      return OffscreenWindow(settings(scratch, navigator).makeView(), width: 1000, height: 760)
     }
 
     /// A link opens Settings at a tab, and the category shows its own controls beside the
@@ -151,11 +151,11 @@ import Testing
         ChaosTargets.buildAccessibilityTree()
         // Tall enough for all of General: Updates is its last section.
         let with = OffscreenWindow(
-          settings(scratch, SettingsNavigator()), width: 1000, height: 2600)
+          settings(scratch, SettingsNavigator()).makeView(), width: 1000, height: 2600)
         defer { with.close() }
         #expect(try await with.waitFor { with.hasControl("Check Now") }, "\(with.controlNames)")
         let without = OffscreenWindow(
-          AppSettingsView(services: scratch.services, navigator: SettingsNavigator()),
+          AppSettingsView(services: scratch.services, navigator: SettingsNavigator()).makeView(),
           width: 1000, height: 2600)
         defer { without.close() }
         #expect(try await without.waitFor { without.hasControl(Self.panes[0].1) })

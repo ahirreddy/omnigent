@@ -1,4 +1,4 @@
-import SwiftUI
+import OmnigentPlatform
 
 struct NativeComposerEditorButton {
   let command: ComposerEditorCommand
@@ -52,24 +52,17 @@ final class ComposerEditorButtonView: ComposerEditorButtonBase {
     return CGSize(width: side, height: side)
   }
 
-  func update(_ button: NativeComposerEditorButton, environment: EnvironmentValues) {
-    perform = button.action
-    if isEnabled != environment.isEnabled { isEnabled = environment.isEnabled }
-    let next = Face(
-      command: button.command,
-      fontSize: Theme.Typography.label.resolve(in: environment.fontResolutionContext).pointSize,
-      locale: environment.locale, phonePortrait: environment.usesPhonePortraitComposer,
-      shortcutOnly: button.shortcutOnly)
-    guard face != next else { return }
-    let oldSize = intrinsicContentSize
-    face = next
+  private func apply(_ next: Face) {
     let command = next.command
     let title = String(localized: command.title, locale: next.locale)
     let hint = String(localized: command.hint, locale: next.locale)
     toolTip = String(localized: command.help, locale: next.locale)
     #if os(macOS)
       let symbol = NSImage(systemSymbolName: command.symbol, accessibilityDescription: nil)
-      image = symbol?.withSymbolConfiguration(.init(pointSize: next.fontSize, weight: .medium))
+      // A zero-sized AppKit button can still paint its image outside its bounds.
+      image =
+        next.shortcutOnly
+        ? nil : symbol?.withSymbolConfiguration(.init(pointSize: next.fontSize, weight: .medium))
       contentTintColor = .secondaryLabelColor
       keyEquivalent = String(command.shortcut.key.character)
       var modifiers = NSEvent.ModifierFlags.command
@@ -102,6 +95,20 @@ final class ComposerEditorButtonView: ComposerEditorButtonBase {
       accessibilityLabel = title
       accessibilityHint = hint
     #endif
+  }
+
+  func update(_ button: NativeComposerEditorButton, environment: NativeViewContext) {
+    perform = button.action
+    if isEnabled != environment.isEnabled { isEnabled = environment.isEnabled }
+    let next = Face(
+      command: button.command,
+      fontSize: environment.font(.callout).pointSize,
+      locale: environment.locale, phonePortrait: environment.usesPhonePortraitComposer,
+      shortcutOnly: button.shortcutOnly)
+    guard face != next else { return }
+    let oldSize = intrinsicContentSize
+    face = next
+    apply(next)
     if oldSize != intrinsicContentSize { invalidateIntrinsicContentSize() }
   }
 

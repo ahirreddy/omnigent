@@ -1,5 +1,5 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
 
 @testable import OmnigentWorkspaceUI
 
@@ -7,7 +7,7 @@ import SwiftUI
 @MainActor
 extension SweepLookFixtures {
   /// A workbook of three sheets on its first, the table the CSV preview uses.
-  static var spreadsheetSheets: some View {
+  static func spreadsheetSheets(in values: NativeViewContext) -> NativeView {
     UserDefaults.standard.removeObject(forKey: "workspace.fileViewMode")
     var sales = LookFixtures.salesTable(totalRows: 12)
     sales.format = SpreadsheetFormat.xlsx.title
@@ -20,11 +20,12 @@ extension SweepLookFixtures {
       file: WorkspaceFile(
         path: "reports/sales.xlsx", byteCount: 18_432,
         preview: .spreadsheet(format: .xlsx, preview: .sheets(sheets))),
-      source: SampleWorkspaceDataSource())
+      source: SampleWorkspaceDataSource()
+    ).makeView(in: values)
   }
 
   /// A Parquet file with an encoding the preview can't read, offering Download.
-  static var spreadsheetUnreadable: some View {
+  static func spreadsheetUnreadable(in values: NativeViewContext) -> NativeView {
     var actions = WorkspaceActions.none
     actions.download = { _ in }
     let message =
@@ -33,6 +34,7 @@ extension SweepLookFixtures {
       file: WorkspaceFile(
         path: "exports/events.parquet", byteCount: 2_241,
         preview: .spreadsheet(format: .parquet, preview: .unreadable(message))),
-      source: SampleWorkspaceDataSource(), actions: actions)
+      source: SampleWorkspaceDataSource(), actions: actions
+    ).makeView(in: values)
   }
 }

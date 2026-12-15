@@ -2,7 +2,7 @@
   import AppKit
   import Observation
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -16,14 +16,45 @@
   }
 
   /// The transcript as a kept tab's content, in a pane whose width changes under it.
-  struct KeptTranscriptHost: View {
-    let conversation: LiveConversation
-    let width: PaneWidth
-    let tab: TabVisibility
+  final class KeptTranscriptView: NativeLayoutView {
+    private let visibility = NativeObservation()
+    private let resize = NativeObservation()
+    private let list: NSView
+    private let bottom: CGFloat
+    private var width: CGFloat = 0
 
-    var body: some View {
-      ResizedTranscriptHost(conversation: conversation, width: width)
-        .modifier(HiddenTabContent(isHidden: tab.isHidden))
+    init(
+      conversation: LiveConversation, width: PaneWidth, tab: TabVisibility, table: Bool,
+      in context: NativeViewContext
+    ) {
+      let native = TableTranscriptHost(conversation: conversation, actions: ConversationActions())
+      let live = LiveTranscriptHost(conversation: conversation, actions: ConversationActions())
+      let values = context.setting(\.isTabContentHidden, tab.isHidden)
+      list = table ? native.makeView(in: values) : live.makeView(in: values)
+      bottom = table ? 0 : 68
+      super.init(frame: .zero)
+      addSubview(list)
+      resize.bind {
+        width.value
+      } update: { [weak self] newWidth in
+        self?.width = newWidth
+        self?.requestLayout()
+      }
+      visibility.bind {
+        tab.isHidden
+      } update: { [weak self] hidden in
+        guard let self else { return }
+        let context = context.setting(\.isTabContentHidden, hidden)
+        isHidden = hidden
+        if table { native.update(list, in: context) } else { live.update(list, in: context) }
+      }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override func arrange(in rect: CGRect) {
+      list.place(in: CGRect(x: 0, y: 0, width: width, height: max(0, rect.height - bottom)))
     }
   }
 
@@ -64,7 +95,7 @@
     /// A conversation of `turns` open in a narrow pane, with its reader where `reader` says: on
     /// the bottom row, where a jump to the latest row rests, or mid-conversation.
     private func pane(_ width: PaneWidth, _ tab: TabVisibility, reader: ResizedReader)
-      async throws -> OffscreenWindow<AnyView>
+      async throws -> OffscreenWindow<NSView>
     {
       // These start from where the opening leaves the reader; its framing wait runs a tenth as long.
       Theme.Timing.scale = 0.1
@@ -73,7 +104,10 @@
         ConversationViewState(
           header: TranscriptFixture.header, rows: TranscriptFixture.turns(Self.turns)))
       let window = transcriptScreen(
-        KeptTranscriptHost(conversation: conversation, width: width, tab: tab),
+        { context in
+          KeptTranscriptView(
+            conversation: conversation, width: width, tab: tab, table: false, in: context)
+        },
         width: WidthDrive.wide + 120, height: Self.height)
       try await letOpeningEnd(window)
       switch reader {
@@ -127,14 +161,14 @@
 
       let hiding = HangTrace.tallies()
       var hidden: [CommittedFrame] = []
-      let built = RenderTally.recording {
-        hidden = recorder.recording {
+      let built = await RenderTally.recordingAsync {
+        hidden = await recorder.recordingAsync {
           tab.isHidden = true
           for turn in WidthDrive.drag.turns {
             width.value = turn.last ?? width.value
-            commitFrames(for: 0.016)
+            await window.settleTasks(limit: .milliseconds(100))
           }
-          commitFrames(for: 0.5)
+          await window.settleTasks(limit: .milliseconds(500))
         }
       }
       // The pane's widths went by with the rows as they were.
@@ -147,9 +181,9 @@
       #expect(count(Self.scrolling, since: hiding) == 0)
 
       let showing = HangTrace.tallies()
-      let frames = recorder.recording {
+      let frames = await recorder.recordingAsync {
         tab.isHidden = false
-        commitFrames(for: 0.5)
+        await window.settleTasks(limit: .milliseconds(500))
       }
       // The frame that shows the tab has the reader back, and nothing moves after it.
       #expect(frames.count == 1)
@@ -179,15 +213,15 @@
       let placed = try #require(place(of: reader, anchor: anchor, in: settled))
       let before = HangTrace.tallies()
 
-      let built = RenderTally.recording {
+      let built = await RenderTally.recordingAsync {
         // A sidebar closed and opened again while another tab shows.
         tab.isHidden = true
         for next in [widening.widest, WidthDrive.narrow] {
           width.value = next
-          commitFrames(for: 0.1)
+          await window.settleTasks(limit: .milliseconds(100))
         }
         tab.isHidden = false
-        commitFrames(for: 0.5)
+        await window.settleTasks(limit: .milliseconds(500))
       }
       #expect(built["row", default: 0] == 0)
       let shown = try CommittedFrames(window).settled

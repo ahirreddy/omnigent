@@ -1,4 +1,10 @@
-public import SwiftUI
+public import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// What archiving does with the sessions' git worktrees, as the web's `useArchiveWorktreePrompt`:
 /// remove them, keep them, or ask, from Settings › Git's "When archiving a worktree session".
@@ -86,91 +92,119 @@ nonisolated public struct ArchiveRunningRequest: Hashable, Sendable, Identifiabl
   }
 }
 
-extension View {
-  /// Asks before archiving sessions whose agents are still working; dismissing cancels.
-  /// - Parameters:
-  ///   - request: The pending archive; `nil` hides the dialog.
-  ///   - archive: Called when the user archives anyway.
-  /// - Returns: The view with the dialog.
+extension NativeViewContext {
+  /// Asks before archiving sessions whose agents are still working.
+  @discardableResult
   public func archiveRunningPrompt(
-    _ request: Binding<ArchiveRunningRequest?>,
+    _ request: NativeValue<ArchiveRunningRequest?>,
     archive: @escaping @MainActor (ArchiveRunningRequest) -> Void
-  ) -> some View {
-    background {
-      Color.clear.confirmationDialog(
-        request.wrappedValue?.title ?? "",
-        isPresented: Binding(
-          get: { request.wrappedValue != nil }, set: { if !$0 { request.wrappedValue = nil } }),
-        titleVisibility: .visible, presenting: request.wrappedValue
-      ) { pending in
-        Button("Archive", role: .destructive) {
-          request.wrappedValue = nil
-          archive(pending)
-        }
-        .accessibilityIdentifier("archive-running-confirm")
-        Button("Cancel", role: .cancel) {}
-      } message: { pending in
-        Text(pending.message)
-      }
-    }
+  ) -> Bool {
+    guard let pending = request.value else { return false }
+    return confirm(
+      pending.title, message: pending.message, accept: "Archive",
+      identifier: "archive-running-confirm", destructive: true, onCancel: { request.value = nil },
+      action: {
+        request.value = nil
+        archive(pending)
+      })
   }
 
-  /// Asks whether archiving also deletes the sessions' worktrees, with "Remember my choice".
-  /// Dismissing the dialog cancels the archive.
-  /// - Parameters:
-  ///   - request: The pending archive; `nil` hides the dialog.
-  ///   - choose: Called with whether to delete the worktrees and whether to remember that.
-  /// - Returns: The view with the dialog.
+  /// Asks whether archiving should remove worktrees and remember that preference.
+  @discardableResult
   public func archiveWorktreePrompt(
-    _ request: Binding<ArchiveWorktreeRequest?>,
+    _ request: NativeValue<ArchiveWorktreeRequest?>,
     choose: @escaping @MainActor (ArchiveWorktreeRequest, _ delete: Bool, _ remember: Bool) -> Void
-  ) -> some View {
-    modifier(ArchiveWorktreePrompt(request: request, choose: choose))
-  }
-}
-
-private struct ArchiveWorktreePrompt: ViewModifier {
-  @Binding var request: ArchiveWorktreeRequest?
-  let choose: @MainActor (ArchiveWorktreeRequest, Bool, Bool) -> Void
-  @State private var remember = false
-
-  private var isPlural: Bool { (request?.worktreeSessionIDs.count ?? 0) > 1 }
-
-  func body(content: Content) -> some View {
-    // The dialog hangs off a view of its own: the suppression toggle goes on every dialog and
-    // alert inside the view it modifies, and the content has others (Rename, Delete).
-    content.background { dialog(on: Color.clear) }
-  }
-
-  private func dialog(on anchor: some View) -> some View {
-    anchor.confirmationDialog(
-      isPlural ? "Also delete the worktrees?" : "Also delete the worktree?",
-      isPresented: Binding(get: { request != nil }, set: { if !$0 { request = nil } }),
-      titleVisibility: .visible, presenting: request
-    ) { pending in
-      Button(isPlural ? "Delete Worktrees" : "Delete Worktree", role: .destructive) {
-        finish(pending, delete: true)
-      }
-      .accessibilityIdentifier("archive-worktree-delete")
-      Button("Archive Only") { finish(pending, delete: false) }
-        .accessibilityIdentifier("archive-worktree-keep")
-      Button("Cancel", role: .cancel) { remember = false }
-    } message: { pending in
-      let count = pending.worktreeSessionIDs.count
-      Text(
-        (count > 1
-          ? "\(count) of the sessions you're archiving have a git worktree."
-          : "This session has a git worktree.")
-          + " Deleting removes the worktree folder, including uncommitted changes. The branch is"
-          + " kept. You can change this in Settings › Git.")
+  ) -> Bool {
+    guard let pending = request.value else { return false }
+    let count = pending.worktreeSessionIDs.count
+    let title = count > 1 ? "Also delete the worktrees?" : "Also delete the worktree?"
+    let destructive = count > 1 ? "Delete Worktrees" : "Delete Worktree"
+    let message =
+      (count > 1
+        ? "\(count) of the sessions you're archiving have a git worktree."
+        : "This session has a git worktree.")
+      + " Deleting removes the worktree folder, including uncommitted changes. The branch is"
+      + " kept. You can change this in Settings › Git."
+    let finish: @MainActor (Bool, Bool) -> Void = { delete, remember in
+      guard request.value == pending else { return }
+      request.value = nil
+      choose(pending, delete, remember)
     }
-    .dialogSuppressionToggle("Remember my choice", isSuppressed: $remember)
-  }
-
-  private func finish(_ pending: ArchiveWorktreeRequest, delete: Bool) {
-    let remembered = remember
-    remember = false
-    request = nil
-    choose(pending, delete, remembered)
+    #if os(macOS)
+      guard let window = unsafe presentationAnchor?.window, window.attachedSheet == nil else {
+        return false
+      }
+      let alert = NSAlert()
+      alert.messageText = title
+      alert.informativeText = message
+      alert.showsSuppressionButton = true
+      alert.suppressionButton?.title = "Remember my choice"
+      let remove = alert.addButton(withTitle: destructive)
+      remove.identify("archive-worktree-delete")
+      remove.hasDestructiveAction = true
+      remove.keyEquivalent = ""
+      let keep = alert.addButton(withTitle: "Archive Only")
+      keep.identify("archive-worktree-keep")
+      keep.keyEquivalent = "\r"
+      alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+      alert.beginSheetModal(for: window) { reply in
+        let remember = alert.suppressionButton?.state == .on
+        switch reply {
+        case .alertFirstButtonReturn: finish(true, remember)
+        case .alertSecondButtonReturn: finish(false, remember)
+        default: request.value = nil
+        }
+      }
+      return true
+    #else
+      return ArchiveWorktreeOptions(title: title, message: message, destructive: destructive)
+        .present(
+          in: self, cancel: { if request.value == pending { request.value = nil } }, finish: finish)
+    #endif
   }
 }
+
+#if os(iOS)
+  private struct ArchiveWorktreeOptions {
+    let title: String
+    let message: String
+    let destructive: String
+
+    func present(
+      in context: NativeViewContext, cancel: @escaping @MainActor () -> Void,
+      finish: @escaping @MainActor (Bool, Bool) -> Void
+    ) -> Bool {
+      var remember = false
+      return context.presentSheet(
+        title, size: CGSize(width: 420, height: 380),
+        showsDone: false, onDismiss: cancel
+      ) { sheet in
+        let body = NativeStack(.vertical, spacing: Theme.Spacing.medium, insets: ContentInsets(20))
+        body.append(contentLabel(message, font: sheet.font(.body)))
+        body.append(
+          SidebarOption(
+            "Remember my choice",
+            value: NativeValue(get: { remember }, set: { remember = $0 }),
+            id: "archive-worktree-remember", in: sheet))
+        body.append(
+          SidebarDialog.button(
+            destructive, role: .destructive,
+            id: "archive-worktree-delete", in: sheet
+          ) {
+            sheet.dismiss()
+            finish(true, remember)
+          })
+        body.append(
+          SidebarDialog.button(
+            "Archive Only", role: .accept,
+            id: "archive-worktree-keep", in: sheet
+          ) {
+            sheet.dismiss()
+            finish(false, remember)
+          })
+        body.append(SidebarDialog.button("Cancel", role: .cancel, in: sheet, action: sheet.dismiss))
+        return NativeScrollPane(content: body)
+      } != nil
+    }
+  }
+#endif

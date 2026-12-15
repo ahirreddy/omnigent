@@ -1,4 +1,4 @@
-import SwiftUI
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
@@ -38,7 +38,7 @@ final class NativeReadOnlyForkButton: ReadOnlyForkButtonBase {
   @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
 
-  func show(action: (@MainActor () -> Void)?, environment: EnvironmentValues) {
+  func show(action: (@MainActor () -> Void)?, environment: NativeViewContext) {
     fork = action
     let enabled = environment.isEnabled && action != nil
     if isEnabled != enabled { isEnabled = enabled }

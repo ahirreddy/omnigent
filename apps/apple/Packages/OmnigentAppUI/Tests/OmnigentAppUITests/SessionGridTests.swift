@@ -1,9 +1,9 @@
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -26,10 +26,10 @@ struct SessionGridTests {
     #expect(tabs.currentGrid?.sessions == ["a", "b"])
     #expect(tabs.liveSessionIDs.isSuperset(of: ["a", "b"]))
     #expect(tabs.currentSessionID == "b")
-    tabs.shownPanel.wrappedValue = true
+    tabs.shownPanel.value = true
     tabs.focusGridCell("a")
     #expect(tabs.currentSessionID == "a")
-    #expect(tabs.shownPanel.wrappedValue)
+    #expect(tabs.shownPanel.value)
     tabs.renameGrid(id, to: "  Investigation  ")
     let restored = SessionTabGroups()
     restored.gridLibrary = SessionGridLibrary(defaults: defaults)
@@ -58,15 +58,15 @@ struct SessionGridTests {
     tabs.moveGridCell("a", beside: "b", edge: nil)
     #expect(tabs.currentGrid?.sessions == ["a", "c", "d", "b"])
     tabs.focusGridCell("d")
-    tabs.shownPanel.wrappedValue = true
+    tabs.shownPanel.value = true
     tabs.removeSessions(["d"])
     #expect(tabs.currentSessionID == "c")
-    #expect(tabs.shownPanel.wrappedValue)
+    #expect(tabs.shownPanel.value)
     #expect(tabs.currentGrid?.lastActive == "c")
     #expect(tabs.currentGrid?.sessions == ["a", "c", "b"])
     tabs.removeGridCell("c")
     #expect(tabs.currentSessionID == "b")
-    #expect(tabs.shownPanel.wrappedValue)
+    #expect(tabs.shownPanel.value)
     #expect(tabs.currentGrid?.lastActive == "b")
     tabs.moveGridCell("a", beside: "b", edge: .below)
     #expect(
@@ -84,6 +84,20 @@ struct SessionGridTests {
   import AppKit
 
   extension ConnectedWindowFlowTests {
+    private func renameGrid(in screen: OffscreenWindow<NSView>, to title: String) async throws {
+      try await settle(screen, until: "the grid title") {
+        screen.drawnViews.contains { $0.accessibilityIdentifier() == "session-grid-name" }
+      }
+      try screen.click(center(of: "session-grid-name", in: screen))
+      try await settle(screen, until: "the grid name editor") { screen.window.attachedSheet != nil }
+      let candidate = screen.drawnViews.compactMap { $0 as? NSTextField }.first(where: \.isEditable)
+      let field = try #require(candidate)
+      field.selectText(nil)
+      try screen.type(title)
+      try screen.press(keyCode: 36, characters: "\r")
+      try await settle(screen, until: "the saved grid") { screen.window.attachedSheet == nil }
+    }
+
     @Test(
       "The sidebar opens two live sessions in a named grid and the workspace follows its active chat"
     )
@@ -108,13 +122,13 @@ struct SessionGridTests {
         mounted.session.openSessionIDs.isSuperset(of: ["conv_a", "conv_b"])
           && mounted.selection.page == .grid(grid.id)
       }
-      tabs.renameGrid(grid.id, to: "Workspace comparison")
+      try await renameGrid(in: mounted.screen, to: "Workspace comparison")
       try await settle(mounted.screen, untilShowing: "Workspace comparison")
       tabs.focusGridCell("conv_a")
       #expect(tabs.currentSessionID == "conv_a")
-      tabs.shownPanel.wrappedValue = true
+      tabs.shownPanel.value = true
       tabs.focusGridCell("conv_b")
-      #expect(tabs.shownPanel.wrappedValue)
+      #expect(tabs.shownPanel.value)
       #expect(tabs.currentSessionID == "conv_b")
       #expect(mounted.view.sidebarState.gridSessions == ["conv_a", "conv_b"])
       try mounted.screen.click(center(of: "grid-pane-expand-conv_a", in: mounted.screen))

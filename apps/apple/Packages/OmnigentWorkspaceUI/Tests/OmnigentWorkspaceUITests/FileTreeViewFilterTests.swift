@@ -3,7 +3,6 @@
   import Foundation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentWorkspaceUI
@@ -13,7 +12,7 @@
   @Suite("File tree search filters", .serialized)
   struct FileTreeViewFilterTests {
     /// The tree's fields, top to bottom: the name filter, then include and exclude once shown.
-    private func fields(_ screen: OffscreenWindow<FileTreeView>) -> [NSTextField] {
+    private func fields(_ screen: OffscreenWindow<NSView>) -> [NSTextField] {
       screen.allViews.compactMap { $0 as? NSTextField }.filter(\.isEditable)
         .sorted {
           $0.convert($0.bounds, to: screen.host).minY < $1.convert($1.bounds, to: screen.host).minY
@@ -29,7 +28,8 @@
       await model.loadRoot()
       model.searchDelay = .milliseconds(10)
       let screen = OffscreenWindow(
-        FileTreeView(model: model, source: source, actions: .none), width: 320, height: 360)
+        FileTreeView(model: model, source: source, actions: .none).makeView(), width: 320,
+        height: 360)
       defer { screen.close() }
       try screen.click(try #require(fields(screen).first))
       try screen.type("mai")
@@ -57,7 +57,8 @@
       model.searchDelay = .milliseconds(10)
       model.showsSearchFilters = true
       let screen = OffscreenWindow(
-        FileTreeView(model: model, source: source, actions: .none), width: 320, height: 360)
+        FileTreeView(model: model, source: source, actions: .none).makeView(), width: 320,
+        height: 360)
       defer { screen.close() }
       try #require(fields(screen).count == 3)
       try screen.click(fields(screen)[1])

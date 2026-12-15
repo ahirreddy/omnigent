@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -26,11 +26,11 @@
       var tab = TabFixture.tab("docs", .remoteBrowser)
       tab.title = "Documentation for reviewing proposed changes to the project"
       tab.subtitle = "Release notes"
-      let screen = OffscreenWindow(
-        TabHoverCard(details: .init(tab, liveStatus: "Loading", hasSplit: false))
-          .frame(width: 130, height: 30), width: 320, height: 230)
+      let anchor = TabHoverCard.Anchor(frame: CGRect(x: 0, y: 0, width: 130, height: 30))
+      anchor.details = .init(tab, liveStatus: "Loading", hasSplit: false)
+      let screen = OffscreenWindow(NSView(), width: 320, height: 230)
       defer { screen.close() }
-      let anchor = try #require(screen.allViews.compactMap { $0 as? TabHoverCard.Anchor }.first)
+      screen.host.addSubview(anchor)
       try #require(
         await screen.waitUntil(timeout: .seconds(3)) {
           screen.allViews.contains { $0 is TabHoverCard.Card }
@@ -75,11 +75,10 @@
       tab.subtitle = "Release review"
       tab.link = URL(string: "https://example.org/report?private=value")
       state.tabs.insert(tab, at: 0)
-      let screen = OffscreenWindow(
-        VStack(spacing: 0) {
-          TabStrip(state: state, actions: spy.actions, isInTitlebar: true)
-          Spacer()
-        }, width: 530, height: 260)
+      let root = NativeStack()
+      root.append(TabStrip(state: state, actions: spy.actions, isInTitlebar: true).makeView())
+      root.appendSpace()
+      let screen = OffscreenWindow(root, width: 530, height: 260)
       defer { screen.close() }
       let identifier = "tab-remoteBrowser-docs"
       let frame = try screen.withAccessibilityTree { try screen.accessibilityFrame(identifier) }

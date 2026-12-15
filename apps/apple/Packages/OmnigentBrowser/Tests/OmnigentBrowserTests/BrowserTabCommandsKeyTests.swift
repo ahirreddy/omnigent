@@ -1,7 +1,6 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
 
   @testable import OmnigentBrowser
@@ -11,17 +10,7 @@
   @MainActor
   @Suite("Browser menu keys", .serialized)
   struct BrowserTabCommandsKeyTests {
-    private typealias Screen = OffscreenWindow<AnyView>
-
-    /// The Browser menu's items as the Mac app builds them: Find and Zoom are the app's own.
-    private func hosted(_ fixture: TabFixture?, sheet: Binding<BrowserTabSheet?>? = nil) -> Screen {
-      OffscreenWindow(
-        AnyView(
-          Menu("Browser") {
-            BrowserTabCommandItems(tab: fixture?.model, sheet: sheet, includesFindAndZoom: false)
-          }
-          .menuStyle(.borderlessButton)), width: 200, height: 40)
-    }
+    private typealias Screen = OffscreenWindow<NSView>
 
     /// Presses a key with the menu built, and says whether one of its items took it. The event
     /// is made as the keyboard makes it, from the key's code and the modifiers held, so its
@@ -56,10 +45,11 @@
       fixture.environment.onOpenTab = { _, _ in }
       let tab = try fixture.tab
       let model = fixture.model
-      let screen = hosted(fixture)
+      let controller = fixture.controller()
+      let screen = OffscreenWindow(controller: controller)
       defer { screen.close() }
       await screen.catchUp()
-      let menu = try screen.popupMenu()
+      let menu = BrowserTabMenu(includesFindAndZoom: false) { controller }
 
       let focus = model.omniboxFocusRequest
       #expect(try await press(keyCode: Key.letterL, in: menu, screen))
@@ -85,14 +75,14 @@
     func historyKey() async throws {
       let fixture = try TabFixture()
       let tab = try fixture.tab
-      let recorder = SheetRecorder()
-      let screen = hosted(
-        fixture, sheet: Binding(get: { recorder.value }, set: { recorder.value = $0 }))
+      let controller = fixture.controller()
+      let screen = OffscreenWindow(controller: controller)
       defer { screen.close() }
       await screen.catchUp()
-      let menu = try screen.popupMenu()
+      let menu = BrowserTabMenu(includesFindAndZoom: false) { controller }
       #expect(try await press(keyCode: Key.letterY, in: menu, screen))
-      #expect(recorder.value == .history)
+      await screen.letSheetSettle()
+      #expect(screen.allViews.contains { $0.accessibilityIdentifier() == "browser.history" })
       #expect(try await !press(keyCode: Key.letterJ, in: menu, screen))
       #expect(tab.commands.isEmpty)
     }
@@ -100,15 +90,14 @@
     @Test("with no browser tab focused the keys run nothing")
     func noTab() async throws {
       SystemSideEffects.install()
-      let recorder = SheetRecorder()
-      let screen = hosted(
-        nil, sheet: Binding(get: { recorder.value }, set: { recorder.value = $0 }))
+      let controller: BrowserTabController? = nil
+      let screen = OffscreenWindow(NSView())
       defer { screen.close() }
       await screen.catchUp()
-      let menu = try screen.popupMenu()
+      let menu = BrowserTabMenu(includesFindAndZoom: false) { controller }
       // An item that is off may still take its key, so that nothing else does: it runs nothing.
       _ = try await press(keyCode: Key.letterY, in: menu, screen)
-      #expect(recorder.value == nil)
+      #expect(!screen.hasSheet)
     }
   }
 #endif

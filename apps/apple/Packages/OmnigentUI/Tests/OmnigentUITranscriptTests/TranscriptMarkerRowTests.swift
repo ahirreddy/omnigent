@@ -1,7 +1,8 @@
 #if os(macOS)
+  import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -24,21 +25,28 @@
     }
 
     @Test("A notice reads 'System: …' and opens to its body; one without a body does not open")
-    func notice() throws {
+    func notice() async throws {
       let row = Fixture.activityRow(
         .systemNotice, title: "Timer t1 fired", summary: "note: check the build",
         status: "timer_fired", details: body("note: check the build"))
-      let screen = transcriptScreen(ActivityRowView(row: row))
+      let screen = transcriptScreen({ context in ActivityRowView(row: row).makeView(in: context) })
       defer { screen.close() }
       #expect(try screen.shows("System: Timer t1 fired"))
       #expect(try !screen.shows("note: check the build"))
       try screen.clickControl(at: 0)
+      await screen.settleTasks()
+      let toggle = try #require(
+        screen.allViews.first { $0.accessibilityIdentifier() == "system-notice-toggle-\(row.id)" })
+      #expect(toggle.accessibilityValue() as? String == "Expanded")
       #expect(try screen.shows("note: check the build"))
 
       let idle = transcriptScreen(
-        ActivityRowView(
-          row: Fixture.activityRow(
-            .systemNotice, title: "Terminal shell:s1 idle", status: "terminal_idle")))
+        { context in
+          ActivityRowView(
+            row: Fixture.activityRow(
+              .systemNotice, title: "Terminal shell:s1 idle", status: "terminal_idle")
+          ).makeView(in: context)
+        })
       defer { idle.close() }
       #expect(try idle.shows("System: Terminal shell:s1 idle"))
       #expect(idle.controlFrames.isEmpty)
@@ -52,7 +60,8 @@
       let row = Fixture.activityRow(
         .subagentMarker, title: "Completed", summary: "Explore auth", status: "returned",
         details: [DetailSection(id: "session", title: "Session", text: "child-1", isCode: true)])
-      let screen = transcriptScreen(ActivityRowView(row: row), actions: actions)
+      let screen = transcriptScreen(
+        { context in ActivityRowView(row: row).makeView(in: context) }, actions: actions)
       defer { screen.close() }
       #expect(try screen.shows("Completed"))
       #expect(try screen.shows("Explore auth"))
@@ -63,18 +72,24 @@
     @Test("A task marker names its status and task; a plan line is one line")
     func taskMarker() throws {
       let task = transcriptScreen(
-        ActivityRowView(
-          row: Fixture.activityRow(
-            .taskMarker, title: "Waiting for you on", summary: "Review the plan",
-            status: "needs_input")))
+        { context in
+          ActivityRowView(
+            row: Fixture.activityRow(
+              .taskMarker, title: "Waiting for you on", summary: "Review the plan",
+              status: "needs_input")
+          ).makeView(in: context)
+        })
       defer { task.close() }
       #expect(try task.shows("Waiting for you on Review the plan"))
       #expect(task.controlFrames.isEmpty)
 
       let plan = transcriptScreen(
-        ActivityRowView(
-          row: Fixture.activityRow(
-            .taskMarker, title: "Made a plan: Ship it \u{00B7} 2 tasks", status: "plan")))
+        { context in
+          ActivityRowView(
+            row: Fixture.activityRow(
+              .taskMarker, title: "Made a plan: Ship it \u{00B7} 2 tasks", status: "plan")
+          ).makeView(in: context)
+        })
       defer { plan.close() }
       #expect(try plan.shows("Made a plan: Ship it \u{00B7} 2 tasks"))
     }
@@ -87,7 +102,7 @@
           DetailSection(
             id: "summary", title: "Summary", text: "## **Planning** the retry fix\n\nDetails.")
         ])
-      let settled = transcriptScreen(ActivityRowView(row: row))
+      let settled = transcriptScreen({ context in ActivityRowView(row: row).makeView(in: context) })
       defer { settled.close() }
       #expect(try settled.shows("Thinking: Planning the retry fix"))
       #expect(try !settled.shows("Thought for"))
@@ -96,9 +111,12 @@
       #expect(try settled.shows("Details."))
 
       let empty = transcriptScreen(
-        ActivityRowView(
-          row: Fixture.activityRow(
-            .reasoning, summary: "No public reasoning summary was provided.")))
+        { context in
+          ActivityRowView(
+            row: Fixture.activityRow(
+              .reasoning, summary: "No public reasoning summary was provided.")
+          ).makeView(in: context)
+        })
       defer { empty.close() }
       #expect(try empty.shows("Thought for a few seconds"))
       #expect(empty.controlFrames.isEmpty)
@@ -109,13 +127,15 @@
     }
 
     @Test("Another session's message starts collapsed to its sender and first line, and opens")
-    func sessionMessage() throws {
+    func sessionMessage() async throws {
       let log = HostLog()
       var actions = ConversationActions()
       actions.sessionTitle = { $0 == "sess-peer" ? "Peer review" : nil }
       actions.openSession = { log.add("open \($0)") }
       let screen = transcriptScreen(
-        MessageRowView(row: origin(), decoration: MessageDecoration()), actions: actions)
+        { context in
+          MessageRowView(row: origin(), decoration: MessageDecoration()).makeView(in: context)
+        }, actions: actions)
       defer { screen.close() }
       #expect(try screen.shows("From"))
       #expect(try screen.shows("@Peer review"))
@@ -126,10 +146,13 @@
       try screen.clickControl(at: controls - 2)
       #expect(log.entries == ["open sess-peer"])
       try screen.clickControl(at: controls - 1)
+      await screen.settleTasks()
       #expect(try screen.shows("It is small."))
 
       let unknown = transcriptScreen(
-        MessageRowView(row: origin(), decoration: MessageDecoration()))
+        { context in
+          MessageRowView(row: origin(), decoration: MessageDecoration()).makeView(in: context)
+        })
       defer { unknown.close() }
       #expect(try unknown.shows("another session"))
     }
@@ -244,6 +267,134 @@
       #expect(
         !header.sender.accessibilityPerformPress() && !header.disclosure.accessibilityPerformPress()
       )
+    }
+  }
+
+  extension TranscriptMarkerRowTests {
+    @Test("Subagent links open from both a Worked group and a standalone native marker")
+    func nativeSubagent() async throws {
+      let log = HostLog()
+      var actions = ConversationActions()
+      actions.openChild = { log.add("child \($0)") }
+      actions.openSession = { log.add("session \($0)") }
+      func marker(_ id: String) -> Row {
+        Fixture.activityRow(
+          .subagentMarker, id: id, title: "Completed", summary: "Inspect the build",
+          details: [DetailSection(id: "session", title: "Session", text: id)])
+      }
+      let screen = try await textTableScreen(
+        [
+          Fixture.user("prompt"), Fixture.toolCall("first"), marker("nested"),
+          Fixture.answer("answer"), marker("last"),
+        ], actions: actions)
+      defer { screen.close() }
+      let controller = try tableController(of: screen)
+      let index = try #require(controller.model.rows.firstIndex { $0.kind == .worked })
+      let fold = try #require(controller.realizedCell(at: index) as? TranscriptTableFoldCell)
+      #expect(fold.button.accessibilityPerformPress())
+      try await letTasksRun(screen)
+      let group = try #require(fold.itemsView as? TranscriptWorkedContent)
+      let nested = try #require(group.subviews.compactMap { $0 as? MacActivityMarkerCell }.first)
+      #expect(nested.accessibilityIdentifier() == "subagent-marker-nested")
+      let button = try #require(nested.subviews.compactMap { $0 as? NSButton }.first)
+      #expect(button.accessibilityIdentifier() == "subagent-marker-open-nested")
+      try screen.click(button)
+      let last = try #require(controller.model.index(of: "last"))
+      let cell = try #require(controller.realizedCell(at: last) as? MacActivityMarkerCell)
+      for markerCell in [nested, cell] {
+        let labels = markerCell.subviews.compactMap { $0 as? NSTextField }
+        try #require(labels.map(\.stringValue) == ["Completed", "Inspect the build"])
+        #expect(!labels[0].frame.intersects(labels[1].frame))
+        for label in labels {
+          #expect(label.frame.height == RoutingText.height(label, width: 600))
+        }
+      }
+      let link = try #require(cell.subviews.compactMap { $0 as? NSButton }.first)
+      #expect(link.accessibilityLabel() == "Inspect the build")
+      actions.openChild = nil
+      controller.environment.values?.conversationActions = actions
+      #expect(link.accessibilityPerformPress())
+      actions.openSession = nil
+      controller.environment.values?.conversationActions = actions
+      try await letTasksRun(screen)
+      #expect(link.isHidden && !link.accessibilityPerformPress())
+      #expect(log.entries == ["child nested", "session last"])
+    }
+
+    @Test("A notice keeps its selectable body through title updates and remeasures on disclosure")
+    func nativeNoticeDisclosure() async throws {
+      let row = Fixture.activityRow(
+        .systemNotice, id: "timer", title: "Timer fired", status: "timer_fired",
+        details: body("Check the build"))
+      let conversation = LiveConversation(
+        ConversationViewState(header: Fixture.header, rows: [row]))
+      let screen = transcriptScreen(
+        { context in
+          TableTranscriptHost(conversation: conversation, actions: ConversationActions()).makeView(
+            in: context)
+        }, width: 380, height: 720)
+      defer { screen.close() }
+      try await letTasksRun(screen)
+      let controller = try tableController(of: screen)
+      let index = try #require(controller.model.index(of: row.id))
+      let cell = try #require(controller.realizedCell(at: index) as? MacSystemNoticeCell)
+      let toggle = try #require(cell.subviews.compactMap { $0 as? NSButton }.first)
+      #expect(cell.accessibilityIdentifier() == "system-notice-timer")
+      #expect(toggle.accessibilityIdentifier() == "system-notice-toggle-timer")
+      #expect(toggle.accessibilityLabel() == "System: Timer fired")
+      #expect(toggle.accessibilityValue() as? String == "Collapsed")
+      let closed = controller.model.height(at: index)
+      try screen.click(toggle)
+      try await letTasksRun(screen)
+      #expect(toggle.accessibilityValue() as? String == "Expanded")
+      #expect(controller.model.height(at: index) > closed)
+      let detail = try #require(
+        cell.subviews.compactMap { $0 as? NSTextField }.first { $0.isSelectable })
+      #expect(!detail.isEditable && detail.stringValue == "Check the build")
+      #expect(detail.maximumNumberOfLines == 24)
+      conversation.state.rows[0].activity?.title = "Timer completed"
+      conversation.state.revision += 1
+      try await letTasksRun(screen)
+      #expect(toggle.accessibilityLabel() == "System: Timer completed")
+      #expect(unsafe detail.superview === cell)
+      #expect(toggle.accessibilityPerformPress())
+      try await letTasksRun(screen)
+      #expect(unsafe detail.superview == nil)
+      #expect(controller.model.height(at: index) == closed)
+    }
+
+    @Test("Recycling a notice keeps each disclosure separate and skips whitespace-only bodies")
+    func nativeNoticeReuse() throws {
+      let style = textCellStyle(textCellEnvironment { $0.layoutDirection = .rightToLeft })
+      let folds = TranscriptTableFolds()
+      let cell = MacSystemNoticeCell(style: style, folds: folds)
+      func show(_ id: String, _ text: String, width: CGFloat = 200) {
+        let row = Fixture.activityRow(
+          .systemNotice, id: id, title: "Worker completed its current task", details: body(text))
+        let entry = SegmentEntry(segment: .item(.activity(row)), decorations: [:], duration: nil)
+        cell.show(TranscriptTableRow(.segment(entry)), version: 0, width: width)
+      }
+      show("first", "Details")
+      let toggle = try #require(cell.subviews.compactMap { $0 as? NSButton }.first)
+      let title = try #require(cell.subviews.compactMap { $0 as? NSTextField }.first)
+      let icons = cell.subviews.compactMap { $0 as? NSImageView }
+      #expect(icons.first.map { $0.frame.minX >= title.frame.maxX } == true)
+      #expect(icons.last.map { $0.frame.maxX <= title.frame.minX } == true)
+      #expect(toggle.frame.width <= style.metrics(width: 200).columnWidth)
+      let narrow = cell.idealHeight
+      show("first", "Details", width: 700)
+      #expect(cell.idealHeight < narrow)
+      toggle.performClick(nil)
+      #expect(folds.isExpanded(TranscriptMarker.noticeKey("first"), isLive: false))
+      show("other", "  \n  ")
+      #expect(toggle.isHidden && !toggle.isEnabled)
+      #expect(!toggle.accessibilityPerformPress())
+      #expect(cell.accessibilityLabel() == "System: Worker completed its current task")
+      #expect(!cell.subviews.compactMap { $0 as? NSTextField }.contains { $0.isSelectable })
+      show("first", "Details")
+      #expect(toggle.accessibilityValue() as? String == "Expanded")
+      #expect(
+        cell.subviews.compactMap { $0 as? NSTextField }.contains { $0.stringValue == "Details" })
     }
   }
 #endif

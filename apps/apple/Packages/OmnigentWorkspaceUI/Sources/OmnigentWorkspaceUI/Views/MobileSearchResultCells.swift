@@ -1,5 +1,5 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
   final class MobileSearchMatchCell: UITableViewCell {
@@ -28,7 +28,7 @@
     }
     required init?(coder: NSCoder) { nil }
 
-    func show(_ match: ContentMatch, body: UIFont, gutter: UIFont, scheme: ColorScheme) {
+    func show(_ match: ContentMatch, body: UIFont, gutter: UIFont, scheme: InterfaceScheme) {
       path = match.path
       number.font = gutter
       number.text = String(match.line)
@@ -40,7 +40,7 @@
         text.addAttributes(
           [
             .font: bold.map { UIFont(descriptor: $0, size: body.pointSize) } ?? body,
-            .backgroundColor: UIColor(WorkspaceTheme.matchBackground(scheme)),
+            .backgroundColor: WorkspaceTheme.matchBackground(scheme),
           ], range: NSRange(range, in: match.text))
       }
       preview.attributedText = text

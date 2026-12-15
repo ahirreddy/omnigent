@@ -1,21 +1,19 @@
+import Foundation
 import Observation
-import SwiftUI
+import OmnigentPlatform
 
-/// The Mac inspector column's binding. SwiftUI reports each collapse or expand once its animation
-/// ends, through the binding the inspector was made with, and late on a busy main thread: by then
-/// the column may have been handed another session's panel. A report goes to the binding the
-/// column was handed last, and only when it is not the end of an earlier hand-off.
+/// A collapse or expansion can finish after a session switch. Report it only to the
+/// current panel and ignore late notifications from an earlier hand-off.
 @MainActor
 @Observable
 final class InspectorColumnRelay {
   /// The binding of the column's latest update.
-  @ObservationIgnored private var handed: Binding<Bool>?
+  @ObservationIgnored private var handed: NativeValue<Bool>?
   /// What that binding handed out.
   @ObservationIgnored private var handedValue = false
   /// The column has reported what it was handed last, or was made with it.
   @ObservationIgnored private var isSettled = true
-  /// SwiftUI is shown where an earlier hand-off left the column, for one update, so that it
-  /// then moves the column to what it was handed since.
+  /// Reflect the previous position for one update before restoring the requested one.
   private var isShowingLeftover = false
   /// Whether that hand-off left the column shown.
   @ObservationIgnored private var leftoverShown = false
@@ -24,7 +22,7 @@ final class InspectorColumnRelay {
 
   /// Notes what the column is handed in this update.
   /// - Parameter binding: The column's binding in this update.
-  func hand(_ binding: Binding<Bool>) {
+  func hand(_ binding: NativeValue<Bool>) {
     let value = binding.wrappedValue
     if handed != nil, value != handedValue { isSettled = false }
     handed = binding

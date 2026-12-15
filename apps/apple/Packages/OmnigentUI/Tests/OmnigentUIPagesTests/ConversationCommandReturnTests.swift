@@ -3,7 +3,7 @@
   import Observation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -28,36 +28,37 @@
     }
   }
 
-  /// Reads the published commands as the app's menu bar does.
-  private struct CommandReturnProbe: View {
-    let model: CommandReturnModel
-    @FocusedValue(\.sessionCommands) private var commands
+  private final class CommandReturnHost: NativeSlot {
+    private let updates = NativeObservation()
 
-    var body: some View {
-      model.commands = commands
-      model.publications += 1
-      return Color.clear.frame(width: 1, height: 1)
-    }
-  }
-
-  private struct CommandReturnHost: View {
-    let model: CommandReturnModel
-    let actions: ConversationActions
-    let composerActions: ComposerActions
-
-    var body: some View {
-      ZStack {
+    init(
+      model: CommandReturnModel, actions: ConversationActions,
+      composerActions: ComposerActions, in parent: NativeViewContext
+    ) {
+      super.init(frame: .zero)
+      var context = parent
+      context.workspaceCommands = { [weak model] published in
+        model?.commands = published?.sessionCommands
+        model?.publications += 1
+      }
+      updates.start {
         ConversationScreen(
           state: model.state, composer: model.composer,
           draft: ComposerDraft(get: { model.draft }, set: { model.draft = $0 }),
           showsInspector: .constant(false), mode: .constant(model.mode), actions: actions,
           composerActions: composerActions
-        ) {
-          EmptyView()
+        ) { _ in NSView() }
+      } deliver: { [weak self] screen in
+        if let content = self?.content {
+          screen.update(content, in: context)
+        } else {
+          self?.content = screen.makeView(in: context)
         }
-        CommandReturnProbe(model: model)
       }
     }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
   }
 
   /// Who answers Command-Return as the draft gains and loses its text, which the conversation
@@ -70,18 +71,21 @@
 
     private func open(
       _ model: CommandReturnModel, extras: ComposerExtraActions = ComposerExtraActions()
-    ) async throws -> OffscreenWindow<AnyView> {
+    ) async throws -> OffscreenWindow<NSView> {
       let sent = self.sent
       let window = transcriptScreen(
-        CommandReturnHost(
-          model: model, actions: log.actions,
-          composerActions: ComposerActions(send: { sent.add("send") }, extras: extras)),
+        { context in
+          CommandReturnHost(
+            model: model, actions: log.actions,
+            composerActions: ComposerActions(send: { sent.add("send") }, extras: extras),
+            in: context)
+        },
         width: 900, height: 600)
       try await letTasksRun(window, milliseconds: 200)
       return window
     }
 
-    private func pressCommandReturn(_ window: OffscreenWindow<AnyView>) throws {
+    private func pressCommandReturn(_ window: OffscreenWindow<NSView>) throws {
       _ = try window.pressShortcut(
         keyCode: ComposerKey.returnKey, characters: "\r", modifiers: .command)
     }
@@ -93,13 +97,8 @@
     /// The Approve button names the shortcut while it owns it.
     private static let shortcutHint = "\u{2318}\u{21A9}"
 
-    @Test(
-      "Command-Return approves the request until a draft waits, then sends it",
-      arguments: [TranscriptListKind.stack, .table])
-    func draftTakesCommandReturn(list: TranscriptListKind) async throws {
-      let launched = TranscriptListKind.current
-      TranscriptListKind.current = list
-      defer { TranscriptListKind.current = launched }
+    @Test("Command-Return approves the request until a draft waits, then sends it")
+    func draftTakesCommandReturn() async throws {
       let model = waiting()
       let window = try await open(model)
       defer { window.close() }

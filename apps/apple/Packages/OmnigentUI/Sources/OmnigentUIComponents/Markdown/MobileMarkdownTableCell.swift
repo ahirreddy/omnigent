@@ -1,5 +1,4 @@
 #if os(iOS)
-  import SwiftUI
   import UIKit
 
   extension MobileMarkdownTable {
@@ -37,7 +36,7 @@
           ofSize: style.ramp.body, weight: style.ramp.weight(heading ? .semibold : .regular))
         textAlignment = alignment == .center ? .center : alignment == .trailing ? .right : .left
         if link != nil {
-          textColor = UIColor(Color(style.link))
+          textColor = style.link
           attributedText = NSAttributedString(
             string: title,
             attributes: [

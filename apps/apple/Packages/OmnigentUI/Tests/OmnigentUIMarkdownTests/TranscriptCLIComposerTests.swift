@@ -3,7 +3,7 @@
   import Observation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -17,16 +17,29 @@
   }
 
   /// A composer whose focus requests and tab visibility a test changes from outside.
-  private struct FocusRequestHost: View {
-    let requests: FocusRequests
+  private final class FocusRequestHost: NativeSlot {
+    private let observation = NativeObservation()
 
-    var body: some View {
-      CLIComposer(
-        draft: .constant(""), state: ComposerViewState(), actions: ComposerActions(send: {}),
-        focusRequest: requests.count
-      )
-      .environment(\.isTabContentHidden, requests.isHidden)
+    init(requests: FocusRequests, active: Bool = true) {
+      super.init(frame: .zero)
+      observation.observe { [weak self] in
+        guard let self else { return }
+        var context = NativeViewContext(view: self)
+        context.isTabContentHidden = requests.isHidden
+        context.isActiveTabPane = active
+        let composer = CLIComposer(
+          draft: .constant(""), state: ComposerViewState(), actions: ComposerActions(send: {}),
+          focusRequest: requests.count)
+        if let content {
+          composer.update(content, in: context)
+        } else {
+          content = composer.makeView(in: context)
+        }
+      }
     }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
   }
 
   @Suite("CLI composer", .serialized)
@@ -42,14 +55,14 @@
       _ state: ComposerViewState = ComposerViewState(), actions: ComposerActions? = nil,
       layoutStyle: ComposerLayoutStyle = .card, layout: LayoutWidth = .regular,
       draft: String = "", width: CGFloat = 800
-    ) throws -> OffscreenWindow<AnyView> {
+    ) throws -> OffscreenWindow<NSView> {
       let log = self.log
       return try cliComposerScreen(
         state, actions: actions ?? ComposerActions(send: { log.add("send") }),
         layoutStyle: layoutStyle, layout: layout, draft: draft, width: width)
     }
 
-    private func editor(on screen: OffscreenWindow<AnyView>) throws -> NSTextView {
+    private func editor(on screen: OffscreenWindow<NSView>) throws -> NSTextView {
       try #require(screen.allViews.compactMap { $0 as? NSTextView }.first)
     }
 
@@ -59,13 +72,14 @@
     func typeAndSend() async throws {
       let screen = try composer(ComposerViewState(placeholder: "Ask anything"))
       defer { screen.close() }
-      #expect(try screen.shows("Ask anything"))
+      let input = try #require(try editor(on: screen) as? MacComposerTextEditor.Input)
+      #expect(input.string.isEmpty)
+      #expect(input.placeholder?.string == "Ask anything")
       #expect(await screen.waitUntil { screen.window.firstResponder is NSTextView })
       try screen.press(keyCode: 36, characters: "\r")
       #expect(log.entries.isEmpty)
       try screen.type("hello")
-      #expect(try !screen.shows("Ask anything"))
-      #expect(try editor(on: screen).string == "hello")
+      #expect(input.string == "hello")
       try screen.press(keyCode: 36, characters: "\r")
       #expect(log.entries == ["send"])
     }
@@ -87,14 +101,16 @@
       let screen = try composer(actions: actions, draft: "ready")
       defer { screen.close() }
       // Focus shows the control too: the keyboard is given up to count the idle band.
-      _ = await screen.waitUntil { screen.window.firstResponder is NSTextView }
-      _ = screen.window.makeFirstResponder(nil)
-      screen.settle()
+      restKeyboard(screen)
+      try #require(await screen.waitUntil { screen.window.firstResponder is NSTextView })
+      restKeyboard(screen)
+      await screen.settleTasks()
       let idle = screen.controlFrames.count
       let lines = try editor(on: screen)
       let band = lines.convert(lines.bounds, to: screen.host)
-      try screen.hover(CGPoint(x: band.midX, y: band.midY))
-      screen.settle()
+      let tracker = try #require(screen.allViews.compactMap { $0 as? ComposerHover }.first)
+      try tracker.hoveredByPointer(true)
+      await screen.settleTasks()
       let revealed = screen.controlFrames
       #expect(revealed.count == idle + 1, "Add, with no Send or Stop beside it")
       // The band is as tall as it was without the control: its text has not moved up or down.
@@ -104,8 +120,8 @@
       try screen.press(keyCode: 36, characters: "\r")
       #expect(log.entries == ["send"], "Return sends")
       _ = screen.window.makeFirstResponder(nil)
-      try screen.endHover()
-      screen.settle()
+      try tracker.hoveredByPointer(false)
+      await screen.settleTasks()
       #expect(screen.controlFrames.count == idle)
     }
 
@@ -122,19 +138,18 @@
       let screen = try composer(ComposerViewState(availability: .unavailable(reason: "Offline")))
       defer { screen.close() }
       try await outlastFocusWait(screen)
+      #expect(try !editor(on: screen).isEditable)
       try screen.type("x")
       try screen.press(keyCode: 36, characters: "\r")
       #expect(log.entries.isEmpty)
     }
 
-    // A plain disabled TextEditor takes typing in this window too, so check it in a real app first.
-    @Test(
-      "A session that can't send doesn't take typing",
-      .disabled("TextEditor keeps taking keys under .disabled here, in chat and CLI alike"))
+    @Test("A session that can't send doesn't take typing")
     func unavailableEditorIsLocked() async throws {
       let screen = try composer(ComposerViewState(availability: .unavailable(reason: "Offline")))
       defer { screen.close() }
       try await outlastFocusWait(screen)
+      #expect(try !editor(on: screen).isEditable)
       try screen.type("x")
       #expect(try editor(on: screen).string.isEmpty)
     }
@@ -143,7 +158,7 @@
 
     /// Outlasts the composer's short wait before it takes the keyboard, in real time: a settle
     /// returns before a product's sleep ends.
-    private func outlastFocusWait<Content: View>(_ screen: OffscreenWindow<Content>) async throws {
+    private func outlastFocusWait(_ screen: OffscreenWindow<NSView>) async throws {
       try await Task.sleep(for: .milliseconds(200))
       await screen.settleTasks()
     }
@@ -152,6 +167,7 @@
     func focusOnShowing() async throws {
       let screen = try composer()
       defer { screen.close() }
+      restKeyboard(screen)
       #expect(!(screen.window.firstResponder is NSTextView))
       #expect(await screen.waitUntil { screen.window.firstResponder is NSTextView })
     }
@@ -162,7 +178,7 @@
         let requests = FocusRequests()
         requests.isHidden = isHidden
         let screen = transcriptScreen(
-          FocusRequestHost(requests: requests).environment(\.isActiveTabPane, isActive))
+          FocusRequestHost(requests: requests, active: isActive))
         defer { screen.close() }
         try await outlastFocusWait(screen)
         #expect(!(screen.window.firstResponder is NSTextView), "\(isHidden) \(isActive)")
@@ -173,7 +189,7 @@
     func focusRequest() async throws {
       let requests = FocusRequests()
       let screen = transcriptScreen(
-        FocusRequestHost(requests: requests).environment(\.isActiveTabPane, false))
+        FocusRequestHost(requests: requests, active: false))
       defer { screen.close() }
       try await outlastFocusWait(screen)
       #expect(!(screen.window.firstResponder is NSTextView))
@@ -261,13 +277,16 @@
       var reported: [Bool] = []
       var text = "   "
       let draft = ComposerDraft(get: { text }, set: { text = $0 })
-      func screen(_ style: TranscriptStyle) -> OffscreenWindow<AnyView> {
+      func screen(_ style: TranscriptStyle) -> OffscreenWindow<NSView> {
         transcriptScreen(
-          TranscriptComposer(
-            draft: draft, state: ComposerViewState(), actions: ComposerActions(send: {}),
-            focusRequest: 0, hasTextChanged: { reported.append($0) }
-          )
-          .transcriptAppearance(preferences.appearance(style: style)), height: 300)
+          { context in
+            TranscriptComposer(
+              draft: draft, state: ComposerViewState(), actions: ComposerActions(send: {}),
+              focusRequest: 0, hasTextChanged: { reported.append($0) }
+            )
+            .makeView(
+              in: context.setting(\.transcriptAppearance, preferences.appearance(style: style)))
+          }, height: 300)
       }
       let cli = screen(.cli)
       defer { cli.close() }

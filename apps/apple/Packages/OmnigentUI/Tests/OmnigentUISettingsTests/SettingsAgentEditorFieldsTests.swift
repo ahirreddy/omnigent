@@ -2,7 +2,6 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentUIComponents
@@ -53,7 +52,7 @@
   struct SettingsMCPEditorFieldsTests {
     private let saved = EditedValue<[MCPServerEdit]>([])
 
-    private func screen(_ server: MCPServerEdit) -> OffscreenWindow<some View> {
+    private func screen(_ server: MCPServerEdit) -> OffscreenWindow<NSView> {
       let saved = saved
       return sheetScreen {
         MCPServerEditorSheet(
@@ -62,7 +61,7 @@
     }
 
     private func field(
-      _ placeholder: String, in screen: OffscreenWindow<some View>
+      _ placeholder: String, in screen: OffscreenWindow<NSView>
     ) throws -> NSTextField {
       try #require(
         screen.textFields.first { $0.placeholderString == placeholder },

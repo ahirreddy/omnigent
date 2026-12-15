@@ -1,56 +1,38 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
-  /// Measures a hosted part of a native row and reports changes after its content appears.
+  /// A retained UIKit disclosure body. Late changes belong to the current row only.
   @MainActor
   final class TranscriptCollectionHostedContent {
-    private var view: (any UIView & UIContentView)?
-    private var revision = 0
+    private var view: TranscriptPieceSlot?
     private(set) var height: CGFloat = 0
 
-    func show<Content: View>(
-      _ content: Content, in parent: UIView, width: CGFloat, resized: @escaping () -> Void
+    func show(
+      _ content: some TranscriptTablePieceContent, in parent: UIView, resized: @escaping () -> Void
     ) {
-      revision += 1
-      let revision = self.revision
-      let configuration = UIHostingConfiguration {
-        content.onGeometryChange(for: CGFloat.self) {
-          $0.size.height
-        } action: { [weak self] value in
-          guard let self, self.revision == revision, value.isFinite else { return }
-          let measured = ceil(value)
-          if measured != self.height {
-            self.height = measured
-            resized()
-          }
-        }
-        .frame(maxHeight: .infinity, alignment: .top)
+      let slot = view ?? TranscriptPieceSlot(frame: .zero)
+      if view == nil {
+        view = slot
+        parent.addSubview(slot)
       }
-      .margins(.all, 0).minSize(width: 0, height: 0)
-      let host: any UIView & UIContentView
-      if let view {
-        host = view
-        host.configuration = configuration
-      } else {
-        host = configuration.makeContentView()
-        view = host
-        host.backgroundColor = .clear
-        parent.addSubview(host)
+      slot.show(content)
+      height = slot.size().height
+      slot.sizeChanged = { [weak self, weak slot] in
+        guard let self, let slot, slot === self.view else { return }
+        let next = slot.size().height
+        guard next != self.height else { return }
+        self.height = next
+        resized()
       }
-      height = ceil(
-        host.systemLayoutSizeFitting(
-          CGSize(width: width, height: 0),
-          withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel
-        ).height)
     }
 
     func place(at origin: CGPoint, width: CGFloat) {
-      view?.frame = CGRect(origin: origin, size: CGSize(width: width, height: height))
+      view?.place(in: CGRect(origin: origin, size: CGSize(width: width, height: height)))
     }
 
     func close() {
-      revision += 1
+      view?.sizeChanged = nil
       view?.removeFromSuperview()
       view = nil
       height = 0

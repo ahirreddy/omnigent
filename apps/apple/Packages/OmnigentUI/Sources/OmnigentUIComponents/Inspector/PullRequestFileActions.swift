@@ -1,6 +1,11 @@
 public import Foundation
-import OmnigentPlatform
-public import SwiftUI
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// What a changed file's header offers, as the web's `PullRequestFileActions` and
 /// `PullRequestViewedToggle`.
@@ -44,15 +49,10 @@ nonisolated public struct PullRequestFileActionsState: Hashable, Sendable {
 
 /// A changed file's header controls: its conversation count, Copy path, a menu (earlier
 /// comments, Copy path on a phone, Copy previous path, Open in the provider) and Viewed.
-public struct PullRequestFileActionsView: View {
+public struct PullRequestFileActionsView {
   private let state: PullRequestFileActionsState
   private let toggleEarlier: (@MainActor () -> Void)?
   private let toggleViewed: (@MainActor () -> Void)?
-
-  @Environment(\.openURL) private var openURL
-  #if os(iOS)
-    @Environment(\.horizontalSizeClass) private var sizeClass
-  #endif
 
   /// Creates the controls.
   /// - Parameters:
@@ -68,88 +68,105 @@ public struct PullRequestFileActionsView: View {
     self.toggleViewed = toggleViewed
   }
 
-  private var compact: Bool {
+  /// Creates the adaptive controls for a changed file.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let view = RequestFileActions(frame: .zero)
+    update(view, in: context)
+    return view
+  }
+
+  /// Updates the available file actions and their layout for the current width.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    guard let view = view as? RequestFileActions else { return }
+    view.render = { compact in row(compact: compact, in: context) }
+    view.refresh()
+  }
+
+  private func row(compact: Bool, in context: NativeViewContext) -> NativeView {
+    let row = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
+    if state.conversations > 0 {
+      let count = contentCaption(String(state.conversations), symbol: "text.bubble", in: context)
+      let label =
+        state.conversations == 1 ? "1 conversation" : "\(state.conversations) conversations"
+      count.explain(label)
+      count.describeContent(label)
+      row.append(count)
+    }
+    if !compact {
+      let copy = contentCopy(state.path, label: "Copy path \(state.path)", in: context)
+      copy.explain("Copy path")
+      row.append(copy)
+    }
+    row.append(
+      contentMenu("More actions for \(state.path)", in: context) {
+        menu(compact: compact, in: context)
+      })
+    if state.offersViewed, let toggleViewed {
+      let group = NativeStack(spacing: Theme.Spacing.tiny, alignment: .end)
+      let check = PullRequestCheckbox(
+        title: "Viewed", isOn: state.viewed,
+        accessibilityLabel: "Viewed \(state.path)", toggle: toggleViewed)
+      group.append(check.makeView(in: context))
+      if state.changedSinceViewed {
+        group.append(
+          contentCaption(
+            "Changed since viewed", symbol: "exclamationmark.circle",
+            in: context, color: Theme.warning.resolve(in: context)))
+      }
+      row.append(group)
+    }
+    return row
+  }
+
+  private func menu(compact: Bool, in context: NativeViewContext) -> [TabMenuEntry] {
+    var entries: [TabMenuEntry] = []
+    if state.hasEarlierComments, let toggleEarlier {
+      entries.append(
+        .action(
+          .init(
+            title: state.earlierCommentsShown
+              ? "Hide earlier comments" : "Show earlier comments", run: toggleEarlier)))
+    }
+    if compact {
+      entries.append(.action(.init(title: "Copy path") { Pasteboard.copy(state.path) }))
+    }
+    if let previous = state.previousPath {
+      entries.append(.action(.init(title: "Copy previous path") { Pasteboard.copy(previous) }))
+    }
+    if let url = state.openURL {
+      entries.append(.action(.init(title: state.openLabel) { context.openURL(url) }))
+    } else {
+      entries.append(
+        .action(.init(title: state.openLabel, help: state.openUnavailable, enabled: false) {}))
+    }
+    return entries
+  }
+}
+
+private final class RequestFileActions: NativeSlot {
+  var render: (@MainActor (Bool) -> NativeView)?
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
     #if os(iOS)
-      sizeClass == .compact
-    #else
-      false
+      registerForTraitChanges([UITraitHorizontalSizeClass.self]) { (view: Self, _) in
+        view.refresh()
+      }
     #endif
   }
 
-  /// The view.
-  public var body: some View {
-    HStack(spacing: Theme.Spacing.small) {
-      if state.conversations > 0 {
-        Label("\(state.conversations)", systemImage: "text.bubble")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .help(
-            state.conversations == 1 ? "1 conversation" : "\(state.conversations) conversations")
-      }
-      if !compact {
-        Button {
-          Pasteboard.copy(state.path)
-        } label: {
-          Image(systemName: "doc.on.doc").accessibilityLabel("Copy path \(state.path)")
-        }
-        .help("Copy path")
-      }
-      menu
-      if state.offersViewed, let toggleViewed {
-        VStack(alignment: .trailing, spacing: Theme.Spacing.tiny) {
-          PullRequestCheckbox(
-            title: "Viewed", isOn: state.viewed, accessibilityLabel: "Viewed \(state.path)",
-            toggle: toggleViewed
-          )
-          .font(.caption)
-          .controlSize(.small)
-          if state.changedSinceViewed {
-            Label("Changed since viewed", systemImage: "exclamationmark.circle")
-              .font(.caption2)
-              .foregroundStyle(Theme.warning)
-              .fixedSize()
-          }
-        }
-      }
-    }
-    .buttonStyle(.borderless)
-  }
-
-  private var menu: some View {
-    Menu {
-      if state.hasEarlierComments, let toggleEarlier {
-        Button(
-          state.earlierCommentsShown ? "Hide earlier comments" : "Show earlier comments",
-          action: toggleEarlier)
-      }
-      if compact {
-        Button("Copy path") { Pasteboard.copy(state.path) }
-      }
-      if let previous = state.previousPath {
-        Button("Copy previous path") { Pasteboard.copy(previous) }
-      }
-      if let url = state.openURL {
-        Button(state.openLabel) { openURL(url) }
-      } else {
-        Button {
-        } label: {
-          Text(state.openLabel)
-          Text(state.openUnavailable)
-        }
-        .disabled(true)
-      }
-    } label: {
-      Image(systemName: "ellipsis").accessibilityLabel("More actions for \(state.path)")
-    }
-    .menuStyle(.button)
-    .menuIndicator(.hidden)
-    .fixedSize()
+  func refresh() {
+    #if os(iOS)
+      content = render?(traitCollection.horizontalSizeClass == .compact)
+    #else
+      content = render?(false)
+    #endif
   }
 }
 
 /// "Earlier conversations and unavailable diffs": comments whose file the diff can't show,
 /// grouped by path.
-public struct PullRequestUnavailableCommentsView: View {
+public struct PullRequestUnavailableCommentsView {
   private let groups: [PullRequestUnavailableComments]
 
   /// Creates the section.
@@ -158,22 +175,33 @@ public struct PullRequestUnavailableCommentsView: View {
     self.groups = groups
   }
 
-  /// The view.
-  public var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      Text("Earlier conversations and unavailable diffs").font(.callout.weight(.medium))
-      ForEach(groups) { group in
-        HStack {
-          Text(group.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-          Spacer(minLength: 0)
-          if let actions = group.actions { actions }
-        }
-        .padding(.top, Theme.Spacing.small)
-        group.comments
-      }
+  /// Builds a list of earlier conversations grouped by file.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let view = NativeStack(spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium))
+    update(view, in: context)
+    return view.named("pr-unavailable-comments")
+  }
+
+  /// Rebuilds the groups for files that the current diff cannot display.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    guard let stack = view as? NativeStack else { return }
+    stack.reset()
+    stack.append(
+      contentLabel(
+        "Earlier conversations and unavailable diffs",
+        font: context.font(.callout, weight: .medium)))
+    for group in groups {
+      let row = NativeStack(
+        .horizontal, spacing: Theme.Spacing.small,
+        insets: .init(top: Theme.Spacing.small), alignment: .center)
+      row.append(
+        reviewText(
+          group.path, font: context.font(.caption1),
+          color: .secondaryText), share: 1)
+      if let actions = group.actions { row.append(actions) }
+      stack.append(row)
+      stack.append(group.comments)
     }
-    .padding(Theme.Spacing.medium)
-    .accessibilityIdentifier("pr-unavailable-comments")
   }
 }
 
@@ -226,7 +254,7 @@ public struct PullRequestLocalCommentActions {
 }
 
 /// The local comments under a line or a file header.
-public struct PullRequestLocalCommentsView: View {
+public struct PullRequestLocalCommentsView {
   private let comments: [PullRequestLocalCommentState]
   private let actions: PullRequestLocalCommentActions
 
@@ -236,74 +264,114 @@ public struct PullRequestLocalCommentsView: View {
     self.actions = actions
   }
 
-  /// The view.
-  public var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      ForEach(comments) { comment in
-        PullRequestLocalCommentCard(comment: comment, actions: actions)
-      }
-    }
+  /// Creates a list of local comments on the file.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let view = RequestCardList<RequestLocalCard>(frame: .zero)
+    update(view, in: context)
+    return view
+  }
+
+  /// Refreshes comment cards and their actions as drafts change.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    guard let cards = view as? RequestCardList<RequestLocalCard> else { return }
+    cards.show(
+      comments, make: { RequestLocalCard(frame: .zero) },
+      update: { card, comment in
+        card.show(comment, actions: actions, in: context)
+      })
   }
 }
 
-private struct PullRequestLocalCommentCard: View {
-  let comment: PullRequestLocalCommentState
-  let actions: PullRequestLocalCommentActions
-  @State private var draft: String?
+private final class RequestLocalCard: NativeSlot {
+  private let draft = NativeValue<String?>.local(nil)
+  private let observation = NativeObservation()
+  private let header = NativeSlot()
+  private let body = NativeSlot()
+  private let commands = NativeSlot()
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      HStack {
-        Text(header).font(.caption).foregroundStyle(.secondary)
-        Spacer(minLength: 0)
-        if comment.canEdit {
-          if actions.edit != nil {
-            Button {
-              draft = comment.body
-            } label: {
-              Image(systemName: "pencil").accessibilityLabel("Edit local comment")
-            }
-            .disabled(actions.isBusy || draft != nil)
-            .help("Edit comment")
-          }
-          if let delete = actions.delete {
-            Button {
-              delete(comment.id)
-            } label: {
-              Image(systemName: "trash").accessibilityLabel("Delete local comment")
-            }
-            .disabled(actions.isBusy)
-            .help("Delete comment")
-          }
+  func show(
+    _ comment: PullRequestLocalCommentState, actions: PullRequestLocalCommentActions,
+    in context: NativeViewContext
+  ) {
+    if content == nil {
+      let column = NativeStack(
+        spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.small),
+        views: [header, body, commands])
+      column.backdrop = ThemeBackdrop(.card(), in: context, radius: Theme.Radius.small)
+      content = column
+    }
+    identify("pr-local-comment-\(comment.id)")
+    describeContent("Local review comment")
+    observation.bind { [draft] in
+      draft.value != nil
+    } update: { [weak self] editing in
+      guard let self else { return }
+      header.content = heading(comment, actions: actions, editing: editing, in: context)
+      commands.isHidden = !editing || actions.edit == nil || !comment.canEdit
+      if !commands.isHidden, let edit = actions.edit {
+        let field = body.content as? ContentField
+        let text = NativeValue(
+          get: { [draft] in draft.value ?? "" }, set: { [draft] in draft.value = $0 })
+        if field == nil {
+          let editor = ContentField("Edit local comment", text: text, lines: 1...8, in: context)
+          body.content = editor
+          editor.focusWhenShown()
         }
-      }
-      .buttonStyle(.borderless)
-      if let draft, let edit = actions.edit {
-        TextField(
-          "Edit local comment", text: Binding(get: { draft }, set: { self.draft = $0 }),
-          axis: .vertical
-        )
-        .textFieldStyle(.roundedBorder)
-        .lineLimit(1...8)
-        HStack {
-          Button("Save") {
-            edit(comment.id, draft) { saved in if saved { self.draft = nil } }
-          }
-          .disabled(actions.isBusy || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-          Button("Cancel") { self.draft = nil }.disabled(actions.isBusy)
-        }
+        commands.content = ObservedContent(
+          reading: { [draft] in
+            draft.value?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false
+          },
+          render: { [draft] empty in
+            let save = ContentAction("Save", in: context) {
+              guard let value = draft.value else { return }
+              edit(comment.id, value) { saved in
+                if saved, draft.value == value { draft.value = nil }
+              }
+            }
+            save.isEnabled = context.isEnabled && !actions.isBusy && !empty
+            let cancel = ContentAction("Cancel", in: context) { draft.value = nil }
+            cancel.isEnabled = context.isEnabled && !actions.isBusy
+            return NativeStack(.horizontal, spacing: Theme.Spacing.small, views: [save, cancel])
+          })
       } else {
-        MarkdownView(comment.body).textSelection(.enabled)
+        body.content = MarkdownView(comment.body).makeView(in: context)
+        commands.content = nil
       }
     }
-    .padding(Theme.Spacing.small)
-    .cardSurface(cornerRadius: Theme.Radius.small)
-    .accessibilityElement(children: .contain)
-    .accessibilityLabel("Local review comment")
-    .accessibilityIdentifier("pr-local-comment-\(comment.id)")
   }
 
-  private var header: String {
+  private func heading(
+    _ comment: PullRequestLocalCommentState, actions: PullRequestLocalCommentActions,
+    editing: Bool, in context: NativeViewContext
+  ) -> NativeView {
+    let row = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
+    row.append(
+      contentLabel(
+        headerText(comment), font: context.font(.caption1),
+        color: .secondaryText), share: 1)
+    guard comment.canEdit else { return row }
+    if actions.edit != nil {
+      let edit = ContentAction(
+        "Edit local comment", symbol: "pencil", iconOnly: true,
+        in: context
+      ) { [draft] in draft.value = comment.body }
+      edit.explain("Edit comment")
+      edit.isEnabled = context.isEnabled && !actions.isBusy && !editing
+      row.append(edit)
+    }
+    if let remove = actions.delete {
+      let delete = ContentAction(
+        "Delete local comment", symbol: "trash", iconOnly: true,
+        in: context
+      ) { remove(comment.id) }
+      delete.explain("Delete comment")
+      delete.isEnabled = context.isEnabled && !actions.isBusy
+      row.append(delete)
+    }
+    return row
+  }
+
+  private func headerText(_ comment: PullRequestLocalCommentState) -> String {
     var parts = ["Local comment", comment.lineLabel]
     if comment.earlier { parts.append("Earlier revision") }
     if comment.addressed { parts.append("Addressed") }

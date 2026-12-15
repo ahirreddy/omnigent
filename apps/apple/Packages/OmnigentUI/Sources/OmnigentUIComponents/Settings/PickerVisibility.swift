@@ -1,5 +1,5 @@
 public import Foundation
-public import SwiftUI
+public import OmnigentPlatform
 
 /// The harnesses and agents the user hid from the agent pickers, under the web's key
 /// (`omnigent:hidden-picker-agents`, a JSON array of agent names). Keyed by name, not id, so a
@@ -130,7 +130,14 @@ public struct PickerVisibilitySource: Equatable {
   public static func == (lhs: Self, rhs: Self) -> Bool { lhs.server == rhs.server }
 }
 
-extension EnvironmentValues {
+extension NativeViewContext {
   /// The entries for Settings › Show in agent pickers; `nil` hides the setting.
-  @Entry public var pickerVisibilitySource: PickerVisibilitySource?
+  public var pickerVisibilitySource: PickerVisibilitySource? {
+    get { self[PickerVisibilitySourceOption.self] }
+    set { self[PickerVisibilitySourceOption.self] = newValue }
+  }
+
+  private enum PickerVisibilitySourceOption: NativeContextKey {
+    static let defaultValue: PickerVisibilitySource? = nil
+  }
 }

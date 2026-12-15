@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -47,19 +47,36 @@
     let isRealistic: Bool
     /// A variant of a state rendered elsewhere: narrow only, where layouts break, to stay cheap.
     let isNarrowOnly: Bool
-    let make: @MainActor @Sendable () -> AnyView
+    let make: @MainActor @Sendable (NativeViewContext) -> NSView
 
     var testDescription: String { name }
 
-    init<Content: View>(
+    init(
       _ name: String, height: CGFloat? = 600, realistic: Bool = false, narrowOnly: Bool = false,
-      content: @escaping @MainActor @Sendable () -> Content
+      content: @escaping @MainActor @Sendable (NativeViewContext) -> NSView
     ) {
       self.name = name
       self.height = height
       isRealistic = realistic
       isNarrowOnly = narrowOnly
-      make = { AnyView(content()) }
+      make = content
+    }
+
+    init(
+      _ name: String, height: CGFloat? = 600, realistic: Bool = false, narrowOnly: Bool = false,
+      content: @escaping @MainActor @Sendable () -> NSView
+    ) {
+      self.init(name, height: height, realistic: realistic, narrowOnly: narrowOnly) { _ in content()
+      }
+    }
+
+    init<Content: SettingsContent>(
+      _ name: String, height: CGFloat? = 600, realistic: Bool = false, narrowOnly: Bool = false,
+      content: @escaping @MainActor @Sendable () -> Content
+    ) {
+      self.init(name, height: height, realistic: realistic, narrowOnly: narrowOnly) {
+        content().makeView(in: $0)
+      }
     }
   }
 
@@ -72,8 +89,8 @@
       for width in screen.isNarrowOnly ? [narrowWidth] : [narrowWidth, normalWidth] {
         let isNarrow = width == narrowWidth
         let rendered = try RenderSupport.render(
-          screen.make(), width: width, height: screen.height, scheme: isNarrow ? .dark : .light,
-          layout: isNarrow ? .compact : .regular)
+          width: width, height: screen.height, scheme: isNarrow ? .dark : .light,
+          layout: isNarrow ? .compact : .regular, content: screen.make)
         // The bitmap is in pixels: one to three times the points, by the display's scale.
         #expect(rendered.size.width >= width && rendered.size.width <= width * 3, "\(screen.name)")
         if let height = screen.height {
@@ -88,53 +105,50 @@
     }
   }
 
-  /// Keeps a view in a never-shown window across several updates, so what its `task` and
-  /// `onChange` start gets to finish, which a single `RenderSupport.render` doesn't wait for.
+  /// Keep the control mounted while its asynchronous work and layout updates finish.
   enum ViewSettler {
-    static func settle(_ view: some View, updates: Int = 6) {
-      _ = NSApplication.shared
-      let host = NSHostingView(rootView: view.frame(width: 700, height: 600))
-      let window = NSWindow(
-        contentRect: CGRect(x: 0, y: 0, width: 700, height: 600), styleMask: [.borderless],
-        backing: .buffered, defer: false)
-      window.contentView = host
+    static func settle(_ view: NSView, updates: Int = 6) {
+      let screen = OffscreenWindow(view, width: 700, height: 600)
+      defer { screen.close() }
       for _ in 0..<updates {
-        // A hidden window has no display cycle: drawing is what applies a pending update.
-        host.layoutSubtreeIfNeeded()
-        if let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
-          host.cacheDisplay(in: host.bounds, to: bitmap)
-        }
-        MainLoop.settle(limit: 0.05, windows: [window])
+        draw(screen.host)
+        screen.settle(0.05)
       }
-      window.contentView = nil
     }
 
-    /// As ``settle(_:updates:)``, suspending between updates so the view's own tasks run: a run
-    /// loop spun inside this job would hold them back on the main queue.
-    static func settleLettingTasksRun(_ view: some View, updates: Int = 6) async throws {
-      _ = NSApplication.shared
-      let host = NSHostingView(rootView: view.frame(width: 700, height: 600))
-      let window = NSWindow(
-        contentRect: CGRect(x: 0, y: 0, width: 700, height: 600), styleMask: [.borderless],
-        backing: .buffered, defer: false)
-      window.contentView = host
-      defer { window.contentView = nil }
+    static func settleLettingTasksRun(_ view: NSView, updates: Int = 6) async throws {
+      let screen = OffscreenWindow(view, width: 700, height: 600)
+      defer { screen.close() }
       for _ in 0..<updates {
-        host.layoutSubtreeIfNeeded()
-        if let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
-          host.cacheDisplay(in: host.bounds, to: bitmap)
-        }
-        await MainLoop.settleTasks(limit: .milliseconds(50), windows: [window])
+        draw(screen.host)
+        await screen.settleTasks(limit: .milliseconds(50))
+      }
+    }
+
+    private static func draw(_ host: NSView) {
+      host.layoutSubtreeIfNeeded()
+      if let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+        host.cacheDisplay(in: host.bounds, to: bitmap)
       }
     }
   }
 
-  /// Hosts `Section`-only content the way the app does, in a grouped form.
-  struct GroupedFormHost<Content: View>: View {
-    @ViewBuilder var content: Content
+  /// A grouped section inside the same scrolling form that Settings uses.
+  struct GroupedFormHost: SettingsContent {
+    let content: @MainActor (NativeViewContext) -> NSView
 
-    var body: some View {
-      Form { content }.formStyle(.grouped)
+    init(_ make: @escaping @MainActor (NativeViewContext) -> NSView) { content = make }
+
+    init(_ make: @escaping @MainActor () -> NSView) {
+      content = { _ in make() }
+    }
+
+    init<Content: SettingsContent>(_ make: @escaping @MainActor () -> Content) {
+      content = { make().makeView(in: $0) }
+    }
+
+    func makeView(in context: NativeViewContext) -> NSView {
+      NativeScrollPane(content: NativeStack(insets: ContentInsets(16), views: [content(context)]))
     }
   }
 #endif

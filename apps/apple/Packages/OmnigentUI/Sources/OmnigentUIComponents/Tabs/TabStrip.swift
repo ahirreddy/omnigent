@@ -1,7 +1,9 @@
-public import SwiftUI
+public import OmnigentPlatform
 
 #if os(macOS)
-  import AppKit
+  public import AppKit
+#else
+  public import UIKit
 #endif
 
 /// The window's tab strip: pinned tabs (icon only) on the left, then the other tabs, which
@@ -18,17 +20,11 @@ public import SwiftUI
 /// On the Mac, drag a tab sideways to reorder it, and onto the other section or the other pane
 /// to move it there. In a window that is not split, either edge of the content shows it in that
 /// pane and the middle of the content moves it to a new window.
-public struct TabStrip: View {
-  private let state: TabsState
-  private let actions: TabActions
-  private let isInTitlebar: Bool
-  private let includesControls: Bool
-
-  @State private var drag: TabDrag?
-  @State private var sectionsFrame = CGRect.zero
-  @State private var sectionFrames: [TabPane: CGRect] = [:]
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @Environment(TabDragTracker.self) private var tracker: TabDragTracker?
+public struct TabStrip {
+  let state: TabsState
+  let actions: TabActions
+  let isInTitlebar: Bool
+  let includesControls: Bool
 
   /// Creates the strip.
   /// - Parameters:
@@ -46,68 +42,16 @@ public struct TabStrip: View {
     self.includesControls = includesControls
   }
 
-  /// The strip.
-  public var body: some View {
-    HStack(spacing: Theme.Spacing.extraSmall) {
-      sections
-      if includesControls {
-        TabStripControls(state: state, actions: actions)
-      }
-    }
-    .padding(.horizontal, isInTitlebar ? 0 : Theme.Spacing.small)
-    .frame(height: isInTitlebar ? TabMetrics.height : TabMetrics.stripHeight)
-    .frame(maxWidth: .infinity)
-    .background { if !isInTitlebar { Rectangle().fill(.bar) } }
-    .overlay(alignment: .bottom) { if !isInTitlebar { Divider() } }
-    .accessibilityElement(children: .contain)
-    .accessibilityLabel("Tabs")
-    .accessibilityIdentifier("tab-strip")
+  /// Creates the pinned and scrolling tab sections.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let view = TabStripSurface()
+    view.show(self, in: context)
+    return view
   }
 
-  /// One section, or one per pane sized like the panes, with a divider between them.
-  @ViewBuilder private var sections: some View {
-    if let split = state.split {
-      let leading = Self.leadingSectionWidth(
-        sections: sectionsFrame, dividerX: tracker?.dividerX, fraction: split.fraction)
-      HStack(spacing: Theme.Spacing.extraSmall) {
-        section(.leading, split: split).frame(width: leading)
-        Divider().frame(height: TabMetrics.height - 8)
-          .accessibilityHidden(true)
-        section(.trailing, split: split)
-      }
-      .frame(maxWidth: .infinity)
-      .onGeometryChange(for: CGRect.self) {
-        $0.frame(in: .global)
-      } action: {
-        sectionsFrame = $0
-      }
-    } else {
-      section(nil, split: nil)
-    }
-  }
-
-  private func section(_ pane: TabPane?, split: TabSplitState?) -> some View {
-    let tabs = pane.map { state.tabs(in: $0) } ?? state.tabs
-    let active = pane.flatMap { split?.activeID($0) } ?? state.selectedID
-    let isFocused = pane == nil || split?.focused == pane
-    return TabStripSection(
-      tabs: tabs, numberedPanes: state.numberedPanes, activeID: active, isFocused: isFocused,
-      isSplit: split != nil,
-      isInTitlebar: isInTitlebar, actions: actions, drag: drag,
-      dragChanged: { pointer, tab, group, widthOf in
-        dragChanged(pointer, tab: tab, group: group, widthOf: widthOf)
-      },
-      dragEnded: { dragEnded(at: $0, tab: $1) },
-      moveDroppedTab: { state.reorder($0, onto: $1, using: actions) }
-    )
-    .onGeometryChange(for: CGRect.self) {
-      $0.frame(in: .global)
-    } action: { frame in
-      if let pane { sectionFrames[pane] = frame }
-    }
-    .accessibilityElement(children: .contain)
-    .accessibilityLabel(pane.map { "\($0.label) pane tabs" } ?? "Tabs")
-    .accessibilityIdentifier(pane.map { "tab-section-\($0.rawValue)" } ?? "tab-section")
+  /// Applies the latest selection and status to the existing tab buttons.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? TabStripSurface)?.show(self, in: context)
   }
 
   /// Widths for `count` unpinned tabs in `available` points: equal shares between the minimum
@@ -179,55 +123,6 @@ public struct TabStrip: View {
     return neighbour.groupID != group
   }
 
-  /// Live reorder and, below the strip, a preview of the content's drop targets.
-  private func dragChanged(
-    _ pointer: TabDrag.Pointer, tab: TabItemState, group: [TabItemState],
-    widthOf: (TabItemState) -> CGFloat
-  ) {
-    var current = drag ?? TabDrag(id: tab.id)
-    let neighbour = current.follow(
-      pointer, tab: tab,
-      group: group, widthOf: widthOf,
-      drops: TabDrag.Drops(
-        tracker: tracker, section: otherSection(under: pointer.location, for: tab),
-        canShowInPane: actions.showInPane != nil, canTear: actions.moveToNewWindow != nil))
-    if let neighbour { move(tab.id, besides: neighbour) }
-    drag = current
-  }
-
-  private func dragEnded(at location: CGPoint, tab: TabItemState) {
-    let release = TabDragRelease(
-      target: tracker?.target, isTearing: drag?.isTearing == true,
-      canShowInPane: actions.showInPane != nil, isSplit: state.split != nil, pane: tab.pane,
-      isOverOtherSection: otherSection(under: location, for: tab) != nil)
-    let drop = tracker?.tileTarget
-    let overTile =
-      tracker?.tileLayout != nil && tracker?.contentFrame.contains(location) == true
-    tracker?.end()
-    withAnimation(reduceMotion ? nil : Theme.Motion.feedback) { drag = nil }
-    if overTile {
-      if let drop { _ = drop.perform(tab.id, actions: actions) }
-      return
-    }
-    switch release {
-    case .show(let pane): actions.showInPane?(tab.id, pane)
-    case .newWindow: actions.moveToNewWindow?(tab.id)
-    case .stay: break
-    }
-  }
-
-  /// The other pane, while the pointer is over its section of a split strip.
-  private func otherSection(under location: CGPoint, for tab: TabItemState) -> TabPane? {
-    guard state.split != nil, actions.showInPane != nil, let other = tab.pane?.other,
-      sectionFrames[other]?.contains(location) == true
-    else { return nil }
-    return other
-  }
-
-  private func move(_ id: String, besides neighbour: String) {
-    guard let target = state.tabs.firstIndex(where: { $0.id == neighbour }) else { return }
-    withAnimation(reduceMotion ? nil : Theme.Motion.feedback) { actions.move(id, target) }
-  }
 }
 
 /// A tab being dragged.
@@ -359,23 +254,7 @@ struct TabOverflow: Equatable {
   var trailing = false
 }
 
-/// A mask that fades the scrolling tabs at an end with tabs out of view, so a clipped tab never
-/// meets New Tab with a hard edge.
-struct TabOverflowFade: View {
+/// Width shared by the native scroll masks.
+enum TabOverflowFade {
   static let width: CGFloat = 28
-  let overflow: TabOverflow
-
-  var body: some View {
-    HStack(spacing: 0) {
-      if overflow.leading {
-        LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
-          .frame(width: Self.width)
-      }
-      Rectangle().fill(.black)
-      if overflow.trailing {
-        LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-          .frame(width: Self.width)
-      }
-    }
-  }
 }

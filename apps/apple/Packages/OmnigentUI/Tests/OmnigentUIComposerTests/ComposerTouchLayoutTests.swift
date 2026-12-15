@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -16,7 +16,7 @@
 
     private func open(
       draft: String = "", width: LayoutWidth = .regular, _ state: ComposerViewState
-    ) -> OffscreenWindow<ComposerScreen> {
+    ) -> OffscreenWindow<NSView> {
       OffscreenWindow(
         ComposerScreen(
           model: ComposerScreenModel(draft: draft, state: state), actions: log.actions,

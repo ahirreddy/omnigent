@@ -1,21 +1,19 @@
 #if os(macOS)
   import AppKit
   import OmnigentPlatform
-  import SwiftUI
 
   /// A text cell's chrome: the actions hover reveals, and the message's context menu.
   extension TranscriptTableTextCell {
     // MARK: Actions
 
-    /// Whether the actions show: on hover or keyboard focus, or always on the last settled
-    /// answer and while VoiceOver is on.
+    /// A pending prompt keeps its note and submit button visible without hover.
     var revealsActions: Bool {
-      isHovered || message?.decoration.showsActions == true || hasKeyboardFocus
+      awaitingPrompt != nil || isHovered || message?.decoration.showsActions == true
+        || hasKeyboardFocus
         || Self.assistive.voiceOverIsOn()
     }
 
-    /// Builds the actions' row once it first shows, and places or hides it; `animated` fades it
-    /// in or out, as SwiftUI's row does when hover or focus reveals it.
+    /// Creates the actions on first use and updates their visibility for hover and focus.
     func refreshActions(animated: Bool = false) {
       let fades = animated && !(style.environment.values?.accessibilityReduceMotion ?? false)
       guard let message, !message.row.isStreaming, revealsActions,
@@ -28,7 +26,9 @@
       let items = MessageActionItem.items(
         for: message.row, actions: values.conversationActions,
         copy: values.copyWithConfirmation)
-      view.show(items, timestamp: message.decoration.timestamp, hover: style.palette?.hover)
+      view.show(
+        items, timestamp: message.decoration.timestamp ?? message.row.awaitingAgentSince,
+        hover: style.palette?.hover, awaiting: awaitingPrompt)
       let size = view.frame.size
       let top =
         actionsLineHeight > 0
@@ -41,6 +41,13 @@
     private func makeActionsView() -> TranscriptMessageActionsView {
       let view = TranscriptMessageActionsView()
       view.focusChanged = { [weak self] in self?.focusMoved() }
+      view.submitPending = { [weak self] in
+        guard let self, let row = message?.row, row.awaitingAgentSince != nil,
+          let values = style.environment.values, values.isEnabled,
+          let current = values.conversationActions.pendingSubmission?(row.id), current.isEnabled
+        else { return }
+        current.submit()
+      }
       addSubview(view)
       actionsView = view
       return view
@@ -97,8 +104,7 @@
       return menu
     }
 
-    /// Share, for the message's text: the system's share item, as a SwiftUI `ShareLink` in a
-    /// menu gives, disabled when there is no text.
+    /// The system Share item is disabled for messages with no text.
     private func shareItem(for text: String) -> NSMenuItem {
       let picker = NSSharingServicePicker(items: [text])
       let item = picker.standardShareMenuItem
@@ -120,7 +126,7 @@
       return item
     }
 
-    /// A menu item's symbol, as a SwiftUI menu's label shows it.
+    /// Use the menu item’s title as the symbol’s accessibility description.
     private static func menuImage(_ name: String, title: String) -> NSImage? {
       NSImage(systemSymbolName: name, accessibilityDescription: title)
     }
@@ -167,6 +173,10 @@
     var focusChanged: (() -> Void)?
     private var performs: [@MainActor () -> Void] = []
     private let timestamp = NSTextField(labelWithString: "")
+    var submitPending: (() -> Void)?
+    private var submitButton: NSButton?
+    private var awaitingLabel: NSTextField?
+    private var shownAwaiting: TranscriptAwaitingPrompt?
     private var copyReset: Task<Void, Never>?
     private var copyIndex: Int?
 
@@ -198,11 +208,14 @@
     /// Whether the row is to show, which a fade out still under way may not show yet.
     private(set) var isShown = false
 
-    /// Shows or hides the row, fading over SwiftUI's feedback animation when `animated` and
-    /// motion is on.
+    /// Fades the actions when animation is enabled and motion is allowed.
     func setShown(_ shown: Bool, animated: Bool) {
       guard shown != isShown || (shown && (isHidden || alphaValue < 1)) else { return }
       isShown = shown
+      if !shown, shownAwaiting != nil {
+        shownAwaiting = nil
+        layOutControls()
+      }
       guard animated, Theme.Motion.isEnabled else {
         alphaValue = 1
         isHidden = !shown
@@ -228,7 +241,10 @@
 
     /// Shows `items`' buttons and the timestamp; an enabled button under the pointer takes
     /// `hover` behind it.
-    func show(_ items: [MessageActionItem], timestamp date: Date?, hover: NSColor? = nil) {
+    func show(
+      _ items: [MessageActionItem], timestamp date: Date?, hover: NSColor? = nil,
+      awaiting: TranscriptAwaitingPrompt? = nil
+    ) {
       performs = items.map(\.perform)
       for button in buttons { button.hoverColor = hover }
       copyIndex = items.firstIndex { $0.kind == .copy }
@@ -238,8 +254,13 @@
           unavailableReason: $0.unavailableReason)
       }
       let stamp = date.map { MessageTimestamp.format($0, now: Date()) }
+      let captionChanged = shownAwaiting != awaiting
+      shownAwaiting = awaiting
       // A cell shown again, or hovered again, keeps its buttons: only their actions change.
-      guard looks != shownItems || stamp != shownTimestamp else { return }
+      guard looks != shownItems || stamp != shownTimestamp else {
+        if captionChanged { layOutControls() }
+        return
+      }
       shownItems = looks
       shownTimestamp = stamp
       copyReset?.cancel()
@@ -282,7 +303,50 @@
       } else if !buttons.isEmpty {
         leading -= Theme.Spacing.medium
       }
-      setFrameSize(NSSize(width: max(0, leading), height: target))
+      guard let awaiting = shownAwaiting else {
+        awaitingLabel?.isHidden = true
+        submitButton?.isHidden = true
+        setFrameSize(NSSize(width: max(0, leading), height: target))
+        return
+      }
+      let width = max(leading, awaiting.width)
+      layOutAwaiting(awaiting, width: width)
+      let controls: [NSView] = buttons + [timestamp]
+      for control in controls {
+        control.frame = control.frame.offsetBy(dx: width - leading, dy: awaiting.height - target)
+      }
+      setFrameSize(NSSize(width: width, height: awaiting.height))
+    }
+
+    private func layOutAwaiting(_ awaiting: TranscriptAwaitingPrompt, width: CGFloat) {
+      let label = awaitingLabel ?? TranscriptAwaitingPrompt.makeLabel()
+      if awaitingLabel == nil {
+        addSubview(label)
+        awaitingLabel = label
+      }
+      label.isHidden = false
+      label.stringValue = awaiting.title
+      label.setAccessibilityIdentifier(awaiting.identifier)
+      let offset = width - awaiting.width
+      label.frame = awaiting.labelFrame.offsetBy(dx: offset, dy: 0)
+      if let submission = awaiting.submission, let frame = awaiting.buttonFrame {
+        let button = submitButton ?? TranscriptAwaitingPrompt.makeButton()
+        if submitButton == nil {
+          submitButton = button
+          button.target = self
+          button.action = #selector(submitNow)
+          addSubview(button)
+        }
+        button.title = submission.title
+        button.isEnabled = submission.isEnabled
+        button.toolTip = submission.unavailableReason
+        button.setAccessibilityHelp(submission.unavailableReason)
+        button.setAccessibilityIdentifier(submission.identifier)
+        button.frame = frame.offsetBy(dx: offset, dy: 0)
+        button.isHidden = false
+      } else {
+        submitButton?.isHidden = true
+      }
     }
 
     private static var symbols: [String: NSImage] = [:]
@@ -294,6 +358,8 @@
       symbols[name] = image
       return image
     }
+
+    @objc private func submitNow() { submitPending?() }
 
     @objc private func press(_ sender: NSButton) {
       guard performs.indices.contains(sender.tag) else { return }

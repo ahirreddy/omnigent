@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
@@ -21,7 +21,7 @@
       actions.sessions.openInGrid = { row, target, _ in spy.calls.append("open \(row) \(target)") }
       actions.sessions.forkUnavailableReason = { _ in "Unavailable for this session" }
       let screen = OffscreenWindow(
-        SidebarHarness(spy: spy, actions: actions).environment(\.usesAppKitSidebarRows, true),
+        SidebarHarness(spy: spy, actions: actions),
         width: 350, height: 820)
       defer { screen.close() }
       await screen.settleTasks()

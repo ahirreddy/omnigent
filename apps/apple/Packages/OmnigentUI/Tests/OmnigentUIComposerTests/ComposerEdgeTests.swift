@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   import UniformTypeIdentifiers
 
@@ -25,12 +25,12 @@
 
     private func menu(
       _ configuration: ComposerConfiguration, layout: ComposerLayoutStyle, showsAgent: Bool = false
-    ) -> OffscreenWindow<some View> {
+    ) -> OffscreenWindow<NSView> {
       let screen = OffscreenWindow(
         ConfigurationMenu(
           configuration: configuration, actions: log.actions, showsAgent: showsAgent
         )
-        .environment(\.composerLayoutStyle, layout))
+        .makeView(in: NativeViewContext().setting(\.composerLayoutStyle, layout)))
       screen.settle()
       return screen
     }
@@ -99,31 +99,27 @@
       #expect(offered.item(named: "High")?.isEnabled == true)
     }
 
-    private struct ExpandHost: View {
-      @State private var isExpanded = false
-
-      var body: some View {
-        VStack {
-          ComposerEditorButtons(
-            dictate: nil, isEditable: true, showsExpand: true, isExpanded: $isExpanded)
-          Text(isExpanded ? "expanded" : "collapsed")
-        }
-      }
-    }
-
     @Test("Expand opens the editor and collapses it again")
     func expandButton() throws {
-      let screen = OffscreenWindow(ExpandHost())
+      let model = ComposerScreenModel(draft: "Draft", state: ComposerViewState())
+      let screen = OffscreenWindow(
+        ComposerScreen(model: model, actions: log.actions, layout: .touch))
       defer { screen.close() }
-      screen.settle()
-      #expect(try screen.shows("collapsed"))
-      // The last one, as a nil dictate action's Mic must never be clicked.
-      let expand = try #require(screen.buttons.last)
-      try screen.click(screen.clickPoint(expand))
-      #expect(try screen.shows("expanded"))
-      let collapse = try #require(screen.buttons.last)
-      try screen.click(screen.clickPoint(collapse))
-      #expect(try screen.shows("collapsed"))
+      screen.focusEditor()
+      let editor = try #require(screen.textView as? MacComposerTextEditor.Input)
+      let scroll = try #require(editor.enclosingScrollView)
+      let collapsed = scroll.frame.height
+      let expand = try #require(
+        screen.allViews.compactMap { $0 as? ComposerEditorButtonView }.first {
+          $0.accessibilityIdentifier() == "composer-expand" && !$0.isHiddenOrHasHiddenAncestor
+        })
+      try screen.click(expand)
+      #expect(MainLoop.settle(until: { scroll.frame.height > collapsed }))
+      #expect(expand.accessibilityLabel() == "Collapse Editor")
+      try screen.click(expand)
+      #expect(MainLoop.settle(until: { scroll.frame.height == collapsed }))
+      #expect(expand.accessibilityLabel() == "Expand Editor")
+      #expect(screen.window.firstResponder === editor && model.draft == "Draft")
     }
 
     @Test("Shift-Tab's note about the new mode goes away after a moment")
@@ -162,7 +158,7 @@
 
     @Test("a drag over the chat is told where to let go")
     func dropHighlight() throws {
-      let screen = OffscreenWindow(ChatDropHighlight())
+      let screen = OffscreenWindow(ChatDropHighlight().makeView(in: .init()))
       defer { screen.close() }
       #expect(try screen.shows("Drop files here"))
     }
@@ -172,7 +168,8 @@
       var tray = ComposerTray()
       tray.indicators = ComposerTaskIndicators(backgroundTasks: 3)
       let screen = OffscreenWindow(
-        ComposerTrayView(tray: tray, context: nil, actions: log.actions.extras))
+        ComposerTrayView(tray: tray, context: nil, actions: log.actions.extras).makeView(
+          in: .init()))
       defer { screen.close() }
       #expect(try screen.shows("3"))
     }
@@ -182,7 +179,8 @@
       let hosts = ComposerHosts(
         hosts: [ComposerHost(id: "mac", name: "Mac mini", kind: .machine, isOnline: true)],
         selectedID: "mac")
-      let screen = OffscreenWindow(HostChip(hosts: hosts, actions: log.actions.extras))
+      let screen = OffscreenWindow(
+        HostChip(hosts: hosts, actions: log.actions.extras).makeView(in: .init()))
       defer { screen.close() }
       #expect(try screen.shows("Mac mini"))
     }
@@ -194,7 +192,8 @@
       let screen = OffscreenWindow(
         QuoteBlocks(
           quotes: [quote],
-          actions: ComposerQuoteActions(remove: { removed.append($0) })))
+          actions: ComposerQuoteActions(remove: { removed.append($0) })
+        ).makeView(in: .init()))
       defer { screen.close() }
       screen.settle()
       #expect(try screen.shows("Quoted words"))
@@ -203,9 +202,17 @@
       #expect(removed == [0])
     }
 
-    @Test("the paste watcher never takes a click from what's beneath it")
-    func watcherTakesNoClicks() {
-      #expect(ImagePasteWatcher.WatcherView().hitTest(.zero) == nil)
+    @Test("The paste-enabled editor receives clicks directly")
+    func editorReceivesClicks() throws {
+      let model = ComposerScreenModel(state: ComposerSamples.idle)
+      let screen = openComposer(model, log.actions)
+      defer { screen.close() }
+      let editor = try #require(screen.textView)
+      let point = NSPoint(x: editor.visibleRect.midX, y: editor.visibleRect.midY)
+      #expect(screen.host.hitTest(editor.convert(point, to: screen.host)) === editor)
+      _ = screen.window.makeFirstResponder(nil)
+      try screen.click(editor.convert(point, to: screen.host))
+      #expect(screen.window.firstResponder === editor)
     }
 
     @Test("a promised image the pasteboard then doesn't give fails, naming its format")

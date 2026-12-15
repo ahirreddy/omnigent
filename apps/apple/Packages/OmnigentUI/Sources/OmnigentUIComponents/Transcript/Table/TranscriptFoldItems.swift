@@ -1,24 +1,22 @@
 #if os(macOS) || os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
+  #if os(macOS)
+    import AppKit
+  #else
+    import UIKit
+  #endif
 
   /// An open fold’s steps, shared by the native transcript cells.
-  struct TranscriptTableFoldItemsRoot: View {
+  struct TranscriptTableFoldItemsRoot: TranscriptTablePieceContent {
     var id: String?
     var items: [TranscriptItem]
     var decorations: [String: MessageDecoration]
     var width: CGFloat
     let environment: TranscriptTableEnvironment
 
-    var body: some View {
-      let values = environment.values
-      WorkedFoldItems(items: items, decorations: decorations)
-        // A view reused for another fold starts its items' view state afresh.
-        .id(id)
-        .frame(width: max(0, width), alignment: .leading)
-        .fixedSize(horizontal: false, vertical: true)
-        .transformEnvironment(\.self) { own in
-          if let values { own = values }
-        }
+    func makeView(reusing previous: NativeView?) -> NativeView {
+      let context = environment.values ?? NativeViewContext()
+      return WorkedFoldItems(items: items, decorations: decorations).makeView(in: context)
     }
   }
 #endif

@@ -1,4 +1,10 @@
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// What a trigger's form says, worded as the web's `TriggerTemplateFields`.
 struct AutomationTriggerCopy {
@@ -89,88 +95,84 @@ enum AutomationTriggerPanel: String, Hashable, CaseIterable, Identifiable {
 /// What a trigger watches, as the first row of its form: the service's mark in its brand color,
 /// the event's first sentence with the rest under an info button, and the tags saying what a run
 /// needs (the service's MCP) and what to trust.
-struct AutomationTriggerHeader: View {
+struct AutomationTriggerHeader {
   let copy: AutomationTriggerCopy
   let source: String
-  /// The source's own MCP service, when the catalog has one.
   var mcp: AutomationMcpOption?
-  @Binding var usesMcp: Bool
-  @State private var showsDetails = false
+  @NativeValue var usesMcp: Bool
 
-  var body: some View {
-    HStack(alignment: .top, spacing: Theme.Spacing.medium) {
-      Image(systemName: copy.template.systemImage)
-        .font(.title3)
-        .foregroundStyle(AutomationStyle.brandColor(source))
-        .frame(width: 32, height: 32)
-        .background(
-          AutomationStyle.brandColor(source).opacity(0.12),
-          in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-        )
-        .accessibilityHidden(true)
-      VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-        HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.extraSmall) {
-          Text(copy.summary)
-            .fixedSize(horizontal: false, vertical: true)
-            .accessibilityIdentifier("automation-trigger-description")
-          Button("More trigger details", systemImage: "info.circle") { showsDetails.toggle() }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.borderless)
-            .help(copy.details)
-            .popover(isPresented: $showsDetails) {
-              Text(copy.details).font(.callout).padding(Theme.Spacing.medium)
-                .frame(width: 300, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .presentationCompactAdaptation(.popover)
-            }
-            .accessibilityIdentifier("automation-trigger-details")
-        }
-        // In a row, or stacked when the row is too narrow.
-        ViewThatFits(in: .horizontal) {
-          HStack(spacing: Theme.Spacing.small) { tags }
-          VStack(alignment: .leading, spacing: Theme.Spacing.small) { tags }
-        }
-      }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let logo = contentIcon(
+      copy.template.systemImage, size: 22, color: AutomationStyle.brandColor(source))
+    let text = contentLabel(copy.summary, font: context.font(.body)).named(
+      "automation-trigger-description")
+    let line = NativeStack(.horizontal, spacing: Theme.Spacing.extraSmall, alignment: .start)
+    line.append(text, share: 1)
+    line.append(details(in: context))
+    let warning = tag(
+      "Untrusted source", symbol: "exclamationmark.triangle.fill",
+      message: copy.sourceWarning, tint: .warning, in: context)
+    let tags = FlowLayout(
+      spacing: Theme.Spacing.small,
+      views: [
+        mcpTag(in: context), warning.named("automation-trigger-untrusted"),
+      ])
+    let header = NativeStack(.horizontal, spacing: Theme.Spacing.medium, alignment: .start)
+    header.append(logo, fixed: 32)
+    header.append(NativeStack(spacing: Theme.Spacing.small, views: [line, tags]), share: 1)
+    return header
+  }
+
+  private func details(in context: NativeViewContext) -> NativeView {
+    let popover = PullRequestPopover()
+    let button = ContentAction(
+      "More trigger details", symbol: "info.circle", iconOnly: true, in: context
+    ) {}
+    button.explain(copy.details)
+    button.invoke = { [weak button] in
+      guard let button else { return }
+      let info = contentLabel(copy.details, font: context.font(.callout))
+      let stack = NativeStack(insets: .init(Theme.Spacing.medium), views: [info])
+      let size = CGSize(width: 300, height: min(400, stack.contentSizeThatFits(width: 300).height))
+      popover.present(
+        NativeScrollPane(content: stack), size: size, from: button, compact: true, in: context)
     }
-    .padding(.vertical, Theme.Spacing.extraSmall)
+    return button.named("automation-trigger-details")
   }
 
-  @ViewBuilder private var tags: some View {
-    mcpTag
-    AutomationTag(
-      label: "Untrusted source", systemImage: "exclamationmark.triangle.fill",
-      message: copy.sourceWarning, tint: .orange
-    )
-    .accessibilityIdentifier("automation-trigger-untrusted")
+  private func tag(
+    _ label: String, symbol: String, message: String, tint: ThemeColor,
+    in context: NativeViewContext
+  ) -> NativeView {
+    let pill = inspectorBadge(label, symbol: symbol, tint: tint, in: context)
+    pill.explain(message)
+    pill.describeContent("\(label): \(message)")
+    return pill
   }
 
-  /// The service's MCP: used, offered to add, or needed.
-  @ViewBuilder private var mcpTag: some View {
-    if let mcp, usesMcp {
-      AutomationTag(
-        label: "Uses \(mcp.title) MCP", systemImage: "checkmark.circle.fill",
+  private func mcpTag(in context: NativeViewContext) -> NativeView {
+    guard let mcp else {
+      return tag(
+        "MCP required", symbol: "info.circle", message: copy.toolsWarning, tint: .secondary,
+        in: context
+      )
+      .named("automation-trigger-tools")
+    }
+    if usesMcp {
+      return tag(
+        "Uses \(mcp.title) MCP", symbol: "checkmark.circle.fill",
         message: "Every run, and each session it starts, uses your \(mcp.title) MCP service.",
-        tint: .green
-      )
-      .accessibilityIdentifier("automation-trigger-mcp")
-    } else if let mcp {
-      // Bordered, so a form row's tap doesn't press it.
-      Button("Add \(mcp.title) MCP", systemImage: "powerplug") { usesMcp = true }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
-        .disabled(!mcp.isConnected)
-        .help(
-          mcp.isConnected
-            ? "Runs only work if the agent can reach \(mcp.title). Add your \(mcp.title) MCP service, or give the agent its tools another way."
-            : "Sign in to \(mcp.title) in Settings to add it."
-        )
-        .accessibilityIdentifier("automation-trigger-mcp")
-    } else {
-      AutomationTag(
-        label: "MCP required", systemImage: "info.circle", message: copy.toolsWarning,
-        tint: .secondary
-      )
-      .accessibilityIdentifier("automation-trigger-tools")
+        tint: .success, in: context
+      ).named("automation-trigger-mcp")
     }
+    let button = ContentAction("Add \(mcp.title) MCP", symbol: "powerplug", in: context) {
+      usesMcp = true
+    }
+    button.isEnabled = context.isEnabled && mcp.isConnected
+    button.explain(
+      mcp.isConnected
+        ? "Runs only work if the agent can reach \(mcp.title). Add your \(mcp.title) MCP service, or give the agent its tools another way."
+        : "Sign in to \(mcp.title) in Settings to add it.")
+    return button.pageButton().named("automation-trigger-mcp")
   }
 }

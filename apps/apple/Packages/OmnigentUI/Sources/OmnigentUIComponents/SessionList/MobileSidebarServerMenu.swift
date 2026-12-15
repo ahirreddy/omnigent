@@ -1,13 +1,13 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
-  struct MobileSidebarServerMenu: UIViewRepresentable {
+  struct MobileSidebarServerMenu {
     private static let dotSize: CGFloat = 6
     let state: SidebarViewState
     let actions: SidebarActions
 
-    func makeUIView(context: Context) -> Button {
+    static func makeButton() -> Button {
       let button = Button(type: .system)
       button.prepareLabel()
       button.showsMenuAsPrimaryAction = true
@@ -21,8 +21,7 @@
       return button
     }
 
-    func updateUIView(_ button: Button, context: Context) {
-      let environment = context.environment
+    func update(_ button: Button, environment: NativeViewContext, traits: UITraitCollection) {
       button.source = SidebarServerMenu(
         state: state, actions: actions, locale: environment.locale,
         openSettingsScreen: environment.openSettingsScreen,
@@ -32,14 +31,7 @@
       button.semanticContentAttribute =
         environment.layoutDirection == .rightToLeft
         ? .forceRightToLeft : .forceLeftToRight
-      button.show(state.currentServer, in: environment)
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: Button, context: Context) -> CGSize? {
-      let ideal = uiView.titleLabel?.intrinsicContentSize ?? .zero
-      let width =
-        min(Theme.Control.serverNameWidth, ideal.width) + Self.dotSize + Theme.Spacing.extraSmall
-      return CGSize(width: min(width, proposal.width ?? width), height: ideal.height)
+      button.show(state.currentServer, in: environment, traits: traits)
     }
 
     private struct Face: Equatable {
@@ -52,6 +44,13 @@
 
     final class Button: UIButton {
       private let statusDot = CALayer()
+
+      override var intrinsicContentSize: CGSize {
+        let ideal = titleLabel?.intrinsicContentSize ?? .zero
+        return CGSize(
+          width: min(Theme.Control.serverNameWidth, ideal.width) + MobileSidebarServerMenu.dotSize
+            + Theme.Spacing.extraSmall, height: ideal.height)
+      }
 
       fileprivate func prepareLabel() {
         titleLabel?.lineBreakMode = .byTruncatingMiddle
@@ -75,16 +74,14 @@
       fileprivate var source: SidebarServerMenu?
       private var face: Face?
 
-      fileprivate func show(_ server: ServerChoice?, in environment: EnvironmentValues) {
+      fileprivate func show(
+        _ server: ServerChoice?, in environment: NativeViewContext, traits: UITraitCollection
+      ) {
         let connected = server?.isConnected != false
-        let traits = UITraitCollection {
-          $0.preferredContentSizeCategory = UIContentSizeCategory(environment.dynamicTypeSize)
-          $0.legibilityWeight = environment.legibilityWeight == .bold ? .bold : .regular
-        }
         let next = Face(
           name: server?.name, connected: connected,
           font: .preferredFont(forTextStyle: .caption1, compatibleWith: traits),
-          dot: UIColor((connected ? ThemeColor.success : .secondary).resolve(in: environment))
+          dot: (connected ? ThemeColor.success : .secondary).resolve(in: environment)
             .resolvedColor(with: traitCollection),
           locale: environment.locale)
         guard next != face else { return }

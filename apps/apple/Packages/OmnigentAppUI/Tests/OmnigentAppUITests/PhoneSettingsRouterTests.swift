@@ -1,5 +1,4 @@
 import OmnigentUIComponents
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -60,19 +59,19 @@ struct PhoneSettingsRouterTests {
     // The page waits for the root list to show, then pushes once.
     #expect(router.isPresented && router.path.isEmpty)
     router.screenAppeared()
-    #expect(router.path.count == 1)
+    #expect(router.path == [.server(.archived)])
     router.screenAppeared()
-    #expect(router.path.count == 1)
+    #expect(router.path == [.server(.archived)])
     let request = router.navigator.takeServerRequest()
     #expect(request?.url == scene && request?.pane == nil)
 
     // While presented, a destination replaces the path at once.
     router.appearance.open?()
-    #expect(router.isPresented && router.path.count == 1)
+    #expect(router.isPresented && router.path == [.app(.appearance)])
     router.screen.open?()
     #expect(router.path.isEmpty)
     router.notifications.open?()
-    #expect(router.path.count == 1)
+    #expect(router.path == [.app(.notifications)])
     #expect(router.navigator.takeServerRequest()?.url == scene)
   }
 

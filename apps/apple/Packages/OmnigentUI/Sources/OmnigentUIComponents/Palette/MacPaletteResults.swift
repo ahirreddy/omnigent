@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   private final class PaletteTableView: NSTableView {
     override var acceptsFirstResponder: Bool { false }
@@ -42,10 +42,10 @@
       scroll.documentView = table
     }
 
-    func update(_ next: PaletteResultList, environment: EnvironmentValues) {
+    func update(_ next: PaletteResultList, environment: NativeViewContext) {
       let previous = results
       results = next
-      let color = NSColor(ThemeColor.selection.resolve(in: environment))
+      let color = ThemeColor.selection.resolve(in: environment)
       let colorChanged = color != selectionColor
       selectionColor = color
       if previous?.sections != next.sections {

@@ -1,28 +1,14 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
-
-  struct MobileSourceText: UIViewRepresentable {
-    let viewer: CodeTextView
-    let font: UIFont
-    let gutterFont: UIFont
-    let lineHeight: CGFloat
-    @Environment(\.colorScheme) private var scheme
-
-    func makeUIView(context: Context) -> MobileSourceList { MobileSourceList() }
-
-    func updateUIView(_ list: MobileSourceList, context: Context) {
-      list.show(self, scheme: scheme)
-    }
-  }
 
   final class MobileSourceList: UICollectionView, UICollectionViewDataSource,
     UICollectionViewDelegate
   {
     private let geometry = MobileSourceLayout()
     private var lines = SourceLines()
-    private var state: MobileSourceText?
-    private var scheme = ColorScheme.light
+    private var state: SourcePresentation?
+    private var scheme = InterfaceScheme.light
     private var highlighter: SyntaxHighlighter?
     private var marks: [Int: [SourceCommentMark]] = [:]
     private var comments: [UInt64: [FileCommentLine]] = [:]
@@ -43,7 +29,7 @@
       fatalError("init(coder:) is unavailable")
     }
 
-    func show(_ next: MobileSourceText, scheme: ColorScheme) {
+    func show(_ next: SourcePresentation, scheme: InterfaceScheme) {
       let old = state
       let viewer = next.viewer
       let newText = old?.viewer.preview.text != viewer.preview.text
@@ -87,7 +73,7 @@
       }
     }
 
-    private func updateGeometry(_ next: MobileSourceText) {
+    private func updateGeometry(_ next: SourcePresentation) {
       let measure = PatchLineMeasure(font: next.font)
       gutter =
         ceil(next.gutterFont.pointSize * 0.7 * CGFloat(max(2, String(lines.text.count).count)))
@@ -131,7 +117,7 @@
       for span in highlighter?.spans(in: source) ?? []
       where span.range.lowerBound >= 0 && span.range.upperBound <= value.length {
         value.addAttribute(
-          .foregroundColor, value: UIColor(WorkspaceTheme.tokenColor(span.token, scheme)),
+          .foregroundColor, value: WorkspaceTheme.tokenColor(span.token, scheme),
           range: NSRange(location: span.range.lowerBound, length: span.range.count))
       }
       let rowMarks = marks[index] ?? []
@@ -152,7 +138,7 @@
         commentCount: comments[number]?.count ?? 0)
       cell.contentView.backgroundColor =
         number == state.viewer.markedLine
-        ? UIColor(WorkspaceTheme.matchBackground(scheme)) : .clear
+        ? WorkspaceTheme.matchBackground(scheme) : .clear
       cell.focus = { [weak self] selected in
         self?.selection?.endSelection()
         self?.selection = selected

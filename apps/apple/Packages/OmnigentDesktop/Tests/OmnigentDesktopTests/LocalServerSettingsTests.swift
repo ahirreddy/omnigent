@@ -1,9 +1,9 @@
 #if os(macOS)
   import AppKit
   import Foundation
+  import OmnigentPlatform
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentDesktop
@@ -14,15 +14,27 @@
   struct LocalServerSettingsTests {
     init() { DesktopSideEffects.reset() }
 
-    private func hosted(_ fixture: DesktopFixture) -> OffscreenWindow<LocalServerSettingsView> {
-      OffscreenWindow(LocalServerSettingsView(desktop: fixture.desktop), width: 580, height: 1200)
+    private func hosted(_ fixture: DesktopFixture) -> OffscreenWindow<NSView> {
+      OffscreenWindow(
+        LocalServerSettingsView(desktop: fixture.desktop).makeView(), width: 580, height: 1200)
     }
 
-    /// The switches, top to bottom: start on launch, restart, automatic port, menu bar.
-    private func switches(
-      _ screen: OffscreenWindow<LocalServerSettingsView>
-    ) -> [CGRect] {
-      screen.controlFrames.filter { $0.width < 40 && $0.height < 20 }
+    private func button(
+      _ title: String, help: String? = nil, in screen: OffscreenWindow<NSView>
+    ) throws -> NSButton {
+      try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.title == title && (help == nil || $0.accessibilityHelp() == help)
+        })
+    }
+
+    private func toggle(
+      _ title: String, in screen: OffscreenWindow<NSView>
+    ) throws -> NSSwitch {
+      try #require(
+        screen.allViews.compactMap { $0 as? NSSwitch }.first {
+          $0.accessibilityLabel() == title
+        })
     }
 
     @Test("this edition's reason replaces the controls when it can't run processes")
@@ -37,7 +49,7 @@
       #expect(!text.contains("Data directory"))
       #expect(screen.controlFrames.count == 1, "only the menu bar switch")
       let before = fixture.desktop.localServerPreferences.showsMenuBarExtra
-      try screen.click(screen.controlFrames[0])
+      try screen.click(toggle("Show Omnigent in the menu bar", in: screen))
       #expect(fixture.desktop.localServerPreferences.showsMenuBarExtra != before)
     }
 
@@ -54,15 +66,17 @@
       defer { screen.close() }
       await flush(screen)
       #expect(try screen.allText().contains("Not running"))
-      try screen.click(screen.controlFrames[0])
+      let start = try button("Start", help: "Server", in: screen)
+      try screen.click(start)
       #expect(await settle(screen) { fixture.manager.server.endpoint?.url == url })
       await flush(screen)
       let text = try screen.allText()
       #expect(text.contains("Running at http://127.0.0.1:6767"))
       #expect(text.contains("Started by"))
       #expect(text.contains("0.9.0"))
-      #expect(text.contains("Stop"))
-      try screen.click(screen.controlFrames[0])
+      let stop = try button("Stop", help: "Server", in: screen)
+      #expect(stop === start)
+      try screen.click(stop)
       #expect(await settle(screen) { fixture.manager.server.endpoint == nil })
     }
 
@@ -73,7 +87,7 @@
       let screen = hosted(fixture)
       defer { screen.close() }
       await flush(screen)
-      try screen.click(screen.controlFrames[1])
+      try screen.click(button("Start…", help: "Host", in: screen))
       await flush(screen)
       #expect(fixture.manager.host == .failed(.noServerForHost))
       #expect(try screen.allText().contains(LocalServerError.noServerForHost.message))
@@ -90,11 +104,11 @@
       let screen = hosted(fixture)
       defer { screen.close() }
       await flush(screen)
-      let hostRow = try #require(screen.controlFrames.dropFirst().first)
+      let hostRow = try button("Start…", help: "Host", in: screen)
       try screen.click(hostRow)
       #expect(await settle(screen) { fixture.manager.host == .connected(serverURL: url, .owned) })
       #expect(SystemSideEffects.record.alertMessages.isEmpty)
-      let stopHost = try #require(screen.controlFrames.dropFirst().first)
+      let stopHost = try button("Stop", help: "Host", in: screen)
       try screen.click(stopHost)
       #expect(await settle(screen) { fixture.manager.host == .stopped })
       await fixture.manager.stopOwnedProcesses()
@@ -130,9 +144,7 @@
       fixture.desktop.localServerPreferences.cliPath = installed
       await flush(screen)
       #expect(try screen.allText().contains("Not found"))
-      // Choose, Use Automatic, then Refresh.
-      let row = screen.controlFrames.filter { $0.minY > 200 && $0.minY < 400 }
-      try screen.click(try #require(row.last))
+      try screen.click(button("Refresh", in: screen))
       #expect(await settle(screen) { fixture.manager.cli.resolution != nil })
       await flush(screen)
       let text = try screen.allText()
@@ -150,7 +162,7 @@
       #expect(await settle(screen) { fixture.manager.cli.resolution != nil })
       await flush(screen)
       #expect(try screen.allText().contains(LocalServerHarness.cliPath))
-      let choose = try #require(screen.controlFrames.first { $0.minY > 200 })
+      let choose = try button("Choose…", help: "Choose command-line tool", in: screen)
 
       SystemSideEffects.answer(panel: .cancel)
       try screen.click(choose)
@@ -163,11 +175,34 @@
       await flush(screen)
       #expect(preferences.cliPath == LocalServerHarness.cliPath)
 
-      let useAutomatic = try #require(
-        screen.controlFrames.first { $0.minY == choose.minY && $0.minX > choose.maxX })
+      let useAutomatic = try button("Use Automatic", in: screen)
       try screen.click(useAutomatic)
       await flush(screen)
       #expect(preferences.cliPath == nil)
+    }
+
+  }
+
+  extension LocalServerSettingsTests {
+    @Test("Menu Bar search reveals and focuses the switch below the fold")
+    func menuBarSearch() async throws {
+      let fixture = try DesktopFixture()
+      defer { fixture.cleanUp() }
+      let request = SettingsRowRequest(anchor: "settings.local-server.menu-bar")
+      var context = NativeViewContext()
+      context.requestedSettingsRow = request
+      let screen = OffscreenWindow(
+        LocalServerSettingsView(desktop: fixture.desktop).makeView(in: context),
+        width: 400, height: 270)
+      defer { screen.close() }
+      await flush(screen)
+      let menu = try #require(
+        screen.allViews.compactMap { $0 as? NSSwitch }.first {
+          $0.accessibilityIdentifier() == request.anchor
+        })
+      #expect(screen.window.firstResponder === menu)
+      #expect(!menu.visibleRect.isEmpty)
+      #expect(menu.enclosingScrollView?.documentView is SettingsDocument)
     }
 
     @Test("the startup switches change their preferences")
@@ -181,13 +216,11 @@
       let startOnLaunch = preferences.startOnLaunch
       let restartOnCrash = preferences.restartOnCrash
       let showsExtra = preferences.showsMenuBarExtra
-      let frames = switches(screen)
-      try #require(frames.count == 4, "\(frames)")
-      try screen.click(frames[0])
+      try screen.click(toggle("Start the server when Omnigent opens", in: screen))
       #expect(preferences.startOnLaunch != startOnLaunch)
-      try screen.click(frames[1])
+      try screen.click(toggle("Restart the server or host after a crash", in: screen))
       #expect(preferences.restartOnCrash != restartOnCrash)
-      try screen.click(frames[3])
+      try screen.click(toggle("Show Omnigent in the menu bar", in: screen))
       #expect(preferences.showsMenuBarExtra != showsExtra)
     }
 
@@ -200,9 +233,12 @@
       defer { screen.close() }
       await flush(screen)
       #expect(preferences.port == nil)
-      try screen.click(switches(screen)[2])
+      let automatic = try toggle("Choose port automatically", in: screen)
+      try screen.click(automatic)
       await flush(screen)
       #expect(preferences.port == 6767)
+      #expect(automatic.state == .off)
+      #expect(try toggle("Choose port automatically", in: screen) === automatic)
       let field = try #require(
         screen.allViews.compactMap { $0 as? NSTextField }.first {
           $0.isEditable && $0.stringValue == "6767"
@@ -210,16 +246,25 @@
       try screen.click(field)
       field.currentEditor()?.selectAll(nil)
       try screen.type("7000")
+      let editing = try #require(field.currentEditor())
+      await fixture.manager.refreshCLI()
+      await flush(screen)
+      #expect(field.currentEditor() === editing)
+      #expect(editing.string == "7000")
       try screen.press(keyCode: 36, characters: "\r")
       await flush(screen)
       #expect(preferences.port == 7000)
+      try screen.click(field)
       field.currentEditor()?.selectAll(nil)
       try screen.type("70000")
       try screen.press(keyCode: 36, characters: "\r")
       await flush(screen)
       #expect(preferences.port == 7000, "not a port")
-      try screen.click(switches(screen)[2])
+      #expect(automatic.state == .off)
+      #expect(try toggle("Choose port automatically", in: screen) === automatic)
+      try screen.click(automatic)
       await flush(screen)
+      #expect(automatic.state == .on)
       #expect(preferences.port == nil, "automatic again")
     }
 
@@ -231,19 +276,24 @@
       let screen = hosted(fixture)
       defer { screen.close() }
       await flush(screen)
-      let row = screen.controlFrames.filter { $0.minY > 560 && $0.minY < 700 && $0.width > 60 }
-      try #require(row.count == 2, "\(screen.controlFrames)")
+      let choose = try button("Choose…", help: "Choose data directory", in: screen)
+      let reset = try button("Use Default", in: screen)
       SystemSideEffects.answer(panel: .OK)
       let chosen = fixture.local.root.appending(path: "chosen")
       DesktopSideEffects.state.panelURL = chosen
-      try screen.click(row[0])
+      try screen.click(choose)
       await flush(screen)
       #expect(preferences.dataDirectory == chosen.path)
       #expect(try screen.allText().contains(chosen.path))
+      let path = try #require(
+        screen.allViews.compactMap { $0 as? NSTextField }.first {
+          $0.stringValue == chosen.path
+        })
+      #expect(path.isSelectable && path.lineBreakMode == .byTruncatingMiddle)
       SystemSideEffects.answer(panel: .cancel)
-      try screen.click(row[0])
+      try screen.click(choose)
       #expect(preferences.dataDirectory == chosen.path, "cancelling keeps it")
-      try screen.click(row[1])
+      try screen.click(reset)
       await flush(screen)
       #expect(preferences.dataDirectory == nil)
     }
@@ -255,7 +305,7 @@
       let screen = hosted(fixture)
       defer { screen.close() }
       await flush(screen)
-      let open = try #require(screen.controlFrames.last)
+      let open = try button("Open Log Folder", in: screen)
       let folder = fixture.manager.serverLogDirectory
       try screen.click(open)
       await flush(screen)
@@ -266,7 +316,7 @@
       await flush(screen)
       #expect(SystemSideEffects.record.revealedURLs == [folder])
       #expect(try !screen.allText().contains("does not exist yet"))
-      let showLogs = try #require(screen.controlFrames.dropLast().last)
+      let showLogs = try button("Show Server Logs", in: screen)
       try screen.click(showLogs)
       defer { fixture.desktop.serverLogs.close() }
       #expect(fixture.desktop.serverLogs.window?.title == "Server Logs")

@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -49,11 +49,14 @@
     private func screen(
       _ threads: [PullRequestReviewThreadState], new: PullRequestNewThreadState? = nil,
       calls: Calls
-    ) -> OffscreenWindow<AnyView> {
+    ) -> OffscreenWindow<NSView> {
       OffscreenWindow(
-        AnyView(
-          PullRequestReviewThreadsView(threads: threads, newThread: new, actions: actions(calls))
-            .padding()),
+        NativeStack(
+          insets: .init(16),
+          views: [
+            PullRequestReviewThreadsView(threads: threads, newThread: new, actions: actions(calls))
+              .makeView(in: .init())
+          ]),
         width: 500, height: 500)
     }
 

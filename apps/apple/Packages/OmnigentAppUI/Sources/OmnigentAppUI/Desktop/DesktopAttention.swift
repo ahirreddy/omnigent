@@ -3,7 +3,7 @@
   public import OmnigentCoreFFI
   public import OmnigentDesktop
   public import OmnigentStores
-  public import SwiftUI
+  import OmnigentPlatform
 
   /// Hands the notifications the core decided on (`NotificationsStore`) to the desktop's
   /// notification center, which applies the user's preferences, suppresses the conversation the
@@ -136,60 +136,75 @@
     }
   }
 
-  extension View {
-    /// Posts the core's notifications for this window's connection through the desktop, and
-    /// tells the core whether notifications are allowed.
-    /// - Parameters:
-    ///   - connection: The window's connection.
-    ///   - serverURL: The window's server, when bound.
-    ///   - desktop: The shell.
-    /// - Returns: The view.
-    public func desktopAttention(
-      _ connection: ConnectionStore, serverURL: URL?, desktop: DesktopController
-    ) -> some View {
-      modifier(
-        DesktopAttentionModifier(connection: connection, serverURL: serverURL, desktop: desktop))
-    }
-  }
+  /// Scoped to one mounted server window. Message traffic only rechecks the pending queues.
+  @MainActor public final class DesktopAttentionMonitor {
+    private let signIn = NativeObservation()
+    private let permission = NativeObservation()
+    private let pending = NativeObservation()
+    private let offline = NativeObservation()
 
-  struct DesktopAttentionModifier: ViewModifier {
-    let connection: ConnectionStore
-    let serverURL: URL?
-    let desktop: DesktopController
-
-    func body(content: Content) -> some View {
-      let pending = connection.notifications?.pending.count ?? 0
-      let authorization = desktop.notifications.authorization
-      content
-        .onChange(of: connection.isSignedIn, initial: true) {
-          if connection.isSignedIn { SupervisionConnections.shared.register(connection) }
-        }
-        .onChange(of: pending, initial: true) { deliver() }
-        .onChange(of: connection.notifications?.offlineHosts.pending.count ?? 0) { _, count in
-          guard count > 0, let serverURL else { return }
-          let (connection, desktop) = (connection, desktop)
-          Task {
-            await DesktopAttention.deliverHostsWentOffline(
-              connection, serverURL: serverURL, desktop: desktop)
-          }
-        }
-        .onChange(of: authorization, initial: true) {
-          let allowed = authorization == .authorized || authorization == .provisional
-          connection.notifications?.setAllowed(allowed)
-        }
+    private struct Queue: Equatable {
+      let store: ObjectIdentifier?
+      let server: URL?
+      let pendingCount: Int
     }
 
-    private func deliver() {
-      guard let notifications = connection.notifications, !notifications.pending.isEmpty,
-        let serverURL
-      else { return }
-      let list = connection.sessionList
-      let desktop = desktop
-      let connection = connection
-      Task {
-        await DesktopAttention.deliverPending(
-          notifications, list: list, serverURL: serverURL, desktop: desktop, source: connection)
+    private struct Access: Equatable {
+      let store: ObjectIdentifier?
+      let allowed: Bool
+    }
+
+    /// Starts observing the connection and current binding of one workspace.
+    public init(
+      _ connection: ConnectionStore, serverURL: @escaping @MainActor () -> URL?,
+      desktop: DesktopController
+    ) {
+      signIn.bind {
+        connection.isSignedIn
+      } update: { signedIn in
+        if signedIn { SupervisionConnections.shared.register(connection) }
       }
+      permission.bind {
+        let authorization = desktop.notifications.authorization
+        return Access(
+          store: connection.notifications.map(ObjectIdentifier.init),
+          allowed: authorization == .authorized || authorization == .provisional)
+      } update: { access in
+        connection.notifications?.setAllowed(access.allowed)
+      }
+      pending.bind {
+        Queue(
+          store: connection.notifications.map(ObjectIdentifier.init), server: serverURL(),
+          pendingCount: connection.notifications?.pending.count ?? 0)
+      } update: { queue in
+        guard queue.pendingCount > 0, let server = queue.server,
+          let notifications = connection.notifications
+        else { return }
+        Task {
+          await DesktopAttention.deliverPending(
+            notifications, list: connection.sessionList,
+            serverURL: server, desktop: desktop, source: connection)
+        }
+      }
+      offline.bind {
+        Queue(
+          store: connection.notifications.map(ObjectIdentifier.init), server: serverURL(),
+          pendingCount: connection.notifications?.offlineHosts.pending.count ?? 0)
+      } update: { queue in
+        guard queue.pendingCount > 0, let server = queue.server else { return }
+        Task {
+          await DesktopAttention.deliverHostsWentOffline(
+            connection, serverURL: server, desktop: desktop)
+        }
+      }
+    }
+
+    /// Stops receiving changes when the window disconnects.
+    public func stop() {
+      signIn.cancel()
+      permission.cancel()
+      pending.cancel()
+      offline.cancel()
     }
   }
 #endif

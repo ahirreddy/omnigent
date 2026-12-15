@@ -21,8 +21,7 @@ nonisolated enum CLITextDecoration: Equatable, Sendable {
   static let morePrefix = "more:"
 }
 
-/// A table wider than its CLI text, which SwiftUI scrolls sideways (``CLITableView``): its rows,
-/// laid out but unseen in the text, are drawn by a copy that scrolls, with their rules.
+/// A table wider than the CLI column draws its rows and rules in a horizontal scroll view.
 nonisolated struct CLITextOverflow: @unchecked Sendable {
   /// From the table's first line, at its leading edge, across the rest of the text's width.
   var frame: CGRect
@@ -34,9 +33,7 @@ nonisolated struct CLITextOverflow: @unchecked Sendable {
   var rules: [CLITextDecoration]
 }
 
-/// A CLI block's text laid out at one width as SwiftUI lays its views out, built once and shared
-/// by the views that show it: its text as a message document (``MessageTextDocument``, which a
-/// raster or a live text view draws), SwiftUI's height for it and what it draws beside its text.
+/// Text, dimensions and decorations shared by raster and live views of one CLI block.
 nonisolated final class CLITextDocument: @unchecked Sendable {
   let text: MessageTextDocument
   let width: CGFloat
@@ -129,10 +126,8 @@ nonisolated final class CLITextDocuments: Sendable {
   var count: Int { state.withLock { $0.entries.count } }
 }
 
-/// Lays a CLI build out as SwiftUI lays its texts out: each text's lines on SwiftUI's pitch, its
-/// height rounded up to the pixel as SwiftUI rounds a `Text`'s, and the gaps of the stacks
-/// around it. TextKit lays the text out once to count each text's lines; the spacing above each
-/// text then puts it where SwiftUI's stacks put it.
+/// TextKit counts the lines once. The layout places each text and its decorations at the
+/// same offsets as the separate controls that render live work.
 nonisolated enum CLITextLayout {
   struct LaidOut {
     /// The text with each text's spacing set.
@@ -237,8 +232,6 @@ nonisolated enum CLITextLayout {
     return (lines, ceil(naturalWidth) + 1)
   }
 
-  /// SwiftUI's frames for a build's texts: where each text's first line starts, and what is
-  /// drawn beside them.
   /// A table wider than the text: its rows' units, where it is, how wide, and its rules.
   private struct WideTable {
     var rows: Range<Int>
@@ -266,14 +259,17 @@ nonisolated enum CLITextLayout {
       tops = [CGFloat](repeating: 0, count: units.count)
     }
 
-    /// A node's height, as SwiftUI sizes it.
+    /// A node's height, including its internal spacing.
     func height(of node: CLITextNode) -> CGFloat {
       switch node {
       case .text(let index):
         let unit = units[index]
         return unit.padTop + metrics.textHeight(lines: lines[index]) + unit.padBottom
-      case .stack(let items):
-        return items.reduce(0) { $0 + $1.gap + height(of: $1.node) }
+      case .stack(let items, let roundsChildren):
+        return items.reduce(0) { total, item in
+          let child = height(of: item.node)
+          return total + item.gap + (roundsChildren ? ceil(child) : child)
+        }
       case .list(let items, let compact, let loose, let threshold):
         let heights = items.map(height(of:))
         let gap = heights.contains { $0 > threshold } ? loose : compact
@@ -293,13 +289,14 @@ nonisolated enum CLITextLayout {
       case .text(let index):
         tops[index] = top + units[index].padTop
         return height(of: node)
-      case .stack(let items):
-        var bottom = top
+      case .stack(let items, let roundsChildren):
+        var offset: CGFloat = 0
         for item in items {
-          bottom += item.gap
-          bottom += place(item.node, at: bottom)
+          offset += item.gap
+          let child = place(item.node, at: top + offset)
+          offset += roundsChildren ? ceil(child) : child
         }
-        return bottom - top
+        return offset
       case .list(let items, let compact, let loose, let threshold):
         let heights = items.map(height(of:))
         let gap = heights.contains { $0 > threshold } ? loose : compact

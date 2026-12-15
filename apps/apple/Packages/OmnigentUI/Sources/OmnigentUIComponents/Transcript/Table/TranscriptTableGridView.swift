@@ -1,6 +1,7 @@
+import OmnigentPlatform
+
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
   /// The scroll view redraws its own backing layer, so a plain view owns each panel.
   class TranscriptTablePanel: NSView {

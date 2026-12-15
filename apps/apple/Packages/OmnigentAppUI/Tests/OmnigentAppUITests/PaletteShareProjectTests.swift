@@ -2,10 +2,10 @@ import AppKit
 import Foundation
 import OmnigentAuthUI
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentTestSupport
 import OmnigentUIComponents
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -354,8 +354,8 @@ struct ProjectSettingsFlowTests {
   @Test("Opening fills the fields from what's stored and lists the agent's models")
   func opening() async throws {
     let flow = try await flow(newSessionServer())
-    #expect(flow.draftBinding.wrappedValue.workspace == "/alpha")
-    #expect(flow.draftBinding.wrappedValue.agentID == "ag_claude")
+    #expect(flow.draftBinding.value.workspace == "/alpha")
+    #expect(flow.draftBinding.value.agentID == "ag_claude")
     #expect(flow.state.projectName == "Alpha")
     #expect(flow.store.models.value?.isEmpty == false)
   }
@@ -365,16 +365,16 @@ struct ProjectSettingsFlowTests {
     let server = newSessionServer()
     let flow = try await flow(server)
     let reads = server.requests("GET", "/v1/hosts/mac/harnesses/codex-native/model-options").count
-    var draft = flow.draftBinding.wrappedValue
+    var draft = flow.draftBinding.value
     draft.agentID = "ag_codex"
-    flow.draftBinding.wrappedValue = draft
-    #expect(flow.draftBinding.wrappedValue.model == nil)
+    flow.draftBinding.value = draft
+    #expect(flow.draftBinding.value.model == nil)
     try await eventually("the models") {
       server.requests("GET", "/v1/hosts/mac/harnesses/codex-native/model-options").count > reads
     }
-    let same = flow.draftBinding.wrappedValue
-    flow.draftBinding.wrappedValue = same
-    #expect(flow.draftBinding.wrappedValue == same)
+    let same = flow.draftBinding.value
+    flow.draftBinding.value = same
+    #expect(flow.draftBinding.value == same)
   }
 
   @Test("Another folder saves; a refused save says why")
@@ -384,9 +384,9 @@ struct ProjectSettingsFlowTests {
       "/v1/projects/p1", method: "PATCH",
       .json(#"{"id":"p1","name":"Alpha","config":{"workspace":"/beta"}}"#))
     let flow = try await flow(server)
-    var draft = flow.draftBinding.wrappedValue
+    var draft = flow.draftBinding.value
     draft.workspace = "/beta"
-    flow.draftBinding.wrappedValue = draft
+    flow.draftBinding.value = draft
     #expect(await flow.save())
     #expect(flow.state.saveError == nil)
     let body = try #require(try server.patched("/v1/projects/p1").first)

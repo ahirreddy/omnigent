@@ -1,13 +1,15 @@
 #if canImport(UIKit)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
-  struct MobileTaskProgressStrip: UIViewRepresentable {
+  struct MobileTaskProgressStrip: NativeControlConfiguration {
     let source: TaskProgressStrip
 
-    func makeUIView(context: Context) -> MobileTaskProgressView { MobileTaskProgressView() }
+    typealias Coordinator = Void
+    typealias Control = MobileTaskProgressView
+    func makeControl(context: Context) -> MobileTaskProgressView { MobileTaskProgressView() }
 
-    func updateUIView(_ view: MobileTaskProgressView, context: Context) {
+    func refresh(_ view: MobileTaskProgressView, context: Context) {
       view.show(source, environment: context.environment)
     }
   }
@@ -17,7 +19,7 @@
     private var source: TaskProgressStrip?
     private var rightToLeft = false
 
-    func show(_ next: TaskProgressStrip, environment: EnvironmentValues) {
+    func show(_ next: TaskProgressStrip, environment: NativeViewContext) {
       source = next
       let rtl = environment.layoutDirection == .rightToLeft
       if rightToLeft != rtl {
@@ -49,7 +51,7 @@
       for (segment, button) in zip(next.segments, buttons) {
         let tint =
           colors[segment.state]
-          ?? UIColor(TaskStyle.segment(segment.state).resolve(in: environment))
+          ?? TaskStyle.segment(segment.state).resolve(in: environment)
         colors[segment.state] = tint
         button.show(
           segment, source: next, tint: tint, enabled: environment.isEnabled

@@ -1,7 +1,8 @@
 #if os(iOS)
   import OmnigentViewTesting
   import PhotosUI
-  import SwiftUI
+  import Observation
+  import OmnigentPlatform
   import Testing
   import UIKit
   import UniformTypeIdentifiers
@@ -17,15 +18,12 @@
       var results: [AttachmentLoading.Result] = []
     }
 
-    private struct Host: View {
-      @Bindable var model: Model
-
-      var body: some View {
-        Text("Draft").modifier(
-          ComposerAttachmentPickers(
-            isImporting: $model.files, isPickingPhotos: $model.photos,
-            loaded: { model.results.append($0) }))
-      }
+    private func pickerView(_ model: Model) -> UIView {
+      let state = NativeValue.constant(model)
+      return ComposerAttachmentPickers(
+        isImporting: state.files, isPickingPhotos: state.photos,
+        loaded: { model.results.append($0) }
+      ).makeView(in: .init())
     }
 
     private func wait(_ screen: InProcessWindow, until condition: () -> Bool) async -> Bool {
@@ -41,7 +39,7 @@
       let model = Model()
       model.files = true
       let screen = try InProcessWindow(
-        Host(model: model), width: CGFloat(width), height: 740,
+        view: pickerView(model), width: CGFloat(width), height: 740,
         horizontalSizeClass: width < 600 ? .compact : .regular)
       defer { screen.close() }
       func picker() async throws -> UIDocumentPickerViewController {
@@ -80,7 +78,7 @@
     func photos() async throws {
       let model = Model()
       let screen = try InProcessWindow(
-        Host(model: model), width: 930, height: 740, horizontalSizeClass: .regular)
+        view: pickerView(model), width: 930, height: 740, horizontalSizeClass: .regular)
       defer { screen.close() }
       await screen.settle()
       #expect(screen.views(ComposerAttachmentPickerPresenter.Anchor.self).isEmpty)

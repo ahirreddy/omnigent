@@ -1,31 +1,19 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
-  struct MobileTabStripGroup: UIViewRepresentable {
+  struct MobileTabStripGroup {
     let section: TabStripSection
     let tabs: [TabItemState]
     let scope: UUID
     let pinned: Bool
-
-    func makeUIView(context: Context) -> MobileTabStripList { MobileTabStripList() }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: MobileTabStripList, context: Context)
-      -> CGSize?
-    {
-      CGSize(width: proposal.width ?? uiView.bounds.width, height: TabMetrics.height)
-    }
-
-    func updateUIView(_ list: MobileTabStripList, context: Context) {
-      list.update(self, environment: context.environment)
-    }
   }
 
   final class MobileTabStripList: UICollectionView, UICollectionViewDelegateFlowLayout,
     UIGestureRecognizerDelegate
   {
     private(set) var group: MobileTabStripGroup?
-    private var environment = EnvironmentValues()
+    private var environment = NativeViewContext()
     private var ordered: [String] = []
     private var tabs: [String: TabItemState] = [:]
     private var widths = (selected: TabMetrics.maxWidth, other: TabMetrics.maxWidth)
@@ -69,13 +57,10 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func update(_ next: MobileTabStripGroup, environment: EnvironmentValues) {
-      let selectedChanged = group?.section.activeID != next.section.activeID
+    func update(_ next: MobileTabStripGroup, environment: NativeViewContext) {
+      let oldSelection = group?.section.activeID.flatMap { tabs[$0]?.id }
       let tabsChanged = group?.tabs != next.tabs
-      if self.environment.usesPhoneTabMenu != environment.usesPhoneTabMenu {
-        measuredWidth = nil
-        revealSelection = true
-      }
+      let compactChanged = self.environment.usesPhoneTabMenu != environment.usesPhoneTabMenu
       group = next
       self.environment = environment
       if isScrollEnabled == next.pinned { isScrollEnabled = !next.pinned }
@@ -88,19 +73,18 @@
         }
         tabs = byID
         if ids != ordered {
-          let activeWasMissing = next.section.activeID.map { !ordered.contains($0) } == true
           ordered = ids
           var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
           snapshot.appendSections([0])
           snapshot.appendItems(ids)
           measuredWidth = nil
-          revealSelection = revealSelection || activeWasMissing
           source.apply(snapshot, animatingDifferences: false)
         }
       }
-      if selectedChanged {
+      let selection = next.section.activeID.flatMap { tabs[$0]?.id }
+      if !next.pinned && (selection != oldSelection || compactChanged) {
         measuredWidth = nil
-        revealSelection = true
+        revealSelection = selection != nil
       }
       updateWidths()
       for path in indexPathsForVisibleItems {
@@ -108,7 +92,7 @@
           configure(cell, id: id)
         }
       }
-      setNeedsLayout()
+      if revealSelection { setNeedsLayout() }
     }
 
     private func updateWidths() {

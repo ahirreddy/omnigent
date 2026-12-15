@@ -7,7 +7,7 @@ import Testing
 #if os(macOS)
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import AppKit
 
   @testable import OmnigentUITestSupport
 #endif
@@ -63,12 +63,13 @@ struct CanvasQuickViewTests {
     }
 
     private func page(_ state: CanvasViewState, _ actions: CanvasActions)
-      -> OffscreenWindow<AnyView>
+      -> OffscreenWindow<NSView>
     {
-      transcriptScreen(
+      OffscreenWindow(
         CanvasView(
           state: state, actions: actions,
-          quickView: { id in AnyView(Text("Chat of \(id)")) }),
+          quickView: { id in NSTextField(labelWithString: "Chat of \(id)") }
+        ).makeView(),
         width: 1100, height: 700)
     }
 

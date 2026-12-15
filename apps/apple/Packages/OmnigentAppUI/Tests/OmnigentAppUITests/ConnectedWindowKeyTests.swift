@@ -1,11 +1,11 @@
 import AppKit
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -29,6 +29,35 @@ extension ConnectedWindowFlowTests {
   private func pressPinned(_ digit: String, keyCode: UInt16, in mounted: Mounted) throws -> Bool {
     try pressShortcut(
       mounted.screen, keyCode: keyCode, characters: digit, modifiers: [.command, .control])
+  }
+
+  @Test("The recent-session picker updates in place and cancels when its window loses focus")
+  func recentSessionsOverlay() async throws {
+    let mounted = try await mounted(pinnedServer())
+    defer { mounted.screen.close() }
+    let switcher = mounted.view.recentSessionsSwitching
+    defer { switcher.stop() }
+    var context = NativeViewContext()
+    let preferences = try scratchDefaults()
+    context.settingsDefaults = preferences
+    context.presentationAnchor = mounted.screen.host
+    switcher.update(&context, window: mounted.view)
+    let account = try #require(mounted.session.connection.connectedServer?.accountId)
+    #expect(RecentSessionVisits.read(account: account, defaults: preferences).first == "conv_a")
+    let chooser = try #require(context.paletteRecentSessions?.choose)
+    chooser()
+    let identifier = "recent-sessions-switcher"
+    func overlay() -> NSView? {
+      mounted.screen.drawnViews.first { $0.accessibilityIdentifier() == identifier }
+    }
+    try await settle(mounted.screen, until: "the recent sessions") { overlay() != nil }
+    let panel = try #require(overlay())
+    context.recentSessions?.step(1)
+    #expect(overlay() === panel)
+    NotificationCenter.default.post(
+      name: NSWindow.didResignKeyNotification, object: mounted.screen.window)
+    #expect(overlay() == nil)
+    #expect(mounted.selection.page == .session("conv_a"))
   }
 
   @Test("Control-Command-digit opens the sidebar's session in that place, pins first")

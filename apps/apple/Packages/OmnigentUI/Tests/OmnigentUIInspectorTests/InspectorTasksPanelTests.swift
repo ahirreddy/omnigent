@@ -1,5 +1,5 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
 import Testing
 
 @testable import OmnigentUIComponents
@@ -9,6 +9,8 @@ import Testing
   import OmnigentViewTesting
   import OmnigentViewTextReading
   @testable import OmnigentUITestSupport
+#else
+  import UIKit
 #endif
 
 /// The Tasks tab as the web's `TasksPanel` draws it.
@@ -102,8 +104,8 @@ struct InspectorTasksPanelTests {
     #expect(TaskStyle.symbol(.stop) == "stop.fill")
     #expect(TaskStyle.symbol(.retry) == "arrow.counterclockwise")
     #expect(TaskStyle.symbol(.run) == "play.fill")
-    #expect(TaskStyle.tint(.needsInput) == .system(.pink))
-    #expect(TaskStyle.segment(.done) == .system(.green))
+    #expect(TaskStyle.tint(.needsInput) == .system(.systemPink))
+    #expect(TaskStyle.segment(.done) == .system(.systemGreen))
   }
 
   #if os(macOS)
@@ -112,7 +114,7 @@ struct InspectorTasksPanelTests {
     }
 
     private func screen(_ state: TasksPanelState, calls: Calls, taskToShow: String? = nil)
-      -> OffscreenWindow<TasksPanel>
+      -> OffscreenWindow<NSView>
     {
       SystemSideEffects.reset()
       let content = TasksPanelContent(
@@ -121,7 +123,7 @@ struct InspectorTasksPanelTests {
         stop: { calls.log.append("stop") }, continuePlan: { calls.log.append("continue") },
         showInChat: { calls.log.append("chat \($0)") }, retry: { calls.log.append("retry") },
         shown: { calls.log.append("shown") })
-      return OffscreenWindow(TasksPanel(content: content), width: 420, height: 640)
+      return OffscreenWindow(TasksPanel(content: content).makeView(), width: 420, height: 640)
     }
 
     @Test("A plan shows its name, summary, and each task's state and line")
@@ -138,6 +140,13 @@ struct InspectorTasksPanelTests {
       #expect(try shown.shows("Can't start"))
       #expect(try shown.shows("Update the docs failed"))
       #expect(try shown.shows("Updated"))
+      let header = try #require(shown.allViews.compactMap { $0 as? MacTaskHeaderCell }.first)
+      let stop = try #require(
+        header.subviews.first {
+          $0.accessibilityIdentifier() == "tasks-plan-stop"
+        } as? NSButton)
+      try shown.click(stop)
+      #expect(calls.log == ["stop"])
     }
 
     @Test("A stopping run shows Stopping in Stop's place, and nothing to press")
@@ -152,7 +161,7 @@ struct InspectorTasksPanelTests {
       defer { running.close() }
       #expect(try !running.shows("Stopping\u{2026}"))
       // The only button missing is Stop's.
-      let buttons = { (screen: OffscreenWindow<TasksPanel>) in
+      let buttons = { (screen: OffscreenWindow<NSView>) in
         screen.allViews.filter { $0 is NSButton }.count
       }
       #expect(buttons(shown) == buttons(running) - 1)
@@ -192,3 +201,93 @@ struct InspectorTasksPanelTests {
     }
   #endif
 }
+
+#if os(macOS)
+  extension InspectorTasksPanelTests {
+    private func headerSource(_ plan: TaskListState, calls: Calls, reason: String? = nil)
+      -> InspectorTaskList
+    {
+      var content = TasksPanelContent(
+        state: .loaded(plan), stop: { calls.log.append("stop") },
+        continuePlan: { calls.log.append("continue") })
+      content.graph = WorkflowGraphState(steps: [], edges: [], rows: 0, columns: 0)
+      content.saveAsWorkflow = WorkflowSaveSource(
+        initialName: plan.planName ?? "", disabledReason: reason, save: { _ in })
+      return InspectorTaskList(
+        list: plan, content: content,
+        rows: InspectorTaskRows(plan.rows, expanded: [], showsWorkflows: false),
+        jump: nil, expanded: [], select: { calls.log.append($0) }, toggle: { _ in },
+        openGraph: { calls.log.append("graph") }, saveWorkflow: { calls.log.append("save") })
+    }
+
+    @Test("The retained plan controls use the latest actions, run state and save restriction")
+    func headerActions() throws {
+      let cell = MacTaskHeaderCell()
+      let old = Calls()
+      let calls = Calls()
+      var plan = Self.plan
+      func show(_ calls: Calls, reason: String? = nil) {
+        cell.show(
+          headerSource(plan, calls: calls, reason: reason), environment: NativeViewContext(),
+          width: 420)
+      }
+      func control(_ id: String) -> NSView? {
+        cell.subviews.first { $0.accessibilityIdentifier() == id }
+      }
+      show(old, reason: "Already saved")
+      let button = try #require(control("tasks-plan-stop") as? NSButton)
+      let graph = try #require(control("tasks-plan-graph") as? NSButton)
+      let menu = try #require((control("tasks-plan-menu") as? NSPopUpButton)?.menu)
+      let save = try #require(menu.items.last)
+      let progress = try #require(control("tasks-progress") as? MacTaskProgressView)
+      let first = try #require(progress.buttons.first)
+      #expect(!save.isEnabled)
+      #expect(save.toolTip == "Already saved")
+      show(calls, reason: "Already saved")
+      #expect(graph.accessibilityPerformPress())
+      #expect(first.accessibilityPerformPress())
+      plan.isStopping = true
+      show(calls)
+      #expect(control("tasks-plan-stop") == nil)
+      #expect(control("tasks-plan-stopping") != nil)
+      plan.isStopping = false
+      plan.canStop = false
+      plan.canContinue = true
+      show(calls)
+      #expect(control("tasks-plan-continue") === button)
+      #expect(progress.buttons.first === first)
+      #expect(save.isEnabled && save.toolTip == nil)
+      #expect(button.accessibilityPerformPress())
+      menu.performActionForItem(at: 1)
+      #expect(old.log.isEmpty)
+      #expect(calls.log == ["graph", "build", "continue", "save"])
+    }
+
+    @Test(
+      "The plan wraps above the controls in a narrow inspector and follows the reading direction")
+    func headerLayout() throws {
+      let cell = MacTaskHeaderCell()
+      let source = headerSource(Self.plan, calls: Calls())
+      var environment = NativeViewContext()
+      cell.show(source, environment: environment, width: 480)
+      func control(_ id: String) throws -> NSView {
+        try #require(cell.subviews.first { $0.accessibilityIdentifier() == id })
+      }
+      let title = try control("tasks-plan-name")
+      let run = try control("tasks-plan-stop")
+      let menu = try control("tasks-plan-menu")
+      let summary = try control("tasks-summary")
+      let progress = try control("tasks-progress")
+      let wideHeight = summary.frame.height
+      #expect(run.frame.maxX <= menu.frame.minX)
+      cell.measure(width: 160)
+      #expect(title.frame.maxY <= run.frame.minY)
+      #expect(summary.frame.height > wideHeight)
+      environment.layoutDirection = .rightToLeft
+      cell.show(source, environment: environment, width: 160)
+      #expect(menu.frame.maxX <= run.frame.minX)
+      #expect(run.frame.maxY <= summary.frame.minY)
+      #expect(summary.frame.maxY <= progress.frame.minY)
+    }
+  }
+#endif

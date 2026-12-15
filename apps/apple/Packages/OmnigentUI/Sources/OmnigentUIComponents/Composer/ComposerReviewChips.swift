@@ -1,4 +1,11 @@
-public import SwiftUI
+import Foundation
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// A local review comment attached to the draft, as the web's `ComposerLocalReviewChips` shows
 /// it.
@@ -42,49 +49,35 @@ nonisolated public struct ComposerReviewComment: Hashable, Sendable, Identifiabl
 
 /// The attached local review comments: each opens its comment in the pull request's Changes
 /// tab, shows the comment on hover, and deletes it with its ×.
-struct ComposerReviewChips: View {
+struct ComposerReviewChips {
   let comments: [ComposerReviewComment]
   let open: (@MainActor (String) -> Void)?
   let delete: (@MainActor (String) -> Void)?
 
-  var body: some View {
-    ScrollView(.horizontal) {
-      HStack(spacing: Theme.Spacing.small) {
-        ForEach(comments) { comment in
-          HStack(spacing: Theme.Spacing.extraSmall) {
-            Button {
-              open?(comment.id)
-            } label: {
-              Label(comment.label, systemImage: "text.bubble")
-                .font(.caption)
-                .lineLimit(1)
-                .truncationMode(.middle)
-            }
-            .buttonStyle(.borderless)
-            .help("\(comment.detail)\n\(comment.body)")
-            .accessibilityLabel("Open local review comment \(comment.label)")
-            if let delete {
-              Button(
-                "Delete local review comment \(comment.label)", systemImage: "xmark.circle.fill"
-              ) {
-                delete(comment.id)
-              }
-              .labelStyle(.iconOnly)
-              .buttonStyle(.borderless)
-              .foregroundStyle(.secondary)
-              .help("Delete comment")
-            }
-          }
-          .frame(maxWidth: 260)
-          .padding(.horizontal, Theme.Spacing.small)
-          .padding(.vertical, Theme.Spacing.extraSmall)
-          .cardSurface(cornerRadius: Theme.Radius.medium)
-          .accessibilityElement(children: .contain)
-          .accessibilityIdentifier("composer-review-comment-\(comment.id)")
-        }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let list = NativeStack(
+      .horizontal, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.tiny))
+    for comment in comments {
+      let chip = NativeStack(
+        .horizontal, spacing: Theme.Spacing.extraSmall,
+        insets: .init(horizontal: Theme.Spacing.small, vertical: Theme.Spacing.extraSmall))
+      chip.backdrop = ThemeBackdrop(.card(), in: context, radius: Theme.Radius.medium)
+      let button = ContentAction(comment.label, symbol: "text.bubble", in: context) {
+        open?(comment.id)
       }
-      .padding(Theme.Spacing.tiny)
+      button.explain("\(comment.detail)\n\(comment.body)")
+      button.describeContent("Open local review comment \(comment.label)")
+      chip.append(button, fixed: min(214, button.contentSizeThatFits().width))
+      if let delete {
+        let remove = ContentAction(
+          "Delete local review comment \(comment.label)", symbol: "xmark.circle.fill",
+          iconOnly: true, in: context
+        ) { delete(comment.id) }
+        remove.explain("Delete comment")
+        chip.append(remove)
+      }
+      list.append(chip.named("composer-review-comment-\(comment.id)"))
     }
-    .scrollIndicators(.never)
+    return NativeScrollPane(content: list, axis: .horizontal)
   }
 }

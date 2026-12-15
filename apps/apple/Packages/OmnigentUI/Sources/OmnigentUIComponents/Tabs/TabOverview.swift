@@ -1,4 +1,10 @@
-public import SwiftUI
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 extension TabsState {
   /// Matching cards keep their strip order so a search can also be used to rearrange them.
@@ -35,36 +41,27 @@ extension TabsState {
   }
 }
 
-/// The strip's overview menu: every tab (the selected one checked), Show All Tabs, and the
-/// recently closed tabs.
-struct TabOverviewMenu: View {
-  let state: TabsState
-  let actions: TabActions
-  let showAll: () -> Void
+#if os(iOS)
+  typealias TabOverviewMenu = MobileTabOverviewMenu
 
-  var body: some View {
-    #if os(iOS)
-      MobileTabOverviewMenu(state: state, actions: actions, showAll: showAll)
-        .frame(width: TabMetrics.touchTarget, height: TabMetrics.touchTarget)
-        .padding(.horizontal, (22 - TabMetrics.touchTarget) / 2)
-        .padding(.vertical, (26 - TabMetrics.touchTarget) / 2)
-    #else
-      MacTabOverviewMenu(state: state, actions: actions, showAll: showAll)
-        .frame(width: 22, height: 26)
-    #endif
+  extension TabGridOverview: NativeControlConfiguration {
+    typealias Coordinator = Void
+    typealias Control = MobileTabOverviewController
+
+    func makeControl(context: Context) -> Control { Control() }
+    func refresh(_ control: Control, context: Context) {
+      control.show(self, environment: context.environment)
+    }
   }
-}
+#else
+  typealias TabOverviewMenu = MacTabOverviewMenu
+#endif
 
-/// Every tab as a list: select, close (swipe or the close button), reorder, and open a new tab.
-/// The Mac shows it from Show All Tabs; iPhone and iPad show ``TabGridOverview`` instead.
-public struct TabOverviewSheet: View {
+/// The searchable collection, available as a page as well as a presented overview.
+public struct TabOverviewSheet {
   private let state: TabsState
   private let actions: TabActions
   private let dismiss: @MainActor () -> Void
-
-  #if !os(macOS)
-    @State private var query = ""
-  #endif
 
   /// Creates the sheet.
   /// - Parameters:
@@ -79,110 +76,23 @@ public struct TabOverviewSheet: View {
     self.dismiss = dismiss
   }
 
-  private var matches: [TabItemState] {
-    #if os(macOS)
-      state.tabs
-    #else
-      state.overviewTabs(matching: query)
-    #endif
+  /// Creates the searchable tab collection.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let slot = NativeSlot()
+    update(slot, in: context)
+    return slot
   }
 
-  /// The sheet.
-  public var body: some View {
+  /// Updates the collection while preserving its search and selection.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    guard let slot = view as? NativeSlot else { return }
     #if os(macOS)
-      MacTabOverviewCollection(state: state, actions: actions, dismiss: dismiss)
-        .frame(minWidth: 420, minHeight: 420)
+      slot.mount(
+        MacTabOverviewCollection(state: state, actions: actions, dismiss: dismiss), in: context)
     #else
-      NavigationStack {
-        overviewList
-          .overlay {
-            if state.tabs.isEmpty && (state.recentlyClosed.isEmpty || actions.reopenClosed == nil) {
-              ContentUnavailableView(
-                "No Tabs", systemImage: "square.on.square",
-                description: Text("Open a session from the sidebar, or start a new tab."))
-            }
-          }
-          .searchable(text: $query, prompt: "Search tabs")
-          .navigationTitle("Tabs")
-          .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-              Button("Done", action: dismiss)
-                .accessibilityIdentifier("tab-overview-done")
-            }
-          }
-      }
-      .accessibilityIdentifier("tab-overview-sheet")
+      slot.mount(TabGridOverview(state: state, actions: actions, dismiss: dismiss), in: context)
     #endif
   }
-
-  #if !os(macOS)
-    private var overviewList: some View {
-      List {
-        Section {
-          ForEach(matches) { tab in row(tab) }
-            .onMove { from, to in move(from: from, to: to) }
-          Button("New Tab", systemImage: "plus") {
-            actions.newTab()
-            dismiss()
-          }
-          .accessibilityIdentifier("tab-overview-new")
-        }
-        if let reopen = actions.reopenClosed, !state.recentlyClosed.isEmpty {
-          Section("Recently Closed") {
-            ForEach(state.recentlyClosed.prefix(10)) { tab in
-              ClosedTabRow(tab: tab, reopen: actions.reopenTab, dismiss: dismiss)
-            }
-            Button("Reopen Closed Tab", systemImage: "arrow.uturn.backward") {
-              reopen()
-              dismiss()
-            }
-          }
-        }
-      }
-    }
-
-    private func row(_ tab: TabItemState) -> some View {
-      Button {
-        actions.select(tab.id)
-        dismiss()
-      } label: {
-        HStack(spacing: Theme.Spacing.medium) {
-          TabIcon(tab: tab, isSelected: tab.id == state.selectedID)
-          VStack(alignment: .leading, spacing: 2) {
-            Text(tab.displayTitle).lineLimit(1)
-            Text(Self.detail(tab))
-              .font(.caption)
-              .foregroundStyle(.secondary)
-              .lineLimit(1)
-          }
-          Spacer(minLength: 0)
-          if tab.isPinned {
-            Image(systemName: "pin.fill").font(.caption).foregroundStyle(.secondary)
-              .accessibilityLabel("Pinned")
-          }
-          TabStatusMark(status: tab.status)
-          if tab.id == state.selectedID {
-            Image(systemName: "checkmark").foregroundStyle(.primary)
-              .accessibilityLabel("Selected")
-          }
-        }
-        .contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-      .swipeActions {
-        if tab.isClosable {
-          Button("Close", systemImage: "xmark", role: .destructive) { actions.close(tab.id) }
-        }
-      }
-      .contextMenu {
-        TabContextMenu(
-          tab: tab, actions: actions, canCloseToRight: state.unpinned.last?.id != tab.id,
-          isSplit: state.split != nil, numberedPanes: state.numberedPanes)
-      }
-      .accessibilityIdentifier("tab-overview-row-\(tab.id)")
-    }
-
-  #endif
 
   /// The row's second line: the pane in a split window, the live state ("Needs you",
   /// "Running"), then the subtitle (the agent and project) or the kind.
@@ -195,7 +105,7 @@ public struct TabOverviewSheet: View {
 
   /// A row of the list was dragged to `destination`.
   func move(from source: IndexSet, to destination: Int) {
-    if let move = Self.move(from: source, to: destination, visible: matches, in: state.tabs) {
+    if let move = Self.move(from: source, to: destination, visible: state.tabs, in: state.tabs) {
       actions.move(move.id, move.index)
     }
   }
@@ -230,14 +140,10 @@ public struct TabOverviewSheet: View {
   }
 }
 
-/// A toolbar button that opens the tab overview (``View/tabOverview(isPresented:state:actions:)``),
-/// with the tab count, for widths without a strip.
-public struct TabSwitcherButton: View {
+/// A tab-count button for widths without a strip.
+public struct TabSwitcherButton {
   private let state: TabsState
   private let actions: TabActions
-  /// Shown by the button itself where no window presenter is set (the gallery).
-  @State private var isPresented = false
-  @Environment(\.tabOverviewPresenter) private var presenter
 
   /// Creates the button.
   /// - Parameters:
@@ -248,40 +154,41 @@ public struct TabSwitcherButton: View {
     self.actions = actions
   }
 
-  /// The button.
-  public var body: some View {
-    Button {
-      if let open = presenter?.open { open() } else { isPresented = true }
-    } label: {
-      // The count in the symbol, so the bar keeps it visible instead of folding it away.
-      Label("Tabs (\(state.tabs.count))", systemImage: Self.symbol(count: state.tabs.count))
-        .labelStyle(.iconOnly)
+  /// Creates a button that opens this window’s tab overview.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let anchor = TabOverviewAnchor()
+    let button = ContentAction(
+      label, symbol: symbol, iconOnly: true, in: context
+    ) { [weak anchor] in
+      anchor?.open()
     }
-    .help("Show all tabs")
-    .accessibilityIdentifier("tab-switcher")
-    .tabOverview(isPresented: $isPresented, state: state, actions: actions)
+    button.addSubview(anchor)
+    button.identify("tab-switcher")
+    button.explain("Show all tabs")
+    anchor.show(state: state, actions: actions, in: context)
+    return button
   }
+
+  /// Refreshes the count and overview actions.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    guard let button = view as? ContentAction else { return }
+    let anchor = view.subviews.compactMap { $0 as? TabOverviewAnchor }.first
+    anchor?.show(state: state, actions: actions, in: context)
+    button.isEnabled = context.isEnabled
+    #if os(macOS)
+      button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
+      button.setAccessibilityLabel(label)
+    #else
+      button.configuration?.image = UIImage(systemName: symbol)
+      button.accessibilityLabel = label
+    #endif
+  }
+
+  private var label: String { "Tabs (\(state.tabs.count))" }
+  private var symbol: String { Self.symbol(count: state.tabs.count) }
 
   /// `3.square` for 1 to 50 tabs, else the generic tabs symbol.
   static func symbol(count: Int) -> String {
     (1...50).contains(count) ? "\(count).square" : "square.on.square"
-  }
-}
-
-private struct ClosedTabRow: View {
-  let tab: TabItemState
-  let reopen: (@MainActor (String) -> Void)?
-  var dismiss: (@MainActor () -> Void)?
-
-  var body: some View {
-    if let reopen {
-      Button(tab.displayTitle, systemImage: tab.kind.systemImage) {
-        reopen(tab.id)
-        dismiss?()
-      }
-      .accessibilityIdentifier("reopen-tab-\(tab.id)")
-    } else {
-      Label(tab.displayTitle, systemImage: tab.kind.systemImage)
-    }
   }
 }

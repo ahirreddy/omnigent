@@ -1,4 +1,4 @@
-import SwiftUI
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
@@ -14,7 +14,7 @@ struct NewTabPageStyle: Equatable {
   let borderWidth: CGFloat
   let rtl: Bool
 
-  init(_ values: EnvironmentValues) {
+  init(_ values: NativeViewContext) {
     #if os(macOS)
       let heading = NSFont.preferredFont(forTextStyle: .title2)
       let callout = NSFont.preferredFont(forTextStyle: .callout)
@@ -22,7 +22,7 @@ struct NewTabPageStyle: Equatable {
       caption = .preferredFont(forTextStyle: .caption1)
     #else
       let traits = UITraitCollection(
-        preferredContentSizeCategory: UIContentSizeCategory(values.dynamicTypeSize))
+        preferredContentSizeCategory: values.dynamicTypeSize.category)
       let heading = UIFont.preferredFont(forTextStyle: .title2, compatibleWith: traits)
       let callout = UIFont.preferredFont(forTextStyle: .callout, compatibleWith: traits)
       body = .preferredFont(forTextStyle: .body, compatibleWith: traits)
@@ -30,12 +30,12 @@ struct NewTabPageStyle: Equatable {
     #endif
     title = .systemFont(ofSize: heading.pointSize, weight: .semibold)
     label = .systemFont(ofSize: callout.pointSize, weight: .medium)
-    primary = PlatformColor(ThemeColor.primary.resolve(in: values))
-    secondary = PlatformColor(Theme.secondary.resolve(in: values))
-    surface = PlatformColor(ThemeColor.surface.resolve(in: values))
-    border = PlatformColor(ThemeColor.border.resolve(in: values))
+    primary = ThemeColor.primary.resolve(in: values)
+    secondary = Theme.secondary.resolve(in: values)
+    surface = ThemeColor.surface.resolve(in: values)
+    border = ThemeColor.border.resolve(in: values)
     borderWidth = values.colorSchemeContrast == .increased ? 1.5 : 0.5
-    hover = PlatformColor(ThemeColor.hover.resolve(in: values))
+    hover = ThemeColor.hover.resolve(in: values)
     rtl = values.layoutDirection == .rightToLeft
   }
 }
@@ -84,9 +84,11 @@ struct NativeNewTabPage {
 }
 
 #if os(macOS)
-  extension NativeNewTabPage: NSViewRepresentable {
-    func makeNSView(context: Context) -> NewTabPageScroll { NewTabPageScroll() }
-    func updateNSView(_ scroll: NewTabPageScroll, context: Context) {
+  extension NativeNewTabPage: NativeControlConfiguration {
+    typealias Coordinator = Void
+    typealias Control = NewTabPageScroll
+    func makeControl(context: Context) -> NewTabPageScroll { NewTabPageScroll() }
+    func refresh(_ scroll: NewTabPageScroll, context: Context) {
       scroll.show(self, style: NewTabPageStyle(context.environment))
     }
   }
@@ -117,9 +119,11 @@ struct NativeNewTabPage {
     }
   }
 #else
-  extension NativeNewTabPage: UIViewRepresentable {
-    func makeUIView(context: Context) -> NewTabPageScroll { NewTabPageScroll() }
-    func updateUIView(_ scroll: NewTabPageScroll, context: Context) {
+  extension NativeNewTabPage: NativeControlConfiguration {
+    typealias Coordinator = Void
+    typealias Control = NewTabPageScroll
+    func makeControl(context: Context) -> NewTabPageScroll { NewTabPageScroll() }
+    func refresh(_ scroll: NewTabPageScroll, context: Context) {
       scroll.show(self, style: NewTabPageStyle(context.environment))
     }
   }

@@ -1,8 +1,7 @@
 import AppKit
 import OmnigentPlatform
-import SwiftUI
 
-struct NotificationSettingsForm: NSViewRepresentable {
+struct NotificationSettingsForm {
   struct PermissionAction {
     let title: String
     let enabled: Bool
@@ -11,21 +10,25 @@ struct NotificationSettingsForm: NSViewRepresentable {
 
   let permission: String
   let permissionAction: PermissionAction?
-  @Binding var turnEnded: Bool
-  @Binding var asksForInput: Bool
-  @Binding var runnerOffline: Bool
-  @Binding var playSound: Bool
-  @Binding var sound: String
+  @NativeValue var turnEnded: Bool
+  @NativeValue var asksForInput: Bool
+  @NativeValue var runnerOffline: Bool
+  @NativeValue var playSound: Bool
+  @NativeValue var sound: String
   let choices: [String]
   let error: String?
 
-  func makeNSView(context: Context) -> Form { Form() }
-
-  func updateNSView(_ form: Form, context: Context) {
-    form.apply(self, in: context.environment)
-  }
-
   final class Form: NSScrollView {
+    var owner: NotificationSettingsTab?
+    private let observation = NativeObservation()
+
+    func update(in context: NativeViewContext) {
+      observation.observe { [weak self] in
+        guard let self, let owner else { return }
+        apply(owner.model, in: context)
+      }
+    }
+
     private let permission = NSTextField(labelWithString: "")
     private let authorization = NSButton(title: "", target: nil, action: nil)
     private let actionRow = NSStackView()
@@ -108,7 +111,7 @@ struct NotificationSettingsForm: NSViewRepresentable {
       reveal.revealIfMounted()
     }
 
-    func apply(_ model: NotificationSettingsForm, in environment: EnvironmentValues) {
+    func apply(_ model: NotificationSettingsForm, in environment: NativeViewContext) {
       self.model = model
       if permission.stringValue != model.permission { permission.stringValue = model.permission }
       if let action = model.permissionAction {
@@ -141,7 +144,9 @@ struct NotificationSettingsForm: NSViewRepresentable {
       case turnEnded: model.turnEnded = enabled
       case asksForInput: model.asksForInput = enabled
       case runnerOffline: model.runnerOffline = enabled
-      case playSound: model.playSound = enabled
+      case playSound:
+        model.playSound = enabled
+        sounds.isEnabled = sender.isEnabled && enabled && !model.choices.isEmpty
       default: break
       }
     }

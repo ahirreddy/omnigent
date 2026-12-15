@@ -1,6 +1,6 @@
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   import UIKit
 
@@ -25,7 +25,7 @@
             TranscriptFixture.user("question"), thought("Review **the first plan**."),
             TranscriptFixture.answer("answer", "The inputs match.", responseID: "reply"),
           ]))
-      let screen = try await collectionScreen(conversation, renderer: .textKit)
+      let screen = try await collectionScreen(conversation)
       defer { screen.window.close() }
       let fold = try #require(screen.window.views(TranscriptCollectionFoldView.self).first)
       fold.button.sendActions(for: .primaryActionTriggered)
@@ -41,11 +41,18 @@
       #expect(button.accessibilityValue == "Expanded")
       #expect(reasoning.height > compact)
       #expect(screen.controller.disclosures.madeChoice("reasoning-thought") == true)
+      let field = try #require(
+        reasoning.subviews.compactMap { $0 as? MessageTextSelectionView }.first)
+      #expect(field.text == "Review the first plan.")
       conversation.state.rows[1] = thought("Review the [updated plan](https://example.com/plan).")
       conversation.state.revision += 1
       await screen.settle()
       #expect(screen.window.views(MobileReasoningFold.self).first === reasoning)
       #expect(reasoning.toggle === button)
+      #expect(field.superview === reasoning && field.text == "Review the updated plan.")
+      #expect(
+        MessageTextDocument.links(in: field.textStorage).first?.url.absoluteString
+          == "https://example.com/plan")
       fold.button.sendActions(for: .primaryActionTriggered)
       await screen.settle()
       fold.button.sendActions(for: .primaryActionTriggered)
@@ -65,14 +72,27 @@
             thought("Checking the first input.", streaming: true),
           ]))
       conversation.state.header.status = .running
-      let screen = try await collectionScreen(conversation, renderer: .textKit)
+      let screen = try await collectionScreen(conversation)
       defer { screen.window.close() }
       let reasoning = try #require(screen.window.views(MobileReasoningFold.self).first)
       let button = reasoning.toggle
       #expect(button.accessibilityLabel == ReasoningRowView.title(isStreaming: true, duration: nil))
       #expect(button.accessibilityValue == "Expanded")
+      let field = try #require(
+        reasoning.subviews.compactMap { $0 as? MessageTextSelectionView }.first)
+      let initialHeight = reasoning.height
+      let selection = NSRange(location: 0, length: 8)
+      field.selectedRange = selection
+      conversation.state.rows[1] = thought(
+        "Checking the first input.\n\nReview **the second**.", streaming: true)
+      conversation.state.revision += 1
+      await screen.settle()
+      #expect(field.superview === reasoning && reasoning.height > initialHeight)
+      #expect(field.textStorage.string.contains("Review the second."))
+      #expect(field.selectedRange == selection)
       button.sendActions(for: .primaryActionTriggered)
       await screen.settle()
+      #expect(field.superview == nil)
       conversation.state.rows[1] = thought("The second input matches.", streaming: true)
       conversation.state.revision += 1
       await screen.settle()

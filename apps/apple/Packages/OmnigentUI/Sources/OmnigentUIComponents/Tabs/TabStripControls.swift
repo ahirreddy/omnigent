@@ -1,22 +1,20 @@
-public import SwiftUI
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// New Tab, the tab overview menu and the tabs' issue: after the tabs in a strip of their own, or
 /// beside the titlebar's trailing items when the strip sits in the titlebar.
-public struct TabStripControls: View {
-  private let state: TabsState
-  private let actions: TabActions
-  private var showsTabSwitcher = false
-
+public struct TabStripControls {
+  let state: TabsState
+  let actions: TabActions
   #if os(iOS)
-    private var usesMoreMenu = false
-    private var session: ConversationToolbarItems?
-    @Environment(\.tabOverviewPresenter) private var presenter
-  #endif
-  @State private var showsOverview = false
-  @AppStorage(PreferredTerminal.key) private var preferredTerminal: String?
-  @Environment(\.locale) private var locale
-  #if os(macOS)
-    @State private var showsArrangement = false
+    var showsTabSwitcher = false
+    var usesMoreMenu = false
+    var session: ConversationToolbarItems?
   #endif
 
   /// Creates the controls.
@@ -28,99 +26,16 @@ public struct TabStripControls: View {
     self.actions = actions
   }
 
-  /// The controls.
-  public var body: some View {
-    #if os(macOS)
-      let source = arranger
-      MacTabStripControls(
-        overview: MacTabOverviewMenu(state: state, actions: actions) { showsOverview = true },
-        entries: launcherEntries, arrange: source.map { _ in { showsArrangement = true } }
-      )
-      .background {
-        if showsArrangement, let source {
-          MacPaneEditorSheet(source: source, dismissed: { showsArrangement = false })
-            .frame(width: 0, height: 0)
-        }
-      }
-      .tabOverview(isPresented: $showsOverview, state: state, actions: actions)
-    #else
-      if usesMoreMenu {
-        PhoneSessionMenu(items: session) {
-          Section {
-            Button("Show All Tabs (\(state.tabs.count))", systemImage: "square.on.square") {
-              if let open = presenter?.open { open() } else { showsOverview = true }
-            }
-            .accessibilityIdentifier("tab-switcher")
-            if let arranger {
-              arranger
-            } else if let toggle = actions.toggleSplit {
-              Button(
-                state.split == nil ? "Show Split View" : "Hide Split View",
-                systemImage: "rectangle.split.2x1", action: toggle
-              )
-              .accessibilityIdentifier("tab-toggle-split")
-            }
-            if let issue = state.issue { Label(issue, systemImage: "exclamationmark.triangle") }
-          }
-          if let selected = state.selected {
-            Menu("Tab Actions", systemImage: "rectangle.on.rectangle") {
-              TabContextMenu(
-                tab: selected, actions: actions,
-                canCloseToRight: state.unpinned.last?.id != selected.id,
-                isSplit: state.split != nil, numberedPanes: state.numberedPanes)
-            }
-          }
-          additionalTabActions
-        }
-        .tabOverview(isPresented: $showsOverview, state: state, actions: actions)
-      } else {
-        compactControls
-      }
-    #endif
+  /// Creates the overview, launcher and layout controls.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let view = TabStripButtons()
+    view.show(self, in: context)
+    return view
   }
 
-  #if os(iOS)
-    private var compactControls: some View {
-      HStack(spacing: Theme.Spacing.extraSmall) {
-        if showsTabSwitcher {
-          TabSwitcherButton(state: state, actions: actions)
-            .contextMenu { quickTabActions }
-        } else {
-          NewTabButton(actions: actions)
-        }
-        if let arranger {
-          arranger
-        } else if let toggle = actions.toggleSplit {
-          let title = state.split == nil ? "Show Split View" : "Hide Split View"
-          Button(action: toggle) {
-            Image(systemName: "rectangle.split.2x1")
-              .frame(width: 26, height: 26)
-              .contentShape(Rectangle())
-          }
-          .buttonStyle(.plain)
-          .foregroundStyle(.secondary)
-          .hoverHighlight()
-          .help(title)
-          .accessibilityLabel(title)
-          .accessibilityIdentifier("tab-toggle-split")
-        }
-        if !showsTabSwitcher {
-          TabOverviewMenu(state: state, actions: actions) { showsOverview = true }
-        }
-        if let issue = state.issue {
-          Image(systemName: "exclamationmark.triangle")
-            .foregroundStyle(Theme.warning)
-            .help(issue)
-            .accessibilityLabel(issue)
-            .accessibilityIdentifier("tab-issue")
-        }
-      }
-      .tabOverview(isPresented: $showsOverview, state: state, actions: actions)
-    }
-  #endif
-
-  private var launcherEntries: (() -> [TabMenuEntry])? {
-    actions.newTabEntries(preferred: preferredTerminal, locale: locale) { preferredTerminal = $0 }
+  /// Refreshes menu commands without closing an open overview or pane editor.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? TabStripButtons)?.show(self, in: context)
   }
 
   #if os(iOS)
@@ -135,27 +50,28 @@ public struct TabStripControls: View {
       showsTabSwitcher = true
     }
 
-    @ViewBuilder private var quickTabActions: some View {
-      Button("New Tab", systemImage: "plus", action: actions.newTab)
-      additionalTabActions
-    }
-
-    @ViewBuilder private var additionalTabActions: some View {
-      if let entries = launcherEntries {
-        Menu("Open Tab", systemImage: "plus.rectangle") { TabContextMenuItems(entries: entries()) }
+    func additionalActions(in context: NativeViewContext) -> [TabMenuEntry] {
+      var items: [TabMenuEntry] = []
+      if let entries = actions.newTabEntries(
+        store: context.settingsDefaults, locale: context.locale)
+      {
+        items.append(.submenu("Open Tab", entries(), symbol: "plus.rectangle"))
       }
       if let reopen = actions.reopenTab, !state.recentlyClosed.isEmpty {
-        Menu("Recently Closed", systemImage: "clock.arrow.circlepath") {
-          ForEach(state.recentlyClosed.prefix(8)) { tab in
-            Button(tab.displayTitle, systemImage: tab.kind.systemImage) { reopen(tab.id) }
-              .accessibilityIdentifier("reopen-tab-\(tab.id)")
-          }
+        let recent: [TabMenuEntry] = state.recentlyClosed.prefix(8).map { tab in
+          .action(
+            .init(
+              title: tab.displayTitle, symbol: tab.kind.systemImage,
+              identifier: "reopen-tab-\(tab.id)"
+            ) { reopen(tab.id) })
         }
+        items.append(.submenu("Recently Closed", recent, symbol: "clock.arrow.circlepath"))
       }
+      return items
     }
   #endif
 
-  private var arranger: PaneArrangerButton? {
+  var arranger: PaneArrangerButton? {
     if let apply = actions.arrangePanes, let layout = state.paneLayout, let id = state.selectedID {
       return PaneArrangerButton(
         layout: layout, focused: id,
@@ -173,5 +89,51 @@ public struct TabStripControls: View {
       return nil
     }
     return { id in actions.close(id) }
+  }
+}
+
+private final class TabStripButtons: NativeLayoutView {
+  private let overview = TabOverviewAnchor()
+  private let arrangement = PaneArrangementAnchor()
+  #if os(macOS)
+    private let buttons = MacTabStripControls.Controls()
+  #else
+    private let buttons = MobileTabStripControls()
+  #endif
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    addSubview(buttons)
+    addSubview(overview)
+    addSubview(arrangement)
+  }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    buttons.contentSizeThatFits(width: limit.width, height: limit.height)
+  }
+
+  override func arrange(in rect: CGRect) {
+    let size = preferredSize(in: .init(rect.size))
+    buttons.place(
+      in: CGRect(
+        x: rect.minX, y: rect.midY - size.height / 2, width: rect.width, height: size.height))
+  }
+
+  func show(_ model: TabStripControls, in context: NativeViewContext) {
+    overview.show(state: model.state, actions: model.actions, in: context)
+    let source = model.arranger
+    arrangement.show(source, in: context)
+    let open: () -> Void = { [weak overview] in overview?.open() }
+    let arrange: (() -> Void)? = source.map { _ in { [weak arrangement] in arrangement?.open() } }
+    let old = intrinsicContentSize
+    #if os(macOS)
+      let entries = model.actions.newTabEntries(
+        store: context.settingsDefaults, locale: context.locale)
+      let menu = MacTabOverviewMenu(state: model.state, actions: model.actions, showAll: open)
+      buttons.show(.init(overview: menu, entries: entries, arrange: arrange), in: context)
+    #else
+      buttons.show(model, in: context, open: open, arrange: arrange)
+    #endif
+    if old != intrinsicContentSize { invalidateMeasurement() }
   }
 }

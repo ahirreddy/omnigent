@@ -1,5 +1,12 @@
 internal import CoreGraphics
-internal import SwiftUI
+
+#if os(macOS)
+  import AppKit
+  typealias BrowserDesignInputLayer = BrowserDesignInputView
+#else
+  import UIKit
+  typealias BrowserDesignInputLayer = BrowserDesignTouchView
+#endif
 
 /// What the tools' input layer reports, in its points from the top left.
 struct BrowserDesignInputHandlers {
@@ -16,33 +23,30 @@ struct BrowserDesignInputHandlers {
   var previousTool: () -> Void = {}
 }
 
-/// The page's views the input layer works with.
-struct BrowserDesignPageViews {
-  /// The page's view, which the wheel or two fingers scroll.
-  let view: BrowserPlatformView?
-  /// The view that takes typing for the page.
-  let keyboard: BrowserPlatformView?
-}
-
-/// The transparent layer over the page that takes the pointer, touches and keys while a tool is
-/// open, so the page sees none of them: AppKit's on the Mac, UIKit's on iPhone and iPad.
-struct BrowserDesignInputLayer: View {
-  let handlers: BrowserDesignInputHandlers
-  /// The pointer aims (a crosshair), rather than the arrow of a tool that waits.
-  let aims: Bool
-  /// The wheel, or two fingers, scroll the page.
-  let scrolls: Bool
-  /// One finger draws; it scrolls instead where the system prefers Apple Pencil for drawing.
-  var draws = false
-  let page: BrowserDesignPageViews
-
-  var body: some View {
+extension BrowserDesignInputLayer {
+  /// Forward wheel or multi-touch scroll only where the current tool allows it.
+  func configure(model: BrowserTabModel, aims: Bool, scrolls: Bool, draws: Bool = false) {
     #if os(macOS)
-      BrowserDesignInput(
-        handlers: handlers, cursor: aims ? .crosshair : .arrow, scrolls: scrolls,
-        page: page.view, pageKeyboard: page.keyboard)
+      scrollTarget = scrolls ? model.tab?.platformView : nil
+      pageKeyboard = model.tab?.keyboardView
+      let next: NSCursor = aims ? .crosshair : .arrow
+      if cursor != next {
+        cursor = next
+        window?.invalidateCursorRects(for: self)
+      }
     #else
-      BrowserDesignTouchInput(handlers: handlers, scrolls: scrolls, draws: draws, page: page.view)
+      self.scrolls = scrolls
+      self.draws = draws
+      page = model.tab?.platformView
+      applyTouchTypes()
+    #endif
+  }
+
+  func releaseFocus() {
+    #if os(macOS)
+      handBackKeys()
+    #else
+      if isFirstResponder { resignFirstResponder() }
     #endif
   }
 }

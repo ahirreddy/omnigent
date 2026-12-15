@@ -2,7 +2,6 @@ import AppKit
 import Foundation
 import OWLProtocol
 import OmnigentInput
-import SwiftUI
 import Testing
 
 @testable import OmnigentWebLayer
@@ -301,9 +300,9 @@ struct WebLayerViewTests {
     defer { window.contentView = nil }
     container.addSubview(view)
     let overlay = try #require(
-      view.subviews.compactMap { $0 as? NSHostingView<WebViewStatusOverlay> }.first)
-    #expect(overlay.safeAreaRegions.isEmpty)
-    #expect(overlay.sizingOptions.isEmpty)
+      view.subviews.compactMap { $0 as? WebViewStatusOverlay }.first)
+    #expect(overlay.accessibilityIdentifier() == "weblayer.starting")
+    #expect(overlay.autoresizingMask == [.width, .height])
     for width in [480, 820, 480] {
       view.frame = NSRect(x: 32, y: 0, width: width, height: 360)
       window.layoutIfNeeded()
@@ -337,7 +336,7 @@ struct WebLayerViewTests {
     let fixture = ProtocolFixture()
     fixture.webView.status = .waitingForHost
     let view = WebLayerView(webView: fixture.webView)
-    let overlay = try #require(view.subviews.last as? NSHostingView<WebViewStatusOverlay>)
+    let overlay = try #require(view.subviews.last as? WebViewStatusOverlay)
     fixture.webView.status = .live
     try await Task.sleep(for: .milliseconds(20))
     #expect(view.subviews == [view.keyboardView])
@@ -351,13 +350,23 @@ struct WebLayerViewTests {
     #expect(view.subviews == [view.keyboardView])
   }
 
-  @Test func theSwiftUIWrapperHostsTheView() {
+  @Test func theUnavailableOverlayOffersSelectableDetailsAndRetriesTheSamePage() throws {
     let fixture = ProtocolFixture()
-    let host = NSHostingView(
-      rootView: WebLayerContent(webView: fixture.webView).frame(width: 300, height: 200))
+    let error = WebLayerError.scriptFailed("The page could not be created.")
+    fixture.webView.status = .unavailable(error)
+    let view = WebLayerView(webView: fixture.webView)
     let window = Offscreen.window()
-    window.contentView = host
-    #expect(Offscreen.draw(host) > 0)
-    window.contentView = nil
+    window.contentView = view
+    defer { window.contentView = nil }
+    #expect(Offscreen.draw(view) > 0)
+    let overlay = try #require(view.subviews.last as? WebViewStatusOverlay)
+    #expect(overlay.accessibilityIdentifier() == "weblayer.unavailable")
+    let scroll = try #require(overlay.subviews.compactMap { $0 as? NSScrollView }.first)
+    let detail = try #require(scroll.documentView as? NSTextField)
+    #expect(detail.isSelectable && detail.stringValue == error.localizedDescription)
+    let reload = try #require(overlay.subviews.compactMap { $0 as? NSButton }.first)
+    #expect(reload.accessibilityIdentifier() == "weblayer.reload")
+    #expect(NSApp.sendAction(try #require(reload.action), to: reload.target, from: reload))
+    #expect(fixture.webView.status == .waitingForHost)
   }
 }

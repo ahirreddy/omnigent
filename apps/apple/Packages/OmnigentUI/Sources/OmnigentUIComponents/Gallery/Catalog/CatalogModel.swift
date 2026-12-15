@@ -1,4 +1,5 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
 
 /// The catalog's three levels: single components, whole pages and multi-step flows.
 enum CatalogSection: String, CaseIterable, Identifiable, Sendable {
@@ -102,6 +103,13 @@ struct CatalogContext {
   /// The theme preferences the catalog's pages share, so playground models follow the
   /// inspector's palette.
   var preferences: ThemePreferences
+  var environment = NativeViewContext()
+
+  func applying(_ traits: CatalogTraits) -> Self {
+    var next = self
+    next.environment = traits.applying(to: environment)
+    return next
+  }
 }
 
 /// One state of an entry: a component state, a page variant or a flow step.
@@ -115,7 +123,7 @@ struct CatalogState: Identifiable {
   /// For a flow step, the step it branches from instead of the one before it.
   let branchesFrom: String?
   /// Makes the view. Called once per presentation; the result keeps its own state.
-  let make: @MainActor (CatalogContext) -> AnyView
+  let make: @MainActor (CatalogContext) -> NativeView
 
   /// Creates a state.
   /// - Parameters:
@@ -126,7 +134,7 @@ struct CatalogState: Identifiable {
   ///   - make: Makes the view.
   init(
     _ id: String, _ title: String, note: String? = nil, branchesFrom: String? = nil,
-    make: @escaping @MainActor (CatalogContext) -> AnyView
+    make: @escaping @MainActor (CatalogContext) -> NativeView
   ) {
     self.id = id
     self.title = title
@@ -135,18 +143,6 @@ struct CatalogState: Identifiable {
     self.make = make
   }
 
-  /// Creates a state from a view that ignores the context.
-  /// - Parameters:
-  ///   - id: A file-name-safe id, unique within its entry.
-  ///   - title: The title.
-  ///   - note: What to look at.
-  ///   - content: The view.
-  init<Content: View>(
-    _ id: String, _ title: String, note: String? = nil,
-    @ViewBuilder content: @escaping @MainActor () -> Content
-  ) {
-    self.init(id, title, note: note) { _ in AnyView(content()) }
-  }
 }
 
 /// One catalog entry: a component, a page or a flow.
@@ -168,7 +164,7 @@ struct CatalogEntry: Identifiable {
   /// The states, page variants or flow steps, in order.
   let states: [CatalogState]
   /// An interactive version, when an existing playground supports real interaction.
-  let live: (@MainActor (CatalogContext) -> AnyView)?
+  let live: (@MainActor (CatalogContext) -> NativeView)?
   /// Extra search terms.
   let keywords: [String]
 
@@ -187,7 +183,7 @@ struct CatalogEntry: Identifiable {
   init(
     _ section: CatalogSection, _ area: CatalogArea, _ name: String, title: String,
     summary: String, systemImage: String, canvas: CatalogCanvas, keywords: [String] = [],
-    states: [CatalogState], live: (@MainActor (CatalogContext) -> AnyView)? = nil
+    states: [CatalogState], live: (@MainActor (CatalogContext) -> NativeView)? = nil
   ) {
     self.id = "\(section.rawValue).\(area.rawValue).\(name)"
     self.section = section

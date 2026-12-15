@@ -1,9 +1,12 @@
+import OmnigentPlatform
+
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
   /// A provider attachment is an ordinary link outside an authorized pull request page.
-  struct MacPullRequestImage: NSViewRepresentable {
+  struct MacPullRequestImage: NativeControlConfiguration {
+    typealias Coordinator = Void
+    typealias Control = Card
     let attachment: PullRequestMarkdownAttachment
     let alt: String
     let reader: PullRequestImageReader?
@@ -42,14 +45,14 @@
       return CGSize(width: room, height: max(1, (rect.height / line).rounded()) * lineHeight)
     }
 
-    func makeNSView(context: Context) -> Card { Card(frame: .zero) }
-    func updateNSView(_ view: Card, context: Context) {
+    func makeControl(context: Context) -> Card { Card(frame: .zero) }
+    func refresh(_ view: Card, context: Context) {
       view.show(self, in: context.environment, ramp: context.environment.typeRamp)
     }
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Card, context: Context) -> CGSize? {
+    func measure(_ proposal: ControlSizeLimit, control nsView: Card, context: Context) -> CGSize? {
       nsView.size(width: proposal.width ?? .greatestFiniteMagnitude)
     }
-    static func dismantleNSView(_ nsView: Card, coordinator: Void) { nsView.retire() }
+    static func releaseControl(_ nsView: Card, coordinator: Void) { nsView.retire() }
 
     private struct Identity: Equatable {
       let address: URL
@@ -101,7 +104,7 @@
       @available(*, unavailable)
       required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-      func show(_ content: MacPullRequestImage, in values: EnvironmentValues, ramp: TypeRamp) {
+      func show(_ content: MacPullRequestImage, in values: NativeViewContext, ramp: TypeRamp) {
         let reader = content.reader
         let usable = reader?.isCurrent() == true
         let next = Identity(
@@ -109,12 +112,12 @@
           generation: usable ? reader?.generation : nil)
         self.content = content
         self.ramp = ramp
-        loadingFill = NSColor(ThemeColor.hover.resolve(in: values))
+        loadingFill = ThemeColor.hover.resolve(in: values)
         rightToLeft = values.layoutDirection == .rightToLeft
         enabled = values.isEnabled
         openURL = TranscriptTableTextCell.openURL(in: values)
         link.alignment = rightToLeft ? .right : .left
-        let tint = NSColor(Theme.link.resolve(in: values))
+        let tint = Theme.link.resolve(in: values)
         if link.title != content.title || link.font?.pointSize != ramp.body
           || link.contentTintColor != tint
         {

@@ -1,7 +1,14 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
+import OmnigentUIComponents
 
 @testable import OmnigentAppUI
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// A browser that keeps its pages in memory, so tab behavior can be tested without web views.
 @MainActor
@@ -29,9 +36,14 @@ final class FakeBrowserHost: BrowserTabHosting {
 
   func content(
     for id: UUID, restoring state: Data?, navigation: BrowserTabNavigation?,
-    onChange: @escaping @MainActor () -> Void
-  ) -> AnyView {
-    AnyView(Text("Page \(statuses[id]?.title ?? "")"))
+    in context: NativeViewContext, onChange: @escaping @MainActor () -> Void
+  ) -> NativeView {
+    contentLabel("Page \(statuses[id]?.title ?? "")", font: context.font(.body))
+  }
+
+  var visibility: [Bool] = []
+  func update(_ view: NativeView, in context: NativeViewContext) {
+    visibility.append(!context.isTabContentHidden)
   }
 
   func status(of id: UUID) -> BrowserTabStatus? { statuses[id] }
@@ -47,8 +59,8 @@ final class FakeBrowserHost: BrowserTabHosting {
     return closeState
   }
 
-  func agentContent(for sessionID: String) -> AnyView? {
-    sessionID == "conv_agent" ? AnyView(Text("Agent page")) : nil
+  func agentContent(for sessionID: String, in context: NativeViewContext) -> NativeView? {
+    sessionID == "conv_agent" ? contentLabel("Agent page", font: context.font(.body)) : nil
   }
 
   func attach(window: UUID, tabs: SessionTabGroups) { attached.append(window) }

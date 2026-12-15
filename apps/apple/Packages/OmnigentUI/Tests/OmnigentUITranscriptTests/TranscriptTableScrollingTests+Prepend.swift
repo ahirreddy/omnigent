@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -11,7 +11,7 @@
   extension TranscriptTableScrollingTests {
     @Test("Querying the clip's scroll limit leaves distant history unmeasured")
     func historyScrollLimit() async throws {
-      let (driver, controller) = try await screen(session(turns: 48), renderer: .textKit)
+      let (driver, controller) = try await screen(session(turns: 48), surface: .textKit)
       defer { driver.screen.close() }
       let clip = controller.clipView
       let row = try #require(controller.model.index(of: "u10"))
@@ -50,7 +50,7 @@
       }
       let source = LiveRowsSource(turns(100..<125))
       let conversation = LiveConversation.rowless(hasMore: true)
-      let (driver, controller) = try await screen(conversation, rows: source, renderer: .textKit)
+      let (driver, controller) = try await screen(conversation, rows: source, surface: .textKit)
       source.prepend(turns(0..<100))
       try #require(await driver.screen.waitUntil { controller.model.index(of: "u0") != nil })
       controller.jumpToLatest()
@@ -92,12 +92,12 @@
           controller: controller,
           actions: ConversationActions(), rail: rail, keys: keys, isCLI: false)
       }
-      let window = transcriptScreen(Color.clear)
+      let window = transcriptScreen(NSView())
       defer { window.close() }
-      updates.update(content(for: "a", from: source), environment: EnvironmentValues())
+      updates.update(content(for: "a", from: source), environment: NativeViewContext())
       source.prepend([TranscriptFixture.user("old-page")])
       let next = content(for: "b", from: nextSource)
-      updates.update(next, environment: EnvironmentValues())
+      updates.update(next, environment: NativeViewContext())
       #expect(controller.model.index(of: "first") == nil)
       #expect(controller.model.index(of: "second") != nil)
       nextSource.prepend([TranscriptFixture.user("new-page")])
@@ -147,7 +147,7 @@
     func historyHeaderMeasuresOnApproach() async throws {
       let conversation = session(turns: 48, hasMore: true)
       let (driver, controller) = try await screen(
-        conversation, actions: pagingActions, renderer: .textKit)
+        conversation, actions: pagingActions, surface: .textKit)
       let window = driver.screen
       defer { window.close() }
       try scroll(window, driver, to: driver.maximumOffset / 2)
@@ -176,7 +176,7 @@
       where conversation.state.rows[index].role == .assistant {
         conversation.state.rows[index].text = "A short answer."
       }
-      let (driver, controller) = try await screen(conversation, renderer: .textKit)
+      let (driver, controller) = try await screen(conversation, surface: .textKit)
       let window = driver.screen
       defer { window.close() }
       try scroll(window, driver, to: driver.maximumOffset / 2)
@@ -210,7 +210,7 @@
       var rows = TranscriptFixture.turns(12, startingAt: 20)
       rows[1] = TranscriptFixture.answer("a20", preview, responseID: "r20")
       let (driver, _) = try await screen(
-        LiveConversation.rowless(hasMore: false), rows: LiveRowsSource(rows), renderer: .textKit)
+        LiveConversation.rowless(hasMore: false), rows: LiveRowsSource(rows), surface: .textKit)
       let window = driver.screen
       defer { window.close() }
       let tick = try #require(
@@ -220,17 +220,17 @@
       let rect = tick.convert(tick.bounds, to: window.host)
       let point = CGPoint(
         x: rect.midX, y: window.host.isFlipped ? rect.midY : window.host.bounds.height - rect.midY)
-      #expect(try !window.shows(preview))
-      try window.hover(point)
-      #expect(try window.shows(preview))
-      try window.endHover()
-      #expect(try !window.shows(preview))
+      #expect(!window.railShows(preview))
+      try window.hoverRail(point)
+      #expect(window.railShows(preview))
+      try window.hoverRail(nil)
+      #expect(!window.railShows(preview))
     }
 
     @Test("Replacing the displayed turns at the same scroll position moves the rail selection")
     func replacedVisibleTurns() async throws {
       let conversation = session(turns: 14)
-      let (driver, controller) = try await screen(conversation, renderer: .textKit)
+      let (driver, controller) = try await screen(conversation, surface: .textKit)
       let window = driver.screen
       defer { window.close() }
       let prefix = TurnRailContent.identifier("")
@@ -254,7 +254,7 @@
 
     @Test("Scroll geometry measures after the table finishes resizing its row-height cache")
     func frameResizeLeavesMeasuringToScroll() async throws {
-      let (driver, controller) = try await screen(session(turns: 30), renderer: .textKit)
+      let (driver, controller) = try await screen(session(turns: 30), surface: .textKit)
       let window = driver.screen
       defer { window.close() }
       try scroll(window, driver, to: driver.maximumOffset * 0.5)
@@ -295,7 +295,7 @@
     func prependViewportReaders() async throws {
       let conversation = session(turns: 24, hasMore: true)
       let (driver, controller) = try await screen(
-        conversation, actions: pagingActions, renderer: .textKit)
+        conversation, actions: pagingActions, surface: .textKit)
       let window = driver.screen
       defer { window.close() }
       try scroll(window, driver, to: driver.maximumOffset * 0.5)
@@ -324,7 +324,7 @@
       conversation.state.rows.insert(contentsOf: TranscriptFixture.turns(2, startingAt: 4), at: 0)
       conversation.state.revision += 1
       conversation.state.historyReads += 1
-      window.settle()
+      try await letTasksRun(window)
       #expect(isReading(anchor, controller))
       #expect(window.window.firstResponder === text)
       #expect(text.selectedRange() == NSRange(location: 0, length: 1))
@@ -336,7 +336,7 @@
       conversation.state.rows.insert(contentsOf: TranscriptFixture.turns(2), at: 0)
       conversation.state.revision += 1
       conversation.state.historyReads += 1
-      window.settle()
+      try await letTasksRun(window)
       let elements = controller.tableView.accessibilityChildren() ?? []
       #expect(elements.compactMap { $0 as? TranscriptRowElement }.contains { $0.rowID == "u0" })
       #expect(isReading(anchor, controller))

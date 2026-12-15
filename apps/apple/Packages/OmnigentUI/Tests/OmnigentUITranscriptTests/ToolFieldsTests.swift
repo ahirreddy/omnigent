@@ -50,7 +50,7 @@ extension ToolFieldsTests {
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   @testable import OmnigentUITestSupport
 
   @MainActor
@@ -72,14 +72,14 @@ extension ToolFieldsTests {
     private func toolScreen(
       _ rows: [Row], defaults: UserDefaults = .standard, actions: ConversationActions = .init(),
       previews: AttachmentPreviews? = nil
-    ) -> OffscreenWindow<AnyView> {
+    ) -> OffscreenWindow<NSView> {
       let state = ConversationViewState(header: TranscriptFixture.header, rows: rows)
       return transcriptScreen(
-        TableTranscriptView(
-          state: state, liveRows: nil, actions: actions, scrollToLatestRequest: 0
-        )
-        .environment(\.attachmentPreviews, previews)
-        .defaultAppStorage(defaults),
+        { context in
+          let values = context.setting(\.attachmentPreviews, previews).setting(
+            \.settingsDefaults, defaults)
+          return TranscriptView(state: state, actions: actions).makeView(in: values)
+        },
         actions: actions, width: 620, height: 850)
     }
 
@@ -92,7 +92,7 @@ extension ToolFieldsTests {
       var height: CGFloat { table.rect(ofRow: index).height }
     }
 
-    private func openTool(in screen: OffscreenWindow<AnyView>) async throws -> OpenTool {
+    private func openTool(in screen: OffscreenWindow<NSView>) async throws -> OpenTool {
       try await letOpeningEnd(screen)
       let table = try #require(
         TranscriptScrollDriver(screen: screen).scrollView?.documentView as? NSTableView)
@@ -238,12 +238,12 @@ extension ToolFieldsTests {
     @Test("Tool file cards wrap in a narrow pane and retire after a result changes")
     func toolAttachmentReflow() throws {
       let environment = TranscriptTableEnvironment()
-      var values = EnvironmentValues()
+      var values = NativeViewContext()
       environment.values = values
       let style = TranscriptTableTextStyle(environment: environment)
       _ = style.refresh()
       let cell = TranscriptTableShellCell(style: style, folds: .init())
-      let screen = OffscreenWindow(Color.clear, width: 510, height: 320)
+      let screen = OffscreenWindow(NSView(), width: 510, height: 320)
       cell.frame = screen.host.bounds
       screen.host.addSubview(cell)
       defer { screen.close() }
@@ -292,11 +292,11 @@ extension ToolFieldsTests {
       result.activity?.details =
         [.init(id: "patch", title: "Patch", text: patch, isCode: true)] + prose
       let entry = ToolEntry(call: call, result: result)
-      let screen = OffscreenWindow(Color.clear, width: 400, height: 300)
+      let screen = OffscreenWindow(NSView(), width: 400, height: 300)
       defer { screen.close() }
       let body = MacToolRawSections()
       screen.host.addSubview(body)
-      let style = MacToolDetailStyle(EnvironmentValues(), wrap: .constant(true))
+      let style = MacToolDetailStyle(NativeViewContext(), wrap: .constant(true))
       body.show(entry, includesInput: false, style: style)
       body.frame = CGRect(x: 0, y: 0, width: 400, height: body.place(width: 400))
       screen.settle()

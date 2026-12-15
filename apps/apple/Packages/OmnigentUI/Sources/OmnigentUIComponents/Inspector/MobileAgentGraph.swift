@@ -1,14 +1,16 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
-  struct MobileAgentGraph: UIViewRepresentable {
+  struct MobileAgentGraph: NativeControlConfiguration {
     let state: AgentTreeState
     let open: (@MainActor (String) -> Void)?
 
-    func makeUIView(context: Context) -> MobileAgentGraphView { MobileAgentGraphView() }
+    typealias Coordinator = Void
+    typealias Control = MobileAgentGraphView
+    func makeControl(context: Context) -> MobileAgentGraphView { MobileAgentGraphView() }
 
-    func updateUIView(_ view: MobileAgentGraphView, context: Context) {
+    func refresh(_ view: MobileAgentGraphView, context: Context) {
       view.show(state, style: AgentGraphCardStyle(context.environment), open: open)
     }
   }

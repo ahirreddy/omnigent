@@ -1,8 +1,8 @@
 #if os(macOS)
+  import AppKit
   import OmnigentCoreFFI
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentRemoteBrowser

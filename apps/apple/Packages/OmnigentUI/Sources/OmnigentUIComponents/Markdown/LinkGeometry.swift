@@ -1,4 +1,5 @@
-import SwiftUI
+import CoreGraphics
+import Foundation
 
 /// A link's place in a text, as a layout numbers characters: by UTF-16 unit from the start of
 /// each paragraph, where a line break ends a paragraph and is not counted.
@@ -158,33 +159,4 @@ nonisolated enum LinkGeometry {
     return joined
   }
 
-  /// The rectangle of each link on each line of `layout`, in the layout's own coordinates.
-  static func rects(of links: [LinkSpan], in layout: Text.Layout) -> [CGRect] {
-    let glyphs = layout.map { line in line.map(\.characterIndices) }
-    let extents = glyphs.map { runs -> ClosedRange<Text.Layout.CharacterIndex>? in
-      let all = runs.joined()
-      guard let lowest = all.min(), let highest = all.max() else { return nil }
-      return lowest...highest
-    }
-    let lineParagraphs = paragraphs(ofLines: extents)
-    var rects: [CGRect] = []
-    var start: Text.Layout.CharacterIndex?
-    for (number, line) in layout.enumerated() {
-      // A paragraph's first line holds its first character.
-      if number == 0 || lineParagraphs[number] != lineParagraphs[number - 1] {
-        start = extents[number]?.lowerBound
-      }
-      let ranges = links.filter { $0.paragraph == lineParagraphs[number] }.map(\.range)
-      guard let start, !ranges.isEmpty else { continue }
-      var onLine: [CGRect] = []
-      for (run, indices) in zip(line, glyphs[number]) {
-        let characters = indices.map { start.distance(to: $0) }
-        for positions in linkedPositions(in: characters, links: ranges) {
-          onLine.append(run[positions].typographicBounds.rect)
-        }
-      }
-      rects.append(contentsOf: joined(onLine))
-    }
-    return rects
-  }
 }

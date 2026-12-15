@@ -1,6 +1,12 @@
-import SwiftUI
+import OmnigentPlatform
 
-/// One ordered source for both platform lists. Only comments and the partial-feed notice need a host.
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+/// Both platforms resolve comment tools only when the list needs a visible row.
 struct PullRequestActivityFeed {
   enum Row: Identifiable {
     case notes
@@ -23,29 +29,25 @@ struct PullRequestActivityFeed {
   let provider: String
   let open: (@MainActor (URL) -> Void)?
   private let hues: [String: Double]
-  private let notes: AnyView
-  private let tools: (@MainActor (String) -> AnyView?)?
+  let notes: NativeView
+  private let tools: (@MainActor (String) -> NativeView?)?
 
-  init(view: PullRequestCommentsView) {
+  init(view: PullRequestCommentsView, in context: NativeViewContext = .init()) {
     pullRequestURL = view.state.url
     let entries = view.state.feed
     let hasNotes = entries.isEmpty || view.state.timelinePartial || view.state.commentsPartial
     rows = (hasNotes ? [.notes] : []) + entries.map(Row.entry)
     hues = PullRequestAuthorAvatar.hues(view.state.comments.map(\.author))
-    notes = AnyView(view.notes)
+    notes = view.notes(in: context)
     provider = view.state.providerName
     open = view.open
     tools = view.extras.commentTools
   }
 
-  @ViewBuilder func hosted(_ row: Row) -> some View {
-    switch row {
-    case .notes: notes
-    case .entry(.comment(let comment)):
-      PullRequestCommentCard(
-        comment: comment, providerName: provider, hue: hues[comment.author.lowercased()],
-        open: open, tools: tools?(comment.id))
-    case .entry(.event): EmptyView()
-    }
+  func commentCard(for row: Row) -> PullRequestCommentCard? {
+    guard case .entry(.comment(let comment)) = row else { return nil }
+    return PullRequestCommentCard(
+      comment: comment, providerName: provider, hue: hues[comment.author.lowercased()],
+      open: open, tools: tools?(comment.id))
   }
 }

@@ -1,6 +1,6 @@
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   import UIKit
   @testable import OmnigentUIComponents
@@ -19,10 +19,10 @@
       var opened: [String] = []
       let actions = InboxActions(
         open: { opened.append($0.id) }, respond: { _, reply in replies.append(reply) })
-      func inbox() -> some View { InboxView(state: state, actions: actions) }
-      let host = UIHostingController(rootView: inbox())
+      func inbox() -> InboxView { InboxView(state: state, actions: actions) }
+      let host = inbox().makeView()
       let screen = try InProcessWindow(
-        controller: host, width: CGFloat(width), height: 852,
+        view: host, width: CGFloat(width), height: 852,
         horizontalSizeClass: width == 393 ? .compact : .regular)
       defer { screen.close() }
       await screen.settle()
@@ -39,13 +39,13 @@
       try await screen.activate("inbox-open-\(item.id)")
       #expect(replies == [.decline, .approve] && opened == [item.id])
       state.items[index].isReadOnly = true
-      host.rootView = inbox()
+      inbox().update(host, in: .init())
       await screen.settle()
       #expect(!approve.isEnabled)
       #expect(!approve.accessibilityActivate())
       state.items[index].isReadOnly = false
       state.items[index].phase = .failed(message: "Retry the response")
-      host.rootView = inbox()
+      inbox().update(host, in: .init())
       await screen.settle()
       let lead = try #require(
         screen.views(UIButton.self).first {

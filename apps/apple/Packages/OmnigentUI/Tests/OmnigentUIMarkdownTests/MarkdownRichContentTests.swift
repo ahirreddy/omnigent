@@ -1,9 +1,15 @@
 import Foundation
+import OmnigentPlatform
 import OmnigentWorkspaceUI
-import SwiftUI
 import Testing
 
 @testable import OmnigentUIComponents
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 @Suite("Code block highlighting")
 @MainActor
@@ -205,10 +211,7 @@ struct WorkspaceFileLinksTests {
     let url = try #require(links.linking(text).runs.first?.link)
     var external: [URL] = []
     let action = links.openURLAction(
-      fallback: OpenURLAction {
-        external.append($0)
-        return .handled
-      })
+      fallback: { external.append($0) })
     action(url)
     action(try #require(URL(string: "https://x.test")))
     #expect(probe.opened == [WorkspaceFileTarget(path: "src/a.ts", line: 9)])
@@ -312,6 +315,37 @@ struct MarkdownImagesAndMathTests {
     #expect(MarkdownVideoRow.playable(videos, with: links).isEmpty)
     await links.check(paths.map { CitedPath(text: $0, explicit: true) })
     #expect(MarkdownVideoRow.playable(videos, with: links) == [videos[0]])
+  }
+
+  @Test("A resize retains the video players and scroll view without invalidating layout")
+  func videoResize() async throws {
+    let paths = ["intro.mov", "review.webm"]
+    let links = WorkspaceFileLinks(
+      root: { "/work" }, home: { nil },
+      listFolder: { _ in WorkspaceFolderListing(files: Set(paths), folders: []) },
+      videoSource: SampleWorkspaceDataSource(), open: { _ in })
+    await links.check(paths.map { CitedPath(text: $0, explicit: true) })
+    let videos = paths.map { MarkdownVideoLink(.workspace($0), title: $0) }
+    let view = MarkdownVideoRow(videos: videos).makeView(
+      in: .init().setting(\.workspaceFileLinks, links))
+    let strip = try #require(view as? NativeSlot)
+    let pane = try #require(strip.content as? NativeScrollPane)
+    let players = pane.content.subviews
+    try #require(players.count == 2)
+    var invalidations = 0
+    strip.sizeDidChange = { invalidations += 1 }
+    for width: CGFloat in [520, 240, 480] {
+      strip.frame = CGRect(x: 0, y: 0, width: width, height: 240)
+      strip.arrange(in: strip.bounds)
+      pane.arrange(in: pane.bounds)
+      let row = try #require(pane.content as? NativeLayoutView)
+      row.arrange(in: row.bounds)
+      #expect(strip.content === pane)
+      #expect(row.subviews == players)
+      #expect(players.first?.frame.width == min(320, width))
+      #expect(players.last?.frame.minX == min(320, width) + Theme.Spacing.medium)
+    }
+    #expect(invalidations == 0)
   }
 
   @Test("display and inline math, as the web delimits them")

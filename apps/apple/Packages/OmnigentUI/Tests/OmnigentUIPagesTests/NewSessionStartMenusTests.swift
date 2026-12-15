@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -14,16 +14,16 @@
   struct NewSessionStartMenusTests {
     private let log = ComposerActionLog()
 
-    private func menus(_ configuration: ComposerConfiguration) -> OffscreenWindow<some View> {
+    private func menus(_ configuration: ComposerConfiguration) -> OffscreenWindow<NSView> {
       let screen = OffscreenWindow(
         ConfigurationMenu(configuration: configuration, actions: log.actions, showsAgent: true)
-          .environment(\.composerLayoutStyle, .card),
+          .makeView(in: NativeViewContext().setting(\.composerLayoutStyle, .card)),
         width: 600, height: 80)
       screen.settle()
       return screen
     }
 
-    private func menu(_ index: Int, in screen: OffscreenWindow<some View>) throws -> NSMenu {
+    private func menu(_ index: Int, in screen: OffscreenWindow<NSView>) throws -> NSMenu {
       let frames = screen.controlFrames
       let frame = try #require(frames.indices.contains(index) ? frames[index] : nil)
       return try screen.openMenu(screen.clickPoint(frame))
@@ -31,7 +31,7 @@
 
     /// One menu of a fresh row: a second menu opened in the same window does not open while
     /// AppKit is still ending the first one's tracking.
-    private func opened(_ index: Int) throws -> (NSMenu, OffscreenWindow<some View>) {
+    private func opened(_ index: Int) throws -> (NSMenu, OffscreenWindow<NSView>) {
       let screen = menus(ComposerSamples.codexConfiguration)
       #expect(screen.controlFrames.count == 3)
       return (try menu(index, in: screen), screen)
@@ -126,7 +126,8 @@
       var options = NewSessionOptions()
       options.name = "Night"
       let screen = OffscreenWindow(
-        NewSessionOptionsBar(options: options, actions: actions), width: 600, height: 60)
+        NewSessionOptionsBar(options: options, actions: actions).makeView(in: .init()), width: 600,
+        height: 60)
       defer { screen.close() }
       let field = try #require(Self.editableFields(screen).first)
       #expect(field.stringValue == "Night")
@@ -135,15 +136,16 @@
       #expect(typed.last?.contains("!") == true)
 
       let plain = OffscreenWindow(
-        NewSessionOptionsBar(options: options, actions: NewSessionOptionActions()),
+        NewSessionOptionsBar(options: options, actions: NewSessionOptionActions()).makeView(
+          in: .init()),
         width: 600, height: 60)
       defer { plain.close() }
       #expect(Self.editableFields(plain).isEmpty)
     }
 
     /// The fields a person can type in; a menu button's title is a text field too.
-    private static func editableFields(_ screen: OffscreenWindow<some View>) -> [NSTextField] {
-      screen.allViews.compactMap { $0 as? NSTextField }.filter(\.isEditable)
+    private static func editableFields(_ screen: OffscreenWindow<NSView>) -> [NSTextField] {
+      screen.drawnViews.compactMap { $0 as? NSTextField }.filter(\.isEditable)
     }
 
     @Test("In a wide window the composer keeps to a column in the middle")
@@ -151,7 +153,8 @@
       let screen = OffscreenWindow(
         NewSessionPage(
           draft: .constant(""), composer: ComposerViewState(purpose: .start),
-          actions: log.actions),
+          actions: log.actions
+        ).makeView(in: .init()),
         width: 1_800, height: 700)
       defer { screen.close() }
       let editor = try #require(screen.allViews.first { $0 is NSTextView })

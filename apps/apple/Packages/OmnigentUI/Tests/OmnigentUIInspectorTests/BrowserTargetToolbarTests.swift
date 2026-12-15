@@ -1,29 +1,11 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
-
-  private struct BrowserToolbarHost: View {
-    let state: ConversationViewState
-    let extras: ConversationExtras
-    @State private var mode = SessionViewMode.chat
-    @State private var showsInspector = false
-    @State private var draft = ""
-
-    var body: some View {
-      ConversationScreen(
-        state: state, composer: ComposerViewState(), draft: ComposerDraft($draft),
-        showsInspector: $showsInspector, mode: $mode, actions: ConversationActions(),
-        composerActions: ComposerActions(send: {}), extras: extras
-      ) {
-        Text("the terminal surface")
-      }
-    }
-  }
 
   /// The browser chip among the conversation's real toolbar items, in a window with a titlebar.
   @Suite("Conversation toolbar: browser chip", .serialized)
@@ -35,34 +17,19 @@
 
     private func titled(
       _ browser: BrowserTargetState?, offersChoice: Bool = true
-    ) async throws -> OffscreenWindow<AnyView> {
+    ) async throws -> OffscreenWindow<NSView> {
       var state = ConversationViewState(
         header: TranscriptFixture.header, rows: [TranscriptFixture.answer("a")])
       state.summary = SessionSummary(id: "session-1", title: "A session")
       state.browserTarget = browser
       var extras = ConversationExtras()
       if offersChoice { extras.chooseBrowserTarget = { _ in } }
-      let screen = transcriptScreen(
-        BrowserToolbarHost(state: state, extras: extras), width: 1_100, height: 700)
-      screen.window.contentView = nil
-      screen.window.styleMask = [.titled, .resizable, .fullSizeContentView]
-      screen.host.sceneBridgingOptions = [.toolbars, .title]
-      screen.window.contentView = screen.host
-      let hasItems = await screen.waitUntil { screen.window.toolbar?.items.isEmpty == false }
-      try #require(hasItems, "the window has no toolbar items")
-      // The toolbar places its items in the first layout pass after the window has them.
-      screen.window.setContentSize(CGSize(width: 1_100, height: 701))
-      let arePlaced = await screen.waitUntil {
-        screen.window.toolbar?.items.contains(where: \.isVisible) == true
-      }
-      try #require(arePlaced, "no toolbar item was placed")
-      screen.settle(0.3)
-      return screen
+      return try await inspectorToolbarWindow(state: state, extras: extras)
     }
 
     /// What the shown chip says (its accessibility label, or a menu item's tooltip), or `nil`
     /// when the toolbar has none.
-    private func chip(_ screen: OffscreenWindow<AnyView>) throws -> String? {
+    private func chip(_ screen: OffscreenWindow<NSView>) throws -> String? {
       try screen.withAccessibilityTree {
         for item in screen.window.toolbar?.items ?? [] where item.isVisible {
           if let view = item.view, let label = label(under: view) { return label }

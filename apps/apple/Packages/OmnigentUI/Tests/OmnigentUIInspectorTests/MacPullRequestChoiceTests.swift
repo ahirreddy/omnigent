@@ -2,18 +2,18 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
   @MainActor @Suite("Native pull request choices", .serialized)
   struct MacPullRequestChoiceTests {
-    struct Contents: View {
+    struct Contents {
       let model: EditedValue<[PullRequestChip]>
       let selected: EditedValue<Set<String>>
       let calls: EditedValue<[String]>
-      var body: some View {
+      var picker: PullRequestReviewerPicker {
         PullRequestReviewerPicker(
           choices: .loaded(model.value), requested: selected.value,
           author: "Person 0", truncated: true,
@@ -31,8 +31,9 @@
       let model = EditedValue(choices)
       let selected = EditedValue(Set(["team:ui"]))
       let calls = EditedValue([String]())
-      let screen = OffscreenWindow(
-        Contents(model: model, selected: selected, calls: calls), width: 310, height: 345)
+      let source = Contents(model: model, selected: selected, calls: calls)
+      let host = source.picker.makeView(in: .init())
+      let screen = OffscreenWindow(host, width: 310, height: 345)
       defer { screen.close() }
       await screen.settleTasks()
       let table = try #require(
@@ -50,10 +51,12 @@
       try screen.press(keyCode: 49, characters: " ")
       #expect(calls.value == ["team:ui false"])
       selected.value = []
+      host.show(source.picker, in: .init())
       await screen.settleTasks()
       #expect(cell.check.state == .off)
       #expect(screen.window.makeFirstResponder(cell.check))
       model.value.append(.init(id: "user:added", title: "Added reviewer"))
+      host.show(source.picker, in: .init())
       await screen.settleTasks()
       let movedRow = table.numberOfRows - 1
       let moved = try #require(
@@ -75,7 +78,8 @@
     func typedTeam() async throws {
       let calls = EditedValue([String]())
       let screen = OffscreenWindow(
-        Contents(model: EditedValue([]), selected: EditedValue([]), calls: calls), width: 310,
+        Contents(model: EditedValue([]), selected: EditedValue([]), calls: calls).picker.makeView(
+          in: .init()), width: 310,
         height: 345)
       defer { screen.close() }
       await screen.settleTasks()
@@ -94,7 +98,7 @@
 
     @Test("Long choice details wrap in narrow right-to-left layouts")
     func choiceGeometry() {
-      let model = MacPullRequestChoiceRow.choice(
+      let model = RequestChoiceRow.choice(
         .init(
           id: "ui", title: "Client interface",
           detail: "Review interface changes for the desktop and phone clients."))

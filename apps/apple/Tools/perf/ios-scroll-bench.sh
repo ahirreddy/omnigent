@@ -2,15 +2,14 @@
 # The iPhone and iPad transcript benchmark from scratch, for a test VM with Xcode's simulators:
 # builds the Debug app for the simulator (its frame monitor and perf driver are Debug-only),
 # starts the local server, mock model and host, seeds the long transcripts, then runs
-# ios_perf.py's scenarios on each simulator, once per transcript list in each run, and prints
+# ios_perf.py's scenarios on each simulator, once per output rendering in each run, and prints
 # medians (see apps/apple/docs/performance.md). From the repository root:
 #
-#   bash apps/apple/Tools/perf/ios-scroll-bench.sh [--runs N] [--lists "stack table text"]
+#   bash apps/apple/Tools/perf/ios-scroll-bench.sh [--runs N] [--lists "rich styled plain"]
 #        [--devices "iPhone 18 Pro;iPad Pro 11-inch (M5)"] [--scenarios "open scroll stream"]
 #        [--style chat|cli] [--sample [--frames REGEX]] [--skip-build]
 #
-# The lists are ios_perf.py's: `table` is the collection with SwiftUI rows, `text` the default,
-# with settled messages drawn as text rows.
+# The default `text` uses the native collection with rich chat output or styled CLI output.
 # Each device also runs a width change: the iPhone turns, the iPad hides and shows its sidebar.
 # --sample samples the main thread during each scenario, and --frames also lists the samples of
 # its frames matching REGEX; a run that fails prints the app's newest crash report.
@@ -26,7 +25,7 @@ die() {
   exit 1
 }
 
-runs=3 lists="stack table" style=chat build=1 sample=0 frames=""
+runs=3 lists="text" style=chat build=1 sample=0 frames=""
 devices="iPhone 18 Pro;iPad Pro 11-inch (M5)"
 scenarios="open scroll stream keyboard"
 while (($#)); do
@@ -118,8 +117,7 @@ for name in "${names[@]}"; do
   xcrun simctl boot "$udid" 2> /dev/null
   xcrun simctl bootstatus "$udid" -b > /dev/null || { echo "could not boot $name" >&2; status=1; continue; }
   xcrun simctl install "$udid" "$app" || { echo "could not install on $name" >&2; status=1; continue; }
-  # A simulator compiles its Metal shaders the first time SwiftUI draws an effect, on the main
-  # thread and for tens of seconds in a VM; one unmeasured open per list leaves that out.
+  # Warm each rendering once to exclude first-use shader compilation from the measured runs.
   echo "-- warm-up open, not measured ($logs/warm-up.log)"
   warm=(run open --udid "$udid" --style "$style" --runs 1 --lists "${lists// /,}")
   [[ "$name" == iPad* ]] && warm+=(--ipad)

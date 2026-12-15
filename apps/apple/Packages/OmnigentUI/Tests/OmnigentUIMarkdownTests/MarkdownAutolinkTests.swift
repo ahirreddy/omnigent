@@ -1,8 +1,14 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
 import Testing
 
 @testable import OmnigentUIComponents
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 @Suite("Markdown: written-out addresses and underlined links")
 struct MarkdownAutolinkTests {

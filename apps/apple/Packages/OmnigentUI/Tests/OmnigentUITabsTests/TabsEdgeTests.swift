@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -44,7 +44,7 @@
       let spy = TabSpy()
       let strip = TabStrip(
         state: TabFixture.pair, actions: spy.actions, isInTitlebar: true, includesControls: false)
-      let screen = OffscreenWindow(AnyView(strip), width: 700, height: 38)
+      let screen = OffscreenWindow(strip.makeView(), width: 700, height: 38)
       defer { screen.close() }
       let empty = CGPoint(x: 600, y: 19)
       try screen.click(empty, clickCount: 1)
@@ -93,15 +93,12 @@
       let spy = TabSpy()
       let tab = TabFixture.tab("one")
       let menu = TabContextMenu(tab: tab, actions: spy.actions, canCloseToRight: true)
-      let screen = OffscreenWindow(AnyView(Menu("Tab") { menu }), width: 300, height: 60)
-      defer { screen.close() }
-      let items = try screen.openMenu(control: 0)
+      let items = menu.macMenu(copy: NativeViewContext().copyWithConfirmation)
       #expect(!items.titles.isEmpty)
       #expect(!items.titles.contains { $0.localizedCaseInsensitiveContains("pane") })
 
-      let view = TabItemView(
-        tab: tab, isSelected: false, width: 180, actions: spy.actions, canCloseToRight: true)
-      let row = OffscreenWindow(AnyView(view), width: 200, height: 38)
+      let view = TabStrip(state: TabFixture.pair, actions: spy.actions, includesControls: false)
+      let row = OffscreenWindow(view.makeView(), width: 320, height: 38)
       defer { row.close() }
       let rowMenu = try #require(try row.contextMenu(at: CGPoint(x: 90, y: 19)))
       #expect(rowMenu.titles.contains("Close Tab"))

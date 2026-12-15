@@ -1,23 +1,7 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
-  struct MacAuthBanner: NSViewRepresentable {
-    let banner: AuthBanner
-    let title: String?
-    let retry: (@MainActor () -> Void)?
-
-    func makeNSView(context: Context) -> Banner { Banner(frame: .zero) }
-
-    func updateNSView(_ view: Banner, context: Context) {
-      view.update(banner, title: title, retry: retry, environment: context.environment)
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Banner, context: Context) -> CGSize? {
-      let width = max(0, proposal.width ?? AuthMetrics.cardWidth)
-      return CGSize(width: width, height: nsView.height(for: width))
-    }
-
+  enum MacAuthBanner {
     final class Banner: NSView {
       private let icon = NSImageView()
       private let headline = NSTextField(wrappingLabelWithString: "")
@@ -72,10 +56,10 @@
 
       func update(
         _ value: AuthBanner, title override: String?, retry action: (@MainActor () -> Void)?,
-        environment: EnvironmentValues
+        environment: AuthLayout
       ) {
         let direction: NSUserInterfaceLayoutDirection =
-          environment.layoutDirection == .rightToLeft ? .rightToLeft : .leftToRight
+          environment.rtl ? .rightToLeft : .leftToRight
         let directionChanged = direction != userInterfaceLayoutDirection
         let retryChanged = (retry == nil) != (action == nil)
         retry = action

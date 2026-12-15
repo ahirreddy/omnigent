@@ -105,7 +105,7 @@
     }
 
     /// The views still asking for a constraint pass, deepest last: the one in a loop is among
-    /// them, and a hosting view's type names the SwiftUI view it shows.
+    /// them.
     @MainActor
     private static func viewsNeedingConstraints() -> String {
       var lines: [String] = []

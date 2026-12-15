@@ -1,8 +1,6 @@
-import OmnigentPlatform
-public import SwiftUI
+public import OmnigentPlatform
 
-/// What the key window's conversation can do from the menu bar. Published by
-/// ``ConversationScreen`` with `focusedSceneValue`; a `nil` action disables its item.
+/// What the key window's conversation can do from the menu bar. A `nil` action disables its item.
 public struct SessionCommandActions {
   /// Send the draft (Return, or Command-Return).
   public var send: (@MainActor () -> Void)?
@@ -88,159 +86,74 @@ public struct SessionCommandActions {
   }
 }
 
-extension FocusedValues {
+extension NativeViewContext {
   /// The key window's conversation commands.
-  @Entry public var sessionCommands: SessionCommandActions?
-}
+  public var sessionCommands: SessionCommandActions? {
+    get { self[SessionCommandsOption.self] }
+    set { self[SessionCommandsOption.self] = newValue }
+  }
 
-/// A Conversation menu for the menu bar: send, stop, jump to latest, focus the composer, the
-/// inspector and session navigation. Add it with `.commands { OmnigentSessionCommands() }`.
-public struct OmnigentSessionCommands: Commands {
-  @WindowCommandValue(\.sessionCommands) private var actions
-  @WindowCommandValue(\.paletteCommands) private var palette
-  @WindowCommandValue(\.sessionListCommands) private var sessionList
-  @WindowCommandValue(\.tabCommands) private var tabs
-  @WindowCommandValue(\.pageBack) private var pageBack
-  @WindowCommandValue(\.recentSessions) private var recent
-
-  /// Creates the commands.
-  public init() {}
-
-  /// The menu.
-  public var body: some Commands {
-    CommandGroup(after: .sidebar) {
-      SessionListMenuItems(display: sessionList)
-    }
-    CommandMenu("Navigate") {
-      NavigateMenuItems(palette: palette, tabs: tabs, pageBack: pageBack, recent: recent)
-    }
-    CommandMenu("Conversation") {
-      ConversationMenuItems(actions: actions)
-    }
+  private enum SessionCommandsOption: NativeContextKey {
+    static let defaultValue: SessionCommandActions? = nil
   }
 }
 
-/// The Navigate menu: Back and Forward through the pages the window showed, then the palette.
-struct NavigateMenuItems: View {
-  let palette: PaletteCommandActions?
-  var tabs: TabCommandActions?
-  /// A page's own Back, which goes before the window's history.
-  var pageBack: PageBackAction?
-  /// The recent-sessions switcher, where the window has one (the Mac).
-  var recent: RecentSessionsAction?
-
-  var body: some View {
-    Button("Back") {
-      if let pageBack { pageBack.perform() } else { tabs?.goBack?() }
+extension OmnigentCommands {
+  static func navigation(_ context: NativeViewContext?) -> [WindowMenuCommand] {
+    let tabs = context?.tabCommands
+    let palette = context?.paletteCommands
+    var items = [
+      WindowMenuCommand("Back", AppShortcuts.goBack, context?.pageBack?.perform ?? tabs?.goBack),
+      WindowMenuCommand("Forward", AppShortcuts.goForward, tabs?.goForward),
+    ]
+    if let recent = context?.recentSessions {
+      items.append(.init("Next Recent Session", AppShortcuts.recentSessions) { recent.step(1) })
+      items.append(
+        .init("Previous Recent Session", AppShortcuts.recentSessionsBack) { recent.step(-1) })
     }
-    .keyboardShortcut(AppShortcuts.goBack)
-    .disabled(pageBack == nil && tabs?.goBack == nil)
-    Button("Forward") { tabs?.goForward?() }
-      .keyboardShortcut(AppShortcuts.goForward)
-      .disabled(tabs?.goForward == nil)
-    if let recent {
-      Button("Next Recent Session") { recent.step(1) }
-        .keyboardShortcut(AppShortcuts.recentSessions)
-      Button("Previous Recent Session") { recent.step(-1) }
-        .keyboardShortcut(AppShortcuts.recentSessionsBack)
-    }
-    Divider()
-    Button("Command Palette…") { palette?.openPalette() }
-      .keyboardShortcut(AppShortcuts.commandPalette)
-      .disabled(palette == nil)
-    Button("Find Session by Name…") { palette?.findSession() }
-      .keyboardShortcut(AppShortcuts.findSession)
-      .disabled(palette == nil)
-    Button("Keyboard Shortcuts…") { palette?.openShortcuts() }
-      .keyboardShortcut(AppShortcuts.keyboardShortcuts)
-      .disabled(palette == nil)
+    return items + [
+      .divider,
+      .init("Command Palette…", AppShortcuts.commandPalette, palette?.openPalette),
+      .init("Find Session by Name…", AppShortcuts.findSession, palette?.findSession),
+      .init("Keyboard Shortcuts…", AppShortcuts.keyboardShortcuts, palette?.openShortcuts),
+    ]
   }
-}
 
-/// The Conversation menu.
-struct ConversationMenuItems: View {
-  let actions: SessionCommandActions?
-
-  var body: some View {
-    Button("Send Message") { actions?.send?() }
-      .keyboardShortcut(actions?.approveOwnsCommandReturn == true ? nil : AppShortcuts.send)
-      .disabled(actions?.send == nil)
-    Button("Stop Agent") { actions?.interrupt?() }
-      .keyboardShortcut(AppShortcuts.stopAgent)
-      .disabled(actions?.interrupt == nil)
-    Divider()
-    Button("Rename Session\u{2026}") { actions?.rename?() }
-      .keyboardShortcut(AppShortcuts.renameSession)
-      .disabled(actions?.rename == nil)
-    Button("Mark Unread or Read") { actions?.toggleUnread?() }
-      .keyboardShortcut(AppShortcuts.toggleUnread)
-      .disabled(actions?.toggleUnread == nil)
-    Button("Pin or Unpin Session") { actions?.togglePin?() }
-      .keyboardShortcut(AppShortcuts.togglePin)
-      .disabled(actions?.togglePin == nil)
-    Button("Fork Session") { actions?.fork?() }
-      .keyboardShortcut(AppShortcuts.forkSession)
-      .disabled(actions?.fork == nil)
-    Button("Archive Session") { actions?.archive?() }
-      .keyboardShortcut(AppShortcuts.archiveSession)
-      .disabled(actions?.archive == nil)
-    Button("Add Nested Agent") { actions?.addNestedAgent?() }
-      .keyboardShortcut(AppShortcuts.addNestedAgent)
-      .disabled(actions?.addNestedAgent == nil)
-    Button("Focus Composer") { actions?.focusComposer?() }
-      .keyboardShortcut(AppShortcuts.focusComposer)
-      .disabled(actions?.focusComposer == nil)
-    Button("Jump to Latest") { actions?.jumpToLatest?() }
-      .keyboardShortcut(AppShortcuts.jumpToLatest)
-      .disabled(actions?.jumpToLatest == nil)
-    Divider()
-    Button("Choose Model\u{2026}") { actions?.chooseModel?() }
-      .keyboardShortcut("m", modifiers: [.control, .shift])
-      .disabled(actions?.chooseModel == nil)
-    Button("Next Model") { actions?.cycleModel?() }
-      .keyboardShortcut("m", modifiers: [.control, .option])
-      .disabled(actions?.cycleModel == nil)
-    Button("Next Reasoning Effort") { actions?.cycleEffort?() }
-      .keyboardShortcut("e", modifiers: [.control, .option])
-      .disabled(actions?.cycleEffort == nil)
-    Divider()
-    Button("Toggle Chat and Terminal") { actions?.toggleViewMode?() }
-      .keyboardShortcut(AppShortcuts.toggleViewMode)
-      .disabled(actions?.toggleViewMode == nil)
-    if actions?.offersTerminalSplit == true {
-      TerminalSplitMenuItems(actions: actions)
+  static func conversation(_ actions: SessionCommandActions?) -> [WindowMenuCommand] {
+    let send = actions?.approveOwnsCommandReturn == true ? nil : AppShortcuts.send
+    var items: [WindowMenuCommand] = [
+      .init("Send Message", send, actions?.send),
+      .init("Stop Agent", AppShortcuts.stopAgent, actions?.interrupt),
+      .divider,
+      .init("Rename Session…", AppShortcuts.renameSession, actions?.rename),
+      .init("Mark Unread or Read", AppShortcuts.toggleUnread, actions?.toggleUnread),
+      .init("Pin or Unpin Session", AppShortcuts.togglePin, actions?.togglePin),
+      .init("Fork Session", AppShortcuts.forkSession, actions?.fork),
+      .init("Archive Session", AppShortcuts.archiveSession, actions?.archive),
+      .init("Add Nested Agent", AppShortcuts.addNestedAgent, actions?.addNestedAgent),
+      .init("Focus Composer", AppShortcuts.focusComposer, actions?.focusComposer),
+      .init("Jump to Latest", AppShortcuts.jumpToLatest, actions?.jumpToLatest),
+      .divider,
+      .init("Choose Model…", AppShortcuts.chooseModel, actions?.chooseModel),
+      .init("Next Model", AppShortcuts.cycleModel, actions?.cycleModel),
+      .init("Next Reasoning Effort", AppShortcuts.cycleEffort, actions?.cycleEffort),
+      .divider,
+      .init("Toggle Chat and Terminal", AppShortcuts.toggleViewMode, actions?.toggleViewMode),
+    ]
+    if let actions, actions.offersTerminalSplit {
+      items += [
+        .init("Split Terminal Right", AppShortcuts.splitTerminalRight, actions.splitTerminalRight),
+        .init("Split Terminal Down", AppShortcuts.splitTerminalDown, actions.splitTerminalDown),
+        .init("Close Terminal Pane…", nil, actions.closeTerminalPane),
+        .init("Next Terminal Pane", AppShortcuts.nextPane, actions.nextTerminalPane),
+        .init("Previous Terminal Pane", AppShortcuts.previousPane, actions.previousTerminalPane),
+      ]
     }
-    Button("Toggle Right Panel") { actions?.toggleInspector?() }
-      .keyboardShortcut(AppShortcuts.toggleInspector)
-      .disabled(actions?.toggleInspector == nil)
-    Divider()
-    Button("Previous Session") { actions?.previousSession?() }
-      .keyboardShortcut(AppShortcuts.previousSession)
-      .disabled(actions?.previousSession == nil)
-    Button("Next Session") { actions?.nextSession?() }
-      .keyboardShortcut(AppShortcuts.nextSession)
-      .disabled(actions?.nextSession == nil)
-  }
-}
-
-/// The Conversation menu's terminal split items, while the session's Terminal view splits.
-struct TerminalSplitMenuItems: View {
-  let actions: SessionCommandActions?
-
-  var body: some View {
-    Button("Split Terminal Right") { actions?.splitTerminalRight?() }
-      .keyboardShortcut(AppShortcuts.splitTerminalRight)
-      .disabled(actions?.splitTerminalRight == nil)
-    Button("Split Terminal Down") { actions?.splitTerminalDown?() }
-      .keyboardShortcut(AppShortcuts.splitTerminalDown)
-      .disabled(actions?.splitTerminalDown == nil)
-    Button("Close Terminal Pane\u{2026}") { actions?.closeTerminalPane?() }
-      .disabled(actions?.closeTerminalPane == nil)
-    Button("Next Terminal Pane") { actions?.nextTerminalPane?() }
-      .keyboardShortcut(AppShortcuts.nextPane)
-      .disabled(actions?.nextTerminalPane == nil)
-    Button("Previous Terminal Pane") { actions?.previousTerminalPane?() }
-      .keyboardShortcut(AppShortcuts.previousPane)
-      .disabled(actions?.previousTerminalPane == nil)
+    return items + [
+      .init("Toggle Right Panel", AppShortcuts.toggleInspector, actions?.toggleInspector),
+      .divider,
+      .init("Previous Session", AppShortcuts.previousSession, actions?.previousSession),
+      .init("Next Session", AppShortcuts.nextSession, actions?.nextSession),
+    ]
   }
 }

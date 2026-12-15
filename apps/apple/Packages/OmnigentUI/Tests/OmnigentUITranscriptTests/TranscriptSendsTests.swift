@@ -3,6 +3,7 @@ import Foundation
 import Testing
 
 @testable import OmnigentUIComponents
+@testable import OmnigentUITestSupport
 
 /// A message the user sends takes the transcript to its end, which it then follows until they
 /// scroll away; nothing else that arrives moves a reader of earlier rows.

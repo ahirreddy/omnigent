@@ -1,5 +1,5 @@
 import CoreGraphics
-import SwiftUI
+import OmnigentPlatform
 import Testing
 
 @testable import OmnigentUIComponents
@@ -70,7 +70,7 @@ struct TabThumbnailsTests {
       let capture = TabPreviewCapture()
       let stored = try picture(width: 4)
       capture.store(stored, for: "one")
-      var environment = EnvironmentValues()
+      var environment = NativeViewContext()
       environment.tabPreviewCapture = capture
       let card = MobileTabGridCell(frame: CGRect(x: 0, y: 0, width: 160, height: 280))
       var tab = TabItemState(id: "one", kind: .chat, title: "One")
@@ -104,8 +104,12 @@ struct TabThumbnailsTests {
   #endif
 
   private func picture(width: Int) throws -> CGImage {
-    let renderer = ImageRenderer(content: Color.gray.frame(width: CGFloat(width), height: 1))
-    renderer.scale = 1
-    return try #require(renderer.cgImage)
+    let bitmap = unsafe CGContext(
+      data: nil, width: width, height: 1, bitsPerComponent: 8, bytesPerRow: 0,
+      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    let context = try #require(bitmap)
+    context.setFillColor(gray: 0.5, alpha: 1)
+    context.fill(CGRect(x: 0, y: 0, width: CGFloat(width), height: 1))
+    return try #require(context.makeImage())
   }
 }

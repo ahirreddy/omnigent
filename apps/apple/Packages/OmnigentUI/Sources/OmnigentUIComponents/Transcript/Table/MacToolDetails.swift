@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// The expanded body of a tool execution. The field editor and output stay mounted across updates.
   final class MacToolDetails: NSView {
@@ -124,7 +124,7 @@
     private func render() {
       guard let entry else { return }
       let raw = disclosures.madeChoice("tool-raw-\(entry.id)") == true
-      let values = environment.values ?? EnvironmentValues()
+      let values = environment.values ?? NativeViewContext()
       renderedWrap = environment.toolCodeWraps
       let style = MacToolDetailStyle(values, wrap: environment.toolCodeWrapBinding)
       if let found {
@@ -186,7 +186,7 @@
       if let title {
         style.label(
           section.heading, title.uppercased(with: style.values.locale),
-          font: .caption.weight(.semibold), secondary: true)
+          font: style.values.font(.caption1, weight: .semibold), secondary: true)
       }
       section.value.show(
         value, style: style, maxLines: 30, language: nil,
@@ -226,21 +226,13 @@
         return nil
       }
       let renderer = TranscriptTableAccessoryRenderer(attachments, style: textStyle, width: width)
-      let cards: any TranscriptTableAccessorySurface
-      if let existing = fileCards, renderer.accepts(existing) {
-        cards = existing
-      } else {
-        fileCards?.removeFromSuperview()
-        cards = renderer.make(style: textStyle)
-        fileCards = cards
-        addSubview(cards)
-        cards.sizeChanged = { [weak self] in
-          guard let self else { return }
-          let previous = idealHeight
-          place()
-          if idealHeight != previous { sizeChanged?() }
-        }
+      let cards = renderer.surface(keeping: fileCards, in: self, style: textStyle) { [weak self] in
+        guard let self else { return }
+        let previous = idealHeight
+        place()
+        if idealHeight != previous { sizeChanged?() }
       }
+      fileCards = cards
       cards.show(attachments, rowID: entry.id, width: width)
       return cards
     }

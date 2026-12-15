@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 /// Where a drag over a session row would land: the row itself (a slot, Pinned or a project), or
 /// its middle half, the row's nest (the web's `session-nest` target).
@@ -81,68 +81,5 @@ extension SidebarDropHandler {
     }
     move(session, destination)
     return true
-  }
-}
-
-extension View {
-  /// A session row's drag and drop: it drags `drag.payload`, and takes drops with `accept`,
-  /// told which zone of the row they landed in.
-  func sidebarRowDragDrop(
-    _ drag: SidebarRowDrag,
-    accept: @escaping @MainActor (SidebarDragItem, SidebarRowDropZone) -> Bool
-  ) -> some View {
-    modifier(SidebarRowDragDropModifier(drag: drag, accept: accept))
-  }
-}
-
-/// The list's own drag and drop, which keep a row's clicks and selection.
-private struct SidebarRowDragDropModifier: ViewModifier {
-  let drag: SidebarRowDrag
-  let accept: @MainActor (SidebarDragItem, SidebarRowDropZone) -> Bool
-  @State private var isTargeted = false
-
-  @ViewBuilder func body(content: Content) -> some View {
-    let source = draggable(content)
-    if drag.joinsNest {
-      nestTarget(source)
-    } else {
-      // A row of no nest the session can join takes drops as every sidebar target does.
-      source.sidebarDropTarget { accept($0, .row) }
-    }
-  }
-
-  @ViewBuilder private func draggable(_ content: Content) -> some View {
-    if let payload = drag.payload {
-      if let account = drag.gridAccount {
-        content.draggable(GridSessionDrag(id: drag.id, account: account))
-      } else {
-        content.draggable(payload)
-      }
-    } else {
-      content
-    }
-  }
-
-  /// A row of a nest: a drop on the middle half of its title line takes the dragged session
-  /// into the nest. Measuring each row would redraw the list and cost its clicks.
-  private func nestTarget(_ source: some View) -> some View {
-    source
-      .dropDestination(for: String.self) { payloads, location in
-        guard let item = payloads.first.flatMap(SidebarDragItem.init(payload:)) else {
-          return false
-        }
-        return accept(item, SidebarRowDropZone.at(location.y, height: Theme.Control.sidebarRow))
-      } isTargeted: {
-        isTargeted = $0
-      }
-      .overlay {
-        if isTargeted {
-          // A nest takes sessions in, as Finder highlights the folder a file drops into.
-          RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous)
-            .fill(Color.accentColor.opacity(0.12))
-            .strokeBorder(Color.accentColor, lineWidth: 1.5)
-            .allowsHitTesting(false)
-        }
-      }
   }
 }

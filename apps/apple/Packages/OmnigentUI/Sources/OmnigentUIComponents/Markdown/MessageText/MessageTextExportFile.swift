@@ -1,5 +1,5 @@
 #if os(iOS)
-  import UIKit
+  public import UIKit
 
   /// The Files picker needs the exported bytes even if the transcript row scrolls away.
   final class MessageTextExportFile: NSObject, UIDocumentPickerDelegate {
@@ -12,6 +12,9 @@
     }
 
     init(data: Data, filename: String) throws {
+      guard !filename.isEmpty, ![".", ".."].contains(filename), !filename.contains("/"),
+        !filename.contains("\0")
+      else { throw CocoaError(.fileWriteInvalidFileName) }
       let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
         UUID().uuidString, isDirectory: true)
       url = directory.appendingPathComponent(filename)
@@ -56,6 +59,12 @@
 
     func presentImageExport(_ document: ChatImageExport) {
       presentExport { try MessageTextExportFile(data: document.data, filename: document.filename) }
+    }
+
+    /// Exports a workspace file or a transcript using this view’s scene.
+    public func exportDocument(_ data: Data, filename: String) throws {
+      guard window?.rootViewController != nil else { throw CocoaError(.fileWriteUnknown) }
+      presentFromFront(try MessageTextExportFile(data: data, filename: filename).picker())
     }
 
     private func presentExport(_ prepare: () throws -> MessageTextExportFile) {

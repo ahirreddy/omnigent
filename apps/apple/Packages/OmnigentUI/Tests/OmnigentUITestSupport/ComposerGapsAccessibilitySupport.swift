@@ -2,8 +2,7 @@
   import AppKit
   import OmnigentViewTesting
 
-  /// SwiftUI's accessibility tree, which it builds once an assistive client says it's there. A
-  /// process-local flag asks for it; nothing outside this process hears of it.
+  /// Requests the native accessibility tree in this test process.
   extension OffscreenWindow {
     /// Runs `body` with the tree on, and turns it off again.
     func withAccessibilityTree<Result>(_ body: () throws -> Result) throws -> Result {
@@ -16,7 +15,7 @@
 
     /// The accessibility element with this identifier.
     func accessibilityElement(_ identifier: String) throws -> NSObject {
-      var pending: [Any] = [host]
+      var pending: [Any] = [activeWindow.contentView ?? host]
       var seen = Set<ObjectIdentifier>()
       while let next = pending.popLast() {
         guard let element = next as? NSObject, seen.insert(ObjectIdentifier(element)).inserted
@@ -47,7 +46,8 @@
       guard let onScreen = frame?.rectValue else {
         throw OffscreenWindowError.notFound("the frame of \(identifier)")
       }
-      return host.convert(window.convertFromScreen(onScreen), from: nil)
+      return (activeWindow.contentView ?? host).convert(
+        activeWindow.convertFromScreen(onScreen), from: nil)
     }
 
     /// Clicks the middle of the element with this identifier.

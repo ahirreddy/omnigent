@@ -1,14 +1,14 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
   /// Dragging a tab with the mouse: the strip's gesture, its reorder calls and where a release lands.
-  /// Mouse events go to the offscreen window; `DragGesture` starts no system drag.
+  /// Mouse events go to the offscreen window without starting a system drag.
   @Suite("Tabs: dragging on the strip", .serialized)
   @MainActor
   struct TabsGapsStripDragTests {
@@ -18,15 +18,15 @@
     /// A strip above a content area, as the shell lays them out, sharing the tracker.
     private func screen(
       _ state: TabsState, _ actions: TabActions, tracker: TabDragTracker? = nil
-    ) -> OffscreenWindow<AnyView> {
+    ) -> OffscreenWindow<NSView> {
       let tracker = tracker ?? TabDragTracker()
-      let view = VStack(spacing: 0) {
-        TabStrip(state: state, actions: actions)
-        TabSplitView(split: state.split, actions: actions) { _ in Color.clear }
-      }
-      .environment(tracker)
-      .frame(width: Self.width, height: Self.height)
-      return OffscreenWindow(AnyView(view), width: Self.width, height: Self.height)
+      var context = NativeViewContext()
+      context.tabDragTracker = tracker
+      let view = NativeStack(.vertical)
+      view.append(TabStrip(state: state, actions: actions).makeView(in: context))
+      let workspace = TabSplitView(split: state.split, actions: actions) { _, _ in NSView() }
+      view.append(workspace.makeView(in: context), share: 1)
+      return OffscreenWindow(view, width: Self.width, height: Self.height)
     }
 
     private static let stripY: CGFloat = 19
@@ -161,8 +161,8 @@
     func movesToOtherSectionAlone() throws {
       let spy = TabSpy()
       let strip = TabStrip(state: sideBySide, actions: spy.actions)
-        .frame(width: Self.width, height: 38)
-      let screen = OffscreenWindow(AnyView(strip), width: Self.width, height: 38)
+        .makeView()
+      let screen = OffscreenWindow(strip, width: Self.width, height: 38)
       defer { screen.close() }
       try screen.dragGesture(
         from: CGPoint(x: 60, y: Self.stripY),
@@ -229,7 +229,7 @@
       defer { defaults.removeObject(forKey: "AppleActionOnDoubleClick") }
       let spy = TabSpy()
       let strip = TabStrip(state: TabFixture.pair, actions: spy.actions, isInTitlebar: true)
-        .frame(width: 700, height: 38)
+        .makeView()
       let screen = OffscreenWindow(strip, width: 700, height: 38)
       defer { screen.close() }
       let frame = screen.window.frame

@@ -1,28 +1,79 @@
-public import SwiftUI
+public import AppKit
+public import OmnigentPlatform
 
-/// The tabs along the top of a `Settings` scene's window, each at the form width.
-public struct SettingsTabWindow: View {
-  let tabs: [SettingsTabItem]
-  @Binding var selection: String
+/// Standalone Settings, with a category selector above the current pane.
+public final class SettingsTabWindow: NativeLayoutView {
+  private let tabs: [SettingsTabItem]
+  private let selection: NativeValue<String>?
+  private let selector: NSSegmentedControl
+  private let observation = NativeObservation()
+  private let context: NativeViewContext
+  private var selectedIndex: Int?
+  private var pane: NSView?
 
-  /// The tabs.
-  public var body: some View {
-    TabView(selection: $selection) {
-      ForEach(tabs) { item in
-        Tab(item.title, systemImage: item.systemImage, value: item.id) {
-          item.content.frame(width: item.isWide ? nil : Self.formWidth)
-        }
-      }
+  static let formWidth: CGFloat = 580
+  static let formHeight: CGFloat = 680
+
+  init(tabs: [SettingsTabItem], selection: NativeValue<String>?, in context: NativeViewContext) {
+    self.tabs = tabs
+    self.selection = selection
+    self.context = context
+    selector = NSSegmentedControl(
+      labels: tabs.map(\.title), trackingMode: .selectOne,
+      target: nil, action: nil)
+    super.init(frame: .zero)
+    selector.segmentDistribution = .fillEqually
+    selector.target = self
+    selector.action = #selector(selected)
+    for (index, tab) in tabs.enumerated() {
+      selector.setImage(
+        NSImage(systemSymbolName: tab.systemImage, accessibilityDescription: nil), forSegment: index
+      )
     }
-    .scenePadding()
-    // The window takes the content's minimum, so this keeps General and Appearance unclipped.
-    .frame(minHeight: Self.formHeight)
+    addSubview(selector)
+    observation.bind {
+      selection?.value
+    } update: { [weak self] value in
+      self?.show(tabs.firstIndex(where: { $0.id == value }) ?? 0)
+    }
   }
 
-  /// The width of the form tabs; a wide tab (``SettingsTabItem/isWide``) sizes itself.
-  static var formWidth: CGFloat { 580 }
+  @objc private func selected() {
+    let index = selector.selectedSegment
+    guard tabs.indices.contains(index) else { return }
+    selection?.value = tabs[index].id
+    show(index)
+  }
 
-  /// The tabs' least height: tall enough that General and Appearance show their groups; each
-  /// form scrolls within it.
-  static var formHeight: CGFloat { 680 }
+  private func show(_ index: Int) {
+    guard tabs.indices.contains(index), selectedIndex != index else { return }
+    selectedIndex = index
+    selector.selectedSegment = index
+    pane?.removeFromSuperview()
+    let view = tabs[index].makeView(in: context)
+    addSubview(view)
+    pane = view
+    needsLayout = true
+  }
+
+  public override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    CGSize(
+      width: limit.width ?? max(Self.formWidth, selector.fittingSize.width + 32),
+      height: limit.height ?? Self.formHeight)
+  }
+
+  public override func arrange(in rect: CGRect) {
+    let width = min(max(0, rect.width - 24), selector.fittingSize.width)
+    selector.place(
+      in: CGRect(
+        x: (rect.width - width) / 2, y: 12, width: width,
+        height: selector.fittingSize.height))
+    guard let selectedIndex else { return }
+    let available = tabs[selectedIndex].isWide ? rect.width : min(rect.width, Self.formWidth)
+    let top = selector.frame.maxY + 8
+    pane?.place(
+      in: CGRect(
+        x: (rect.width - available) / 2, y: top, width: available,
+        height: max(0, rect.height - top)))
+  }
 }

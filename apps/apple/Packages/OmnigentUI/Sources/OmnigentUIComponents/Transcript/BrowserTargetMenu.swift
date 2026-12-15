@@ -1,4 +1,11 @@
-public import SwiftUI
+import Foundation
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Which browser a session's agent drives through Chrome DevTools.
 nonisolated public enum BrowserTargetChoice: String, CaseIterable, Hashable, Sendable {
@@ -66,73 +73,51 @@ nonisolated public struct BrowserTargetState: Hashable, Sendable {
 
 /// The browser choices with a check on the current one, then why This Mac is off (when it is)
 /// and that logins don't carry over.
-struct BrowserTargetMenuItems: View {
+struct BrowserTargetMenuItems {
   let state: BrowserTargetState
   let choose: @MainActor (BrowserTargetChoice) -> Void
 
-  var body: some View {
-    Picker(
-      "Browser",
-      selection: Binding(get: { state.choice }, set: { if $0 != state.choice { choose($0) } })
-    ) {
-      ForEach(BrowserTargetChoice.menuOrder, id: \.self) { option in
-        Label(option.title, systemImage: option.systemImage)
-          .tag(option)
-          .disabled(!state.allows(option))
-          .accessibilityIdentifier("browser-target-\(option.rawValue)")
-      }
+  var entries: [TabMenuEntry] {
+    var menu = BrowserTargetChoice.menuOrder.map { option in
+      TabMenuEntry.action(
+        .init(
+          title: option.title, symbol: option == state.choice ? "checkmark" : option.systemImage,
+          identifier: "browser-target-\(option.rawValue)", enabled: state.allows(option)
+        ) {
+          if state.choice != option, state.allows(option) { choose(option) }
+        })
     }
-    .pickerStyle(.inline)
-    // The chip and the submenu already say Browser.
-    .labelsHidden()
-    Section {
-      if let reason = state.localUnavailableReason { Text(reason) }
-      Text(BrowserTargetState.separateLogins)
+    menu.append(.divider)
+    for note in [state.localUnavailableReason, BrowserTargetState.separateLogins].compactMap({ $0 })
+    {
+      menu.append(.action(.init(title: note, enabled: false) {}))
     }
+    return menu
+  }
+
+  var submenu: TabMenuEntry {
+    .submenu(
+      state.summary, entries, symbol: state.choice.systemImage, identifier: "header-browser-target")
   }
 }
 
 #if os(macOS)
-  /// The toolbar's browser chip: which browser the session's agent drives, with a menu to
-  /// switch.
-  struct BrowserTargetChip: View {
+  struct BrowserTargetChip {
     let state: BrowserTargetState
     let choose: @MainActor (BrowserTargetChoice) -> Void
-
-    /// The titlebar width the chip takes, in button widths: its symbol and name.
     static func width(_ choice: BrowserTargetChoice) -> Int {
       choice == .remote ? 4 : 3
     }
 
-    var body: some View {
-      Menu {
-        BrowserTargetMenuItems(state: state, choose: choose)
-      } label: {
-        Label(state.choice.title, systemImage: state.choice.systemImage)
-          .labelStyle(.titleAndIcon)
+    func makeView(in context: NativeViewContext) -> NativeView {
+      let button = contentMenu(
+        state.choice.title, symbol: state.choice.systemImage, iconOnly: false, in: context
+      ) {
+        BrowserTargetMenuItems(state: state, choose: choose).entries
       }
-      .fixedSize()
-      .help(state.summary)
-      .accessibilityLabel(state.summary)
-      .accessibilityIdentifier("header-browser-target")
-    }
-  }
-#endif
-
-#if os(iOS)
-  /// The title menu's Browser submenu.
-  struct BrowserTargetSubmenu: View {
-    let state: BrowserTargetState
-    let choose: @MainActor (BrowserTargetChoice) -> Void
-
-    var body: some View {
-      Menu {
-        BrowserTargetMenuItems(state: state, choose: choose)
-      } label: {
-        Label("Browser", systemImage: state.choice.systemImage)
-        Text(state.choice.title)
-      }
-      .accessibilityIdentifier("header-browser-target")
+      button.explain(state.summary)
+      button.describeContent(state.summary)
+      return button.named("header-browser-target")
     }
   }
 #endif

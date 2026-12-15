@@ -1,5 +1,5 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
   /// Search and actions stay on screen while the collection scrolls or the keyboard opens.
@@ -88,7 +88,7 @@
     }
 
     func update(
-      query: String, total: Int, matches: Int, canReopen: Bool, environment: EnvironmentValues
+      query: String, total: Int, matches: Int, canReopen: Bool, environment: NativeViewContext
     ) {
       let locale = environment.locale
       let enabled = environment.isEnabled

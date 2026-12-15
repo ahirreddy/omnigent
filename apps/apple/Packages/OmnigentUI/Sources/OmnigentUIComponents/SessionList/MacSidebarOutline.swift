@@ -1,35 +1,4 @@
 #if os(macOS)
-  /// Project disclosure and selection can update the table while its session sections stay intact.
-  @MainActor final class MacSidebarSectionLayouts {
-    let groups = MacSidebarGroups()
-    private var state: SidebarViewState?
-    private var setCollapsed: (@MainActor (String, Bool) -> Void)?
-    private var layouts: [String: (rows: [SessionSummary], layout: SidebarFamilyLayout)] = [:]
-
-    func update(_ state: SidebarViewState, setCollapsed: (@MainActor (String, Bool) -> Void)?) {
-      if self.state != state || (self.setCollapsed == nil) != (setCollapsed == nil) {
-        layouts.removeAll(keepingCapacity: true)
-        self.state = state
-      }
-      self.setCollapsed = setCollapsed
-    }
-
-    func layout(_ section: SidebarSections.Section, state: SidebarViewState) -> SidebarFamilyLayout
-    {
-      if let saved = layouts[section.title], saved.rows == section.sessions { return saved.layout }
-      let action: (@MainActor (String, Bool) -> Void)?
-      if setCollapsed != nil {
-        action = { [weak self] key, value in self?.setCollapsed?(key, value) }
-      } else {
-        action = nil
-      }
-      let layout = SidebarFamilyLayout(
-        rows: section.sessions, scope: .section(section.title), state: state, setCollapsed: action)
-      layouts[section.title] = (section.sessions, layout)
-      return layout
-    }
-  }
-
   /// AppKit can identify and select an offscreen session without constructing its two row faces.
   struct MacSidebarOutline {
     typealias Row = MacSidebarTable.Row

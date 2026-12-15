@@ -2,7 +2,7 @@
   import AppKit
   import Darwin
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -24,7 +24,7 @@
       1.0 / (ProcessInfo.processInfo.environment["OMNIGENT_BENCH_HZ"] == "120" ? 120.0 : 60.0)
 
     private struct Mounted {
-      let window: OffscreenWindow<AnyView>
+      let window: OffscreenWindow<NSView>
       let scroll: NSScrollView
       let conversation: LiveConversation
     }
@@ -42,15 +42,12 @@
       let conversation = LiveConversation(
         TranscriptBenchmarks.conversation(rows, running: streaming))
       let window = transcriptScreen(
-        Group {
-          if list == .table {
-            TableTranscriptHost(conversation: conversation, actions: ConversationActions())
-          } else {
-            LiveTranscriptHost(conversation: conversation, actions: ConversationActions())
-          }
-        }
-        .messageRenderer(for: list)
-        .safeAreaBar(edge: .bottom, spacing: 0) { Color.clear.frame(height: 68) },
+        { context in
+          DockedTranscriptHost(
+            conversation: conversation, pane: TranscriptPane(width: Self.width, dock: 68),
+            list: list
+          ).makeView(in: context)
+        },
         width: Self.width, height: Self.height)
       window.settle(0.5)
       try await letOpeningEnd(window)
@@ -139,7 +136,7 @@
     }
 
     private func readMiddle(
-      _ window: OffscreenWindow<AnyView>, scroll: NSScrollView,
+      _ window: OffscreenWindow<NSView>, scroll: NSScrollView,
       controller: TranscriptTableController
     ) throws -> TranscriptTableController.ReadingAnchor {
       let driver = TranscriptScrollDriver(screen: window)

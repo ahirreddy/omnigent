@@ -2,42 +2,11 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
-
-  /// One row outside the list, where hover and its buttons can be driven directly.
-  private struct RowHost: View {
-    let spy: SidebarSpy
-    let session: SessionSummary
-    var info = SessionRowInfo()
-    var isUnread = false
-    var attention = 0
-    var details: Set<SessionRowDetail> = [.updated]
-    var pinLimitReached = false
-    var isSelecting = false
-    var isChecked = false
-    var rename: InlineRename?
-    var width: CGFloat = 280
-
-    var body: some View {
-      SessionRow(
-        session: session, info: info, isUnread: isUnread, attention: attention, details: details,
-        now: Date(timeIntervalSince1970: 3_600),
-        menu: SessionRowMenu(
-          session: session, isUnread: isUnread, isShared: info.isShared,
-          pinLimitReached: pinLimitReached, projects: [], actions: spy.sessionActions,
-          rename: { spy.calls.append("rename prompt") },
-          confirmDelete: { spy.calls.append("delete prompt") },
-          confirmLeave: { spy.calls.append("leave prompt") },
-          confirmStop: { spy.calls.append("stop prompt") }),
-        isSelecting: isSelecting, isChecked: isChecked, inlineRename: rename
-      )
-      .frame(width: width, height: 32)
-    }
-  }
 
   @Suite("Sidebar: one session row", .serialized)
   @MainActor
@@ -49,28 +18,27 @@
     @Test("hovering reveals Pin, Archive and More, which do what they say")
     func hoverButtons() throws {
       let spy = spy
-      let screen = OffscreenWindow(RowHost(spy: spy, session: session), width: 280, height: 32)
+      let screen = OffscreenWindow(
+        SessionRowTestHost(spy: spy, session: session).makeView(), width: 280, height: 32)
       defer { screen.close() }
-      #expect(screen.plainButtons.isEmpty)
-      try screen.hover(middle)
-      let buttons = screen.plainButtons
-      #expect(buttons.count == 2)
-      #expect(screen.popUps.count == 1)
-      // Archive sits before Pin in the view tree.
-      try screen.click(buttons[1])
-      try screen.click(screen.plainButtons[0])
+      let cell = try #require(screen.allViews.compactMap { $0 as? MacSidebarSessionCell }.first)
+      #expect(cell.face.controls == nil)
+      let controls = try screen.hoverSessionControls()
+      #expect(controls.subviews.filter { !$0.isHidden }.count == 3)
+      controls.pin.performClick(nil)
+      controls.archive.performClick(nil)
       #expect(spy.calls == ["pin s true", "archive s true"])
-      try screen.endHover()
-      #expect(screen.plainButtons.isEmpty)
+      cell.mouseExited(with: NSEvent())
+      #expect(controls.isHidden)
     }
 
     @Test("the hover More menu opens the row's menu, and its items run")
     func hoverMoreMenu() throws {
       let spy = spy
-      let screen = OffscreenWindow(RowHost(spy: spy, session: session), width: 280, height: 32)
+      let screen = OffscreenWindow(
+        SessionRowTestHost(spy: spy, session: session).makeView(), width: 280, height: 32)
       defer { screen.close() }
-      try screen.hover(middle)
-      let menu = try screen.openMenu(try #require(screen.popUps.first))
+      let menu = try #require(try screen.hoverSessionControls().actionMenu)
       #expect(menu.titles.prefix(2) == ["Pin", "Share"])
       try screen.choose("Archive", in: menu)
       try screen.choose("Rename\u{2026}", in: menu)
@@ -83,22 +51,23 @@
       let spy = spy
       var pinned = session
       pinned.isPinned = true
-      let screen = OffscreenWindow(RowHost(spy: spy, session: pinned), width: 280, height: 32)
+      let screen = OffscreenWindow(
+        SessionRowTestHost(spy: spy, session: pinned).makeView(), width: 280, height: 32)
       defer { screen.close() }
-      try screen.hover(middle)
-      try screen.click(screen.plainButtons[1])
-      try screen.click(screen.plainButtons[0])
+      let controls = try screen.hoverSessionControls()
+      controls.pin.performClick(nil)
+      controls.archive.performClick(nil)
       #expect(spy.calls == ["pin s false", "archive s true"])
 
       var archived = session
       archived.isArchived = true
-      let other = OffscreenWindow(RowHost(spy: spy, session: archived), width: 280, height: 32)
+      let other = OffscreenWindow(
+        SessionRowTestHost(spy: spy, session: archived).makeView(), width: 280, height: 32)
       defer { other.close() }
-      try other.hover(middle)
-      // An archived row can't be pinned, so Unarchive is the only button.
-      #expect(other.plainButtons.count == 1)
+      let archivedControls = try other.hoverSessionControls()
+      #expect(archivedControls.pin.isHidden && !archivedControls.archive.isHidden)
       spy.calls = []
-      try other.click(other.plainButtons[0])
+      archivedControls.archive.performClick(nil)
       #expect(spy.calls == ["archive s false"])
     }
 
@@ -106,10 +75,13 @@
     func hoverPinAtLimit() throws {
       let spy = spy
       let screen = OffscreenWindow(
-        RowHost(spy: spy, session: session, pinLimitReached: true), width: 280, height: 32)
+        SessionRowTestHost(spy: spy, session: session, pinLimitReached: true).makeView(),
+        width: 280,
+        height: 32)
       defer { screen.close() }
-      try screen.hover(middle)
-      try screen.click(screen.plainButtons[1])
+      let pin = try screen.hoverSessionControls().pin
+      #expect(!pin.isEnabled)
+      pin.performClick(nil)
       #expect(spy.calls.isEmpty)
     }
 
@@ -117,17 +89,24 @@
     func noHoverButtons() throws {
       let spy = spy
       let locked = SessionSummary(id: "s", title: "T", canPin: false, canArchive: false)
-      let screen = OffscreenWindow(RowHost(spy: spy, session: locked), width: 280, height: 32)
+      let screen = OffscreenWindow(
+        SessionRowTestHost(spy: spy, session: locked).makeView(), width: 280, height: 32)
       defer { screen.close() }
-      try screen.hover(middle)
-      #expect(screen.plainButtons.isEmpty && screen.popUps.isEmpty)
+      let screenCell = try #require(
+        screen.allViews.compactMap { $0 as? MacSidebarSessionCell }.first)
+      screenCell.mouseEntered(with: NSEvent())
+      #expect(screenCell.face.controls == nil)
 
       let selecting = OffscreenWindow(
-        RowHost(spy: spy, session: session, isSelecting: true, isChecked: true), width: 280,
+        SessionRowTestHost(spy: spy, session: session, isSelecting: true, isChecked: true)
+          .makeView(),
+        width: 280,
         height: 32)
       defer { selecting.close() }
-      try selecting.hover(middle)
-      #expect(selecting.plainButtons.isEmpty && selecting.popUps.isEmpty)
+      let selectingCell = try #require(
+        selecting.allViews.compactMap { $0 as? MacSidebarSessionCell }.first)
+      selectingCell.mouseEntered(with: NSEvent())
+      #expect(selectingCell.face.controls == nil)
     }
 
     @Test("the context menu of a row outside a list runs the prompts it was given")
@@ -135,7 +114,8 @@
       let spy = spy
       var stoppable = session
       stoppable.canStop = true
-      let screen = OffscreenWindow(RowHost(spy: spy, session: stoppable), width: 280, height: 32)
+      let screen = OffscreenWindow(
+        SessionRowTestHost(spy: spy, session: stoppable).makeView(), width: 280, height: 32)
       defer { screen.close() }
       let menu = try #require(try screen.contextMenu(at: middle))
       try screen.choose("Rename\u{2026}", in: menu)
@@ -147,7 +127,8 @@
     @Test("A row whose sandbox failed to launch says why where another says Disconnected")
     func launchFailureMark() throws {
       let plain = OffscreenWindow(
-        RowHost(spy: spy, session: session, info: SessionRowInfo(isDisconnected: true)),
+        SessionRowTestHost(spy: spy, session: session, info: SessionRowInfo(isDisconnected: true))
+          .makeView(),
         width: 280, height: 32)
       defer { plain.close() }
       let disconnected = try plain.words(of: "session-row-s").joined(separator: " | ")
@@ -156,7 +137,8 @@
       var info = SessionRowInfo(environment: "Sandbox launch failed", isDisconnected: true)
       info.disconnectedLabel = "Sandbox launch failed: No capacity"
       let failed = OffscreenWindow(
-        RowHost(spy: spy, session: session, info: info, details: [.environment]),
+        SessionRowTestHost(spy: spy, session: session, info: info, details: [.environment])
+          .makeView(),
         width: 280, height: 32)
       defer { failed.close() }
       let label = try failed.words(of: "session-row-s").joined(separator: " | ")
@@ -165,59 +147,66 @@
       #expect(try failed.shows("Sandbox launch failed"))
     }
 
+    private func statusImage(_ row: SessionRowTestHost) throws -> Data {
+      let rendered = try RenderSupport.render(
+        width: 280, height: 32, scheme: .light, layout: .regular
+      ) { row.makeView(in: $0) }
+      return try #require(rendered.image.representation(using: .png, properties: [:]))
+    }
+
     @Test("every attention and quiet state draws differently")
     func statusMarks() throws {
       let spy = spy
-      func image(_ row: RowHost) throws -> Data {
-        let rendered = try RenderSupport.render(
-          row, width: 280, height: 32, scheme: .light, layout: .regular)
-        return try #require(rendered.image.representation(using: .png, properties: [:]))
-      }
       func summary(_ attention: SessionAttentionState) -> SessionSummary {
         SessionSummary(id: "s", title: "T", updatedAt: 0, attention: attention)
       }
-      let states: [(String, RowHost)] = [
-        ("idle", RowHost(spy: spy, session: summary(.idle))),
-        ("needs you", RowHost(spy: spy, session: summary(.needsYou), attention: 1)),
-        ("needs you, 3", RowHost(spy: spy, session: summary(.needsYou), attention: 3)),
-        ("failed", RowHost(spy: spy, session: summary(.failed))),
-        ("unread", RowHost(spy: spy, session: summary(.unread))),
+      let states: [(String, SessionRowTestHost)] = [
+        ("idle", SessionRowTestHost(spy: spy, session: summary(.idle))),
+        ("needs you", SessionRowTestHost(spy: spy, session: summary(.needsYou), attention: 1)),
+        ("needs you, 3", SessionRowTestHost(spy: spy, session: summary(.needsYou), attention: 3)),
+        ("failed", SessionRowTestHost(spy: spy, session: summary(.failed))),
+        ("unread", SessionRowTestHost(spy: spy, session: summary(.unread))),
         (
           "disconnected",
-          RowHost(
+          SessionRowTestHost(
             spy: spy, session: summary(.idle), info: SessionRowInfo(isDisconnected: true))
         ),
-        ("draft", RowHost(spy: spy, session: summary(.idle), info: SessionRowInfo(hasDraft: true))),
-        ("muted", RowHost(spy: spy, session: muted(summary(.idle)))),
-        ("no time", RowHost(spy: spy, session: summary(.idle), details: [])),
+        (
+          "draft",
+          SessionRowTestHost(
+            spy: spy, session: summary(.idle), info: SessionRowInfo(hasDraft: true))
+        ),
+        ("muted", SessionRowTestHost(spy: spy, session: muted(summary(.idle)))),
+        ("no time", SessionRowTestHost(spy: spy, session: summary(.idle), details: [])),
         (
           "shared",
-          RowHost(spy: spy, session: summary(.idle), info: SessionRowInfo(isShared: true))
+          SessionRowTestHost(
+            spy: spy, session: summary(.idle), info: SessionRowInfo(isShared: true))
         ),
         (
           "details",
-          RowHost(
+          SessionRowTestHost(
             spy: spy, session: summary(.idle),
             info: SessionRowInfo(environment: "laptop", repo: "omnigent", branch: "main"),
             details: [.environment, .repo, .branch])
         ),
         (
           "selecting",
-          RowHost(spy: spy, session: summary(.idle), isSelecting: true)
+          SessionRowTestHost(spy: spy, session: summary(.idle), isSelecting: true)
         ),
         (
           "checked",
-          RowHost(spy: spy, session: summary(.idle), isSelecting: true, isChecked: true)
+          SessionRowTestHost(spy: spy, session: summary(.idle), isSelecting: true, isChecked: true)
         ),
       ]
       var seen: [Data: String] = [:]
       for (name, row) in states {
-        let picture = try image(row)
+        let picture = try statusImage(row)
         #expect(seen[picture] == nil, "\(name) draws the same as \(seen[picture] ?? "")")
         seen[picture] = name
       }
       // A running spinner animates, so it only has to draw.
-      _ = try image(RowHost(spy: spy, session: summary(.working)))
+      _ = try statusImage(SessionRowTestHost(spy: spy, session: summary(.working)))
     }
 
     private func muted(_ session: SessionSummary) -> SessionSummary {
@@ -229,15 +218,16 @@
     @Test("a muted row dims and shows a muted bell; work and drafts come first")
     func mutedRow() throws {
       let spy = spy
-      let quiet = OffscreenWindow(RowHost(spy: spy, session: muted(session)))
+      let quiet = OffscreenWindow(SessionRowTestHost(spy: spy, session: muted(session)).makeView())
       defer { quiet.close() }
       #expect(try quiet.words(of: "session-row-s").joined().contains("Muted"))
       let images = try [
-        RowHost(spy: spy, session: muted(session)),
-        RowHost(spy: spy, session: muted(session), info: SessionRowInfo(hasDraft: true)),
+        SessionRowTestHost(spy: spy, session: muted(session)),
+        SessionRowTestHost(spy: spy, session: muted(session), info: SessionRowInfo(hasDraft: true)),
       ].map { row in
         let rendered = try RenderSupport.render(
-          row, width: 280, height: 32, scheme: .light, layout: .regular)
+          width: 280, height: 32, scheme: .light, layout: .regular
+        ) { row.makeView(in: $0) }
         return try #require(rendered.image.representation(using: .png, properties: [:]))
       }
       // A draft's pencil takes the bell's place.
@@ -270,21 +260,12 @@
     func inlineField() throws {
       let spy = spy
       let session = session
-      struct Host: View {
-        let spy: SidebarSpy
-        let session: SessionSummary
-        @State private var edit = SidebarInlineEdit()
-        var body: some View {
-          RowHost(
-            spy: spy, session: session,
-            rename: edit.session == nil
-              ? nil
-              : SidebarInlineEdit.field($edit, rename: { spy.calls.append("rename \($1)") })
-          )
-          .task { edit.begin(session) }
-        }
-      }
-      let screen = OffscreenWindow(Host(spy: spy, session: session), width: 280, height: 32)
+      let edit = NativeValue.local(SidebarInlineEdit())
+      edit.value.begin(session)
+      let row = SessionRowTestHost(
+        spy: spy, session: session,
+        rename: SidebarInlineEdit.field(edit, rename: { spy.calls.append("rename \($1)") }))
+      let screen = OffscreenWindow(row.makeView(), width: 280, height: 32)
       defer { screen.close() }
       let field = try #require(screen.allViews.first { $0 is NSTextField })
       try screen.click(field)
@@ -295,6 +276,9 @@
       #expect(spy.calls.first?.hasPrefix("rename ") == true)
     }
 
+  }
+
+  extension SessionListRowTests {
     @Test("relative times read as the web's")
     func relativeTime() {
       let now = Date(timeIntervalSince1970: 1_000_000_000)
@@ -312,13 +296,11 @@
       #expect(text(day * 365) == "1y")
       #expect(RelativeTime.short(.distantPast, now: .distantFuture).hasSuffix("y"))
     }
-  }
 
-  extension SessionListRowTests {
     @Test("The native session label measures only its visible lines and updates reused rows")
     func nativeLabelReuse() {
       let view = MacSessionRowTextView(frame: .zero)
-      var content = MacSessionRowText.Content(title: "Review", unread: false, muted: false)
+      var content = SessionRowLabels(title: "Review", unread: false, muted: false)
       view.show(content)
       let single = view.idealSize
       #expect(single.width > 0 && single.height == MacSessionRowTextView.titleHeight)
@@ -341,8 +323,9 @@
       var info = SessionRowInfo(environment: "Desktop", repo: "example-repo", branch: "main")
       info.goal = ComposerGoal(objective: "Ship", status: "paused")
       let screen = OffscreenWindow(
-        RowHost(spy: spy, session: session, info: info, details: [.branch])
-          .environment(\.usesAppKitSidebarRows, true), width: 280, height: 60)
+        SessionRowTestHost(spy: spy, session: session, info: info, details: [.branch]).makeView(),
+        width: 280,
+        height: 60)
       defer { screen.close() }
       let label = try #require(screen.allViews.compactMap { $0 as? MacSessionRowTextView }.first)
       #expect(label.drawnText == "Fix the build\nPaused · Ship\nmain")
@@ -357,8 +340,9 @@
       let info = SessionRowInfo(
         environment: "Laptop", repo: "example-repo", branch: branch, hasDraft: true)
       let screen = OffscreenWindow(
-        RowHost(
-          spy: spy, session: session, info: info, details: [.environment, .branch], width: 165),
+        SessionRowTestHost(
+          spy: spy, session: session, info: info, details: [.environment, .branch]
+        ).makeView(),
         width: 165, height: 32)
       defer { screen.close() }
       let label = try screen.words(of: "session-row-s").joined(separator: " | ")
@@ -376,7 +360,9 @@
       var info = SessionRowInfo(repo: "example-repo", branch: "hidden-branch", hasDraft: true)
       info.backgroundOnly = backgroundOnly
       let screen = OffscreenWindow(
-        RowHost(spy: spy, session: working, info: info, isUnread: true, details: [.repo]))
+        SessionRowTestHost(spy: spy, session: working, info: info, isUnread: true, details: [.repo])
+          .makeView()
+      )
       defer { screen.close() }
       let label = try screen.words(of: "session-row-s").joined(separator: " | ")
       #expect(label.contains("Running") == !backgroundOnly, "\(label)")

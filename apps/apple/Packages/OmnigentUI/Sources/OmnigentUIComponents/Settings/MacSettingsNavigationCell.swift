@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   struct MacSettingsNavigationStyle: Equatable {
     let selection: MacSidebarRowHighlight
@@ -9,7 +9,7 @@
     let rightToLeft: Bool
     let enabled: Bool
 
-    init(_ environment: EnvironmentValues) {
+    init(_ environment: NativeViewContext) {
       selection = MacSidebarRowHighlight(selected: true, hovered: false, in: environment)
       hover = MacSidebarRowHighlight(selected: false, hovered: true, in: environment)
       selectedHover = MacSidebarRowHighlight(selected: true, hovered: true, in: environment)

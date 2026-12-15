@@ -1,7 +1,14 @@
+import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// The `/rewind` picker's view state and actions over the composer's ``RewindPicker``.
 enum RewindAdapter {
@@ -45,23 +52,49 @@ enum RewindAdapter {
 }
 
 /// Shows the composer's `/rewind` picker, which reads its prompts as it opens.
-struct SessionRewindPresenter: ViewModifier {
-  let composer: ComposerStore
-  /// Opens the session a rewind continues in.
-  let open: @MainActor (String) -> Void
-  let report: @MainActor (String) -> Void
+final class SessionRewindPresenter {
+  private let changes = NativeObservation()
+  private let presentation = PageAdapterSheet()
+  private weak var current: RewindPicker?
+  private var loading: Task<Void, Never>?
 
-  func body(content: Content) -> some View {
-    content.sheet(
-      item: Binding(
-        get: { composer.rewindPicker },
-        set: { if $0 == nil { composer.dismissRewindPicker() } })
-    ) { picker in
-      RewindPickerSheet(
+  deinit { loading?.cancel() }
+
+  func update(
+    composer: ComposerStore, open: @escaping @MainActor (String) -> Void,
+    report: @escaping @MainActor (String) -> Void, in context: NativeViewContext
+  ) {
+    changes.observe { [weak self] in
+      guard let self else { return }
+      guard let picker = composer.rewindPicker else { return close() }
+      let sheet = RewindPickerSheet(
         state: RewindAdapter.state(picker),
-        actions: RewindAdapter.actions(picker, composer: composer, open: open, report: report)
-      )
-      .task { await picker.load() }
+        actions: RewindAdapter.actions(picker, composer: composer, open: open, report: report))
+      presentation.show(
+        sheet, id: ObjectIdentifier(picker),
+        layout: ("Rewind", CGSize(width: 560, height: 540)), in: context
+      ) {
+        if composer.rewindPicker === picker { composer.dismissRewindPicker() }
+      }
+      if current !== picker {
+        current = picker
+        loading?.cancel()
+        loading = Task { await picker.load() }
+      }
     }
   }
+
+  func stop() {
+    changes.cancel()
+    close()
+  }
+
+  private func close() {
+    current = nil
+    loading?.cancel()
+    loading = nil
+    presentation.dismiss()
+  }
 }
+
+extension RewindPickerSheet: PageContent {}

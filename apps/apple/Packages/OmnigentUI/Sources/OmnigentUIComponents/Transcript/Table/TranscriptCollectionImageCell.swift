@@ -1,5 +1,5 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
   extension TranscriptTableTextMessage {
@@ -21,34 +21,116 @@
   /// Cell measurements keep the original dimensions without starting offscreen image reads.
   final class TranscriptCollectionImageSizes {
     typealias Geometry = MobileMarkdownImagePreview.Geometry
+    enum AttachmentSize {
+      case loaded(Geometry)
+      case unavailable
+    }
     struct Key: Hashable {
       let id: String
       let version: Int
     }
 
-    private var typeSize: DynamicTypeSize?
+    private var typeSize: InterfaceTextSize?
     private var enabled = true
     private var reader: WorkspaceFileLinks?
     private var viewer: WorkspaceFileLinks?
     private var scope: WorkspaceFileLinks.Scope?
     private(set) var generation = 0
+    private(set) var previews: AttachmentPreviews?
+    var attachments = BoundedCache<String, AttachmentSize>(limit: 256)
     var sizes = BoundedCache<Key, Geometry>(limit: 64)
 
-    func refresh(_ values: EnvironmentValues) -> Bool {
+    func recordAttachment(_ geometry: Geometry?, for reference: String) {
+      if let previous = attachments.cached(reference) {
+        switch (previous, geometry) {
+        case (.loaded, .some), (.unavailable, .none): return
+        default: attachments.removeAll { key, _ in key == reference }
+        }
+      }
+      attachments.store(geometry.map(AttachmentSize.loaded) ?? .unavailable, for: reference)
+    }
+
+    func refresh(_ values: NativeViewContext) -> Bool {
       let next = values.workspaceImageLinks
       let nextScope = next?.scope
       let readerChanged =
         reader !== next || viewer !== values.workspaceFileLinks || scope != nextScope
       let geometryChanged = typeSize != values.dynamicTypeSize
-      guard readerChanged || geometryChanged || enabled != values.isEnabled else { return false }
+      let uploadsChanged = previews !== values.attachmentPreviews
+      guard readerChanged || geometryChanged || uploadsChanged || enabled != values.isEnabled
+      else { return false }
       typeSize = values.dynamicTypeSize
       enabled = values.isEnabled
+      previews = values.attachmentPreviews
+      if uploadsChanged {
+        attachments = BoundedCache(limit: attachments.capacity)
+      }
       if readerChanged || geometryChanged { sizes = BoundedCache(limit: sizes.capacity) }
       if readerChanged {
         (reader, viewer, scope) = (next, values.workspaceFileLinks, nextScope)
         generation += 1
       }
       return true
+    }
+  }
+
+  /// Markdown images and attachment previews both decode thumbnails only while mounted.
+  final class TranscriptCollectionPhoto {
+    private var task: Task<Void, Never>?
+    private var photo: MobileChatPhoto?
+    private(set) var reason: String?
+    var needsRead: Bool { task == nil && reason == nil && photo?.preview == nil }
+
+    func cancel() {
+      task?.cancel()
+      task = nil
+    }
+
+    func reset() {
+      cancel()
+      photo = nil
+      reason = nil
+    }
+
+    func display(
+      in view: MobileMarkdownImagePreview.Row, title: String, values: NativeViewContext
+    ) {
+      view.semanticContentAttribute =
+        values.layoutDirection == .rightToLeft ? .forceRightToLeft : .forceLeftToRight
+      view.overrideUserInterfaceStyle = values.colorScheme == .dark ? .dark : .light
+      view.backgroundColor = photo == nil ? ThemeColor.hover.resolve(in: values) : .clear
+      view.show(photo, image: photo?.preview, title: title, enabled: values.isEnabled)
+    }
+
+    func start(
+      name: String?, scale: CGFloat, read: @escaping @MainActor () async throws -> Data,
+      current: @escaping @MainActor () -> Bool, changed: @escaping @MainActor () -> Void
+    ) {
+      guard needsRead else { return }
+      let previous = photo
+      task = Task { [weak self] in
+        defer { if !Task.isCancelled { self?.task = nil } }
+        guard !Task.isCancelled, current() else { return }
+        do {
+          let loaded: MobileChatPhoto
+          if let previous {
+            loaded = previous
+          } else {
+            let bytes = try await read()
+            guard !Task.isCancelled, current() else { return }
+            loaded = try MobileChatPhoto(data: bytes, suggestedName: name, scale: scale)
+            self?.photo = loaded
+            changed()
+          }
+          try await loaded.preparePreview()
+          guard !Task.isCancelled, current() else { return }
+        } catch {
+          guard !(error is CancellationError), !Task.isCancelled, current() else { return }
+          self?.reason = error.localizedDescription
+          self?.photo = nil
+        }
+        changed()
+      }
     }
   }
 
@@ -71,14 +153,12 @@
     private var height: CGFloat = 0
     private var generation = -1
     private var styleSerial = -1
-    private var request: Task<Void, Never>?
+    private let photo = TranscriptCollectionPhoto()
     private var message: TranscriptTableTextMessage?
     private var image: TranscriptTableTextMessage.CollectionImage?
-    private var photo: MobileChatPhoto?
     private var preview: MobileMarkdownImagePreview.Row?
     private var actions: TranscriptCollectionAnswerFooter?
     private var failure: UIButton?
-    private var reason: String?
     private var key: TranscriptCollectionImageSizes.Key? {
       shown.map { .init(id: $0.id, version: $0.version) }
     }
@@ -100,12 +180,9 @@
         let image = message.collectionImage
       else { return }
       if shown?.id != row.id || shown?.version != version || style.images.generation != generation {
-        request?.cancel()
-        request = nil
-        photo = nil
+        photo.reset()
         failure?.removeFromSuperview()
         failure = nil
-        reason = nil
         preview?.show(nil, image: nil, title: "", enabled: false)
       }
       self.message = message
@@ -122,8 +199,7 @@
       super.didMoveToWindow()
       if window == nil {
         preview?.closePreview()
-        request?.cancel()
-        request = nil
+        photo.cancel()
       } else {
         display()
       }
@@ -140,13 +216,9 @@
           preview = view
           addSubview(view)
         }
-        view.semanticContentAttribute =
-          values.layoutDirection == .rightToLeft ? .forceRightToLeft : .forceLeftToRight
-        view.overrideUserInterfaceStyle = values.colorScheme == .dark ? .dark : .light
-        view.backgroundColor = photo == nil ? UIColor(ThemeColor.hover.resolve(in: values)) : .clear
-        view.show(photo, image: photo?.preview, title: image.alt, enabled: values.isEnabled)
+        photo.display(in: view, title: image.alt, values: values)
         view.preview.accessibilityCustomActions = messageAccessibilityActions()
-        view.isHidden = reason != nil
+        view.isHidden = photo.reason != nil
         if let geometry = view.geometry, let key { style.images.sizes.store(geometry, for: key) }
       }
       place()
@@ -154,48 +226,21 @@
     }
 
     private func startRead() {
-      guard window != nil, request == nil, reason == nil, photo?.preview == nil,
-        let image, let key, let values = style.environment.unobservedValues
+      guard window != nil, photo.needsRead, let image, let key,
+        let values = style.environment.unobservedValues
       else { return }
       let reader = values.workspaceImageLinks
       let scope = reader?.scope
       let generation = self.generation
-      let previous = photo
-      let scale = values.displayScale
-      request = Task { [weak self] in
-        @MainActor func current() -> TranscriptCollectionImageCell? {
-          guard !Task.isCancelled, let self, self.key == key,
-            self.style.images.generation == generation,
-            self.style.environment.unobservedValues?.workspaceImageLinks === reader,
-            reader?.scope == scope
-          else { return nil }
-          return self
-        }
-        do {
-          let loaded: MobileChatPhoto
-          if let previous {
-            loaded = previous
-          } else {
-            let bytes = try await MarkdownImageSource.read(image.source, using: reader)
-            guard let cell = current() else { return }
-            loaded = try MobileChatPhoto(
-              data: bytes, suggestedName: MarkdownImageSource(image.source)?.suggestedName,
-              scale: scale)
-            cell.photo = loaded
-            cell.changed()
-          }
-          try await loaded.preparePreview()
-          guard let cell = current() else { return }
-          cell.request = nil
-          cell.changed()
-        } catch {
-          guard !(error is CancellationError), let cell = current() else { return }
-          cell.request = nil
-          cell.reason = error.localizedDescription
-          cell.photo = nil
-          cell.changed()
-        }
-      }
+      photo.start(
+        name: MarkdownImageSource(image.source)?.suggestedName, scale: values.displayScale,
+        read: { try await MarkdownImageSource.read(image.source, using: reader) },
+        current: { [weak self] in
+          self?.key == key && self?.style.images.generation == generation
+            && self?.style.environment.unobservedValues?.workspaceImageLinks === reader
+            && reader?.scope == scope
+        },
+        changed: { [weak self] in self?.changed() })
     }
 
     private func changed() {
@@ -216,7 +261,7 @@
         x: metrics.columnX + (rtl ? width - size.width : 0), y: 0, width: size.width,
         height: size.height)
       var bottom = size.height
-      if let reason, let values = style.environment.unobservedValues {
+      if let reason = photo.reason, let values = style.environment.unobservedValues {
         let button = showFailure(image, reason: reason, values: values)
         let natural = button.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
         let fitted = CGSize(width: min(natural.width, width), height: ceil(natural.height))
@@ -246,7 +291,7 @@
     }
 
     private func showFailure(
-      _ image: TranscriptTableTextMessage.CollectionImage, reason: String, values: EnvironmentValues
+      _ image: TranscriptTableTextMessage.CollectionImage, reason: String, values: NativeViewContext
     ) -> UIButton {
       let button = failure ?? TouchPrimaryActionButton(type: .system)
       if failure == nil {
@@ -266,7 +311,7 @@
       configuration.contentInsets = NSDirectionalEdgeInsets(
         top: Theme.Spacing.small, leading: Theme.Spacing.medium, bottom: Theme.Spacing.small,
         trailing: Theme.Spacing.medium)
-      configuration.background.backgroundColor = UIColor(ThemeColor.hover.resolve(in: values))
+      configuration.background.backgroundColor = ThemeColor.hover.resolve(in: values)
       configuration.background.cornerRadius = Theme.Radius.small
       configuration.baseForegroundColor = .secondaryLabel
       button.configuration = configuration
@@ -282,7 +327,7 @@
     }
 
     @objc private func openFailedFile(_ sender: UIButton) {
-      guard sender === failure, reason != nil, let image,
+      guard sender === failure, photo.reason != nil, let image,
         let values = style.environment.unobservedValues,
         let viewer = values.workspaceFileLinks,
         let target = MarkdownImageSource.failureTarget(

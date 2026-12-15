@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -13,13 +13,17 @@
     @Test("Multiple tile drop zones use one surface and leave the retained tab contents in place")
     func movesHighlight() throws {
       let tracker = TabDragTracker()
+      var context = NativeViewContext()
+      context.tabDragTracker = tracker
       let tree = PaneLayout<String>.pane("left").splitting("left", with: "top", axis: .columns)
         .splitting("top", with: "bottom", axis: .rows)
       let items = (tree.keys + ["background"]).map { TabFixture.tab($0) }
       let screen = OffscreenWindow(
-        TabSplitView(items, shownID: "top", split: nil, layout: tree, actions: TabActions()) {
-          Text($0.id)
-        }.environment(tracker), width: 960, height: 480)
+        TabSplitView(
+          items, shownID: "top", split: nil, layout: tree, actions: TabActions()
+        ) { tab, _ in
+          NSTextField(labelWithString: tab.id)
+        }.makeView(in: context), width: 960, height: 480)
       defer { screen.close() }
       let surface = try #require(screen.allViews.compactMap { $0 as? MacWorkspacePaneView }.first)
       let grips = surface.subviews.compactMap { $0 as? WorkspaceDividerOverlay }.flatMap(\.subviews)
@@ -45,12 +49,15 @@
       "A classic drag moves one native preview between panes and leaves the contents interactive")
     func classicPreview() throws {
       let tracker = TabDragTracker()
-      func content(_ split: TabSplitState?) -> some View {
-        TabSplitView(split: split, actions: TabActions()) { pane in
-          Text(pane.label).frame(maxWidth: .infinity, maxHeight: .infinity)
-        }.environment(tracker)
+      var context = NativeViewContext()
+      context.tabDragTracker = tracker
+      func content(_ split: TabSplitState?) -> TabSplitView<TabPane> {
+        TabSplitView(split: split, actions: TabActions()) { pane, _ in
+          NSTextField(labelWithString: pane.label)
+        }
       }
-      let screen = OffscreenWindow(content(nil), width: 1000, height: 480)
+      let root = content(nil).makeView(in: context)
+      let screen = OffscreenWindow(root, width: 1000, height: 480)
       defer { screen.close() }
       let preview = try #require(
         screen.allViews.compactMap { $0 as? MacWorkspaceDropPreview }.first)
@@ -76,8 +83,8 @@
       #expect(!preview.isHidden && badge.accessibilityLabel() == "Right Pane")
       #expect(preview.frame.minX == 500 + inset)
 
-      screen.host.rootView = content(
-        TabSplitState(leadingID: "one", trailingID: "two", fraction: 0.6))
+      content(TabSplitState(leadingID: "one", trailingID: "two", fraction: 0.6)).update(
+        root, in: context)
       screen.settle(0.02)
       move(to: 0.1, from: .leading)
       #expect(preview.isHidden)
@@ -93,12 +100,15 @@
 
     @Test("Classic pane markers retain their identity and track focus and divider position")
     func paneMarkers() throws {
-      func content(focus: TabPane, fraction: Double) -> some View {
+      func content(focus: TabPane, fraction: Double) -> TabSplitView<TabPane> {
         let split = TabSplitState(
           leadingID: "one", trailingID: "two", focused: focus, fraction: fraction)
-        return TabSplitView(split: split, actions: TabActions()) { pane in Text(pane.label) }
+        return TabSplitView(split: split, actions: TabActions()) { pane, _ in
+          NSTextField(labelWithString: pane.label)
+        }
       }
-      let screen = OffscreenWindow(content(focus: .leading, fraction: 0.5), width: 900, height: 400)
+      let root = content(focus: .leading, fraction: 0.5).makeView()
+      let screen = OffscreenWindow(root, width: 900, height: 400)
       defer { screen.close() }
       func marker(_ pane: TabPane) throws -> NSView {
         try #require(
@@ -114,7 +124,7 @@
         try screen.accessibilityFrame("tab-pane-leading")
       }
       #expect(abs(accessibleFrame.width - left.frame.width) < 1)
-      screen.host.rootView = content(focus: .trailing, fraction: 0.6)
+      content(focus: .trailing, fraction: 0.6).update(root, in: .init())
       screen.settle()
       let resized = TabSplitLayout(width: bounds.width, fraction: 0.6)
       #expect(try marker(.leading) === left && marker(.trailing) === right)

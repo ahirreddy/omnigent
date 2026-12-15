@@ -1,9 +1,15 @@
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Edits a text file: a highlighted code editor with the save status and Save (Command-S), a
 /// banner for a change made elsewhere under unsaved edits, review actions for the selection,
 /// and for Markdown the web's formatting toolbar.
-struct FileEditorView: View {
+struct FileEditorView: WorkspaceScreen {
   let editor: FileEditor
   let language: SyntaxLanguage?
   let isMarkdown: Bool
@@ -11,243 +17,225 @@ struct FileEditorView: View {
   var citedLine: UInt64?
   var focusedComment: FileCommentLine?
   let comment: (FileTextSpan) -> Void
-  @Environment(\.workspaceMarkdownRenderer) private var renderer
-  /// The selected characters, in UTF-16 offsets; `nil` for a caret.
-  @State private var selection: NSRange?
-  @State private var controller = CodeEditorController()
-  @State private var editsMarkdownSource = false
 
-  var body: some View {
-    VStack(spacing: 0) {
-      if let conflict = editor.conflict {
-        ConflictBanner(editor: editor, conflict: conflict)
-        Divider()
-      }
-      SaveBar(editor: editor, sourceMode: rich ? $editsMarkdownSource : nil)
-      Divider()
-      if isMarkdown && (!rich || editsMarkdownSource) {
-        MarkdownToolbar(controller: controller)
-        Divider()
-      }
-      #if os(iOS)
-        // Above the text, where the keyboard never covers it.
-        selectionBar
-      #endif
-      if rich, !editsMarkdownSource, let renderer {
-        WorkspaceRichMarkdownEditor(
-          editor: editor, renderer: renderer, focusedComment: focusedComment,
-          onSelection: { selection = $0 }
-        )
-        .id(ObjectIdentifier(editor))
-      } else {
-        CodeEditorTextView(
-          editor: editor, language: language, controller: controller, copiesMarkdown: isMarkdown,
-          citedLine: focusedComment?.line ?? citedLine
-        ) { range in
-          if range != selection { selection = range }
-        }
-      }
-      #if os(macOS)
-        selectionBar
-      #endif
-    }
-    .onChange(of: editsMarkdownSource) { selection = nil }
+  func makeView() -> NativeView {
+    let pane = FileEditorPane(frame: .zero)
+    update(pane)
+    return pane
   }
 
-  private var rich: Bool {
-    isMarkdown && renderer != nil
+  func update(_ view: NativeView, context: NativeViewContext?) {
+    guard let pane = view as? FileEditorPane else { return }
+    pane.bind(context) { [weak pane] in pane?.show(self) }
+  }
+}
+
+/// The editor switches presentation in place. Saving, undoing and selecting never replace the field.
+final class FileEditorPane: WorkspaceSurface {
+  private let saveBar = EditorBar(frame: .zero)
+  private let conflict = EditorBar(frame: .zero)
+  private let selectionBar = EditorBar(frame: .zero)
+  private let toolbar = MarkdownToolbar(frame: .zero)
+  private let controller = CodeEditorController()
+  private let toggle = WorkspaceButton("Edit Markdown Source", id: "workspace.editor.sourceMode")
+  private let save = WorkspaceButton("Save", id: "workspace.editor.save")
+  private let revert = WorkspaceButton("Revert", id: "workspace.editor.revert")
+  private let keep = WorkspaceButton("Keep Mine", id: "workspace.editor.keepMine")
+  private let load = WorkspaceButton("Load Latest", id: "workspace.editor.loadLatest")
+  private var selectionButtons: [String: WorkspaceButton] = [:]
+  private var model: FileEditorView?
+  private var source = false
+  private var selection: NSRange?
+  private var content: WorkspaceSurface?
+  private var markdown = false
+  private var selecting = false
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    addSubview(saveBar)
+    selectionBar.identify("workspace.editor.selection")
+    #if os(macOS)
+      save.keyEquivalent = "s"
+      save.keyEquivalentModifierMask = .command
+      save.toolTip = "Save (Command-S)"
+      revert.toolTip = "Discard unsaved changes"
+      for button in [save, revert, toggle] { button.isBordered = false }
+    #endif
+    toggle.invoke = { [weak self] in
+      guard let self else { return }
+      source.toggle()
+      selection = nil
+      refresh()
+    }
+    save.invoke = { [weak self] in self?.saveFile() }
+    keep.invoke = { [weak self] in self?.saveFile(force: true) }
+    revert.invoke = { [weak self] in self?.model?.editor.revert() }
+    load.invoke = { [weak self] in self?.model?.editor.loadLatest() }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+  private func saveFile(force: Bool = false) {
+    guard let editor = model?.editor, force || save.isEnabled else { return }
+    Task { await editor.save(force: force) }
+  }
+
+  func show(_ next: FileEditorView) {
+    if model?.editor !== next.editor {
+      source = false
+      selection = nil
+    }
+    model = next
+    let editor = next.editor
+    let renderer = context.workspaceMarkdownRenderer
+    let rich =
+      next.isMarkdown && renderer != nil
       && editor.initialByteCount <= WorkspaceMarkdownFileRouting.richLimit
+    updateConflict(editor)
+    updateSaveBar(editor, rich: rich)
+    markdown = next.isMarkdown && (!rich || source)
+    display(toolbar, when: markdown)
+    if markdown { toolbar.show(controller, formatting: true, context: context) }
+    if rich, !source, let renderer {
+      let view =
+        content as? WorkspaceRichMarkdownEditor ?? WorkspaceRichMarkdownEditor(frame: .zero)
+      install(view)
+      view.show(next, renderer: renderer, context: context) { [weak self] in self?.select($0) }
+    } else {
+      let view = content as? CodeEditorPane ?? CodeEditorPane(frame: .zero)
+      install(view)
+      let editor = CodeEditorTextView(
+        editor: editor, language: next.language, controller: controller,
+        copiesMarkdown: next.isMarkdown, citedLine: next.focusedComment?.line ?? next.citedLine
+      ) { [weak self] range in self?.select(range) }
+      editor.update(view, context: context)
+    }
+    updateSelection()
   }
 
-  /// The selection's lines and review actions.
-  @ViewBuilder private var selectionBar: some View {
-    if let review, let span = selectedSpan {
+  private func install(_ view: WorkspaceSurface) {
+    guard content !== view else { return }
+    content?.removeFromSuperview()
+    content = view
+    addSubview(view)
+  }
+
+  private func updateConflict(_ editor: FileEditor) {
+    display(conflict, when: editor.conflict != nil)
+    guard let current = editor.conflict else { return }
+    let removed = current.latest == nil
+    load.rename(removed ? "Discard Mine" : "Load Latest")
+    let message =
+      removed
+      ? "This file was deleted or replaced while you were editing."
+      : "This file was modified externally while you were editing."
+    conflict.show(
+      message, symbol: "exclamationmark.triangle.fill", color: .systemOrange,
+      controls: [keep, load], context: context)
+    #if os(macOS)
+      conflict.wantsLayer = true
+      conflict.layer?.backgroundColor = NSColor.systemOrange.withAlphaComponent(0.12).cgColor
+    #else
+      conflict.backgroundColor = UIColor.systemOrange.withAlphaComponent(0.12)
+    #endif
+    load.isEnabled = context.isEnabled
+    keep.isEnabled = context.isEnabled
+  }
+
+  private func updateSaveBar(_ editor: FileEditor, rich: Bool) {
+    toggle.rename(source ? "Formatted Editor" : "Edit Markdown Source")
+    #if os(macOS)
+      toggle.toolTip =
+        source ? "Return to formatted editing" : "Select and edit across the entire Markdown file"
+    #endif
+    toggle.isEnabled = context.isEnabled
+    revert.isEnabled = context.isEnabled && editor.isDirty && editor.status != .saving
+    save.isEnabled = revert.isEnabled && editor.conflict == nil
+    let buttons = rich ? [toggle, revert, save] : [revert, save]
+    saveBar.showStatus(editor.status, controls: buttons, context: context)
+  }
+
+  private func select(_ next: NSRange?) {
+    guard next != selection else { return }
+    selection = next
+    updateSelection()
+    requestLayout()
+  }
+
+  private func selectedSpan(_ editor: FileEditor) -> FileTextSpan? {
+    guard let selection else { return nil }
+    let text = editor.text
+    guard let range = Range(selection, in: text) else { return nil }
+    return FileTextSpan.selection(range, in: text, path: editor.path, crlf: editor.usesCRLF)
+  }
+
+  private func updateSelection() {
+    guard let model, let review = model.review, let span = selectedSpan(model.editor) else {
+      selecting = false
+      selectionBar.removeFromSuperview()
+      return
+    }
+    let editor = model.editor
+    selecting = true
+    display(selectionBar, when: true)
+    let commands = FileSpanCommand.available(
+      for: span, review: review,
+      commentDisabled: editor.isDirty, comment: model.comment)
+    let buttons: [WorkspaceButton] = commands.map { item in
+      let title = String(localized: item.title, locale: context.locale)
+      let button =
+        selectionButtons[item.id] ?? WorkspaceButton(title, symbol: item.symbol, id: item.id)
+      selectionButtons[item.id] = button
+      button.isEnabled = context.isEnabled && item.enabled
+      button.invoke = item.perform
+      let help = String(localized: item.help, locale: context.locale)
       #if os(macOS)
-        Divider()
+        button.isBordered = false
+        button.toolTip = help
+      #else
+        button.accessibilityHint = help
       #endif
-      HStack(spacing: 12) {
-        Text(span.linesTitle.capitalized)
-          .font(.caption)
-          .foregroundStyle(.secondary)
-        Spacer(minLength: 0)
-        FileSpanActions(
-          span: span, review: review, commentDisabled: editor.isDirty, comment: comment)
+      return button
+    }
+    selectionBar.show(span.linesTitle.capitalized, controls: buttons, context: context)
+  }
+
+  #if os(iOS)
+    override var keyCommands: [UIKeyCommand] {
+      var keys = [UIKeyCommand(input: "s", modifierFlags: .command, action: #selector(writeFile))]
+      if markdown {
+        keys.append(UIKeyCommand(input: "b", modifierFlags: .command, action: #selector(bold)))
+        keys.append(UIKeyCommand(input: "i", modifierFlags: .command, action: #selector(italic)))
       }
-      .labelStyle(.titleAndIcon)
-      .buttonStyle(.borderless)
-      .font(.callout)
-      .padding(.horizontal, 12)
-      .padding(.vertical, 6)
-      .accessibilityElement(children: .contain)
-      .accessibilityIdentifier("workspace.editor.selection")
-      #if os(iOS)
-        Divider()
+      return keys
+    }
+    @objc private func writeFile() { saveFile() }
+    @objc private func bold() { controller.apply(.bold) }
+    @objc private func italic() { controller.apply(.italic) }
+  #endif
+
+  override func placeContents() {
+    let width = bounds.width
+    var top: CGFloat = 0
+    var bottom = bounds.height
+    func row(_ view: WorkspaceSurface) {
+      let height = view.preferredSize(in: .init(width: width)).height
+      view.place(x: 0, y: top, width: width, height: height)
+      top += height
+    }
+    if model?.editor.conflict != nil { row(conflict) }
+    row(saveBar)
+    if markdown { row(toolbar) }
+    if selecting {
+      #if os(macOS)
+        let height = selectionBar.preferredSize(in: .init(width: width)).height
+        bottom -= height
+        selectionBar.place(x: 0, y: bottom, width: width, height: height)
+      #else
+        row(selectionBar)
       #endif
     }
-  }
-
-  private var selectedSpan: FileTextSpan? {
-    guard let selection, let range = Range(selection, in: editor.text) else { return nil }
-    return FileTextSpan.selection(
-      range, in: editor.text, path: editor.path, crlf: editor.usesCRLF)
-  }
-}
-
-/// The web's Markdown formatting buttons over the source: inline marks and block markers.
-struct MarkdownToolbar: View {
-  let controller: CodeEditorController
-  var copyDocument: (() -> Void)?
-  var insertTable: ((Int, Int) -> Void)?
-
-  private static let groups: [[MarkdownFormat]] = [
-    [.paragraph, .heading1, .heading2, .heading3, .quote],
-    [.bold, .italic, .strikethrough, .code, .link],
-    [.bulletList, .numberedList, .taskList],
-  ]
-
-  var body: some View {
-    ScrollView(.horizontal) {
-      HStack(spacing: 2) {
-        ForEach(Array(Self.groups.enumerated()), id: \.offset) { index, group in
-          if index > 0 { Divider().frame(height: 16).padding(.horizontal, 4) }
-          ForEach(group) { format in button(format) }
-        }
-        Divider().frame(height: 16)
-        MarkdownTablePicker(insert: insertTable ?? controller.insertTable)
-        Button("Copy Markdown", systemImage: "doc.on.doc") {
-          if let copyDocument {
-            copyDocument()
-            return
-          }
-          guard let textView = controller.textView else { return }
-          #if os(macOS)
-            MarkdownClipboard.copy(textView.string, selection: textView.selectedRange())
-          #else
-            MarkdownClipboard.copy(textView.text, selection: textView.selectedRange)
-          #endif
-        }
-        .buttonStyle(.borderless)
-        .help("Copy the selection, or the whole Markdown file")
-        .accessibilityIdentifier("workspace.editor.copyMarkdown")
-      }
-      .padding(.horizontal, 8)
-      .padding(.vertical, 4)
-    }
-    .scrollIndicators(.hidden)
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("workspace.editor.markdownToolbar")
-  }
-
-  @ViewBuilder private func button(_ format: MarkdownFormat) -> some View {
-    let button = Button(format.title, systemImage: format.systemImage) { controller.apply(format) }
-      .labelStyle(.iconOnly)
-      .buttonStyle(.borderless)
-      .frame(minWidth: 26, minHeight: 24)
-      .help(help(format))
-      .accessibilityIdentifier("workspace.editor.format.\(format.rawValue)")
-    switch format {
-    case .bold: button.keyboardShortcut("b", modifiers: .command)
-    case .italic: button.keyboardShortcut("i", modifiers: .command)
-    default: button
-    }
-  }
-
-  private func help(_ format: MarkdownFormat) -> String {
-    switch format {
-    case .bold: "Bold (Command-B)"
-    case .italic: "Italic (Command-I)"
-    default: format.title
-    }
-  }
-}
-
-/// The edit's status ("Unsaved", "Saving…", "Saved", "Save failed") with Save and Revert.
-private struct SaveBar: View {
-  let editor: FileEditor
-  let sourceMode: Binding<Bool>?
-
-  var body: some View {
-    HStack(spacing: 8) {
-      status
-      Spacer(minLength: 8)
-      if let sourceMode {
-        Button(sourceMode.wrappedValue ? "Formatted Editor" : "Edit Markdown Source") {
-          sourceMode.wrappedValue.toggle()
-        }
-        .help(
-          sourceMode.wrappedValue
-            ? "Return to formatted editing" : "Select and edit across the entire Markdown file"
-        )
-        .accessibilityIdentifier("workspace.editor.sourceMode")
-      }
-      Button("Revert") { editor.revert() }
-        .disabled(!editor.isDirty || editor.status == .saving)
-        .help("Discard unsaved changes")
-        .accessibilityIdentifier("workspace.editor.revert")
-      Button("Save") { Task { await editor.save() } }
-        .keyboardShortcut("s", modifiers: .command)
-        .disabled(!editor.isDirty || editor.status == .saving || editor.conflict != nil)
-        .help("Save (Command-S)")
-        .accessibilityIdentifier("workspace.editor.save")
-    }
-    .buttonStyle(.borderless)
-    .font(.caption)
-    .padding(.horizontal, 12)
-    .padding(.vertical, 5)
-  }
-
-  @ViewBuilder private var status: some View {
-    switch editor.status {
-    case .clean:
-      Label("Edits save automatically", systemImage: "pencil")
-        .foregroundStyle(.secondary)
-    case .unsaved:
-      Label("Unsaved", systemImage: "circle.fill")
-        .foregroundStyle(.orange)
-    case .saving:
-      HStack(spacing: 4) {
-        ProgressView().controlSize(.mini)
-        Text("Saving…")
-      }
-      .foregroundStyle(.secondary)
-    case .saved:
-      Label("Saved", systemImage: "checkmark.circle")
-        .foregroundStyle(.green)
-    case .failed(let message):
-      Label("Save failed: \(message)", systemImage: "exclamationmark.triangle.fill")
-        .foregroundStyle(.red)
-        .lineLimit(2)
-    }
-  }
-}
-
-/// A change made elsewhere while there were unsaved edits: keep mine or load the latest.
-private struct ConflictBanner: View {
-  let editor: FileEditor
-  let conflict: FileEditor.Conflict
-
-  var body: some View {
-    HStack(spacing: 8) {
-      Image(systemName: "exclamationmark.triangle.fill")
-        .foregroundStyle(.orange)
-        .accessibilityHidden(true)
-      Text(
-        conflict.latest == nil
-          ? "This file was deleted or replaced while you were editing."
-          : "This file was modified externally while you were editing."
-      )
-      .frame(maxWidth: .infinity, alignment: .leading)
-      Button("Keep Mine") { Task { await editor.save(force: true) } }
-        .accessibilityIdentifier("workspace.editor.keepMine")
-      Button(conflict.latest == nil ? "Discard Mine" : "Load Latest") { editor.loadLatest() }
-        .buttonStyle(.borderedProminent)
-        .accessibilityIdentifier("workspace.editor.loadLatest")
-    }
-    .font(.callout)
-    .buttonStyle(.bordered)
-    .controlSize(.small)
-    .padding(.horizontal, 12)
-    .padding(.vertical, 6)
-    .background(.orange.opacity(0.12))
+    content?.place(x: 0, y: top, width: width, height: bottom - top)
   }
 }

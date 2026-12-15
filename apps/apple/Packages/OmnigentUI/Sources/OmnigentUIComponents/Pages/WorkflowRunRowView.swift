@@ -1,183 +1,296 @@
-import SwiftUI
+import OmnigentPlatform
 
-/// "Runs": the sessions that ran the workflow, newest first, a page at a time.
-struct WorkflowRunsSection: View {
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+struct WorkflowRunsSection {
   let runs: WorkflowSectionLoad<WorkflowRunRowState>
   let hasMore: Bool
   let isLoadingMore: Bool
   let actions: WorkflowDetailActions
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      Text("Runs").font(AutomationStyle.sectionTitle).accessibilityAddTraits(.isHeader)
-      switch runs {
-      case .loading:
-        AutomationLoadingRow(title: "Loading runs\u{2026}", verticalPadding: Theme.Spacing.medium)
-      case .failed:
-        Text("Couldn\u{2019}t load runs.").foregroundStyle(.secondary)
-          .accessibilityIdentifier("workflow-runs-error")
-      case .loaded(let rows) where rows.isEmpty && !hasMore:
-        Text("No runs yet.").foregroundStyle(.secondary)
-          .accessibilityIdentifier("workflow-runs-empty")
-      case .loaded(let rows):
-        LazyVStack(alignment: .leading, spacing: Theme.Spacing.extraSmall) {
-          ForEach(rows) { run in WorkflowRunRowView(run: run, actions: actions) }
-        }
-        .accessibilityIdentifier("workflow-runs")
-        if hasMore, let more = actions.loadMoreRuns {
-          Button(action: more) {
-            HStack(spacing: Theme.Spacing.small) {
-              if isLoadingMore { ProgressView().controlSize(.mini) }
-              Text(isLoadingMore ? "Loading\u{2026}" : "Load more")
-            }
-          }
-          .controlSize(.small)
-          .disabled(isLoadingMore)
-          .accessibilityIdentifier("workflow-runs-more")
-        }
-      }
-    }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let view = WorkflowRunSectionContent(frame: .zero)
+    update(view, in: context)
+    return view
+  }
+
+  func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? WorkflowRunSectionContent)?.show(self, in: context)
   }
 }
 
-/// One run (web `WorkflowRunRow`): its state's glyph, its session's title opening it, when it
-/// started and where it stands, who started it, a segment per task, and "Ran N workflows" for
-/// the runs below it; at the right its stop or continue control, the workflow a run below another
-/// follows, and View on the graph.
-struct WorkflowRunRowView: View {
-  let run: WorkflowRunRowState
-  let actions: WorkflowDetailActions
-  var nested = false
-  @State private var isHovered = false
+private final class WorkflowRunSectionContent: NativeSlot {
+  private let rows = WorkflowRunRows(frame: .zero)
+  private let list = NativeSlot(frame: .zero)
+  private let more = NativeSlot(frame: .zero)
 
-  var body: some View {
-    HStack(alignment: .top, spacing: Theme.Spacing.medium) {
-      TaskGlyph(state: run.glyph, number: 0).padding(.top, 1)
-      VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
-        Button {
-          actions.openSession?(run.sessionID)
-        } label: {
-          Text(run.title).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help("Open the session")
-        .accessibilityIdentifier("workflow-run-open-\(run.id)")
-        line
-        if let starter = run.startedBy { startedBy(starter) }
-        if !run.steps.isEmpty {
-          WorkflowRunStrip(run: run, actions: actions).padding(.top, Theme.Spacing.small)
-        }
-        if !nested, let descendants = run.descendants {
-          WorkflowDescendantsList(run: run, descendants: descendants, actions: actions)
-            .padding(.top, Theme.Spacing.small)
-        }
-      }
-      WorkflowRunControls(run: run, actions: actions)
+  func show(_ source: WorkflowRunsSection, in context: NativeViewContext) {
+    if content == nil {
+      let heading = contentLabel("Runs", font: context.font(.headline))
+      #if os(macOS)
+        heading.setAccessibilityRole(.init(rawValue: "AXHeading"))
+      #else
+        heading.accessibilityTraits.insert(.header)
+      #endif
+      content = NativeStack(spacing: Theme.Spacing.small, views: [heading, list, more])
     }
-    .padding(.horizontal, Theme.Spacing.small).padding(.vertical, Theme.Spacing.small)
-    .background(
-      RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous)
-        .fill(isHovered ? AnyShapeStyle(.quaternary.opacity(0.6)) : AnyShapeStyle(.clear))
-    )
-    .onHover { isHovered = $0 }
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("workflow-run-\(run.id)")
-  }
-
-  private var line: some View {
-    TimelineView(.periodic(from: .now, by: 60)) { context in
-      HStack(spacing: Theme.Spacing.small) {
-        Text(TaskTimes.stamp(run.startedAt, now: context.date))
-        Text(run.stateLabel)
-          .foregroundStyle(
-            run.isWaiting ? AnyShapeStyle(Theme.brandAccent) : AnyShapeStyle(.secondary)
-          )
-          .accessibilityIdentifier("workflow-run-state-\(run.id)")
-        if run.isArchived { Text("Archived") }
+    more.content = nil
+    switch source.runs {
+    case .loading:
+      list.content = AutomationLoadingRow(
+        title: "Loading runs…", verticalPadding: Theme.Spacing.medium
+      )
+      .makeView(in: context)
+    case .failed:
+      list.content = contentLabel(
+        "Couldn’t load runs.", font: context.font(.body), color: .secondaryText
+      )
+      .named("workflow-runs-error")
+    case .loaded(let runs) where runs.isEmpty && !source.hasMore:
+      list.content = contentLabel("No runs yet.", font: context.font(.body), color: .secondaryText)
+        .named("workflow-runs-empty")
+    case .loaded(let runs):
+      rows.show(runs, actions: source.actions, nested: false, in: context)
+      list.content = rows.named("workflow-runs")
+      if source.hasMore, let load = source.actions.loadMoreRuns {
+        let button = ContentAction(
+          source.isLoadingMore ? "Loading…" : "Load more", in: context, action: load)
+        button.isEnabled = context.isEnabled && !source.isLoadingMore
+        more.content = button.named("workflow-runs-more")
       }
-      .font(.caption)
-      .foregroundStyle(.secondary)
     }
-  }
-
-  private func startedBy(_ starter: WorkflowRunStarterState) -> some View {
-    Button {
-      actions.openSession?(starter.sessionID)
-    } label: {
-      HStack(spacing: Theme.Spacing.extraSmall) {
-        Image(systemName: "arrow.turn.left.up").imageScale(.small).accessibilityHidden(true)
-        Text("Started by \(Text(starter.title).foregroundStyle(.primary).fontWeight(.medium))")
-          .foregroundStyle(.secondary)
-      }
-      .font(.caption)
-      .lineLimit(1)
-    }
-    .buttonStyle(.plain)
-    .help("Open the session that started this run")
-    .accessibilityIdentifier("workflow-run-started-by-\(run.id)")
+    more.isHidden = more.content == nil
+    invalidateMeasurement()
   }
 }
 
-/// "Ran N workflows" under a run, open while one of them works or waits; each below its starter
-/// (web `DescendantRuns`).
-struct WorkflowDescendantsList: View {
+/// Reuse visible controls by run id on a live status update or paged append.
+private final class WorkflowRunRows: NativeSlot {
+  private let list = NativeStack(spacing: Theme.Spacing.extraSmall)
+  private var order: [String] = []
+  private var rows: [String: WorkflowRunContent] = [:]
+
+  func show(
+    _ runs: [WorkflowRunRowState], actions: WorkflowDetailActions, nested: Bool,
+    in context: NativeViewContext
+  ) {
+    let ids = runs.map(\.id)
+    if !ids.starts(with: order) {
+      list.reset()
+      order.removeAll(keepingCapacity: true)
+      let retained = Set(ids)
+      rows = rows.filter { retained.contains($0.key) }
+    }
+    for (index, run) in runs.enumerated() {
+      let row = rows[run.id] ?? WorkflowRunContent(frame: .zero)
+      rows[run.id] = row
+      row.show(run, actions: actions, nested: nested, in: context)
+      if index >= order.count { list.append(row) }
+    }
+    order = ids
+    content = list
+  }
+}
+
+private final class WorkflowRunContent: NativeSlot {
+  private let icon = NativeSlot(frame: .zero)
+  private let title = contentLabel("", font: .systemFont(ofSize: 13), lines: 1)
+  private let stamp = contentLabel("", font: .systemFont(ofSize: 11), color: .secondaryText)
+  private let state = contentLabel("", font: .systemFont(ofSize: 11))
+  private let starter = NativeSlot(frame: .zero)
+  private let strip = NativeSlot(frame: .zero)
+  private let nestedRuns = NativeSlot(frame: .zero)
+  private let controls = NativeSlot(frame: .zero)
+  private let archived = contentLabel(
+    "Archived", font: .systemFont(ofSize: 11), color: .secondaryText)
+  private lazy var link = PressableContent(title, label: "", in: .init()) {}
+  private var since: Date?
+  private var hoverColor = NativeColor.clear
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    let summary = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+    summary.append(stamp)
+    summary.append(state, share: 1)
+    summary.append(archived)
+    let column = NativeStack(
+      spacing: Theme.Spacing.tiny, views: [link, summary, starter, strip, nestedRuns])
+    let line = NativeStack(
+      .horizontal, spacing: Theme.Spacing.medium,
+      insets: .init(Theme.Spacing.small), alignment: .start)
+    line.append(icon)
+    line.append(column, share: 1)
+    line.append(controls)
+    content = line
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(updateStamp), name: .NSCalendarDayChanged, object: nil)
+    #if os(macOS)
+      wantsLayer = true
+      layer?.cornerRadius = Theme.Radius.medium
+      addTrackingArea(
+        NSTrackingArea(
+          rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+          owner: self, userInfo: nil))
+    #else
+      layer.cornerRadius = Theme.Radius.medium
+      addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hovered(_:))))
+    #endif
+  }
+
+  #if os(macOS)
+    override func mouseEntered(with event: NSEvent) { layer?.backgroundColor = hoverColor.cgColor }
+    override func mouseExited(with event: NSEvent) { layer?.backgroundColor = nil }
+  #else
+    @objc private func hovered(_ gesture: UIHoverGestureRecognizer) {
+      backgroundColor = gesture.state == .began || gesture.state == .changed ? hoverColor : .clear
+    }
+  #endif
+
+  @objc private func updateStamp() {
+    if let since {
+      stamp.setContent(TaskTimes.stamp(since, now: .now))
+      invalidateMeasurement()
+    }
+  }
+
+  func show(
+    _ run: WorkflowRunRowState, actions: WorkflowDetailActions, nested: Bool,
+    in context: NativeViewContext
+  ) {
+    identify("workflow-run-\(run.id)")
+    hoverColor = ThemeColor.hover.resolve(in: context)
+    icon.content = TaskGlyph(state: run.glyph, number: 0).makeView(in: context)
+    title.setContent(run.title)
+    title.font = context.font(.body)
+    link.button.invoke = { actions.openSession?(run.sessionID) }
+    link.button.isEnabled = context.isEnabled
+    link.button.identify("workflow-run-open-\(run.id)")
+    link.button.explain("Open the session")
+    link.button.describeContent(run.title)
+    since = run.startedAt
+    updateStamp()
+    for field in [stamp, state, archived] { field.font = context.font(.caption1) }
+    state.setContent(run.stateLabel)
+    state.textColor = run.isWaiting ? Theme.brandAccent.resolve(in: context) : .secondaryText
+    state.identify("workflow-run-state-\(run.id)")
+    archived.isHidden = !run.isArchived
+    starter.isHidden = run.startedBy == nil
+    if let person = run.startedBy {
+      let label = "Started by \(person.title)"
+      let row = contentCaption(label, symbol: "arrow.turn.left.up", in: context)
+      let action = PressableContent(row, label: label, in: context) {
+        actions.openSession?(person.sessionID)
+      }
+      action.button.explain("Open the session that started this run")
+      action.button.identify("workflow-run-started-by-\(run.id)")
+      starter.content = action
+    }
+    strip.isHidden = run.steps.isEmpty
+    if !run.steps.isEmpty {
+      let progress = WorkflowRunStrip(run: run, actions: actions)
+      if let view = strip.content {
+        progress.update(view, in: context)
+      } else {
+        strip.content = progress.makeView(in: context)
+      }
+    }
+    nestedRuns.isHidden = nested || run.descendants == nil
+    if !nested, let descendants = run.descendants {
+      let children = WorkflowDescendantsList(run: run, descendants: descendants, actions: actions)
+      if let view = nestedRuns.content {
+        children.update(view, in: context)
+      } else {
+        nestedRuns.content = children.makeView(in: context)
+      }
+    }
+    controls.content = WorkflowRunControls(run: run, actions: actions).makeView(in: context)
+  }
+}
+
+struct WorkflowDescendantsList {
   let run: WorkflowRunRowState
   let descendants: WorkflowDescendantsState
   let actions: WorkflowDetailActions
-  @State private var descendantsOpen = DisclosureChoice.followsRuns
 
-  var body: some View {
-    let shown = descendantsOpen.isOpen(byDefault: descendants.startsOpen)
-    VStack(alignment: .leading, spacing: Theme.Spacing.extraSmall) {
-      Button {
-        withAnimation(Theme.Motion.disclosure) { descendantsOpen = shown ? .closed : .open }
-      } label: {
-        HStack(spacing: Theme.Spacing.extraSmall) {
-          Image(systemName: "chevron.right")
-            .font(.caption2.weight(.semibold))
-            .rotationEffect(.degrees(shown ? 90 : 0))
-          Text(descendants.label)
-        }
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-      .accessibilityValue(shown ? "Expanded" : "Collapsed")
-      .accessibilityIdentifier("workflow-run-descendants-\(run.id)")
-      if shown {
-        VStack(alignment: .leading, spacing: Theme.Spacing.extraSmall) {
-          ForEach(descendants.rows) { row in
-            WorkflowRunRowView(run: row, actions: actions, nested: true)
-          }
-          if descendants.hasMore, let more = actions.loadMoreDescendants {
-            Button {
-              more(run.id)
-            } label: {
-              HStack(spacing: Theme.Spacing.small) {
-                if descendants.isLoadingMore { ProgressView().controlSize(.mini) }
-                Text("Show more")
-              }
-            }
-            .controlSize(.small)
-            .disabled(descendants.isLoadingMore)
-            .accessibilityIdentifier("workflow-run-descendants-more-\(run.id)")
-          }
-        }
-        .padding(.leading, Theme.Spacing.medium)
-        .overlay(alignment: .leading) {
-          Rectangle().fill(.separator).frame(width: 2)
-        }
-      }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let view = WorkflowChildren(frame: .zero)
+    update(view, in: context)
+    return view
+  }
+
+  func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? WorkflowChildren)?.show(self, in: context)
+  }
+}
+
+private final class WorkflowChildren: NativeSlot {
+  private var choice = DisclosureChoice.automatic
+  private let rows = WorkflowRunRows(frame: .zero)
+  private let more = NativeSlot(frame: .zero)
+  private let toggle = ContentAction("", in: .init()) {}
+  private let group = NativeStack(.horizontal, spacing: Theme.Spacing.medium, alignment: .fill)
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    group.append(contentDivider(vertical: true), fixed: 2)
+    group.append(NativeStack(spacing: Theme.Spacing.extraSmall, views: [rows, more]), share: 1)
+    content = NativeStack(spacing: Theme.Spacing.extraSmall, views: [toggle, group])
+  }
+
+  func show(_ source: WorkflowDescendantsList, in context: NativeViewContext) {
+    let runs = source.descendants
+    let shown = choice.isOpen(byDefault: runs.startsOpen)
+    let value = shown ? "Expanded" : "Collapsed"
+    let icon = shown ? "chevron.down" : "chevron.forward"
+    toggle.identify("workflow-run-descendants-\(source.run.id)")
+    toggle.describeContent(runs.label)
+    toggle.isEnabled = context.isEnabled
+    #if os(macOS)
+      toggle.alignment = context.isRightToLeft ? .right : .left
+      toggle.title = runs.label
+      toggle.font = context.font(.caption1)
+      toggle.imagePosition = .imageLeading
+      toggle.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)
+      toggle.contentTintColor = .secondaryLabelColor
+      toggle.setAccessibilityValue(value)
+    #else
+      toggle.contentHorizontalAlignment = .leading
+      toggle.configuration?.title = runs.label
+      toggle.configuration?.image = UIImage(systemName: icon)
+      toggle.accessibilityValue = value
+      toggle.tintColor = .secondaryLabel
+    #endif
+    toggle.invoke = { [weak self] in
+      self?.choice = shown ? .closed : .open
+      self?.show(source, in: context)
     }
+    group.isHidden = !shown
+    if shown {
+      rows.show(runs.rows, actions: source.actions, nested: true, in: context)
+      if runs.hasMore, let load = source.actions.loadMoreDescendants {
+        let button = ContentAction("Show more", in: context) { load(source.run.id) }
+        button.isEnabled = context.isEnabled && !runs.isLoadingMore
+        let line = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+        if runs.isLoadingMore { line.append(inspectorSpinner(compact: true)) }
+        line.append(button.named("workflow-run-descendants-more-\(source.run.id)"))
+        more.content = line
+      } else {
+        more.content = nil
+      }
+      more.isHidden = more.content == nil
+    }
+    invalidateMeasurement()
   }
 }
 
 /// Whether a list the user can fold is open: as the data says until the user chooses.
 enum DisclosureChoice: Hashable, Sendable {
   /// It follows its default.
-  case followsRuns
+  case automatic
   /// The user opened it.
   case open
   /// The user closed it.
@@ -186,7 +299,7 @@ enum DisclosureChoice: Hashable, Sendable {
   /// Whether it shows, given what it would do by itself.
   func isOpen(byDefault: Bool) -> Bool {
     switch self {
-    case .followsRuns: byDefault
+    case .automatic: byDefault
     case .open: true
     case .closed: false
     }

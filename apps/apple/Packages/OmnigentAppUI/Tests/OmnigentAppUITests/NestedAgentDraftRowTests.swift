@@ -1,12 +1,12 @@
 import AppKit
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
 import OmnigentViewTextReading
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -117,7 +117,7 @@ struct NestedAgentDraftRowTests {
     let view = ConnectedServerView(
       session: session, selection: selection.binding, sidebar: SidebarModel(),
       opener: ExternalURLOpener { _ in true }, openInNewWindow: nil, serverSwitching: nil)
-    let screen = OffscreenWindow(view, width: 1200, height: 800)
+    let screen = OffscreenWindow(view.makeView(in: .init()), width: 1200, height: 800)
     defer { screen.close() }
     try await settle(screen, untilShowing: "A new conversation alongside Coordinator")
     try await settle(screen, untilShowing: "New nested agent")
@@ -139,7 +139,7 @@ struct NestedAgentDraftRowTests {
     let view = ConnectedServerView(
       session: session, selection: selection.binding, sidebar: SidebarModel(),
       opener: ExternalURLOpener { _ in true }, openInNewWindow: nil, serverSwitching: nil)
-    let screen = OffscreenWindow(view, width: 1200, height: 800)
+    let screen = OffscreenWindow(view.makeView(in: .init()), width: 1200, height: 800)
     defer { screen.close() }
     try await settle(screen, untilShowing: "New nested agent")
     let creation = try #require(session.connection.creationStore)

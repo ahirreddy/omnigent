@@ -1,19 +1,19 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// The disclosure or connector at the leading edge of a session in the native table.
   @MainActor struct MacSidebarFamilyGutter {
     private(set) var disclosure: MacSessionFamilyButton?
     struct Branch: Equatable {
       let continues: Bool
-      let ink: Color
+      let ink: NativeColor
     }
     private(set) var branch: Branch?
 
     var indent: CGFloat { branch == nil ? 0 : SessionFamilyMetrics.step }
 
-    mutating func show(_ row: SessionRow, in view: NSView, environment: EnvironmentValues) {
+    mutating func show(_ row: SessionRow, in view: NSView, environment: NativeViewContext) {
       if case .head(let expanded, let toggle) = row.family {
         let button = disclosure ?? MacSessionFamilyButton()
         if disclosure == nil {
@@ -21,6 +21,8 @@
           view.addSubview(button)
           view.needsLayout = true
         }
+        button.userInterfaceLayoutDirection =
+          environment.layoutDirection == .rightToLeft ? .rightToLeft : .leftToRight
         button.show(sessionID: row.session.id, expanded: expanded, toggle: toggle)
       } else if let disclosure {
         disclosure.removeFromSuperview()
@@ -39,7 +41,10 @@
 
     func layout(in bounds: CGRect, inset: CGFloat) {
       let size = SessionFamilyMetrics.gutter
-      disclosure?.frame = CGRect(x: inset, y: bounds.midY - size / 2, width: size, height: size)
+      let rtl = disclosure?.userInterfaceLayoutDirection == .rightToLeft
+      disclosure?.frame = CGRect(
+        x: rtl ? bounds.maxX - inset - size : inset, y: bounds.midY - size / 2, width: size,
+        height: size)
     }
 
     func draw(in bounds: CGRect, inset: CGFloat, turn: CGFloat) {
@@ -54,8 +59,8 @@
         turn: turn, continues: branch.continues, cornerRadius: SessionFamilyMetrics.connectorRadius)
       context.saveGState()
       context.setLineWidth(1)
-      context.setStrokeColor(NSColor(branch.ink.opacity(0.4)).cgColor)
-      context.addPath(connector.path(in: rect).cgPath)
+      context.setStrokeColor(branch.ink.applyingOpacity(0.4).cgColor)
+      context.addPath(connector.path(in: rect))
       context.strokePath()
       context.restoreGState()
     }

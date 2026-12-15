@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 /// The comment header or event line in a pull request's chronological feed.
 struct PullRequestActivity: Equatable {

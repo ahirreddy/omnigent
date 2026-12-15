@@ -3,7 +3,7 @@
   import Observation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -25,41 +25,49 @@
     }
   }
 
-  /// The Navigate and Conversation menus as the menu bar builds them, over whatever the window's
-  /// conversation publishes, so a key equivalent reaches the screen the way it does in the app.
-  private struct MenuBarStandIn: View {
-    @FocusedValue(\.sessionCommands) private var session
-    @FocusedValue(\.paletteCommands) private var palette
+  /// Resolves menu shortcuts from the conversation's live command context.
+  private final class CommandScreenHost: NativeSlot {
+    private let watch = NativeObservation()
+    private let palette = PalettePresentation()
+    private var workspace: NativeViewContext?
 
-    var body: some View {
-      Menu("Menu bar") {
-        NavigateMenuItems(palette: palette)
-        ConversationMenuItems(actions: session)
+    init(model: CommandScreenModel, composerActions: ComposerActions, extras: ConversationExtras) {
+      super.init(frame: .zero)
+      var context = NativeViewContext(view: self)
+      context.workspaceCommands = { [weak self] values in
+        self?.workspace = values
+        self?.palette.updateWorkspace(values)
       }
-      .frame(width: 140, height: 28)
-    }
-  }
-
-  private struct CommandScreenHost: View {
-    @Bindable var model: CommandScreenModel
-    let composerActions: ComposerActions
-    let extras: ConversationExtras
-
-    var body: some View {
-      VStack(alignment: .leading, spacing: 0) {
-        MenuBarStandIn()
-        ConversationScreen(
-          state: model.state, composer: model.composer, draft: ComposerDraft($model.draft),
-          showsInspector: $model.showsInspector, inspectorTab: $model.inspectorTab,
-          mode: $model.mode, actions: ConversationActions(), composerActions: composerActions,
+      palette.update(
+        context: &context,
+        state: {
+          PaletteViewState(scope: "Studio", sessions: [], servers: [], hasNextRequest: false)
+        },
+        actions: PaletteActions { _ in })
+      let bindings = NativeValue.constant(model)
+      let terminal = NSTextField(labelWithString: "the terminal surface")
+      watch.observe { [weak self] in
+        guard let self else { return }
+        let screen = ConversationScreen(
+          state: model.state, composer: model.composer, draft: ComposerDraft(bindings.draft),
+          showsInspector: bindings.showsInspector, inspectorTab: bindings.inspectorTab,
+          mode: bindings.mode, actions: ConversationActions(), composerActions: composerActions,
           extras: extras
-        ) {
-          Text("the terminal surface")
+        ) { _ in terminal }
+        if let content {
+          screen.update(content, in: context)
+        } else {
+          content = screen.makeView(in: context)
         }
       }
-      .commandPalette(
-        state: PaletteViewState(scope: "Studio", sessions: [], servers: [], hasNextRequest: false),
-        actions: PaletteActions { _ in })
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    func menuBar() -> NSMenu {
+      let commands = OmnigentCommands(context: { [weak self] in self?.workspace })
+      return commands.menu("Menu bar", groups: [.navigate, .conversation])
     }
   }
 
@@ -76,7 +84,7 @@
     private func screen(
       _ model: CommandScreenModel, composerActions: ComposerActions? = nil,
       extras: ConversationExtras = ConversationExtras()
-    ) async throws -> OffscreenWindow<AnyView> {
+    ) async throws -> OffscreenWindow<NSView> {
       let window = transcriptScreen(
         CommandScreenHost(
           model: model, composerActions: composerActions ?? ComposerActions(send: {}),
@@ -93,13 +101,14 @@
         ConversationViewState(header: TranscriptFixture.header, rows: rows, terminal: terminal))
     }
 
-    /// The stand-in menu bar: the window's topmost menu.
-    private func menuBar(_ window: OffscreenWindow<AnyView>) throws -> NSMenu {
-      try window.menu(at: 0)
+    /// Resolve commands after the screen has published its current actions.
+    private func menuBar(_ window: OffscreenWindow<NSView>) throws -> NSMenu {
+      let host = try #require(window.allViews.compactMap { $0 as? CommandScreenHost }.first)
+      return host.menuBar()
     }
 
     /// Whether the menu item titled `title` can be chosen now.
-    private func isEnabled(_ title: String, on window: OffscreenWindow<AnyView>) throws -> Bool {
+    private func isEnabled(_ title: String, on window: OffscreenWindow<NSView>) throws -> Bool {
       let menu = try menuBar(window)
       return try #require(menu.items.first { $0.title == title }, "no item titled \(title)")
         .isEnabled
@@ -109,7 +118,7 @@
     /// before any view sees it.
     /// - Returns: Whether an item has that key; a disabled item still matches and does nothing.
     private func pressKey(
-      of title: String, on window: OffscreenWindow<AnyView>
+      of title: String, on window: OffscreenWindow<NSView>
     ) async throws -> Bool {
       let menu = try menuBar(window)
       let item = try #require(menu.items.first { $0.title == title }, "no item titled \(title)")

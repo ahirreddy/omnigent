@@ -2,7 +2,8 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import Observation
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -47,17 +48,30 @@
     }
   }
 
-  /// The sheet presented as the app presents it, so its toolbar's buttons exist.
-  struct NewSessionSheetScreen: View {
-    @Bindable var model: NewSessionSheetModel
-    let actions: NewSessionActions
-    var initial = CreationSelection()
+  /// Keeps the sheet's draft and first responder when a catalog refreshes.
+  private final class NewSessionSheetScreen: NativeSlot {
+    private let observation = NativeObservation()
 
-    var body: some View {
-      Color.clear.sheet(isPresented: .constant(true)) {
-        NewSessionView(state: model.state, actions: actions, initialSelection: initial)
-      }
+    init(
+      model: NewSessionSheetModel, actions: NewSessionActions,
+      initial: CreationSelection, in context: NativeViewContext
+    ) {
+      super.init(frame: .zero)
+      observation.start(
+        { model.state },
+        deliver: { [weak self] state in
+          guard let self else { return }
+          let sheet = NewSessionView(state: state, actions: actions, initialSelection: initial)
+          if let content {
+            sheet.update(content, in: context)
+          } else {
+            content = sheet.makeView(in: context)
+          }
+        })
     }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
   }
 
   /// The new-session sheet: where it runs, what's in it, and what Create sends.
@@ -83,34 +97,37 @@
       _ state: NewSessionViewState = NewSessionViewState(catalog: .loaded(Self.catalog)),
       initial: CreationSelection = CreationSelection(),
       reload: Bool = true, acknowledge: Bool = true
-    ) -> (OffscreenWindow<NewSessionSheetScreen>, NewSessionSheetModel) {
+    ) -> (OffscreenWindow<NSView>, NewSessionSheetModel) {
       let model = NewSessionSheetModel(state)
+      let actions = log.actions(reload: reload, acknowledge: acknowledge)
       let screen = OffscreenWindow(
-        NewSessionSheetScreen(
-          model: model, actions: log.actions(reload: reload, acknowledge: acknowledge),
-          initial: initial))
+        ComposerSheetHost { context in
+          NewSessionSheetScreen(model: model, actions: actions, initial: initial, in: context)
+        })
       screen.settle(0.5)
       return (screen, model)
     }
 
-    /// The confirm button, last in the sheet's toolbar while it's enabled.
-    fileprivate func tapCreate(_ screen: OffscreenWindow<NewSessionSheetScreen>) throws {
-      try screen.tapButton(fromEnd: 0)
+    private func action(_ title: String, in screen: OffscreenWindow<NSView>) throws -> NSButton {
+      try #require(screen.drawnViews.compactMap { $0 as? NSButton }.first { $0.title == title })
     }
 
-    /// Cancel, just before Create.
-    private func tapCancel(_ screen: OffscreenWindow<NewSessionSheetScreen>) throws {
-      try screen.tapButton(fromEnd: 1)
+    fileprivate func tapCreate(_ screen: OffscreenWindow<NSView>) throws {
+      let create = try action("Create", in: screen)
+      #expect(create.isEnabled)
+      try screen.click(create)
     }
 
-    /// A disabled Create isn't listed, so the last button in the toolbar is Cancel.
     fileprivate func expectCreateDisabled(
-      _ screen: OffscreenWindow<NewSessionSheetScreen>,
+      _ screen: OffscreenWindow<NSView>,
       sourceLocation: SourceLocation = #_sourceLocation
     ) throws {
       log.events = []
-      try tapCreate(screen)
+      let create = try action("Create", in: screen)
+      #expect(!create.isEnabled, sourceLocation: sourceLocation)
+      try screen.click(create)
       #expect(log.created.isEmpty, sourceLocation: sourceLocation)
+      try screen.click(action("Cancel", in: screen))
       #expect(log.events == ["cancel"], sourceLocation: sourceLocation)
     }
 
@@ -120,7 +137,7 @@
     }
 
     private func picker(
-      _ row: PickerRow, _ screen: OffscreenWindow<NewSessionSheetScreen>
+      _ row: PickerRow, _ screen: OffscreenWindow<NSView>
     ) throws -> NSMenu {
       try screen.menu(at: row.rawValue)
     }
@@ -142,8 +159,7 @@
       #expect(try screen.shows("No route"))
       #expect(try screen.shows("Try Again"))
       let withRetry = screen.buttons.count
-      // Try Again sits in the form, before Cancel; Create is disabled.
-      try screen.tapButton(fromEnd: 1)
+      try screen.clickElement("creation-catalog-retry")
       #expect(log.events == ["reload"])
 
       let (bare, _) = open(
@@ -157,7 +173,7 @@
     func cancel() throws {
       let (screen, _) = open()
       defer { screen.close() }
-      try tapCancel(screen)
+      try screen.click(action("Cancel", in: screen))
       #expect(log.events == ["cancel"])
     }
 
@@ -178,7 +194,7 @@
     }
 
     @Test("A harness narrows the agents, and picks a ready one when the chosen one is gone")
-    func harnessPicker() throws {
+    func harnessPicker() async throws {
       log.unavailable = { $0.agentId == "x1" ? "Not on this host" : nil }
       let (screen, _) = open(initial: CreationSelection(agentId: "c1"))
       defer { screen.close() }
@@ -186,6 +202,7 @@
       let harnesses = try picker(.harness, screen)
       #expect(harnesses.items.map(\.title) == ["Any harness", "Claude Code", "Codex"])
       try screen.choose("Codex", in: harnesses)
+      await screen.settleTasks()
       #expect(log.changes.last?.agentId == "x2")
       let agents = try picker(.agent, screen)
       // A nameless agent shows its id.
@@ -212,24 +229,31 @@
     }
 
     @Test("Picking an agent tells the host, and clears the model")
-    func agentPicker() throws {
+    func agentPicker() async throws {
       let (screen, _) = open(initial: CreationSelection(model: "fast"))
       defer { screen.close() }
       try screen.choose("Claude One", in: try picker(.agent, screen))
+      await screen.settleTasks()
       #expect(log.changes.last?.agentId == "c1")
       #expect(log.changes.last?.model == nil)
       #expect(try screen.shows("Writes code"))
     }
 
     @Test("Create sends the selection, title and first message as typed")
-    func create() throws {
+    func create() async throws {
       let (screen, _) = open(initial: CreationSelection(hostId: "mac", agentId: "c1"))
       defer { screen.close() }
-      #expect(screen.fields.count == 3)
+      let fields = screen.drawnViews.compactMap { $0 as? ContentField }
+      #expect(fields.count == 3)
       try screen.type("/src/app", intoField: 0)
       try screen.type("A title", intoField: 1)
-      try screen.type("Fix it", intoField: 2)
-      screen.settle(0.05)
+      let message = try #require(
+        fields.first {
+          $0.accessibilityIdentifier() == "creation-first-message"
+        })
+      message.focus()
+      try screen.type("Fix it")
+      await screen.settleTasks()
       try tapCreate(screen)
       let created = try #require(log.created.first)
       #expect(created.selection.hostId == "mac")
@@ -249,13 +273,13 @@
     }
 
     @Test("A title over the limit blocks Create")
-    func longTitle() throws {
+    func longTitle() async throws {
       let (screen, _) = open()
       defer { screen.close() }
       // Focuses the title, then enters it as one key event, as an input method does.
       try screen.type("", intoField: 1)
       try screen.press(keyCode: 0, characters: String(repeating: "t", count: 121))
-      screen.settle(0.05)
+      await screen.settleTasks()
       #expect(try screen.shows("Titles can be up to 120 characters."))
       try expectCreateDisabled(screen)
     }
@@ -266,7 +290,7 @@
     // MARK: Folders and models
 
     @Test("The folder menu fills in the workspace")
-    func workspaces() throws {
+    func workspaces() async throws {
       let folders = [CreationWorkspace(path: "/src/one", name: "one")]
       let (screen, _) = open(
         NewSessionViewState(catalog: .loaded(Self.catalog), workspaces: .loaded(folders)))
@@ -274,6 +298,7 @@
       // The model picker is last, the folder menu just before it.
       let menu = try screen.menu(at: 3)
       try screen.choose("/src/one", in: menu)
+      await screen.settleTasks()
       #expect(screen.fields.first?.stringValue == "/src/one")
     }
 
@@ -321,15 +346,14 @@
       #expect(try failed.shows("Models could not be loaded: Timed out"))
     }
 
-    // MARK: The request
-
     @Test("While creating, nothing can be changed or sent twice")
     func creating() throws {
       let (screen, _) = open(
         NewSessionViewState(catalog: .loaded(Self.catalog), phase: .creating))
       defer { screen.close() }
       #expect(try screen.shows("Creating the session"))
-      #expect(try !screen.shownText().contains("Create"))
+      #expect(try !action("Create", in: screen).isEnabled)
+      #expect(try !action("Cancel", in: screen).isEnabled)
       try screen.clickEveryButton()
       #expect(log.created.isEmpty)
       #expect(log.events.isEmpty)
@@ -346,7 +370,7 @@
     }
 
     @Test("An uncertain result blocks another until the user has checked")
-    func uncertain() throws {
+    func uncertain() async throws {
       let (screen, model) = open(
         NewSessionViewState(catalog: .loaded(Self.catalog), phase: .uncertain(message: "Lost it")))
       defer { screen.close() }
@@ -355,10 +379,10 @@
       // It's the form's last row, below the fold of a sheet this size.
       screen.scrollToEnd()
       try expectCreateDisabled(screen)
-      try screen.tapButton(fromEnd: 1)
+      try screen.clickElement("creation-acknowledge-uncertain")
       #expect(log.events == ["cancel", "acknowledge"])
       model.state.phase = .editing
-      screen.settle()
+      await screen.settleTasks()
       try tapCreate(screen)
       #expect(log.created.count == 1)
     }

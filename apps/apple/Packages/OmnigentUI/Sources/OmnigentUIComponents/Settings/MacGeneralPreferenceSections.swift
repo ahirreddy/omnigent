@@ -1,114 +1,62 @@
+import CoreGraphics
+import Foundation
+public import OmnigentPlatform
+
 #if os(macOS)
-  import AppKit
-  import OmnigentPlatform
-  public import SwiftUI
-
-  /// General preferences that share their controls, copy and bindings with the mobile form.
-  public struct MacGeneralPreferenceSections: View {
-    private var composer = ComposerPreferenceRows()
-    private var projects = ProjectPreferenceRows()
-    private var sessions = SessionPreferenceRows()
-    private var links = LinkPreferenceRows()
-
-    /// Creates the General pane's preference sections.
+  /// General preferences shared with the phone and tablet forms.
+  public struct MacGeneralPreferenceSections: SettingsContent {
+    /// Uses the shared general preference groups.
     public init() {}
 
-    /// The four preference sections in their reading order.
-    public var body: some View {
-      let groups = [composer.group, projects.group, sessions.group, links.group]
-      let native = AppKitSettingsContent(
+    /// Builds the general settings switches in the supplied context.
+    public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+      SwitchGroupsView(SettingsSwitchGroup.Kind.allCases, in: context)
+    }
+
+    /// Provides a reusable, width-aware settings pane for the Mac window.
+    public var content: NativeSettingsContent {
+      NativeSettingsContent(
         reuseID: "settings.general.preferences",
-        makeView: { SwitchGroupsView(groups) },
-        update: { view, environment in view.apply(groups, in: environment) },
-        height: { view, width in view.height(at: width, placing: false) })
-      Section {
-        EmptyView()
-      } header: {
-        native.padding(.horizontal, -10)
-      }
-      .containerValue(\.appKitSettingsContent, native)
-      .commandReturnPreference(composer.$submitWithCommandReturn)
-    }
-  }
-
-  private final class SwitchGroupsView: NSView {
-    private struct SectionViews {
-      let heading = NSTextField(labelWithString: "")
-      let rows: [SettingsSwitchView]
-      var card: CGRect {
-        guard let first = rows.first, let last = rows.last else { return .zero }
-        return first.frame.union(last.frame).insetBy(dx: -10, dy: -10)
-      }
-    }
-
-    private let sections: [SectionViews]
-    override var isFlipped: Bool { true }
-
-    init(_ groups: [SettingsSwitchGroup]) {
-      sections = groups.map { group in
-        SectionViews(rows: group.rows.map { _ in SettingsSwitchView(frame: .zero) })
-      }
-      super.init(frame: .zero)
-      for section in sections {
-        section.heading.font = .preferredFont(forTextStyle: .headline)
-        section.heading.setAccessibilityRole(.init(rawValue: "AXHeading"))
-        addSubview(section.heading)
-        for row in section.rows { addSubview(row) }
-      }
-    }
-
-    required init?(coder: NSCoder) { nil }
-
-    func apply(_ groups: [SettingsSwitchGroup], in environment: EnvironmentValues) {
-      for (group, section) in zip(groups, sections) {
-        var title = group.title
-        title.locale = environment.locale
-        let label = String(localized: title)
-        if section.heading.stringValue != label { section.heading.stringValue = label }
-        section.heading.alignment = environment.layoutDirection == .rightToLeft ? .right : .left
-        for (row, view) in zip(group.rows, section.rows) { view.apply(row, in: environment) }
-      }
-      needsLayout = true
-    }
-
-    func height(at width: CGFloat, placing: Bool) -> CGFloat {
-      let inset: CGFloat = 10
-      let contentWidth = max(0, width - 2 * inset)
-      var top: CGFloat = 0
-      for (index, section) in sections.enumerated() {
-        if index > 0 { top += 30 }
-        let headerHeight = ceil(section.heading.intrinsicContentSize.height)
-        if placing {
-          section.heading.frame = CGRect(
-            x: inset, y: top, width: contentWidth, height: headerHeight)
-        }
-        top += headerHeight + 10
-        for row in section.rows {
-          top += 10
-          let size = row.size(at: contentWidth)
-          if placing { row.frame = CGRect(origin: CGPoint(x: inset, y: top), size: size) }
-          top += size.height + 10
-        }
-      }
-      return top
-    }
-
-    override func layout() {
-      super.layout()
-      _ = height(at: bounds.width, placing: true)
-      needsDisplay = true
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-      for section in sections where section.card.intersects(dirtyRect) {
-        NSColor.labelColor.withAlphaComponent(0.035).setFill()
-        NSBezierPath(roundedRect: section.card, xRadius: 12, yRadius: 12).fill()
-        NSColor.separatorColor.withAlphaComponent(0.12).setFill()
-        for row in section.rows.dropLast() {
-          CGRect(x: row.frame.minX, y: row.frame.maxY + 10, width: row.frame.width, height: 1)
-            .fill()
-        }
-      }
+        makeView: { SwitchGroupsView(SettingsSwitchGroup.Kind.allCases, in: .init()) },
+        update: { view, environment in view.apply(environment) },
+        height: { view, width in view.contentSizeThatFits(width: width).height })
     }
   }
 #endif
+
+/// Keeps each switch mounted when the shared defaults or search highlight change.
+final class SwitchGroupsView: NativeSlot {
+  private let kinds: [SettingsSwitchGroup.Kind]
+  private let monitor = SettingsDefaultsMonitor()
+  private var context: NativeViewContext
+  private var controls: [SettingsSwitchView] = []
+
+  init(_ kinds: [SettingsSwitchGroup.Kind], in context: NativeViewContext) {
+    self.kinds = kinds
+    self.context = context
+    super.init(frame: .zero)
+    let column = NativeStack(spacing: Theme.Spacing.extraLarge)
+    for kind in kinds {
+      let group = kind.group(context.settingsDefaults)
+      let views = group.rows.map { $0.makeView(in: context) }
+      controls += views
+      var title = group.title
+      title.locale = context.locale
+      column.append(settingsGroup(String(localized: title), in: context, rows: views))
+    }
+    content = column
+    apply(context)
+  }
+
+  func apply(_ context: NativeViewContext) {
+    self.context = context
+    monitor.watch(context.settingsDefaults) { [weak self] in self?.refresh() }
+    refresh()
+  }
+
+  private func refresh() {
+    let rows = kinds.flatMap { $0.group(context.settingsDefaults).rows }
+    for (row, control) in zip(rows, controls) { control.apply(row, in: context) }
+    invalidateMeasurement()
+  }
+}

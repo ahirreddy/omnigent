@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// The timed tool disclosure and its independently actionable file operand.
   final class TranscriptTableShellHeader: NSView {
@@ -104,7 +104,7 @@
       added = field(presentation.added, reusing: added, font: digits)
       removed = field(
         presentation.failureCount ?? presentation.removed, reusing: removed, font: digits)
-      let values = style.environment.values ?? EnvironmentValues()
+      let values = style.environment.values ?? NativeViewContext()
       showStatus(presentation, values: values)
       rtl = values.layoutDirection == .rightToLeft
       self.expanded = expanded
@@ -127,10 +127,10 @@
       }
     }
 
-    private func showStatus(_ presentation: TranscriptShellPresentation, values: EnvironmentValues)
+    private func showStatus(_ presentation: TranscriptShellPresentation, values: NativeViewContext)
     {
       func color(_ color: ThemeColor) -> NSColor {
-        NSColor(Color(color.resolve(in: values).resolve(in: values)))
+        color.resolve(in: values)
       }
       let state = presentation.status
       stateLabel = presentation.failureCount == nil ? String(localized: state.label) : ""

@@ -1,4 +1,12 @@
-import SwiftUI
+import CoreGraphics
+import Foundation
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 struct HarnessInputStyle: Equatable {
   let locale: Locale
@@ -7,7 +15,7 @@ struct HarnessInputStyle: Equatable {
   let size: CGFloat
   let bold: Bool
 
-  init(_ values: EnvironmentValues) {
+  init(_ values: NativeViewContext) {
     locale = values.locale
     rtl = values.layoutDirection == .rightToLeft
     enabled = values.isEnabled
@@ -16,7 +24,7 @@ struct HarnessInputStyle: Equatable {
       size = NSFont.preferredFont(forTextStyle: .caption1).pointSize
     #else
       let traits = UITraitCollection(
-        preferredContentSizeCategory: UIContentSizeCategory(values.dynamicTypeSize))
+        preferredContentSizeCategory: values.dynamicTypeSize.category)
       size = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traits).pointSize
     #endif
   }
@@ -32,9 +40,7 @@ struct HarnessInputStyle: Equatable {
   }
 
   func title(_ promotion: HarnessInputRows.Promotion) -> String {
-    promotion.startsAll
-      ? String(localized: "Submit all now", locale: locale)
-      : String(localized: "Submit now", locale: locale)
+    PendingSubmission.title(startsAll: promotion.startsAll, locale: locale)
   }
 
   func hint(_ promotion: HarnessInputRows.Promotion) -> String {

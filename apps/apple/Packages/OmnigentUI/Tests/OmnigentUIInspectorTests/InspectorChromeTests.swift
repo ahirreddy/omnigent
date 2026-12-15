@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -91,7 +91,7 @@
       #expect(!strip.hasHorizontalScroller)
     }
 
-    private func documentButton(_ identifier: String, on screen: OffscreenWindow<AnyView>) throws
+    private func documentButton(_ identifier: String, on screen: OffscreenWindow<NSView>) throws
       -> NSButton
     {
       let button = try #require(
@@ -232,9 +232,9 @@
     func noFullScreen() throws {
       let host = WorkspaceHost()
       let screen = OffscreenWindow(
-        AnyView(
-          WorkspacePanelHarness(
-            host: host, state: .inspectorSample, slots: { _ in .filled }, hasMaximize: false)),
+        WorkspacePanelHarness(
+          host: host, state: .inspectorSample, slots: { _ in .filled }, hasMaximize: false
+        ).makeView(in: .init()),
         width: 700, height: 500)
       defer { screen.close() }
       #expect(screen.inspectorFullScreen == nil)

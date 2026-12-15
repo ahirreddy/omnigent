@@ -1,7 +1,6 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
 
   @testable import OmnigentBrowser
@@ -9,13 +8,13 @@
   @MainActor
   @Suite("Tab toolbar, off screen", .serialized)
   struct TabToolbarViewTests {
-    private func toolbar(_ fixture: TabFixture) -> some View {
+    private func toolbar(_ fixture: TabFixture) -> BrowserTabToolbar {
       BrowserTabToolbar(
-        model: fixture.model, environment: fixture.environment, sheet: .constant(nil))
+        model: fixture.model, environment: fixture.environment, sheet: { _ in })
     }
 
     @Test("back and forward follow the page's history and reach the tab")
-    func backAndForward() throws {
+    func backAndForward() async throws {
       let fixture = try TabFixture()
       let tab = try fixture.tab
       let screen = OffscreenWindow(toolbar(fixture), width: 900, height: 60)
@@ -25,7 +24,7 @@
       #expect(!screen.buttons[1].isEnabled)
       tab.state.canGoBack = true
       tab.state.canGoForward = true
-      screen.settle()
+      await screen.catchUp()
       #expect(screen.buttons[0].isEnabled)
       #expect(screen.buttons[1].isEnabled)
       try screen.clickButton(at: 0)
@@ -34,7 +33,7 @@
     }
 
     @Test("the reload button stops a load, and reloads otherwise")
-    func reloadAndStop() throws {
+    func reloadAndStop() async throws {
       let fixture = try TabFixture()
       let tab = try fixture.tab
       let screen = OffscreenWindow(toolbar(fixture), width: 900, height: 60)
@@ -46,7 +45,7 @@
       let reloadFrame = reload.convert(reload.bounds, to: nil)
       #expect(screen.window.makeFirstResponder(reload))
       tab.state.isLoading = true
-      screen.settle()
+      await screen.catchUp()
       #expect(screen.window.firstResponder === reload)
       #expect(reload.convert(reload.bounds, to: nil) == reloadFrame)
       try screen.clickButton(at: 2)
@@ -54,58 +53,60 @@
       #expect(screen.buttons.first { $0.accessibilityIdentifier() == "browser.stop" } === reload)
       #expect(reload.accessibilityLabel() == "Stop")
       tab.state.isLoading = false
-      screen.settle()
+      await screen.catchUp()
       #expect(reload.accessibilityIdentifier() == "browser.reload")
       #expect(reload.accessibilityLabel() == "Reload")
       #expect(screen.nothingOnScreen)
     }
 
     @Test("the mute button shows only for audio, and toggles the tab")
-    func mute() throws {
+    func mute() async throws {
       let fixture = try TabFixture()
       let tab = try fixture.tab
       let screen = OffscreenWindow(toolbar(fixture), width: 900, height: 60)
       defer { screen.close() }
       let quiet = screen.buttons.count
       tab.state.isAudible = true
-      screen.settle()
+      await screen.catchUp()
       #expect(screen.buttons.count == quiet + 1)
       // Back, forward, reload, the bookmark star and then mute.
       try screen.clickButton(at: 4)
       #expect(tab.state.isMuted)
       #expect(fixture.model.isMuted)
       tab.state.isAudible = false
-      screen.settle()
+      await screen.catchUp()
       #expect(screen.buttons.count == quiet + 1)
       try screen.clickButton(at: 4)
       #expect(!tab.state.isMuted)
+      await screen.catchUp()
       #expect(screen.buttons.count == quiet)
     }
 
     @Test("the zoom badge shows away from 100%, and resets it")
-    func zoomBadge() throws {
+    func zoomBadge() async throws {
       let fixture = try TabFixture()
       let tab = try fixture.tab
       let screen = OffscreenWindow(toolbar(fixture), width: 900, height: 60)
       defer { screen.close() }
       let plain = screen.buttons.count
       fixture.model.zoomIn()
-      screen.settle()
+      await screen.catchUp()
       #expect(screen.buttons.count == plain + 1)
       #expect(tab.state.zoomFactor > 1)
       try screen.clickButton(at: 4)
       #expect(tab.state.zoomFactor == 1)
+      await screen.catchUp()
       #expect(screen.buttons.count == plain)
     }
 
     @Test("a page that can't be bookmarked has no star")
-    func starFollowsThePage() throws {
+    func starFollowsThePage() async throws {
       let fixture = try TabFixture(url: "about:blank")
       let screen = OffscreenWindow(toolbar(fixture), width: 900, height: 60)
       defer { screen.close() }
       let blank = screen.buttons.count
       fixture.model.load(try testURL("https://b.example/"))
-      screen.settle()
+      await screen.catchUp()
       #expect(screen.buttons.count == blank + 1)
       try screen.clickButton(at: 3)
       #expect(fixture.model.isBookmarked)
@@ -119,9 +120,9 @@
       let tab = try fixture.tab
       let sheet = SheetRecorder()
       let screen = OffscreenWindow(
-        BrowserTabMenu(
+        BrowserPageMenu(
           model: fixture.model, environment: fixture.environment,
-          sheet: Binding(get: { sheet.value }, set: { sheet.value = $0 })), width: 200, height: 60)
+          sheet: { sheet.value = $0 }), width: 200, height: 60)
       defer { screen.close() }
       let menu = try screen.popupMenu()
       let expected: [(String, BrowserTabSheet)] = [
@@ -159,8 +160,8 @@
       let fixture = try TabFixture()
       let tab = try fixture.tab
       let screen = OffscreenWindow(
-        BrowserTabMenu(
-          model: fixture.model, environment: fixture.environment, sheet: .constant(nil)),
+        BrowserPageMenu(
+          model: fixture.model, environment: fixture.environment, sheet: { _ in }),
         width: 200, height: 60)
       defer { screen.close() }
       let first = try screen.popupMenu()
@@ -186,8 +187,8 @@
       let fixture = try TabFixture()
       let settings = fixture.environment.settings
       let screen = OffscreenWindow(
-        BrowserTabMenu(
-          model: fixture.model, environment: fixture.environment, sheet: .constant(nil)),
+        BrowserPageMenu(
+          model: fixture.model, environment: fixture.environment, sheet: { _ in }),
         width: 200, height: 60)
       defer { screen.close() }
       try #require(settings.showsBookmarksBar, "the bar shows until it is turned off")
@@ -206,8 +207,8 @@
     func engineMenu() throws {
       let fixture = try TabFixture()
       let screen = OffscreenWindow(
-        BrowserTabMenu(
-          model: fixture.model, environment: fixture.environment, sheet: .constant(nil)),
+        BrowserPageMenu(
+          model: fixture.model, environment: fixture.environment, sheet: { _ in }),
         width: 200, height: 60)
       defer { screen.close() }
       let menu = try screen.popupMenu()

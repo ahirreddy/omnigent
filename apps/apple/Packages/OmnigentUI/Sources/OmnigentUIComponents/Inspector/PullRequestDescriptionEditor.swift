@@ -1,5 +1,11 @@
-import SwiftUI
+import OmnigentPlatform
 import UniformTypeIdentifiers
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// A description being edited: its Markdown, the uploads still landing in it, and the last
 /// failure. The detail view keeps it, so it survives a switch to another tab.
@@ -14,8 +20,7 @@ nonisolated struct PullRequestDescriptionDraft: Equatable, Sendable {
   var uploads = 0
   /// Why the last upload or save failed.
   var error: String?
-  /// Where the next attachment goes, in characters; `nil` puts it at the end. A SwiftUI text
-  /// editor that shares its selection loses typing, so the editor leaves this unset.
+  /// Where the next attachment goes, in characters; `nil` puts it at the end.
   var insertion: Range<Int>?
 
   /// The placeholder an upload shows until it lands, on a line of its own.
@@ -46,173 +51,47 @@ nonisolated struct PullRequestDescriptionDraft: Equatable, Sendable {
   }
 }
 
-/// The Summary tab's Description: the rendered Markdown, or for editors a Write and Preview
-/// editor that uploads images and videos into it, as the web's `PullRequestDescription` does.
-struct PullRequestDescriptionSection: View {
-  @State private var selection: TextSelection?
+/// Bound to the detail's draft so uploads and edits survive switching tabs.
+struct PullRequestDescriptionSection {
   let state: PullRequestDetailViewState
   let extras: PullRequestPanelExtras
-  @Binding var draft: PullRequestDescriptionDraft?
+  let draft: NativeValue<PullRequestDescriptionDraft?>
 
-  private enum Mode: Hashable { case write, preview }
+  var canEdit: Bool { state.canEditDetails && extras.actions.editDetails != nil }
+  var canAttach: Bool { state.canAttach && extras.actions.attach != nil }
 
-  @State private var mode = Mode.write
-  @State private var importing = false
-  @State private var confirmingDiscard = false
-
-  private var canEdit: Bool { state.canEditDetails && extras.actions.editDetails != nil }
-  private var canAttach: Bool { state.canAttach && extras.actions.attach != nil }
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      PullRequestSectionHeading(title: "Description") {
-        if canEdit, draft == nil {
-          Button {
-            draft = PullRequestDescriptionDraft(original: state.body ?? "", body: state.body ?? "")
-          } label: {
-            Image(systemName: "pencil").accessibilityLabel("Edit description")
-          }
-          .buttonStyle(.borderless)
-          .help("Edit description")
-          .accessibilityIdentifier("pr-edit-description")
-        }
-      }
-      if canEdit, let current = draft {
-        editor(current)
-      } else if let body = state.body {
-        MarkdownView(body).textSelection(.enabled)
-      } else {
-        Text("No description provided.").foregroundStyle(.secondary)
-      }
-    }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let view = RequestDescription(frame: .zero)
+    update(view, in: context)
+    return view
   }
 
-  private func editor(_ current: PullRequestDescriptionDraft) -> some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      HStack {
-        Picker("Description editor", selection: $mode) {
-          Text("Write").tag(Mode.write)
-          Text("Preview").tag(Mode.preview)
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .fixedSize()
-        Spacer(minLength: 0)
-        if canAttach {
-          Button {
-            importing = true
-          } label: {
-            Image(systemName: "paperclip").accessibilityLabel("Attach images or videos")
-          }
-          .buttonStyle(.borderless)
-          .help("Attach images or videos")
-        }
-      }
-      content(current)
-        .frame(minHeight: 160, maxHeight: 320)
-        .overlay {
-          RoundedRectangle(cornerRadius: Theme.Radius.small).strokeBorder(.separator)
-        }
-      if let error = current.error {
-        Text(error).font(.callout).foregroundStyle(Theme.failure)
-      }
-      buttons(current)
-    }
-    .fileImporter(
-      isPresented: $importing, allowedContentTypes: [.image, .movie],
-      allowsMultipleSelection: true
-    ) { result in
-      switch result {
-      case .success(let files): files.forEach(attach)
-      case .failure(let error): draft?.error = error.localizedDescription
-      }
-    }
-    .confirmationDialog(
-      "Discard your description changes?", isPresented: $confirmingDiscard,
-      titleVisibility: .visible
-    ) {
-      Button("Discard", role: .destructive) { draft = nil }
-    }
+  func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? RequestDescription)?.show(self, in: context)
   }
 
-  @ViewBuilder private func content(_ current: PullRequestDescriptionDraft) -> some View {
-    switch mode {
-    case .write:
-      let editorText = Binding(
-        get: { current.body },
-        set: { body in
-          draft?.body = body
-          draft?.error = nil
-        })
-      TextEditor(text: editorText, selection: $selection)
-        .pullRequestCompletions(text: editorText, selection: $selection)
-        .font(.callout.monospaced())
-        .disabled(extras.isBusy)
-        .accessibilityLabel("Pull request description")
-        .accessibilityIdentifier("pr-description-field")
-        // Images and videos dropped on the editor upload into the description, as on the web.
-        .dropDestination(for: URL.self) { files, _ in
-          let attachable = files.filter(\.isFileURL)
-          guard canAttach, !attachable.isEmpty else { return false }
-          attachable.forEach(attach)
-          return true
-        }
-    case .preview:
-      ScrollView {
-        Group {
-          if current.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            Text("Nothing to preview.").foregroundStyle(.secondary)
-          } else {
-            MarkdownView(current.body)
-          }
-        }
-        .padding(Theme.Spacing.small)
-        .frame(maxWidth: .infinity, alignment: .leading)
-      }
-    }
-  }
-
-  private func buttons(_ current: PullRequestDescriptionDraft) -> some View {
-    HStack(spacing: Theme.Spacing.small) {
-      if current.uploading > 0 {
-        ProgressView().controlSize(.small)
-        Text("Uploading \(current.uploading) \(current.uploading == 1 ? "file" : "files")\u{2026}")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-      }
-      Spacer(minLength: 0)
-      Button("Cancel") {
-        if current.body == current.original { draft = nil } else { confirmingDiscard = true }
-      }
-      .disabled(extras.isBusy)
-      Button(extras.isBusy ? "Saving\u{2026}" : "Save") { save(current) }
-        .disabled(extras.isBusy || current.uploading > 0)
-        .accessibilityIdentifier("pr-save-description")
-    }
-  }
-
-  private func save(_ current: PullRequestDescriptionDraft) {
+  func save(_ current: PullRequestDescriptionDraft) {
     guard current.body != current.original, let edit = extras.actions.editDetails else {
-      draft = nil
+      draft.value = nil
       return
     }
     edit(nil, current.body) { saved in
-      if saved, draft?.body == current.body { draft = nil }
+      if saved, draft.value?.body == current.body { draft.value = nil }
     }
   }
 
   /// Uploads `file`, showing a placeholder where it goes until it lands.
-  private func attach(_ file: URL) {
-    guard let upload = extras.actions.attach, var current = draft else { return }
+  func attach(_ file: URL) {
+    guard let upload = extras.actions.attach, var current = draft.value else { return }
     current.uploads += 1
     let placeholder = PullRequestDescriptionDraft.placeholder(
       file.lastPathComponent, current.uploads)
     current.insert(placeholder)
     current.uploading += 1
-    draft = current
+    draft.value = current
     upload(file) { outcome in
       // The editor may have closed, or reopened as a new draft, while it uploaded.
-      guard var landing = draft, landing.body.contains(placeholder) else { return }
+      guard var landing = draft.value, landing.body.contains(placeholder) else { return }
       landing.uploading = max(landing.uploading - 1, 0)
       switch outcome {
       case .attached(let markdown):
@@ -221,7 +100,272 @@ struct PullRequestDescriptionSection: View {
         landing.body = landing.body.replacingOccurrences(of: placeholder, with: "")
         landing.error = message
       }
-      draft = landing
+      draft.value = landing
     }
   }
 }
+
+private final class RequestDescription: NativeSlot {
+  private let observation = NativeObservation()
+  private let heading = NativeSlot()
+  private let body = NativeSlot()
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    content = NativeStack(spacing: Theme.Spacing.small, views: [heading, body])
+  }
+
+  func show(_ section: PullRequestDescriptionSection, in context: NativeViewContext) {
+    observation.bind {
+      section.canEdit && section.draft.value != nil
+    } update: { [weak self] editing in
+      guard let self else { return }
+      var edit: NativeView?
+      if section.canEdit && !editing {
+        edit = ContentAction("Edit description", symbol: "pencil", iconOnly: true, in: context) {
+          let text = section.state.body ?? ""
+          section.draft.value = PullRequestDescriptionDraft(original: text, body: text)
+        }.named("pr-edit-description")
+      }
+      heading.content = requestSectionHeading("Description", trailing: edit, in: context)
+      if editing {
+        let editor =
+          body.content as? RequestDescriptionEditor
+          ?? RequestDescriptionEditor(section, in: context)
+        editor.show(section, in: context)
+        if body.content !== editor { body.content = editor }
+      } else if let text = section.state.body {
+        body.content = MarkdownView(text).makeView(in: context)
+      } else {
+        body.content = contentLabel(
+          "No description provided.", font: context.font(.body), color: .secondaryText)
+      }
+    }
+  }
+}
+
+private final class RequestDescriptionEditor: NativeSlot {
+  private let mode = NativeValue<Int>.local(0)
+  private let observation = NativeObservation()
+  private let tools = NativeSlot()
+  private let field: PullRequestMarkdownField
+  private let preview = NativeSlot()
+  private let error = NativeSlot()
+  private let buttons = NativeSlot()
+  private var section: PullRequestDescriptionSection
+
+  /// Don't rebuild controls on every keystroke.
+  private struct Display: Equatable {
+    let preview: String?
+    let error: String?
+    let uploading: Int
+  }
+
+  init(_ section: PullRequestDescriptionSection, in context: NativeViewContext) {
+    self.section = section
+    field = PullRequestMarkdownField(
+      "Pull request description", text: Self.text(section.draft),
+      lines: 9...16, in: context)
+    super.init(frame: .zero)
+    field.editor.identify("pr-description-field")
+    field.editor.setFont(
+      .monospacedSystemFont(ofSize: context.font(.callout).pointSize, weight: .regular))
+    let body = NativeStack(
+      spacing: Theme.Spacing.small, views: [tools, field, preview, error, buttons])
+    content = body
+    #if os(macOS)
+      registerForDraggedTypes([.fileURL])
+    #else
+      field.addInteraction(UIDropInteraction(delegate: self))
+    #endif
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  private static func text(_ draft: NativeValue<PullRequestDescriptionDraft?>) -> NativeValue<
+    String
+  > {
+    NativeValue(
+      get: { draft.value?.body ?? "" },
+      set: { text in
+        draft.value?.body = text
+        draft.value?.error = nil
+      })
+  }
+
+  func show(_ section: PullRequestDescriptionSection, in context: NativeViewContext) {
+    self.section = section
+    field.update(text: Self.text(section.draft), in: context)
+    field.editor.setEditable(context.isEnabled && !section.extras.isBusy)
+    let row = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
+    row.append(
+      ContentSegments(
+        "Description editor", labels: ["Write", "Preview"], selection: mode, in: context))
+    row.appendSpace()
+    if section.canAttach {
+      row.append(
+        ContentAction(
+          "Attach images or videos", symbol: "paperclip", iconOnly: true,
+          in: context
+        ) { [weak self] in self?.chooseFiles() })
+    }
+    tools.content = row
+    observation.bind { [mode] in
+      let draft = section.draft.value
+      return Display(
+        preview: mode.value == 1 ? draft?.body : nil,
+        error: draft?.error, uploading: draft?.uploading ?? 0)
+    } update: { [weak self] display in
+      self?.show(display, in: context)
+    }
+  }
+
+  private func show(_ display: Display, in context: NativeViewContext) {
+    field.isHidden = display.preview != nil
+    preview.isHidden = display.preview == nil
+    if let text = display.preview {
+      let body: NativeView =
+        text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        ? contentLabel("Nothing to preview.", font: context.font(.body), color: .secondaryText)
+        : MarkdownView(text).makeView(in: context)
+      let padded = NativeStack(insets: .init(Theme.Spacing.small), views: [body])
+      let scroll = NativeScrollPane(content: padded, maximumHeight: 320)
+      preview.content = SizedContent(
+        scroll,
+        height: min(320, max(160, field.preferredSize(in: .init(width: bounds.width)).height)))
+    } else {
+      preview.content = nil
+    }
+    error.isHidden = display.error == nil
+    error.content = display.error.map {
+      contentLabel($0, font: context.font(.callout), color: Theme.failure.resolve(in: context))
+    }
+    buttons.content = actions(uploading: display.uploading, in: context)
+    invalidateMeasurement()
+  }
+
+  private func actions(uploading: Int, in context: NativeViewContext) -> NativeView {
+    let row = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
+    if uploading > 0 {
+      row.append(inspectorSpinner(compact: true))
+      row.append(
+        contentLabel(
+          "Uploading \(uploading) \(uploading == 1 ? "file" : "files")…",
+          font: context.font(.caption1), color: .secondaryText), share: 1)
+    } else {
+      row.appendSpace()
+    }
+    let busy = section.extras.isBusy
+    let cancel = ContentAction("Cancel", in: context) { [weak self] in
+      guard let self, let current = section.draft.value else { return }
+      if current.body == current.original {
+        section.draft.value = nil
+      } else {
+        var anchor = context
+        anchor.presentationAnchor = self
+        anchor.confirm(
+          "Discard your description changes?", message: "", accept: "Discard", destructive: true
+        ) { [draft = self.section.draft] in
+          draft.value = nil
+        }
+      }
+    }
+    let save = ContentAction(busy ? "Saving…" : "Save", in: context) { [weak self] in
+      guard let self, let draft = section.draft.value, draft.uploading == 0 else { return }
+      section.save(draft)
+    }
+    save.identify("pr-save-description")
+    cancel.isEnabled = context.isEnabled && !busy
+    save.isEnabled = cancel.isEnabled && uploading == 0
+    row.append(cancel)
+    row.append(save)
+    return row
+  }
+
+  private func attach(_ urls: [URL]) {
+    guard section.canAttach, var draft = section.draft.value else { return }
+    if let selection = field.lastSelection, let range = Range(selection, in: draft.body) {
+      let start = draft.body.distance(from: draft.body.startIndex, to: range.lowerBound)
+      draft.insertion = start..<(start + draft.body[range].count)
+      section.draft.value = draft
+    }
+    urls.filter(\.isFileURL).forEach(section.attach)
+  }
+
+  private func chooseFiles() {
+    #if os(macOS)
+      guard let owner = unsafe window else { return }
+      let panel = NSOpenPanel()
+      panel.allowsMultipleSelection = true
+      panel.allowedContentTypes = [.image, .movie]
+      panel.beginSheetModal(for: owner) { [weak self] result in
+        if result == .OK { self?.attach(panel.urls) }
+      }
+    #else
+      let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.image, .movie])
+      picker.allowsMultipleSelection = true
+      picker.delegate = self
+      containingController?.present(picker, animated: true)
+    #endif
+  }
+
+  #if os(macOS)
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+      section.canAttach && !field.isHidden ? .copy : []
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+      guard section.canAttach, !field.isHidden else { return false }
+      let files = (sender.draggingPasteboard.pasteboardItems ?? []).compactMap { item -> URL? in
+        guard let value = item.string(forType: .fileURL), let url = URL(string: value),
+          url.isFileURL
+        else { return nil }
+        return url
+      }
+      guard !files.isEmpty else { return false }
+      attach(files)
+      return true
+    }
+  #endif
+}
+
+#if os(iOS)
+  extension RequestDescriptionEditor: UIDocumentPickerDelegate, UIDropInteractionDelegate {
+    func documentPicker(
+      _ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]
+    ) {
+      attach(urls)
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, canHandle session: any UIDropSession)
+      -> Bool
+    {
+      section.canAttach
+        && session.hasItemsConforming(toTypeIdentifiers: [UTType.fileURL.identifier])
+    }
+
+    func dropInteraction(
+      _ interaction: UIDropInteraction, sessionDidUpdate session: any UIDropSession
+    )
+      -> UIDropProposal
+    {
+      UIDropProposal(operation: .copy)
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, performDrop session: any UIDropSession) {
+      let providers = session.items.map(\.itemProvider).filter {
+        $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
+      }
+      Task { [weak self] in
+        var files: [URL] = []
+        for (index, provider) in providers.enumerated() {
+          if case .file(let url) = try? await ItemProviderLoader.load(provider, index: index) {
+            files.append(url)
+          }
+        }
+        self?.attach(files)
+      }
+    }
+  }
+#endif

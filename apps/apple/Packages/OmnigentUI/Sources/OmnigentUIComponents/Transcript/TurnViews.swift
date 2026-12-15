@@ -1,29 +1,20 @@
-import SwiftUI
+import Foundation
+import Observation
+import OmnigentPlatform
 
-/// The per-turn fold of tool work, titled by its size ("4 steps"): closed in settled history,
-/// open while live. How long the turn worked shows once, under its answer ("Worked for 2m"), and
-/// the live turn's time in the working indicator ("Working · 12s"), so the fold never repeats
-/// either; its tooltip still names the duration. The content sits behind a hairline guide.
-struct WorkedFold: View {
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+struct WorkedFold {
   let items: [TranscriptItem]
   let isLive: Bool
   let duration: TimeInterval?
   let decorations: [String: MessageDecoration]
 
   // No choice follows the turn: open while live, closed once settled.
-  @RowDisclosure private var disclosure
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @Environment(\.typeRamp) private var ramp
-
-  private var disclosureKey: String { Self.disclosureKey(items: items) }
-  private var isExpanded: Bool { disclosure.choice(disclosureKey) ?? isLive }
-
-  private var title: String {
-    Self.title(items: items)
-  }
-
-  /// Where the transcript's ``TranscriptDisclosures`` keeps the fold's choice: by its first
-  /// item, which a fold drawn in an AppKit table cell shares.
   static func disclosureKey(items: [TranscriptItem]) -> String {
     "worked-\(items.first?.id ?? "")"
   }
@@ -37,176 +28,165 @@ struct WorkedFold: View {
     return count == 1 ? "1 step" : "\(count) steps"
   }
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      Button {
-        disclosure.choose(!isExpanded, for: disclosureKey)
-      } label: {
-        HStack(spacing: Theme.Spacing.small) {
-          Text(title)
-          Image(systemName: "chevron.right")
-            .font(.caption2.weight(.semibold))
-            .rotationEffect(.degrees(isExpanded ? 90 : 0))
-            .accessibilityHidden(true)
-        }
-        .font(.system(size: ramp.body))
-        .foregroundStyle(.secondary)
-        .padding(.vertical, Theme.Spacing.extraSmall)
-        .frame(minHeight: Theme.Control.target)
-        .contentShape(Rectangle())
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let disclosure = RowDisclosure(context)
+    let key = Self.disclosureKey(items: items)
+    return ObservedContent {
+      let expanded = disclosure.isExpanded(key, default: isLive)
+      let stack = NativeStack(.vertical, spacing: Theme.Spacing.small)
+      let button = ContentAction(
+        Self.title(items: items), symbol: expanded ? "chevron.down" : "chevron.right", in: context
+      ) {
+        disclosure.choose(!expanded, for: key)
       }
-      .buttonStyle(.plain)
-      .hoverHighlight()
-      .help(duration.map(TurnElapsed.worked) ?? "")
-      .accessibilityLabel(title)
-      .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
-      .accessibilityIdentifier("worked-fold-\(items.first?.id ?? "empty")")
-      // A hairline as wide as the column sets the work apart from the answer under it.
-      Divider()
-      if isExpanded {
-        WorkedFoldItems(items: items, decorations: decorations)
-          .transition(.reveal)
+      button.identify("worked-fold-\(items.first?.id ?? "empty")")
+      button.explain(duration.map(TurnElapsed.worked))
+      let height: CGFloat
+      #if os(macOS)
+        let font = NSFont.systemFont(ofSize: context.typeRamp.body)
+        button.font = font
+        height = TranscriptTableFoldButton.controlHeight(font: font)
+        button.setAccessibilityValue(expanded ? "Expanded" : "Collapsed")
+        button.imagePosition = .imageTrailing
+        button.contentTintColor = .secondaryText
+      #else
+        height = Theme.Control.target
+        button.accessibilityValue = expanded ? "Expanded" : "Collapsed"
+        button.configuration?.imagePlacement = .trailing
+        button.tintColor = .secondaryText
+      #endif
+      let header = NativeStack(.horizontal, alignment: .center, views: [button])
+      header.appendSpace()
+      stack.append(header, fixed: height)
+      stack.append(contentDivider(), fixed: 1)
+      if expanded {
+        stack.append(WorkedFoldItems(items: items, decorations: decorations).makeView(in: context))
       }
+      return stack
     }
-    // A fold the turn opens or closes moves the same way as one that was clicked.
-    .animation(reduceMotion ? nil : Theme.Motion.disclosure, value: isExpanded)
   }
 }
 
-struct WorkedFoldItems: View {
+struct WorkedFoldItems {
   let items: [TranscriptItem]
   let decorations: [String: MessageDecoration]
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
-      ForEach(items) { item in
-        TranscriptItemView(item: item, decorations: decorations)
-      }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let stack = NativeStack(.vertical, spacing: Theme.Spacing.medium)
+    for item in items {
+      stack.append(TranscriptItemView(item: item, decorations: decorations).makeView(in: context))
     }
-    .padding(.leading, Theme.Spacing.medium)
-    .overlay(alignment: .leading) {
-      Rectangle().fill(.separator).frame(width: 1)
-    }
+    let row = NativeStack(.horizontal, spacing: Theme.Spacing.medium - 1)
+    row.append(contentDivider(vertical: true), fixed: 1)
+    row.append(stack, share: 1)
+    return row
   }
 }
 
-struct TranscriptItemView: View {
+struct TranscriptItemView {
   let item: TranscriptItem
   let decorations: [String: MessageDecoration]
 
-  var body: some View {
+  func makeView(in context: NativeViewContext) -> NativeView {
     switch item {
     case .message(let row):
-      MessageRowView(row: row, decoration: decorations[row.id] ?? MessageDecoration())
-    case .toolFragment(let fragment): ToolRunFragmentView(fragment: fragment)
-    case .tools(_, let entries): ToolGroupView(entries: entries)
-    case .activity(let row): ActivityRowView(row: row)
+      MessageRowView(row: row, decoration: decorations[row.id] ?? MessageDecoration()).makeView(
+        in: context)
+    case .toolFragment(let fragment): ToolRunFragmentView(fragment: fragment).makeView(in: context)
+    case .tools(_, let entries): ToolGroupView(entries: entries).makeView(in: context)
+    case .activity(let row): ActivityRowView(row: row).makeView(in: context)
     }
   }
 }
 
-/// The live turn's one working line: typing dots and "Working · 12s", or the blocked-state text.
-/// Otto stays in empty states; a mascot is not a spinner.
-struct WorkingIndicator: View {
+struct WorkingIndicator {
   static let identifier = "transcript-working"
   let isBlocked: Bool
-  /// When the turn started; `nil` shows "Working" without a time.
   var startedAt: Date?
 
-  var body: some View {
-    Group {
-      if isBlocked {
-        TurnStatusRow {
-          Image(systemName: "hand.raised.fill").foregroundStyle(Theme.attention)
-            .accessibilityHidden(true)
-        } label: {
-          Text("Waiting for your response to the request below.")
-        }
-      } else {
-        TurnStatusRow {
-          TypingIndicator()
-        } label: {
-          ElapsedTimeline(start: startedAt) { now in
-            Text(TurnElapsed.label(since: startedAt, now: now)).monospacedDigit()
-          }
-        }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let row: NativeView
+    if isBlocked {
+      row = TurnStatusRow.make(
+        glyph: contentIcon("hand.raised.fill", color: Theme.attention.resolve(in: context)),
+        label: contentLabel(
+          "Waiting for your response to the request below.", font: context.font(.callout),
+          color: .secondaryText))
+    } else {
+      let timer = ElapsedTimeline(start: startedAt, font: context.font(.callout)) { now in
+        TurnElapsed.label(since: startedAt, now: now)
       }
+      row = TurnStatusRow.make(glyph: TypingIndicator.makeView(in: context), label: timer)
     }
-    .frame(minHeight: Theme.Control.target)
-    .accessibilityIdentifier(Self.identifier)
+    return row.named(Self.identifier)
   }
 }
 
-extension View {
-  func transcriptPlanBar(_ section: EventSection?) -> some View {
-    safeAreaBar(edge: .top, spacing: 0) {
-      if let section, !section.details.isEmpty {
-        PlanCard(section: section)
-          .transcriptColumn()
-          .padding(.top, Theme.Spacing.small)
-      } else {
-        // An empty conditional can consume the full available safe area.
-        Color.clear.frame(height: 0)
-      }
-    }
-  }
-}
-
-/// The plan card pinned above the transcript: "Plan (x/y)", collapsed until opened, scrolling
-/// past 150pt.
-struct PlanCard: View {
+struct PlanCard {
   let section: EventSection
-  @RowDisclosure private var disclosure
   static func disclosureKey(_ section: EventSection) -> String { "plan-\(section.id)" }
   private var disclosureKey: String { Self.disclosureKey(section) }
-  var body: some View {
-    #if os(macOS)
-      MacPlanCard(section: section, expanded: disclosure.choice(disclosureKey) ?? false) {
+  #if os(macOS)
+    private typealias NativeCard = MacPlanCard
+  #else
+    private typealias NativeCard = MobilePlanCard
+  #endif
+
+  private final class PinnedCard: NativeSlot {
+    let observation = NativeObservation()
+    let fallback = TranscriptDisclosures()
+  }
+
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let card = PinnedCard(frame: .zero)
+    update(card, in: context)
+    return card
+  }
+
+  func update(_ view: NativeView, in context: NativeViewContext) {
+    guard let card = view as? PinnedCard else { return }
+    let store = context.transcriptDisclosures ?? card.fallback
+    let disclosure = RowDisclosure(context.setting(\.transcriptDisclosures, store))
+    card.observation.bind {
+      disclosure.isExpanded(disclosureKey)
+    } update: { [weak card] expanded in
+      let model = NativeCard(section: section, expanded: expanded) {
         disclosure.choose($0, for: disclosureKey)
       }
-    #else
-      let todos = SectionReading.todos(section)
-      let done = todos.count { $0.state == .completed }
-      DisclosureGroup(isExpanded: disclosure.binding(disclosureKey)) {
-        PlanChecklist(
-          todos: todos, maxHeight: 150, horizontalInset: 0, verticalInset: Theme.Spacing.small)
-      } label: {
-        Label("Plan (\(done)/\(todos.count))", systemImage: "checklist")
-          .font(Theme.Typography.label)
-      }
-      .padding(.horizontal, Theme.Spacing.medium)
-      .padding(.vertical, Theme.Spacing.small)
-      .cardSurface(cornerRadius: Theme.Radius.large)
-      .accessibilityElement(children: .contain)
-      .accessibilityIdentifier("plan-card")
-    #endif
+      card?.mount(model, in: context)
+    }
   }
 }
 
-/// Pending decisions inline at the pending point of the transcript. While a card is on screen
-/// it is the request's one answering surface and the dock only names it. Drafts are shared with
-/// the dock.
-struct InlineDecisions: View {
+struct InlineDecisions {
   let state: ConversationViewState
   let actions: ConversationActions
-  @Environment(DecisionDrafts.self) private var sharedDrafts: DecisionDrafts?
-  @State private var localDrafts = DecisionDrafts()
 
-  private var drafts: DecisionDrafts { sharedDrafts ?? localDrafts }
-
-  var body: some View {
-    // Every unanswered request, a sub-agent's mirrored ones included.
-    ForEach(state.decisions.filter { !$0.answered }) { card in
-      DecisionCardView(
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let stack = NativeStack(.vertical, spacing: Theme.Spacing.row)
+    let drafts = context.decisionDrafts ?? DecisionDrafts()
+    for card in state.decisions where !card.answered {
+      let view = DecisionCardView(
         card: card, phase: state.phase(of: card), isReadOnly: state.header.readOnly,
         respond: actions.respond.map { respond in { respond(card, $0) } },
         validate: actions.validateForm.map { validate in { validate(card, $0) } },
         draft: drafts.binding(card.id)
-      )
-      .reportsInlineDecision(card.id, showsApprove: true)
-      .probesRowHeight("inline-\(card.id)")
-      .id("inline-\(card.id)")
+      ).makeView(in: context)
+      stack.append(
+        InlineDecisionReporter(view, id: card.id, showsApprove: true, in: context).named(
+          "inline-\(card.id)"))
     }
+    return stack
+  }
+}
+
+extension NativeViewContext {
+  private enum DraftsKey: NativeContextKey {
+    static let defaultValue: DecisionDrafts? = nil
+  }
+  var decisionDrafts: DecisionDrafts? {
+    get { self[DraftsKey.self] }
+    set { self[DraftsKey.self] = newValue }
   }
 }
 
@@ -215,7 +195,7 @@ struct InlineDecisions: View {
 final class DecisionDrafts {
   var drafts: [String: FormDraft] = [:]
 
-  func binding(_ id: String) -> Binding<FormDraft> {
-    Binding(get: { self.drafts[id, default: FormDraft()] }, set: { self.drafts[id] = $0 })
+  func binding(_ id: String) -> NativeValue<FormDraft> {
+    NativeValue(get: { self.drafts[id, default: FormDraft()] }, set: { self.drafts[id] = $0 })
   }
 }

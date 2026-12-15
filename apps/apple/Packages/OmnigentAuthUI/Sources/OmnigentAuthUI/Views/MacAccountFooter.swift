@@ -1,28 +1,5 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
-
-  /// The account menu at the foot of the Mac sidebar.
-  struct MacAccountFooter: NSViewRepresentable {
-    let account: SignedInAccount
-    let signOut: (@MainActor () -> Void)?
-
-    func makeNSView(context: Context) -> MacAccountFooterButton {
-      MacAccountFooterButton(frame: .zero, pullsDown: true)
-    }
-
-    func updateNSView(_ button: MacAccountFooterButton, context: Context) {
-      button.show(account, signOut: signOut, environment: context.environment)
-    }
-
-    func sizeThatFits(
-      _ proposal: ProposedViewSize, nsView: MacAccountFooterButton, context: Context
-    )
-      -> CGSize?
-    {
-      CGSize(width: proposal.width ?? nsView.fittingSize.width, height: nsView.rowHeight)
-    }
-  }
 
   final class MacAccountFooterButton: NSPopUpButton {
     private let caption = NSTextField(labelWithString: "")
@@ -36,13 +13,15 @@
           pointSize: NSFont.preferredFont(forTextStyle: .caption1).pointSize,
           weight: .regular
         ).applying(.init(paletteColors: [.secondaryLabelColor])))
-    private var initial = NSAttributedString()
+    private(set) var initial = NSAttributedString()
     private var account: SignedInAccount?
     private var signOut: (@MainActor () -> Void)?
     private var locale = Locale.current
     private var rightToLeft = false
     private var tracking: NSTrackingArea?
     private var hovered = false
+    var chip = false
+    var chipWidth: CGFloat { ceil(caption.attributedStringValue.size().width) + 74 }
     lazy var rowHeight: CGFloat = {
       let measure = NSLayoutManager()
       return max(
@@ -76,15 +55,15 @@
     private var tint = NSColor.controlAccentColor
 
     func show(
-      _ value: SignedInAccount, signOut: (@MainActor () -> Void)?, environment: EnvironmentValues
+      _ value: SignedInAccount, signOut: (@MainActor () -> Void)?, environment: AuthLayout
     ) {
       let previousSignOut = self.signOut != nil
       self.signOut = signOut
       if isEnabled != environment.isEnabled { isEnabled = environment.isEnabled }
-      let rtl = environment.layoutDirection == .rightToLeft
+      let rtl = environment.rtl
       let directionChanged = rtl != rightToLeft
       rightToLeft = rtl
-      let accent = NSColor(Color(Color.accentColor.resolve(in: environment)))
+      let accent = environment.accent
       if tint != accent {
         tint = accent
         needsDisplay = true
@@ -160,7 +139,16 @@
     }
 
     override func draw(_ dirtyRect: NSRect) {
-      if hovered || isHighlighted {
+      if chip {
+        let shape = NSBezierPath(
+          roundedRect: bounds.insetBy(dx: 0.25, dy: 0.25),
+          xRadius: rowHeight / 2, yRadius: rowHeight / 2)
+        NSColor.controlBackgroundColor.setFill()
+        shape.fill()
+        shape.lineWidth = 0.5
+        NSColor.separatorColor.setStroke()
+        shape.stroke()
+      } else if hovered || isHighlighted {
         NSColor.tertiarySystemFill.setFill()
         NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
       }

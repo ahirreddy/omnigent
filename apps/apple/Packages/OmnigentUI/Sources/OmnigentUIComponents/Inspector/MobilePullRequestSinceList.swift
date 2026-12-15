@@ -1,18 +1,22 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
-  struct MobilePullRequestSinceList: UIViewControllerRepresentable {
+  struct MobilePullRequestSinceList: NativeControlConfiguration {
     let state: PullRequestChangesSinceState
     let select: (String?) -> Void
 
-    func makeUIViewController(context: Context) -> Controller { Controller(style: .plain) }
+    typealias Coordinator = Void
+    typealias Control = Controller
+    func makeControl(context: Context) -> Controller { Controller(style: .plain) }
 
-    func updateUIViewController(_ controller: Controller, context: Context) {
+    func refresh(_ controller: Controller, context: Context) {
       controller.update(state, style: .init(context.environment), select: select)
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, uiViewController: Controller, context: Context)
+    func measure(
+      _ proposal: ControlSizeLimit, control uiViewController: Controller, context: Context
+    )
       -> CGSize?
     {
       PullRequestSinceOptions(state).size(for: proposal, style: .init(context.environment))

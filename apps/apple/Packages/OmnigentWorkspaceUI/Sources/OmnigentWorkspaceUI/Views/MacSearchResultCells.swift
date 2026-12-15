@@ -1,6 +1,6 @@
 #if os(macOS)
+  import OmnigentPlatform
   import AppKit
-  import SwiftUI
 
   struct SearchResultFonts: Equatable {
     let body = CodeTypography.shared.nativeFont(size: 12)
@@ -22,10 +22,10 @@
     private(set) var preview = NSAttributedString()
     private var number = NSAttributedString()
     private var fonts: SearchResultFonts?
-    private var scheme: ColorScheme?
+    private var scheme: InterfaceScheme?
     var open: ((ContentMatch) -> Void)?
 
-    func show(_ match: ContentMatch, fonts: SearchResultFonts, scheme: ColorScheme) {
+    func show(_ match: ContentMatch, fonts: SearchResultFonts, scheme: InterfaceScheme) {
       guard self.match != match || self.fonts != fonts || self.scheme != scheme else { return }
       self.match = match
       self.fonts = fonts
@@ -44,7 +44,7 @@
         ])
       if let range = match.match.utf16Range(in: match.text) {
         text.addAttributes(
-          [.backgroundColor: NSColor(WorkspaceTheme.matchBackground(scheme)), .font: fonts.bold],
+          [.backgroundColor: WorkspaceTheme.matchBackground(scheme), .font: fonts.bold],
           range: NSRange(range, in: match.text))
       }
       preview = text

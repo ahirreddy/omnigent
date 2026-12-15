@@ -4,6 +4,8 @@ import OmnigentDesktop
 import OmnigentUIComponents
 import Testing
 
+@testable import OmnigentAppUI
+
 #if OMNIGENT_CHROMIUM
   @testable import OmnigentMac
 #else
@@ -26,6 +28,80 @@ struct LaunchDecisionTests {
     desktop.preferences.defaultServerURL = preferred
     #expect(OmnigentMacApp.newWindowServerURL(demo: nil, desktop: desktop) == preferred)
     #expect(OmnigentMacApp.newWindowServerURL(demo: demo, desktop: desktop) == demo)
+  }
+
+  /// Build an earlier launch's file through the same account-scoped writer used at quit.
+  private func previousWorkspace(
+    _ scratch: TestScratch, server: URL, count: Int = 1
+  ) throws -> ServerWindowID {
+    let tabs = try #require(scratch.services.tabPersistence)
+    scratch.services.recentServers.record(server)
+    let id = ServerWindowID.newWindow(serverURL: server)
+    for index in 0..<count {
+      tabs.register(
+        window: index == 0 ? id.instance : UUID(), server: server.absoluteString, viewerID: "owner"
+      ) { TabWindowState(page: .inbox) }
+    }
+    tabs.flush()
+    #expect(tabs.issue == nil)
+    return id
+  }
+
+  @Test func ordinaryLaunchCanRecoverTheOnlyWindowForASignedInAccount() throws {
+    let scratch = try TestScratch()
+    defer { scratch.remove() }
+    let server = try #require(preferred)
+    let saved = try previousWorkspace(scratch, server: server)
+    let services = scratch.isolation.makeServices(desktop: scratch.desktop)
+    let defaults = scratch.defaults
+    func initial(coldLaunch: Bool = true) -> ServerWindowID {
+      OmnigentMacApp.initialWorkspace(demo: nil, services: services, coldLaunch: coldLaunch)
+    }
+    #expect(initial().serverURL == nil)
+    defaults.set([server.absoluteString: "other"], forKey: RememberedAccounts.defaultsKey)
+    #expect(initial().serverURL == nil)
+    defaults.set([server.absoluteString: "owner"], forKey: RememberedAccounts.defaultsKey)
+    #expect(initial() == saved)
+    #expect(initial(coldLaunch: false).serverURL == nil)
+    #expect(OmnigentMacApp.newWindowServerURL(demo: nil, desktop: scratch.desktop) == nil)
+    #expect(
+      OmnigentMacApp.initialWorkspace(demo: demo, services: services, coldLaunch: true).serverURL
+        == demo)
+    scratch.desktop.preferences.defaultServerURL = linked
+    #expect(initial().serverURL == linked)
+    #expect(
+      services.tabPersistence?.claim(
+        window: saved.instance, server: server.absoluteString, viewerID: "owner") == .inbox)
+  }
+
+  @Test func twoPreviousWindowsLeaveTheServerChooserOpen() throws {
+    let scratch = try TestScratch()
+    defer { scratch.remove() }
+    let server = try #require(preferred)
+    _ = try previousWorkspace(scratch, server: server, count: 2)
+    scratch.defaults.set([server.absoluteString: "owner"], forKey: RememberedAccounts.defaultsKey)
+    let services = scratch.isolation.makeServices(desktop: scratch.desktop)
+    #expect(
+      OmnigentMacApp.initialWorkspace(demo: nil, services: services, coldLaunch: true).serverURL
+        == nil)
+  }
+
+  @Test func theUsersLastWindowWasTheChooser() throws {
+    let scratch = try TestScratch()
+    defer { scratch.remove() }
+    let server = try #require(preferred)
+    let saved = try previousWorkspace(scratch, server: server)
+    scratch.defaults.set([server.absoluteString: "owner"], forKey: RememberedAccounts.defaultsKey)
+    let registry = scratch.desktop.registry
+    registry.update(saved, isReady: true, viewedSessionID: nil, unreadCount: 0)
+    let chooser = ServerWindowID.newWindow(serverURL: nil)
+    registry.update(chooser, isReady: false, viewedSessionID: nil, unreadCount: 0)
+    registry.setKey(chooser.instance, isKey: true)
+    scratch.services.willTerminate()
+    let services = scratch.isolation.makeServices(desktop: scratch.desktop)
+    #expect(
+      OmnigentMacApp.initialWorkspace(demo: nil, services: services, coldLaunch: true).serverURL
+        == nil)
   }
 
   @Test func onlyAnOrdinaryAppLaunchOpensAnInitialWorkspace() {

@@ -2,9 +2,15 @@ import Foundation
 import OSLog
 import Observation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 @Observable
 final class SidebarSavedViewStore {
@@ -159,44 +165,73 @@ extension ConnectedServerView {
   }
 }
 
-struct SidebarSavedViewPrompt: ViewModifier {
-  @Bindable var model: SidebarModel
-  let account: String?
+struct SidebarSavedViewPrompt: PageContent {
+  let model: SidebarModel
+  let account: String
 
-  func body(content: Content) -> some View {
-    content.sheet(
-      isPresented: Binding(
-        get: { account != nil && model.namingViewFor == account },
-        set: { if !$0 { model.namingViewFor = nil } })
-    ) {
-      if let account {
-        VStack(alignment: .leading, spacing: 12) {
-          Text("Save Sidebar View").font(.headline)
-          TextField("View name", text: $model.savedViewName)
-            .onSubmit { save(account) }
-          let problem = model.savedViews.problem(model.savedViewName, in: account)
-          if !model.savedViewName.isEmpty, let problem { Text(problem).font(.caption) }
-          HStack {
-            Spacer()
-            Button("Cancel") { model.namingViewFor = nil }.keyboardShortcut(.cancelAction)
-            Button("Save") { save(account) }.keyboardShortcut(.defaultAction).disabled(
-              problem != nil)
-          }
-        }
-        .padding().frame(minWidth: 280)
-      }
-    }
-    .onChange(of: account) {
-      model.namingViewFor = nil
-      model.deletedView = nil
-    }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let form = SavedNameForm(self, in: context)
+    update(form, in: context)
+    return form
   }
 
-  private func save(_ account: String) {
+  func update(_ view: NativeView, in context: NativeViewContext) {
+    guard let form = view as? SavedNameForm else { return }
+    let problem = model.savedViews.problem(model.savedViewName, in: account)
+    form.save.isEnabled = context.isEnabled && problem == nil
+    form.message.content =
+      model.savedViewName.isEmpty
+      ? nil
+      : problem.map {
+        contentLabel($0, font: context.font(.caption1), color: .secondaryText)
+      }
+  }
+
+  fileprivate func save() {
+    guard model.namingViewFor == account else { return }
     let settings = SidebarSavedView(
       name: model.savedViewName, display: model.display, filters: model.savedViews.filters(account))
     if model.savedViews.save(settings, in: account) { model.namingViewFor = nil }
   }
+}
+
+private final class SavedNameForm: NativeSlot {
+  let message = NativeSlot()
+  let save: ContentAction
+
+  init(_ prompt: SidebarSavedViewPrompt, in context: NativeViewContext) {
+    save = ContentAction("Save", in: context, action: prompt.save)
+    super.init(frame: .zero)
+    let body = NativeStack(spacing: 12, insets: .init(16))
+    let field = ContentField("View name", text: prompt.model.binding(\.savedViewName), in: context)
+    field.onSubmit = prompt.save
+    field.field.identify("sidebar-saved-view-name")
+    body.append(field)
+    body.append(message)
+    body.appendSpace()
+    let controls = NativeStack(.horizontal, spacing: 12, alignment: .center)
+    controls.appendSpace()
+    let cancel = ContentAction("Cancel", in: context) { prompt.model.namingViewFor = nil }
+    save.identify("sidebar-saved-view-confirm")
+    #if os(macOS)
+      for action in [cancel, save] {
+        action.isBordered = true
+        action.bezelStyle = .push
+      }
+      cancel.keyEquivalent = "\u{1b}"
+      save.keyEquivalent = "\r"
+    #endif
+    controls.append(cancel)
+    controls.append(save)
+    body.append(controls)
+    content = body
+    attachmentDidChange = { [weak field] attached in
+      if attached { Task { @MainActor [weak field] in field?.focus() } }
+    }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
 }
 
 /// The sidebar's display options, kept across launches under the web's key.

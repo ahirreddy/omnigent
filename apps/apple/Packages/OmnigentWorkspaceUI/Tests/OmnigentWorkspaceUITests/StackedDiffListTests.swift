@@ -2,7 +2,6 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentWorkspaceUI
@@ -24,12 +23,13 @@
       ])
 
     private func screen(_ content: StackedDiffContent, actions: StackedDiffActions = .init())
-      -> OffscreenWindow<StackedDiffList>
+      -> OffscreenWindow<NSView>
     {
-      OffscreenWindow(StackedDiffList(content: content, actions: actions), width: 900, height: 600)
+      OffscreenWindow(
+        StackedDiffList(content: content, actions: actions).makeView(), width: 900, height: 600)
     }
 
-    private func displayedLines(in shown: OffscreenWindow<StackedDiffList>) -> [String] {
+    private func displayedLines(in shown: OffscreenWindow<NSView>) -> [String] {
       shown.allViews.compactMap { ($0 as? MacPatchLineView)?.code.stringValue }
     }
 
@@ -63,7 +63,8 @@
         target: target, range: found.location..<(found.location + found.length))
       var chosen: [DiffLineSelection] = []
       content.annotations.select = { chosen.append($0) }
-      let shown = OffscreenWindow(StackedDiffList(content: content), width: 430, height: 250)
+      let root = StackedDiffList(content: content).makeView()
+      let shown = OffscreenWindow(root, width: 430, height: 250)
       defer { shown.close() }
       func face(_ value: String) throws -> MacPatchLineView {
         try #require(
@@ -89,7 +90,7 @@
 
       content.layout = .split
       content.highlight = nil
-      shown.host.rootView = StackedDiffList(content: content)
+      StackedDiffList(content: content).update(root)
       shown.settle()
       let right = try face(text)
       #expect(right.code.frame.width < shown.host.bounds.width / 2)
@@ -105,7 +106,7 @@
     }
 
     private func checkHorizontalScroll(
-      _ line: MacPatchLineView, in screen: OffscreenWindow<StackedDiffList>
+      _ line: MacPatchLineView, in screen: OffscreenWindow<NSView>
     ) throws {
       #expect(line.naturalWidth > screen.host.bounds.width)
       let scroll = try #require(line.enclosingScrollView)
@@ -149,8 +150,8 @@
         StackedDiffFile(diff: twoHunks),
         StackedDiffFile(path: "logo.png", kind: .added, added: nil, removed: nil),
       ])
-      content.annotations.headers["logo.png"] = AnyView(Text("Viewed mark"))
-      content.footer = AnyView(Text("Earlier conversations"))
+      content.annotations.headers["logo.png"] = { _ in WorkspaceLabel("Viewed mark") }
+      content.footer = { _ in WorkspaceLabel("Earlier conversations") }
       let shown = screen(content)
       defer { shown.close() }
       #expect(try shown.shows("@@ -20,3 +20,3 @@"))

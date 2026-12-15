@@ -1,4 +1,10 @@
-import SwiftUI
+import Foundation
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// The inline group and reusable table have different view hierarchies at the fourth receipt.
 @MainActor

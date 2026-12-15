@@ -122,6 +122,29 @@ struct InboxTriageLogicTests {
     #expect(InboxChartView.format(0.999, unit: nil) == "1")
   }
 
+  @Test("Bar charts stack values on their own side of zero, and lines start at zero")
+  func plotScale() {
+    var chart = InboxChart(
+      isBar: true, title: "Changes", labels: ["Mon", "Tue", "Wed"],
+      series: [
+        .init(name: "A", values: [2, -2, nil, 300]),
+        .init(name: "B", values: [3, -6, .nan]),
+        .init(name: "C", values: [-1, 2, .infinity]),
+      ])
+    let bars = InboxPlotScale(chart)
+    #expect(bars.lower == -8 && bars.upper == 5)
+    #expect(bars.series.map { $0.map(\.index) } == [[0, 1], [0, 1], [0, 1]])
+    #expect(bars.series[1].map(\.start) == [2, -2])
+    #expect(bars.series[2].map(\.start) == [0, 0])
+    chart.isBar = false
+    let lines = InboxPlotScale(chart)
+    #expect(lines.lower == -6 && lines.upper == 3)
+    #expect(lines.series.joined().allSatisfy { $0.start == 0 })
+    chart.series = []
+    let empty = InboxPlotScale(chart)
+    #expect(empty.upper > empty.lower)
+  }
+
   @Test("the pill counts failed automations and suggestions, with the unread total")
   func feedSummary() {
     let items = [

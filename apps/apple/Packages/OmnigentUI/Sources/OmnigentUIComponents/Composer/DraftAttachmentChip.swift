@@ -1,5 +1,4 @@
 import QuartzCore
-import SwiftUI
 
 #if os(macOS)
   import AppKit
@@ -84,9 +83,9 @@ final class DraftAttachmentChip: DraftChipBase {
     file = next
     style = nextStyle
     let failure = next.state.failureMessage != nil
-    let ink = PlatformColor(Color(nextStyle.foreground))
-    let secondary = PlatformColor(Color(nextStyle.secondary))
-    let warning = PlatformColor(Color(nextStyle.failure))
+    let ink = nextStyle.foreground
+    let secondary = nextStyle.secondary
+    let warning = nextStyle.failure
     name.font = nextStyle.titleFont
     status.font = nextStyle.detailFont
     name.textColor = ink
@@ -99,7 +98,7 @@ final class DraftAttachmentChip: DraftChipBase {
     updateLabels(next, detail: detail, style: nextStyle, identityChanged: identityChanged)
     let border =
       failure && !nextStyle.highContrast
-      ? warning.withAlphaComponent(0.4) : PlatformColor(Color(nextStyle.border))
+      ? warning.withAlphaComponent(0.4) : nextStyle.border
     #if os(macOS)
       retry.contentTintColor = ink
       remove.contentTintColor = secondary
@@ -111,7 +110,7 @@ final class DraftAttachmentChip: DraftChipBase {
       let surface: CALayer? = layer
       if geometryChanged { setNeedsLayout() }
     #endif
-    surface?.backgroundColor = PlatformColor(Color(nextStyle.surface)).cgColor
+    surface?.backgroundColor = nextStyle.surface.cgColor
     surface?.borderColor = border.cgColor
     surface?.borderWidth = nextStyle.highContrast ? 1.5 : 0.5
     surface?.cornerRadius = Theme.Radius.medium

@@ -1,8 +1,8 @@
 internal import AppKit
 internal import Foundation
+internal import Observation
 internal import OmnigentBrowser
 internal import OmnigentWebLayer
-internal import SwiftUI
 
 /// Sample host for the Omnigent Web Layer.
 ///
@@ -17,22 +17,55 @@ internal import SwiftUI
 /// - `--soak-minutes <n>`, `--soak-plan <steps>`, `--soak-gap-ms <n>`: the soak proof's length,
 ///   its steps, and how late a frame may be. See `Proofs.soak`.
 @main
-struct WebLayerExampleApp: App {
-  @State private var model = ExampleModel()
+final class WebLayerExampleApp: NSObject, NSApplicationDelegate {
+  private var window: NSWindow?
+  private lazy var model = ExampleModel()
 
-  var body: some Scene {
-    WindowGroup("Omnigent Web Layer Example") {
-      ExampleRoot(model: model)
-        .frame(minWidth: 1000, minHeight: 720)
-        .task { await model.runProofsIfRequested() }
-    }
-    .commands {
-      CommandMenu("Probe") {
-        Button("Unhandled Key Probe") { model.unhandledKeyProbeFired() }
-          .keyboardShortcut("u", modifiers: [.command, .shift])
-      }
-    }
+  static func main() {
+    let app = NSApplication.shared
+    let delegate = WebLayerExampleApp()
+    app.delegate = delegate
+    withExtendedLifetime(delegate) { app.run() }
   }
+
+  func applicationDidFinishLaunching(_ notification: Notification) {
+    let menu = NSMenu()
+    let application = NSMenu()
+    application.addItem(
+      withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    menu.addItem(withTitle: "", action: nil, keyEquivalent: "").submenu = application
+    let edit = NSMenu(title: "Edit")
+    edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+    edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+    edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+    edit.addItem(
+      withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+    menu.addItem(withTitle: "", action: nil, keyEquivalent: "").submenu = edit
+    let probe = NSMenu(title: "Probe")
+    let item = probe.addItem(
+      withTitle: "Unhandled Key Probe", action: #selector(probeKey), keyEquivalent: "u")
+    item.keyEquivalentModifierMask = [.command, .shift]
+    item.target = self
+    menu.addItem(withTitle: "", action: nil, keyEquivalent: "").submenu = probe
+    NSApp.mainMenu = menu
+    let window = NSWindow(
+      contentRect: CGRect(x: 0, y: 0, width: 1000, height: 720),
+      styleMask: [.titled, .resizable, .closable, .miniaturizable], backing: .buffered, defer: false
+    )
+    self.window = window
+    window.title = "Omnigent Web Layer Example"
+    window.isReleasedWhenClosed = false
+    window.contentMinSize = CGSize(width: 1000, height: 720)
+    window.contentView = ExampleRoot(model: model)
+    window.center()
+    window.makeKeyAndOrderFront(nil)
+    model.uiDidAppear()
+    Task { await model.runProofsIfRequested() }
+  }
+
+  @objc private func probeKey() { model.unhandledKeyProbeFired() }
+
+  func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }
 
 @Observable
@@ -153,37 +186,78 @@ enum Clock {
   }
 }
 
-struct ExampleRoot: View {
+final class ExampleRoot: NSView {
   let model: ExampleModel
-  @State private var address = ""
+  private let address = NSTextField()
+  private let status = NSTextField(labelWithString: "")
+  private let page: WebLayerView
+  private let back = NSButton()
+  private let forward = NSButton()
+  private let reload = NSButton()
+  private var lastURL: URL?
+  override var isFlipped: Bool { true }
 
-  var body: some View {
-    VStack(spacing: 0) {
-      HStack {
-        Button("Back", systemImage: "chevron.backward") { model.webView.goBack() }
-          .disabled(!model.webView.canGoBack)
-        Button("Forward", systemImage: "chevron.forward") { model.webView.goForward() }
-          .disabled(!model.webView.canGoForward)
-        Button("Reload", systemImage: "arrow.clockwise") { model.webView.reload() }
-        TextField("Address", text: $address)
-          .textFieldStyle(.roundedBorder)
-          .onSubmit {
-            if let url = URL(string: address) { model.webView.load(url) }
-          }
-        Text(statusText)
-          .font(.caption.monospaced())
-          .lineLimit(1)
+  init(model: ExampleModel) {
+    self.model = model
+    page = WebLayerView(webView: model.webView)
+    super.init(frame: .zero)
+    configure(back, "chevron.backward", "Back", #selector(goBack))
+    configure(forward, "chevron.forward", "Forward", #selector(goForward))
+    configure(reload, "arrow.clockwise", "Reload", #selector(refresh))
+    address.bezelStyle = .roundedBezel
+    address.placeholderString = "Address"
+    address.target = self
+    address.action = #selector(navigate)
+    status.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+    status.lineBreakMode = .byTruncatingTail
+    for control in [page, address, status] { addSubview(control) }
+    observe()
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+  private func configure(_ button: NSButton, _ symbol: String, _ title: String, _ action: Selector)
+  {
+    button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
+    button.imagePosition = .imageOnly
+    button.bezelStyle = .rounded
+    button.target = self
+    button.action = action
+    addSubview(button)
+  }
+
+  private func observe() {
+    withObservationTracking {
+      back.isEnabled = model.webView.canGoBack
+      forward.isEnabled = model.webView.canGoForward
+      status.stringValue = statusText
+      if lastURL != model.webView.url {
+        lastURL = model.webView.url
+        address.stringValue = lastURL?.absoluteString ?? ""
       }
-      .labelStyle(.iconOnly)
-      .padding(8)
-      Divider()
-      WebLayerContent(webView: model.webView)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+      needsLayout = true
+    } onChange: { [weak self] in
+      Task { @MainActor in self?.observe() }
     }
-    .onAppear { model.uiDidAppear() }
-    .onChange(of: model.webView.url, initial: true) { _, url in
-      address = url?.absoluteString ?? ""
+  }
+
+  @objc private func goBack() { model.webView.goBack() }
+  @objc private func goForward() { model.webView.goForward() }
+  @objc private func refresh() { model.webView.reload() }
+  @objc private func navigate() {
+    if let url = URL(string: address.stringValue) { model.webView.load(url) }
+  }
+
+  override func layout() {
+    super.layout()
+    for (index, button) in [back, forward, reload].enumerated() {
+      button.frame = CGRect(x: 8 + CGFloat(index) * 38, y: 8, width: 32, height: 26)
     }
+    let right = min(360, ceil(status.intrinsicContentSize.width))
+    status.frame = CGRect(x: bounds.width - right - 8, y: 14, width: right, height: 16)
+    address.frame = CGRect(x: 124, y: 9, width: max(0, status.frame.minX - 132), height: 24)
+    page.frame = CGRect(x: 0, y: 42, width: bounds.width, height: max(0, bounds.height - 42))
   }
 
   private var statusText: String {

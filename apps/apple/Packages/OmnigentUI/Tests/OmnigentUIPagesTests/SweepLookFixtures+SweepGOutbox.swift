@@ -1,14 +1,20 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
 
 @testable import OmnigentUIComponents
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Generic data for sweep G's outbox, prompt and terminal screens.
 @MainActor
 extension SweepLookFixtures {
   /// The composer over requests kept across a relaunch: one the server is slow to answer, one
   /// that may have reached the agent before the app closed, and one another account would send.
-  static var outboxSaved: some View {
+  static func outboxSaved(in values: NativeViewContext) -> NativeView {
     var state = ComposerViewState(purpose: .session)
     state.designRequests = [
       DesignRequestRow(
@@ -26,49 +32,67 @@ extension SweepLookFixtures {
     ]
     var actions = ComposerActions(send: {})
     actions.extras.designRequests = DesignRequestActions(retry: { _ in }, remove: { _ in })
-    return ComposerView(draft: .constant(""), state: state, actions: actions)
-      .frame(maxWidth: 640)
-      .padding(Theme.Spacing.medium)
+    return NativeStack(
+      insets: .init(Theme.Spacing.medium),
+      views: [
+        ComposerView(draft: .constant(""), state: state, actions: actions)
+          .makeView(in: values)
+      ])
   }
 
   /// Sent prompts whose leading command the session knows, tinted in the chat bubble and in
   /// the CLI transcript; an unknown one stays plain.
-  static var promptCommand: some View {
+  static func promptCommand(in values: NativeViewContext) -> NativeView {
     let commands = [SlashCommand(name: "review"), SlashCommand(name: "compact")]
-    return VStack(alignment: .leading, spacing: Theme.Spacing.large) {
-      MessageRowView(
-        row: Row(id: "command", role: .user, text: "/review the paging in the session store"),
-        decoration: MessageDecoration())
-      MessageRowView(
-        row: Row(id: "unknown", role: .user, text: "/unknown stays as typed"),
-        decoration: MessageDecoration())
-      CLIUserText(text: "/compact keep the decisions", tintsCommand: true)
-        .padding(Theme.Spacing.small)
-        .background { CLICanvas() }
-        .transcriptAppearance(TranscriptAppearance(style: .cli))
-        .cliPalette()
-    }
-    .environment(\.promptCommands, commands)
-    .padding(Theme.Spacing.medium)
+    let chat = values.setting(\.promptCommands, commands)
+    var terminal = chat.setting(\.transcriptAppearance, TranscriptAppearance(style: .cli))
+    terminal.applyCLIPalette()
+    let cli = CLIUserText(text: "/compact keep the decisions", tintsCommand: true)
+    let line = NativeStack(insets: .init(Theme.Spacing.small), views: [cli.makeView(in: terminal)])
+    #if os(macOS)
+      line.wantsLayer = true
+      line.layer?.backgroundColor = terminal.cliPalette.canvas.color.cgColor
+    #else
+      line.backgroundColor = terminal.cliPalette.canvas.color
+    #endif
+    return NativeStack(
+      spacing: Theme.Spacing.large, insets: .init(Theme.Spacing.medium),
+      views: [
+        MessageRowView(
+          row: Row(id: "command", role: .user, text: "/review the paging in the session store"),
+          decoration: MessageDecoration()
+        ).makeView(in: chat),
+        MessageRowView(
+          row: Row(id: "unknown", role: .user, text: "/unknown stays as typed"),
+          decoration: MessageDecoration()
+        ).makeView(in: chat),
+        line,
+      ])
   }
 
   /// A split Terminal view while the agent's terminal is down: the shell keeps its pane, the
   /// agent's says it's unavailable, and a band above says why with Resume.
-  static var terminalKept: some View {
-    TerminalPane(
-      status: .harnessNotRunning, keepsPanes: true, resume: {},
-      content: {
-        HStack(spacing: 1) {
-          ContentUnavailableView("Terminal Unavailable", systemImage: "apple.terminal")
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(.background)
-          Text("$ git status\nOn branch main\nnothing to commit, working tree clean\n$ ")
-            .font(.system(size: 12, design: .monospaced))
-            .padding(8)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(.background)
-        }
-        .background(.separator)
-      })
+  static func terminalKept(in values: NativeViewContext) -> NativeView {
+    let terminal = TerminalPane(status: .harnessNotRunning, keepsPanes: true, resume: {})
+    let root = NativeStack()
+    if let band = terminal.band(in: values) { root.append(band) }
+    let left = NativeStack(spacing: 8, alignment: .center)
+    left.appendSpace()
+    left.append(contentIcon("apple.terminal", size: 32))
+    left.append(contentLabel("Terminal Unavailable", font: values.font(.headline)))
+    left.appendSpace()
+    let right = NativeStack(
+      insets: .init(8),
+      views: [
+        contentLabel(
+          "$ git status\nOn branch main\nnothing to commit, working tree clean\n$ ",
+          font: .monospacedSystemFont(ofSize: 12, weight: .regular))
+      ])
+    right.appendSpace()
+    let panes = NativeStack(.horizontal, spacing: 1, alignment: .fill)
+    panes.append(left, share: 1)
+    panes.append(right, share: 1)
+    root.append(panes, share: 1)
+    return root
   }
 }

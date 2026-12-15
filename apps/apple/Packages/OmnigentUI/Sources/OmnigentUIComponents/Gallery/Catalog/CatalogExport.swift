@@ -1,5 +1,5 @@
 public import Foundation
-import SwiftUI
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
@@ -11,7 +11,7 @@ import SwiftUI
 struct CatalogExportJob {
   var entries: [CatalogEntry]
   var directory: URL
-  var schemes: [ColorScheme] = [.light, .dark]
+  var schemes: [InterfaceScheme] = [.light, .dark]
   /// The screens whole pages render on (each entry uses the ones whose device it supports,
   /// else its first device).
   var screens = [CatalogScreen(.mac), CatalogScreen(.iPhone)]
@@ -20,7 +20,7 @@ struct CatalogExportJob {
   /// Draw iPhone, iPad and fold pages in their device frames.
   var framed = true
   var preferences: ThemePreferences
-  var dynamicType: DynamicTypeSize = .large
+  var dynamicType: CatalogTextSize = .large
   var increaseContrast = false
   var reduceTransparency = false
   var reduceMotion = false
@@ -39,7 +39,7 @@ struct CatalogExportItem: Hashable {
   let stateID: String
   let stateIndex: Int
   let screen: CatalogScreen
-  let scheme: ColorScheme
+  let scheme: InterfaceScheme
   /// The PNG's file name, unique within the export.
   let fileName: String
 }
@@ -111,7 +111,7 @@ enum CatalogExporter {
     return chosen.isEmpty ? [CatalogScreen(supported[0])] : chosen
   }
 
-  static func traits(_ job: CatalogExportJob, scheme: ColorScheme, screen: CatalogScreen)
+  static func traits(_ job: CatalogExportJob, scheme: InterfaceScheme, screen: CatalogScreen)
     -> CatalogTraits
   {
     CatalogTraits(
@@ -153,9 +153,7 @@ enum CatalogExporter {
   }
 
   #if os(macOS)
-    /// Draws a render through a real `NSHostingView` in a borderless window that is never
-    /// shown, so AppKit-backed controls draw as they do in the app. With `capturesWindow` the
-    /// window server composites it (behind the desktop), so glass draws too.
+    /// Offscreen by default. The optional window-server capture also composites glass.
     static func render(
       _ state: CatalogState, context: CatalogContext, traits: CatalogTraits,
       layout: CatalogLayout, name: String, settleTime: Duration = .milliseconds(150),
@@ -163,18 +161,16 @@ enum CatalogExporter {
       capturesWindow: Bool = false
     ) async throws -> Data {
       _ = NSApplication.shared
-      let host = NSHostingView(
-        rootView: AnyView(
-          state.make(context).catalogRoot(traits, layout: layout)
-            .environment(\.flattensGlass, !capturesWindow)))
-      host.sceneBridgingOptions = []
-      host.appearance = CatalogAppearanceName.appearance(for: traits)
+      var options = context
+      options.environment.flattensGlass = !capturesWindow
+      let host = CatalogCanvasView(state: state, context: options, traits: traits, layout: layout)
       let window = NSWindow(
         contentRect: CGRect(origin: .zero, size: CGSize(width: layout.width, height: 100)),
         styleMask: [.borderless], backing: .buffered, defer: false)
       window.isReleasedWhenClosed = false
       window.appearance = host.appearance
       window.contentView = host
+      defer { window.orderOut(nil) }
       if capturesWindow { CatalogWindowCapture.prepare(window) }
       resize(host, window: window, layout: layout)
       try await settle(settleTime)
@@ -182,7 +178,6 @@ enum CatalogExporter {
       resize(host, window: window, layout: layout)
       try await settle(.milliseconds(20))
       host.layoutSubtreeIfNeeded()
-      defer { window.orderOut(nil) }
       if capturesWindow {
         // Glass and scroll edge effects settle over a few frames once on screen.
         try await Task.sleep(for: .milliseconds(300))
@@ -199,19 +194,17 @@ enum CatalogExporter {
     }
 
     private static func resize(
-      _ host: NSHostingView<AnyView>, window: NSWindow, layout: CatalogLayout
+      _ host: CatalogCanvasView, window: NSWindow, layout: CatalogLayout
     ) {
       host.layoutSubtreeIfNeeded()
-      let height = layout.height ?? max(host.fittingSize.height, 40)
+      let height = layout.height ?? max(host.contentSizeThatFits(width: layout.width).height, 40)
       let size = CGSize(width: layout.width, height: height)
       window.setContentSize(size)
       host.frame = CGRect(origin: .zero, size: size)
       host.layoutSubtreeIfNeeded()
     }
   #else
-    /// Draws a render through a `UIHostingController` placed off screen in the key window, so
-    /// UIKit-backed controls draw as they do in the app. `drawHierarchy` draws glass, so
-    /// `capturesWindow` changes nothing here.
+    /// Use the key window so touch controls inherit its text and display traits.
     static func render(
       _ state: CatalogState, context: CatalogContext, traits: CatalogTraits,
       layout: CatalogLayout, name: String, settleTime: Duration = .milliseconds(150),
@@ -221,20 +214,19 @@ enum CatalogExporter {
       let window = UIApplication.shared.connectedScenes
         .compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
       guard let window else { throw CatalogExportError.noWindow }
-      let controller = UIHostingController(
-        rootView: AnyView(state.make(context).catalogRoot(traits, layout: layout)))
-      controller.overrideUserInterfaceStyle = traits.scheme == .dark ? .dark : .light
-      let fitting = controller.sizeThatFits(
-        in: CGSize(width: layout.width, height: .greatestFiniteMagnitude))
-      let size = CGSize(width: layout.width, height: layout.height ?? max(fitting.height, 40))
-      controller.view.frame = CGRect(origin: CGPoint(x: -size.width - 100, y: 0), size: size)
-      window.addSubview(controller.view)
-      defer { controller.view.removeFromSuperview() }
-      controller.view.layoutIfNeeded()
+      let host = CatalogCanvasView(state: state, context: context, traits: traits, layout: layout)
+      func resize() {
+        let size = host.contentSizeThatFits(width: layout.width)
+        host.frame = CGRect(origin: CGPoint(x: -size.width - 100, y: 0), size: size)
+        host.layoutIfNeeded()
+      }
+      resize()
+      window.addSubview(host)
+      defer { host.removeFromSuperview() }
       try await settle(settleTime)
-      let image = UIGraphicsImageRenderer(size: size).image { _ in
-        controller.view.drawHierarchy(
-          in: CGRect(origin: .zero, size: size), afterScreenUpdates: true)
+      resize()
+      let image = UIGraphicsImageRenderer(size: host.bounds.size).image { _ in
+        host.drawHierarchy(in: host.bounds, afterScreenUpdates: true)
       }
       guard let data = image.pngData() else { throw CatalogExportError.encodingFailed(name) }
       return data

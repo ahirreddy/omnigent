@@ -1,63 +1,14 @@
-import SwiftUI
-
-/// A menu is evaluated on presentation, after the current row and its destinations are known.
-struct SessionRowMenuItems: View {
-  let menu: SessionRowMenu
-  var includesGadgets = true
-  @Environment(\.locale) private var locale
-  @Environment(\.copyWithConfirmation) private var copy
-  @Environment(\.openGadgets) private var gadgets
-
-  var body: some View {
-    SessionMenuEntries(
-      entries: menu.entries(locale: locale, copy: copy, gadgets: includesGadgets ? gadgets : nil)
-    )
-    .countsRenders("session row menu")
-  }
-}
-
-private struct SessionMenuEntries: View {
-  let entries: [SessionRowMenu.Entry]
-
-  var body: some View {
-    ForEach(entries.indices, id: \.self) { index in
-      switch entries[index] {
-      case .divider:
-        Divider()
-      case .label(let title):
-        Text(verbatim: title)
-      case .submenu(let title, let symbol, let children):
-        Menu {
-          Self(entries: children())
-        } label: {
-          label(title, symbol: symbol)
-        }
-      case .action(
-        let title, let symbol, let enabled, let reason, let help, let destructive, let perform):
-        Button(role: destructive ? .destructive : nil, action: perform) {
-          label(title, symbol: symbol)
-          if let reason { Text(verbatim: reason) }
-        }
-        .disabled(!enabled)
-        .help(help ?? reason ?? "")
-      }
-    }
-  }
-
-  @ViewBuilder private func label(_ title: String, symbol: String?) -> some View {
-    if let symbol { Label(title, systemImage: symbol) } else { Text(verbatim: title) }
-  }
-}
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
 
   extension SessionRowMenu {
-    func nativeMenu(in environment: EnvironmentValues) -> NSMenu {
+    func nativeMenu(in environment: NativeViewContext, includesGadgets: Bool = true) -> NSMenu {
       let menu = NSMenu.sidebarMenu()
       let entries = entries(
         locale: environment.locale, copy: environment.copyWithConfirmation,
-        gadgets: environment.openGadgets)
+        gadgets: includesGadgets ? environment.openGadgets : nil)
       Self.append(entries, to: menu, enabled: environment.isEnabled)
       return menu
     }

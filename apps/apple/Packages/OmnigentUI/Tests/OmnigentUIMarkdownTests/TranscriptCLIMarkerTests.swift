@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -20,15 +20,18 @@
 
     private func line(
       _ row: Row, actions: ConversationActions = ConversationActions()
-    ) -> OffscreenWindow<AnyView> {
+    ) -> OffscreenWindow<NSView> {
       transcriptScreen(
-        CLIActivityLine(row: row)
-          .transcriptAppearance(TranscriptAppearance(style: .cli, outputRendering: .styled)),
+        { context in
+          CLIActivityLine(row: row).makeView(
+            in: context.setting(
+              \.transcriptAppearance, TranscriptAppearance(style: .cli, outputRendering: .styled)))
+        },
         actions: actions)
     }
 
     @Test("Show details opens the reasoning, and Hide details closes it")
-    func reasoningDetails() throws {
+    func reasoningDetails() async throws {
       // As the core sends a settled thought: its first line as the summary, its text in full.
       let row = Fixture.activityRow(
         .reasoning, summary: "Weighed the options.",
@@ -42,14 +45,16 @@
       #expect(try !screen.shows("Picked the cheap one."))
       let closed = try #require(try screen.firstContextMenu())
       try screen.choose("Show details", in: closed)
+      await screen.settleTasks()
       #expect(try screen.shows("Picked the cheap one."))
       let open = try #require(try screen.firstContextMenu())
       try screen.choose("Hide details", in: open)
+      await screen.settleTasks()
       #expect(try !screen.shows("Picked the cheap one."))
     }
 
     @Test("Notices and markers read as the chat's markers, and a sub-agent's opens its session")
-    func markerLines() throws {
+    func markerLines() async throws {
       let notice = Fixture.activityRow(
         .systemNotice, title: "Timer t1 fired", summary: "note: check", status: "timer_fired",
         details: [DetailSection(id: "body", title: "Details", text: "note: check")])
@@ -79,6 +84,7 @@
       defer { opened.close() }
       #expect(try !opened.shows("note: check"))
       try opened.choose("Show details", in: try #require(try opened.firstContextMenu()))
+      await opened.settleTasks()
       #expect(try opened.shows("note: check"))
     }
   }

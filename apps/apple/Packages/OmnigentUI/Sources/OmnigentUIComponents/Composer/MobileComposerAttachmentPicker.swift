@@ -1,22 +1,24 @@
 #if os(iOS)
   import PhotosUI
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
   import UniformTypeIdentifiers
 
-  extension ComposerAttachmentPickerPresenter: UIViewRepresentable {
-    func makeUIView(context: Context) -> Anchor {
+  extension ComposerAttachmentPickerPresenter: NativeControlConfiguration {
+    typealias Coordinator = Void
+    typealias Control = Anchor
+    func makeControl(context: Context) -> Anchor {
       let view = Anchor()
       view.isUserInteractionEnabled = false
       view.accessibilityElementsHidden = true
       return view
     }
 
-    func updateUIView(_ view: Anchor, context: Context) {
+    func refresh(_ view: Anchor, context: Context) {
       view.update(self)
     }
 
-    static func dismantleUIView(_ view: Anchor, coordinator: ()) { view.stop() }
+    static func releaseControl(_ view: Anchor, coordinator: ()) { view.stop() }
 
     final class Anchor: UIView, UIDocumentPickerDelegate, PHPickerViewControllerDelegate,
       UIAdaptivePresentationControllerDelegate

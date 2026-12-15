@@ -1,5 +1,5 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
   final class MobileTabGridCell: UICollectionViewCell {
@@ -29,8 +29,8 @@
     private struct Display: Equatable {
       let tab: TabItemState
       let selected: Bool
-      let scheme: ColorScheme
-      let contrast: ColorSchemeContrast
+      let scheme: InterfaceScheme
+      let contrast: InterfaceContrast
       let theme: OmnigentTheme
     }
 
@@ -85,7 +85,7 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func apply(_ tab: TabItemState, selected: Bool, environment: EnvironmentValues) {
+    func apply(_ tab: TabItemState, selected: Bool, environment: NativeViewContext) {
       let next = Display(
         tab: tab, selected: selected, scheme: environment.colorScheme,
         contrast: environment.colorSchemeContrast, theme: environment.omnigentTheme)

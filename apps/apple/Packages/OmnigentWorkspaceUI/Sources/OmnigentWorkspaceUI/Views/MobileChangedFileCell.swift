@@ -1,5 +1,4 @@
 #if os(iOS)
-  import SwiftUI
   import UIKit
 
   final class MobileChangedFileCell: UITableViewCell {
@@ -42,7 +41,7 @@
     func show(_ next: ChangedFile) {
       guard file != next else { return }
       file = next
-      let color = UIColor(WorkspaceTheme.statusColor(next.status))
+      let color = WorkspaceTheme.statusColor(next.status)
       badge.text = next.status.badge
       badge.textColor = color
       badge.backgroundColor = color.withAlphaComponent(0.14)

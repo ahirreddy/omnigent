@@ -1,4 +1,4 @@
-import SwiftUI
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
@@ -17,22 +17,22 @@ struct InboxSummaryStyle: Equatable {
   let unread: PlatformColor
   let rtl: Bool
 
-  init(_ environment: EnvironmentValues) {
+  init(_ environment: NativeViewContext) {
     #if os(macOS)
       body = .preferredFont(forTextStyle: .callout)
       caption = .preferredFont(forTextStyle: .caption1)
     #else
       let traits = UITraitCollection(
-        preferredContentSizeCategory: UIContentSizeCategory(environment.dynamicTypeSize))
+        preferredContentSizeCategory: environment.dynamicTypeSize.category)
       body = .preferredFont(forTextStyle: .callout, compatibleWith: traits)
       caption = .preferredFont(forTextStyle: .caption1, compatibleWith: traits)
     #endif
     headline = .systemFont(ofSize: body.pointSize, weight: .medium)
     kind = .systemFont(ofSize: caption.pointSize, weight: .semibold)
-    primary = PlatformColor(ThemeColor.primary.resolve(in: environment))
-    secondary = PlatformColor(Theme.secondary.resolve(in: environment))
-    attention = PlatformColor(Theme.brandAccent.resolve(in: environment))
-    unread = PlatformColor(Theme.unread.resolve(in: environment))
+    primary = ThemeColor.primary.resolve(in: environment)
+    secondary = Theme.secondary.resolve(in: environment)
+    attention = Theme.brandAccent.resolve(in: environment)
+    unread = Theme.unread.resolve(in: environment)
     rtl = environment.layoutDirection == .rightToLeft
   }
 

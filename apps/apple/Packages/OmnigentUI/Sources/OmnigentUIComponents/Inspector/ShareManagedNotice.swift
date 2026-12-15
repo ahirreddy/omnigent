@@ -1,35 +1,34 @@
-import SwiftUI
+import OmnigentPlatform
 
-/// The share sheet's notice that an automation keeps the session's shares (the web's
-/// `AutomationCallout`): each of its runs, and each change to its sharing, replaces them. It
-/// only informs; nothing in the sheet turns off.
-struct ShareManagedNotice: View {
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+/// Automation-managed shares can be edited, but the next run will replace them.
+struct ShareManagedNotice {
   let automation: String
   let open: (@MainActor () -> Void)?
-  /// Closes the sheet before the automation opens.
   let close: @MainActor () -> Void
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      Label("Sharing is managed by an automation", systemImage: "exclamationmark.triangle.fill")
-        .font(.callout.weight(.semibold))
-        .foregroundStyle(Theme.warning)
-      Text(
-        "Shares added or removed here are replaced with the automation\u{2019}s list on each run of \u{201C}\(automation)\u{201D} and whenever its sharing changes. General access isn\u{2019}t affected."
-      )
-      .font(.callout)
-      .foregroundStyle(.secondary)
-      .fixedSize(horizontal: false, vertical: true)
-      if let open {
-        Button("Open \u{201C}\(automation)\u{201D}") {
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let notice = context.formSection()
+    notice.append(
+      contentCaption(
+        "Sharing is managed by an automation",
+        symbol: "exclamationmark.triangle.fill", in: context,
+        color: Theme.warning.resolve(in: context)))
+    let text =
+      "Shares added or removed here are replaced with the automation’s list on each run of “\(automation)” and whenever its sharing changes. General access isn’t affected."
+    notice.append(contentLabel(text, font: context.font(.callout), color: .secondaryText))
+    if let open {
+      notice.append(
+        ContentAction("Open “\(automation)”", in: context) {
           close()
           open()
-        }
-        .buttonStyle(.borderless)
-        .accessibilityIdentifier("share-managed-open")
-      }
+        }.named("share-managed-open"))
     }
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("share-managed-by-automation")
+    return notice.named("share-managed-by-automation")
   }
 }

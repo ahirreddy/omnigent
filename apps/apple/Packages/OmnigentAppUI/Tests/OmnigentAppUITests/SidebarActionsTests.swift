@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import OmnigentCoreFFI
 import OmnigentStores
@@ -90,6 +91,18 @@ struct SidebarActionsTests {
     let actions = connectedView(session, WindowSelection()).navigation(from: "conv_a")
     #expect(actions.nextSession == nil)
     #expect(actions.previousSession == nil)
+  }
+
+  @Test("Control-Command digits open visible sessions in order, using zero for the tenth")
+  func numberedShortcuts() {
+    var opened: [Int] = []
+    let shortcuts = SidebarSessionShortcuts(open: { opened.append($0) })
+    for digit in "1234567890" {
+      #expect(shortcuts.perform(AppShortcut(ShortcutKey(digit), modifiers: [.command, .control])))
+    }
+    #expect(!shortcuts.perform(AppShortcut("1")))
+    #expect(!shortcuts.perform(AppShortcut("a", modifiers: [.command, .control])))
+    #expect(opened == Array(0..<10))
   }
 
   @Test("A pinned shortcut opens that pin, and one past the end does nothing")

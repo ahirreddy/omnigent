@@ -5,15 +5,15 @@
 # style and prints medians (see apps/apple/docs/performance.md). From the repository root:
 #
 #   bash apps/apple/Tools/perf/scroll-bench.sh [--runs N] [--styles "chat cli"]
-#        [--scenarios a,b] [--scrollers overlay|legacy] [--lists "stack table"]
+#        [--scenarios a,b] [--scrollers overlay|legacy] [--lists "table+raster table+textkit"]
 #        [--variant NAME=ARGS ...] [--sample [--frames REGEX]] [--passes] [--skip-build]
 #
 # Scrollers are overlay ones, as on a Mac with a trackpad, unless --scrollers legacy (a mouse's,
-# a VM's default). --lists compares transcript lists in one job: each run launches once per list
-# (`-omnigent:transcript-list <list>`; `table+textkit` also draws messages with TextKit), and the
-# medians are per list. Each --variant launches the app with extra arguments too, interleaved run
+# a VM's default). --lists compares native table presets, defaulting to chat for this comparison.
+# table+raster draws messages ahead and table+textkit uses live text views. Each run launches
+# once per preset. Each --variant launches the app with extra arguments too, interleaved run
 # by run with the others; NAME= is the build as it is. For example
-#   --variant base= --variant "textkit=-omnigent:message-text textkit"
+#   --styles chat --variant base= --variant "textkit=-omnigent:message-text-surface textkit"
 # With both, every list runs with every variant. --sample also samples both passes of each
 # scenario (and variant) once more and prints where the main thread's time went
 # (sample-breakdown.py); --frames also lists the samples of its frames matching REGEX. --passes
@@ -29,7 +29,7 @@ die() {
   exit 1
 }
 
-runs=3 styles="chat cli" scenarios="" sample=0 passes=0 frames="" build=1 scrollers=overlay lists="" variants=()
+runs=3 styles="" scenarios="" sample=0 passes=0 frames="" build=1 scrollers=overlay lists="" variants=()
 while (($#)); do
   case "$1" in
     --variant) variants+=(--variant "$2"); shift 2 ;;
@@ -45,6 +45,9 @@ while (($#)); do
     *) die "unknown argument $1" ;;
   esac
 done
+if [[ -z "$styles" ]]; then
+  if [[ -n "$lists" ]]; then styles=chat; else styles="chat cli"; fi
+fi
 
 root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
 cd "$root" || die "no repository root"

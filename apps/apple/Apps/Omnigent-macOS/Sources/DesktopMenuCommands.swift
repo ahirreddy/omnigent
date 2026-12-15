@@ -1,91 +1,121 @@
+import AppKit
+import OmnigentAppBrowser
 import OmnigentAppUI
+import OmnigentBrowser
 import OmnigentDesktop
 import OmnigentPlatform
 import OmnigentTerminalUI
 import OmnigentUIComponents
 import OmnigentWorkspaceUI
-import SwiftUI
 
-/// The desktop menus, with Edit > Find reaching a data table that has the keyboard. The table's
-/// focused value is read here rather than in a window's root, so a focus change in the window
-/// redraws the menu bar, not the whole window.
-struct DesktopMenuCommands: Commands {
+/// Rebinds the menus to the key window whenever AppKit validates a menu.
+struct DesktopMenuCommands {
   @WindowCommandValue(\.showHostManager) private var showHostManager
   @WindowCommandValue(\.serverWindow) private var serverWindow
   @WindowCommandValue(\.transcriptWindow) private var transcript
   @WindowCommandValue(\.transcriptFind) private var chatFind
   let actions: DesktopCommandActions
-  @WindowCommandValue(\.dataTableFind) private var tableFind
 
-  var body: some Commands {
-    OmnigentDesktopCommands(
-      actions: actions,
-      find: tableFind.map(ServerWindowRoot.find)
-        ?? chatFind.map { search in
-          ServerWindowActions.Find(
-            show: { search.show(selection: ServerWindowActions.Find.selectedText) },
-            next: { search.step(forward: true) },
-            previous: { search.step(forward: false) },
-            useSelection: {
-              if let text = ServerWindowActions.Find.selectedText { search.show(selection: text) }
-            })
-        })
-    TranscriptCommands(textSizeShortcuts: serverWindow?.actions.zoom == nil)
-    CommandGroup(before: .toolbar) {
-      Button("Reset Text Size") {
-        if let terminal = TerminalSurfaceController.focusedSurface {
-          terminal.perform("reset_font_size")
-        } else if let zoom = serverWindow?.actions.zoom {
-          zoom.reset()
-        } else {
-          transcript?.resetTextSize()
-        }
-      }
-      .keyboardShortcut("0", modifiers: .control)
-      .disabled(
-        transcript == nil && serverWindow?.actions.zoom == nil
-          && TerminalSurfaceController.focusedSurface == nil)
+  func install(services: AppServices) {
+    let workspace = OmnigentCommands(
+      context: { [weak services] in
+        guard var context = NativeViewContext.activeWorkspace else { return nil }
+        context.tabCommands = services?.menuTabCommands(in: NSApp.keyWindow) ?? context.tabCommands
+        return context
+      },
+      closeWindow: { NSApp.keyWindow?.performClose(nil) })
+    var additions = OmnigentDesktopCommands.Additions()
+    additions.file = { appendFile(to: $0, workspace: workspace) }
+    additions.view = { appendView(to: $0, workspace: workspace) }
+    additions.menus = [
+      BrowserTabMenu(includesFindAndZoom: false) {
+        NativeViewContext.activeWorkspace?.activeBrowserTab
+      },
+      workspace.menu("Tab", groups: [.tabs, .aliases]),
+      workspace.menu("Navigate", groups: [.navigate]),
+      workspace.menu("Conversation", groups: [.conversation]),
+    ]
+    if DebugCommands.isEnabled { additions.menus.append(DebugCommands().menu()) }
+    OmnigentDesktopCommands(actions: actions, find: { find() }).install(including: additions)
+  }
+
+  private func find() -> ServerWindowActions.Find? {
+    if let table = DataTableFindActions.active(in: NSApp.keyWindow) {
+      return ServerWindowRoot.find(table)
     }
+    guard let search = chatFind else { return nil }
+    return ServerWindowActions.Find(
+      show: { search.show(selection: ServerWindowActions.Find.selectedText) },
+      next: { search.step(forward: true) },
+      previous: { search.step(forward: false) },
+      useSelection: {
+        if let text = ServerWindowActions.Find.selectedText { search.show(selection: text) }
+      })
+  }
+
+  private func appendFile(to menu: NSMenu, workspace: OmnigentCommands) {
+    workspace.append(.newTab, to: menu)
     if AppEdition.current == .developerID {
-      CommandGroup(after: .newItem) {
-        Button("Manage Hosts…") { showHostManager?.open() }.disabled(showHostManager == nil)
-      }
+      menu.desktopAction("Manage Hosts…", perform: showHostManager?.open)
+    }
+    menu.addItem(.separator())
+    workspace.append(.close, to: menu)
+  }
+
+  private func appendView(to menu: NSMenu, workspace: OmnigentCommands) {
+    menu.addItem(.separator())
+    TranscriptCommands(textSizeShortcuts: serverWindow?.actions.zoom == nil).append(to: menu)
+    let enabled =
+      transcript != nil || serverWindow?.actions.zoom != nil
+      || TerminalSurfaceController.focusedSurface != nil
+    menu.desktopAction(
+      "Reset Text Size", key: "0", modifiers: .control,
+      perform: enabled ? { resetTextSize() } : nil)
+    BrowserCommands().append(to: menu)
+    workspace.append(.sessionList, to: menu)
+    workspace.append(.split, to: menu)
+  }
+
+  private func resetTextSize() {
+    if let terminal = TerminalSurfaceController.focusedSurface {
+      terminal.perform("reset_font_size")
+    } else if let zoom = serverWindow?.actions.zoom {
+      zoom.reset()
+    } else {
+      transcript?.resetTextSize()
     }
   }
 }
 
 struct HostManagerAction {
   let open: @MainActor () -> Void
-}
 
-extension FocusedValues {
-  @Entry var showHostManager: HostManagerAction?
-}
-
-struct HostManagerPresentation: ViewModifier {
-  let server: URL?
-  @State private var presented = false
-  @Environment(\.useThisMachine) private var useThisMachine
-
-  func body(content: Content) -> some View {
-    content
-      .sheet(isPresented: $presented) {
-        if let server {
-          ConnectHostSheet(serverURL: server.absoluteString, useThisMachine: connect(server)) {
-            presented = false
-          }
-        }
+  init(server: URL, in context: NativeViewContext) {
+    let connect: (@MainActor () async -> String?)?
+    if let useThisMachine = context.useThisMachine {
+      connect = { await useThisMachine(server) }
+    } else {
+      connect = nil
+    }
+    open = {
+      context.presentSheet("Manage Hosts", size: CGSize(width: 720, height: 600), showsDone: false)
+      { sheet in
+        ConnectHostSheet(
+          serverURL: server.absoluteString, useThisMachine: connect, close: sheet.dismiss
+        )
+        .makeView(in: sheet)
       }
-      .focusedSceneValue(\.showHostManager, show)
+    }
+  }
+}
+
+extension NativeViewContext {
+  private enum HostManagerKey: NativeContextKey {
+    static let defaultValue: HostManagerAction? = nil
   }
 
-  private var show: HostManagerAction? {
-    guard server != nil else { return nil }
-    return HostManagerAction { presented = true }
-  }
-
-  private func connect(_ server: URL) -> (@MainActor () async -> String?)? {
-    guard let useThisMachine else { return nil }
-    return { await useThisMachine(server) }
+  var showHostManager: HostManagerAction? {
+    get { self[HostManagerKey.self] }
+    set { self[HostManagerKey.self] = newValue }
   }
 }

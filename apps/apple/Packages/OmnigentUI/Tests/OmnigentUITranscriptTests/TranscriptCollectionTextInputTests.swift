@@ -1,6 +1,6 @@
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   import UIKit
 
@@ -59,7 +59,10 @@
       first.sendActions(for: .primaryActionTriggered)
       #expect(opened.count == 2)
       prompt.attachments[0].kind = .image
-      #expect(style.message(for: textRow(prompt), version: 2) == nil)
+      view.show(textRow(prompt), version: 2, width: textRowWidth)
+      let buttonsAfterReuse = try #require(
+        view.fileCards?.accessibilityElements as? [TranscriptCollectionFileCard])
+      #expect(buttonsAfterReuse.first?.isEnabled == false)
     }
 
     @Test("A reader on a historical file prompt stays at the same text when a new turn arrives")
@@ -69,7 +72,7 @@
         id: "report", kind: .file, title: "Report.pdf", reference: "files/report")
       let index = try #require(conversation.state.rows.firstIndex { $0.id == "u18" })
       conversation.state.rows[index].attachments = [file]
-      let screen = try await collectionScreen(conversation, renderer: .textKit)
+      let screen = try await collectionScreen(conversation)
       defer { screen.window.close() }
       let row = try #require(screen.controller.model.index(of: "u18"))
       await screen.drag(
@@ -95,7 +98,7 @@
       defer { window.close() }
       let paths = try #require(view.mentionChips)
       let run = try #require(view.runView)
-      let frame = try #require(view.frames?.promptStrip)
+      let frame = try #require(view.frames?.strip)
       #expect(paths.accessibilityLabel == "Attached Sources/Main.swift, Tests")
       #expect(view.accessibilityElements?.first as? UIView === paths)
       #expect(view.accessibilityElements?.last as? UIView === run)
@@ -115,13 +118,14 @@
       #expect(paths.superview == nil)
       let folded = TranscriptFixture.user(
         "folded", row.text + String(repeating: "word ", count: 3_000))
-      #expect(style.message(for: textRow(folded), version: 0) == nil)
+      let foldedMessage = try #require(style.message(for: textRow(folded), version: 0))
+      #expect(foldedMessage.promptFold == .collapsed && foldedMessage.messageAccessory != nil)
     }
 
     @Test("Wrapped references stay in the bubble at accessibility sizes in a right-to-left window")
     func wrappedReferences() throws {
       let style = textRowStyle {
-        $0.dynamicTypeSize = .accessibility2
+        $0.dynamicTypeSize = .init(.accessibilityLarge)
         $0.layoutDirection = .rightToLeft
       }
       let row = TranscriptFixture.user(
@@ -131,7 +135,7 @@
       defer { window.close() }
       view.show(textRow(row), version: 0, width: 240)
       let frames = try #require(view.frames)
-      let paths = try #require(frames.promptStrip)
+      let paths = try #require(frames.strip)
       let chips = try #require(frames.stripLayout)
       let bubble = try #require(frames.bubble)
       #expect(chips.frames.count == 2)
@@ -207,9 +211,8 @@
     func linksAndVoiceOver() throws {
       var opened: [URL] = []
       let style = textRowStyle { values in
-        values.openURL = OpenURLAction { url in
+        values.openURL = { url in
           opened.append(url)
-          return .handled
         }
         var actions = ConversationActions()
         actions.replyWithSelection = { _ in }
@@ -267,10 +270,9 @@
     func trailingFigures() async throws {
       var opened: [URL] = []
       let style = textRowStyle { values in
-        values.accessibilityEnabled = true
-        values.openURL = OpenURLAction {
+        values.accessibilityVoiceOverEnabled = true
+        values.openURL = {
           opened.append($0)
-          return .handled
         }
       }
       let diagram = "\n\n```mermaid\ngraph TD\n  A --> B\n```"
@@ -294,8 +296,12 @@
 
       let next = TranscriptFixture.answer(
         "more-figures", "[Another](https://example.com/b)" + diagram)
-      view.show(textRow(next), version: 0, width: textRowWidth)
+      view.show(
+        textRow(next, decoration: .init(showsActions: true)), version: 0, width: textRowWidth)
       #expect(view.figures === figures)
+      let footer = try #require(view.actionFooter)
+      #expect(footer.frame.minY == figures.frame.maxY + Theme.Spacing.small)
+      #expect(view.accessibilityElements?.last as? UIView === footer)
       #expect(run.live == nil)
       let replacement = try #require(view.runView)
       let elements = (replacement.accessibilityElements ?? []).compactMap {
@@ -335,7 +341,7 @@
     @Test("File cards wrap within the mirrored bubble at accessibility text sizes")
     func accessibleFileCardFrames() throws {
       let style = textRowStyle {
-        $0.dynamicTypeSize = .accessibility2
+        $0.dynamicTypeSize = .init(.accessibilityLarge)
         $0.layoutDirection = .rightToLeft
       }
       var prompt = TranscriptFixture.user("audio", "Review the recordings.")
@@ -369,7 +375,7 @@
     #expect(editor.copiedText == "First paragraph.\nSecond paragraph.")
     let strong = "First ".utf16.count
     let font = try #require(
-      editor.attributedText.attribute(.font, at: strong, effectiveRange: nil) as? UIFont)
+      unsafe editor.attributedText.attribute(.font, at: strong, effectiveRange: nil) as? UIFont)
     #expect(font.fontDescriptor.symbolicTraits.contains(.traitBold))
     let frames = try #require(view.frames)
     let bubble = try #require(frames.bubble)

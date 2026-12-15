@@ -1,24 +1,24 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
   enum MobileSessionIndicator: Equatable {
     struct Badge: Equatable {
       let title: String
       let count: String?
-      let text: Color.Resolved
-      let fill: Color.Resolved
-      let surface: Color.Resolved
+      let text: NativeColor
+      let fill: NativeColor
+      let surface: NativeColor
     }
 
     case badge(Badge)
     case working(animates: Bool)
-    case symbol(String, tint: Color.Resolved?)
-    case unread(Color.Resolved)
+    case symbol(String, tint: NativeColor?)
+    case unread(NativeColor)
     case age(String)
     case none
 
-    init(_ row: SessionRow, now: Date, in values: EnvironmentValues) {
+    init(_ row: SessionRow, now: Date, in values: NativeViewContext) {
       if let marker = row.activityMarker {
         self.init(marker: marker, in: values)
         return
@@ -33,9 +33,9 @@
       }
     }
 
-    init(marker: SidebarMarker, in values: EnvironmentValues) {
-      func resolve(_ color: ThemeColor) -> Color.Resolved {
-        color.resolve(in: values).resolve(in: values)
+    init(marker: SidebarMarker, in values: NativeViewContext) {
+      func resolve(_ color: ThemeColor) -> NativeColor {
+        color.resolve(in: values)
       }
       switch marker {
       case .needsYou(let requests):
@@ -50,7 +50,7 @@
       case .working:
         self = .working(
           animates: !values.accessibilityReduceMotion && values.appearsActive
-            && values.windowIsActive && values.scenePhase == .active)
+            && values.windowIsActive)
       case .background: self = .symbol("terminal", tint: nil)
       case .failed: self = .symbol("exclamationmark.circle", tint: resolve(Theme.failure))
       case .unread: self = .unread(resolve(Theme.unread))
@@ -58,7 +58,7 @@
       case .sandboxOff:
         self = .symbol(
           SidebarMarker.disconnectedSymbol,
-          tint: marker.disconnectedTint(contrast: values.colorSchemeContrast).resolve(in: values))
+          tint: marker.disconnectedTint(contrast: values.colorSchemeContrast).resolved(in: values))
       }
     }
   }
@@ -101,13 +101,13 @@
       case .symbol(let name, let color):
         attach(symbol)
         image = name
-        if let color { tint = UIColor(Color(color)) }
+        if let color { tint = color }
       case .working:
         attach(symbol)
         image = "progress.indicator"
       case .unread(let color):
         attach(unread)
-        dot = UIColor(Color(color))
+        dot = color
       case .age(let text):
         attach(ageLabel)
         age = text
@@ -217,10 +217,10 @@
       title.text = badge.title
       count.text = badge.count
       count.isHidden = badge.count == nil
-      title.textColor = UIColor(Color(badge.text))
+      title.textColor = badge.text
       count.textColor = title.textColor
-      fill.backgroundColor = UIColor(Color(badge.fill))
-      backgroundColor = UIColor(Color(badge.surface))
+      fill.backgroundColor = badge.fill
+      backgroundColor = badge.surface
     }
 
     override func layoutSubviews() {

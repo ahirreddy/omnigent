@@ -3,7 +3,7 @@
   import Foundation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentWorkspaceUI
@@ -27,12 +27,12 @@
       "src": [WorkspaceEntry(path: "src/main.rs", kind: .file, size: 3)],
     ]
 
-    /// The middle of the tree's `index`th row: below the toolbar, in rows of 24 points.
-    private func row<Content: View>(_ index: Int, in screen: OffscreenWindow<Content>) throws
+    private func row<Content>(_ index: Int, in screen: OffscreenWindow<Content>) throws
       -> CGPoint
     {
-      let list = try #require(screen.controlFrames.first { $0.height > 40 })
-      return CGPoint(x: list.midX, y: list.minY + 12 + CGFloat(index) * 24)
+      let table = try #require(screen.allViews.compactMap { $0 as? FileTreeTableView }.first)
+      let frame = table.convert(table.rect(ofRow: index), to: screen.host)
+      return CGPoint(x: frame.midX, y: frame.midY)
     }
 
     @Test("one click on a file opens it, and one click on a folder toggles it")
@@ -43,7 +43,8 @@
       var opened: [String] = []
       model.onOpen = { opened.append($0.path) }
       let screen = OffscreenWindow(
-        FileTreeView(model: model, source: source, actions: .none), width: 320, height: 300)
+        FileTreeView(model: model, source: source, actions: .none).makeView(), width: 320,
+        height: 300)
       defer { screen.close() }
       try screen.click(try row(1, in: screen))
       #expect(await settle(screen) { opened == ["README.md"] })
@@ -59,7 +60,8 @@
     func browserOpensClickedFile() async throws {
       let model = WorkspaceBrowserModel(source: SampleWorkspaceDataSource())
       await model.tree.loadRoot()
-      let screen = OffscreenWindow(WorkspaceBrowserView(model: model), width: 1_100, height: 500)
+      let screen = OffscreenWindow(
+        WorkspaceBrowserView(model: model).makeView(), width: 1_100, height: 500)
       defer { screen.close() }
       await flush(screen)
       #expect(try screen.shows("No File Selected"))
@@ -71,15 +73,9 @@
       #expect(try !screen.shows("No File Selected"))
     }
 
-    /// Clicks down the results until `done`, since a file's header sits above its matches.
-    private func clickDownResults<Content: View>(
-      _ screen: OffscreenWindow<Content>, until done: () -> Bool
-    ) async throws {
-      let results = try #require(screen.controlFrames.last { $0.height > 100 })
-      for offset in stride(from: 6.0, to: results.height, by: 8.0) where !done() {
-        try screen.click(CGPoint(x: results.midX, y: results.minY + offset))
-        await flush(screen)
-      }
+    private func clickMatch<Content>(_ screen: OffscreenWindow<Content>) throws {
+      let match = try #require(screen.allViews.compactMap { $0 as? MacSearchMatchCell }.first)
+      try screen.click(match)
     }
 
     @Test("clicking a match selects it and opens it")
@@ -89,11 +85,13 @@
       let screen = OffscreenWindow(
         ContentSearchPanel(
           model: model, source: SampleWorkspaceDataSource(), actions: .none,
-          onOpen: { opened.append($0) }),
+          onOpen: { opened.append($0) }
+        ).makeView(),
         width: 360, height: 480)
       defer { screen.close() }
       model.selection = nil
-      try await clickDownResults(screen) { !opened.isEmpty }
+      try clickMatch(screen)
+      #expect(await settle(screen) { !opened.isEmpty })
       let match = try #require(opened.first)
       #expect(model.selection == match.id)
     }
@@ -103,10 +101,10 @@
       let model = WorkspaceBrowserModel(source: SampleWorkspaceDataSource())
       model.tab = .search
       model.search.restore(WorkspaceSamples.searchResult)
-      let screen = OffscreenWindow(WorkspacePanel(model: model), width: 340, height: 480)
+      let screen = OffscreenWindow(WorkspacePanel(model: model).makeView(), width: 340, height: 480)
       defer { screen.close() }
       await flush(screen)
-      try await clickDownResults(screen) { model.document != nil }
+      try clickMatch(screen)
       #expect(await settle(screen) { model.document != nil })
       guard case .file(let path, let line) = model.document else {
         Issue.record("expected a file, got \(String(describing: model.document))")
@@ -124,14 +122,14 @@
       let review = ReviewFixtures.context(
         comments: [ReviewFixtures.comment("one", line: 7)], spy: spy)
       var selected: String?
-      let binding = Binding(get: { selected }, set: { selected = $0 })
+      let binding = NativeValue(get: { selected }, set: { selected = $0 })
       let screen = OffscreenWindow(
-        FileCommentsPanel(review: review, selectedID: binding, close: {}), width: 340, height: 520)
+        FileCommentsPanel(review: review, selectedID: binding, close: {}).makeView(), width: 340,
+        height: 520)
       defer { screen.close() }
-      // The card's text sits above its row of actions: Hide, Edit, Resolve, Delete.
-      let edit = screen.appKitButtons[1]
-      let frame = edit.convert(edit.bounds, to: screen.host)
-      try screen.click(CGPoint(x: frame.minX + 4, y: frame.minY - 16))
+      let card = try #require(screen.allViews.compactMap { $0 as? CommentCard }.first)
+      let frame = card.convert(card.bounds, to: screen.host)
+      try screen.click(CGPoint(x: frame.midX, y: frame.minY + 12))
       await flush(screen)
       #expect(spy.revealed == [7])
       #expect(selected == "one")

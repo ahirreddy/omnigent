@@ -1,5 +1,7 @@
 import Foundation
 import Observation
+import OmnigentAppUI
+import OmnigentDesktop
 
 /// Servers the user connected to, most recent first, persisted in `UserDefaults`.
 ///
@@ -9,6 +11,7 @@ import Observation
 final class RecentServers {
   /// `UserDefaults` key holding the URL strings.
   static let defaultsKey = "omnigent.recentServers"
+  private static let leftAtChooserKey = "omnigent.leftAtServerChooser"
   /// How many servers are kept.
   static let limit = 10
 
@@ -51,5 +54,24 @@ extension RecentServers {
   func forget(_ url: URL) {
     urls.removeAll { $0 == url }
     defaults.set(urls.map(\.absoluteString), forKey: Self.defaultsKey)
+  }
+}
+
+extension RecentServers {
+  /// A chooser has no tab file. Preserve it even if a former account still has saved tabs.
+  func rememberLastWindow(in registry: ServerWindowRegistry) {
+    let last =
+      registry.entries.first { $0.id.instance == registry.keyWindow } ?? registry.entries.last
+    defaults.set(last?.id.serverURL == nil, forKey: Self.leftAtChooserKey)
+  }
+
+  /// Older launches may have saved the workspace before AppKit could restore its window.
+  func savedWorkspace(in tabs: TabPersistence?) -> ServerWindowID? {
+    guard !defaults.bool(forKey: Self.leftAtChooserKey), let server = urls.first,
+      server.query == nil, server.fragment == nil,
+      let instance = tabs?.savedWorkspace(for: server, defaults: defaults)
+    else { return nil }
+    let id = ServerWindowID(instance: instance, serverURL: server)
+    return (try? id.origin) == nil ? nil : id
   }
 }

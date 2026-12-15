@@ -1,64 +1,90 @@
+import Observation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+extension HarnessFixSheet: PageContent {}
 
 /// Authentication options shared by first setup and a host’s harness details.
-struct HarnessAuthenticationFlow: View {
+struct HarnessAuthenticationFlow: PageAdapter {
   let setup: HarnessSetupStore
   let fix: HarnessFixStore
   let detail: HarnessDetail
   let hostID: String
   let close: @MainActor () -> Void
-  @State private var manual = false
-  @State private var prefersManaged = true
+  @Observable final class Fields {
+    var manual = false
+    var prefersManaged = true
+  }
+  var local = Fields()
+  var identity: AnyHashable { "\(hostID)/\(detail.harness)" }
 
   private var choices: HarnessAuthenticationChoices? {
     setup.authenticationChoices(harness: detail.harness, hostID: hostID)
   }
 
-  var body: some View {
-    VStack(spacing: 0) {
-      if choices != nil,
-        let state = HarnessFixAdapter.sheet(
-          fix.phase, mode: .reconfigure, detail: detail, isChecking: fix.isChecking)
+  func render(in page: PageAdapterContent<Self>) {
+    if choices != nil {
+      page.load("credentials", key: hostID) { await setup.loadDetected(hostID: hostID) }
+      if let state = HarnessFixAdapter.sheet(
+        fix.phase, mode: .reconfigure, detail: detail, isChecking: fix.isChecking)
       {
-        HarnessFixSheet(state: state, actions: actions)
-      } else {
-        NavigationStack {
-          Form {
-            if let choices {
-              if manual || detectionSettled {
-                credentials(choices)
-              } else {
-                ProgressView("Checking sign-in options…")
-              }
-            } else {
-              Text("Sign-in is unavailable on this host.")
-            }
-          }
-          .formStyle(.grouped)
-          .navigationTitle("Authenticate \(detail.name)")
-          .toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button("Close", action: close) }
-            if !manual, let choices, choices.managedGateway || choices.personal, detectionSettled {
-              ToolbarItem(placement: .confirmationAction) {
-                Button("Continue") {
-                  prefersManaged = choices.managedGateway && (prefersManaged || !choices.personal)
-                  if prefersManaged { fix.beginManagedGateway() } else { personal() }
-                }
-                .accessibilityIdentifier("harness-auth-continue")
-              }
-            }
-          }
-        }
-        #if os(macOS)
-          .frame(width: 480, height: 370)
-        #endif
+        page.show(HarnessFixSheet(state: state, actions: actions))
+        return
       }
     }
-    .task(id: hostID) { if choices != nil { await setup.loadDetected(hostID: hostID) } }
-    .onDisappear { fix.cancel() }
+    let context = page.context
+    let title = "Authenticate \(detail.name)"
+    if let choices, local.manual || detectionSettled,
+      local.manual || !(choices.managedGateway || choices.personal)
+    {
+      let form = HarnessCredentialForm(
+        hostName: detail.hostName, loginCommand: nil,
+        adoptableSource: adoptableHarnessCredential(harness: detail.harness, detected: detected)?
+          .source,
+        isSaving: setup.isSavingCredential, save: save)
+      page.show(
+        ManualSignIn(
+          title: title, form: form, detectionError: detectionError, notice: setup.notice,
+          error: setup.error?.message, close: close))
+    } else {
+      let column = NativeStack(spacing: 14, insets: .init(16))
+      let top = NativeStack(.horizontal, spacing: 8)
+      top.append(ContentAction("Close", in: context, action: close).named("harness-auth-close"))
+      top.append(context.formHeading(title), share: 1)
+      column.append(top)
+      if let choices {
+        if detectionSettled {
+          if let detectionError { column.append(context.formDetail(detectionError)) }
+          column.append(credentialChoices(choices, in: context))
+          column.append(
+            ContentAction("Continue", in: context) {
+              local.prefersManaged =
+                choices.managedGateway && (local.prefersManaged || !choices.personal)
+              if local.prefersManaged { fix.beginManagedGateway() } else { personal() }
+            }.named("harness-auth-continue"))
+        } else {
+          column.append(LoadingCaptionView(title: "Checking sign-in options…"))
+        }
+      } else {
+        column.append(context.formDetail("Sign-in is unavailable on this host."))
+      }
+      page.show(NativeScrollPane(content: column))
+    }
+  }
+
+  func stop() { fix.cancel() }
+
+  private var detectionError: String? {
+    guard case .failed(let error) = setup.detected[hostID] else { return nil }
+    return "Couldn’t check credentials on \(detail.hostName). \(error.message)"
   }
 
   private var detectionSettled: Bool {
@@ -73,9 +99,9 @@ struct HarnessAuthenticationFlow: View {
       confirmSwitch: { _ in },
       checkAgain: { Task { await fix.checkAgain(detail: detail, hostID: hostID) } },
       retry: {
-        if prefersManaged && choices?.managedGateway == true {
+        if local.prefersManaged && choices?.managedGateway == true {
           fix.beginManagedGateway()
-        } else if !prefersManaged && choices?.personal == true {
+        } else if !local.prefersManaged && choices?.personal == true {
           personal()
         } else {
           fix.cancel()
@@ -83,64 +109,50 @@ struct HarnessAuthenticationFlow: View {
       },
       continueSetup: {
         fix.cancel()
-        manual = true
+        local.manual = true
       },
       close: close)
   }
 
-  @ViewBuilder private func credentials(_ choices: HarnessAuthenticationChoices) -> some View {
-    if case .failed(let error) = setup.detected[hostID] {
-      Text("Couldn’t check credentials on \(detail.hostName). \(error.message)")
-        .font(.caption).foregroundStyle(.secondary)
+  private func credentialChoices(
+    _ choices: HarnessAuthenticationChoices, in context: NativeViewContext
+  ) -> NativeView {
+    let managed = choices.managedGateway && (local.prefersManaged || !choices.personal)
+    let section = context.formSection(
+      "Choose a credential for \(detail.name) on \(detail.hostName)")
+    if choices.managedGateway {
+      section.append(
+        credentialCard(
+          "Managed gateway",
+          description: "Use a Databricks-managed credential through Unity Gateway.",
+          selected: managed, in: context, select: { local.prefersManaged = true }))
     }
-    if manual || (!choices.managedGateway && !choices.personal) {
-      HarnessCredentialForm(
-        hostName: detail.hostName, loginCommand: nil,
-        adoptableSource: adoptableHarnessCredential(harness: detail.harness, detected: detected)?
-          .source,
-        isSaving: setup.isSavingCredential, save: save)
-      if let message = setup.notice { Text(message) }
-      if let error = setup.error { Text(error.message) }
-    } else {
-      let managed = choices.managedGateway && (prefersManaged || !choices.personal)
-      Section("Choose a credential for \(detail.name) on \(detail.hostName)") {
-        if choices.managedGateway {
-          credentialCard(
-            "Managed gateway",
-            description: "Use a Databricks-managed credential through Unity Gateway.",
-            selected: managed
-          ) { prefersManaged = true }
-        }
-        if choices.personal {
-          credentialCard(
-            "Personal subscription", description: "Sign in with your own subscription.",
-            selected: !managed
-          ) { prefersManaged = false }
-        }
-      }
-      Button("Use an API key or gateway URL instead") { manual = true }
-        .accessibilityIdentifier("harness-auth-manual")
+    if choices.personal {
+      section.append(
+        credentialCard(
+          "Personal subscription", description: "Sign in with your own subscription.",
+          selected: !managed, in: context, select: { local.prefersManaged = false }))
     }
+    section.append(
+      ContentAction("Use an API key or gateway URL instead", in: context) {
+        local.manual = true
+      }.named("harness-auth-manual"))
+    return section
   }
 
   private func credentialCard(
-    _ title: String, description: String, selected: Bool,
+    _ title: String, description: String, selected: Bool, in context: NativeViewContext,
     select: @escaping @MainActor () -> Void
-  ) -> some View {
-    Button(action: select) {
-      HStack {
-        VStack(alignment: .leading) {
-          Text(title)
-          Text(description).font(.caption).foregroundStyle(.secondary)
-        }
-        Spacer()
-        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-          .foregroundStyle(selected ? Color.accentColor : Color.secondary)
-          .accessibilityHidden(true)
-      }.contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .accessibilityAddTraits(selected ? .isSelected : [])
+  ) -> NativeView {
+    let button = ContentAction(
+      title, symbol: selected ? "checkmark.circle.fill" : "circle", in: context, action: select)
+    #if os(macOS)
+      button.setAccessibilityValue(selected)
+    #else
+      if selected { button.accessibilityTraits.insert(.selected) }
+    #endif
+    return NativeStack(
+      spacing: 4, alignment: .start, views: [button, context.formDetail(description)])
   }
 
   private var detected: [DetectedCredential] { setup.detected[hostID]?.value ?? [] }
@@ -157,10 +169,53 @@ struct HarnessAuthenticationFlow: View {
       let input = HarnessSetupAdapter.credential(
         choice, harness: detail.harness, detected: detected)
     else { return }
-    manual = true
+    local.manual = true
     Task {
       await setup.storeCredential(
         input, harness: detail.harness, label: detail.name, hostID: hostID)
     }
+  }
+}
+
+/// The input fields stay mounted as validation, credential detection and save status change.
+private struct ManualSignIn: PageContent {
+  let title: String
+  let form: HarnessCredentialForm
+  let detectionError: String?
+  let notice: String?
+  let error: String?
+  let close: @MainActor () -> Void
+
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let panel = Panel(frame: .zero)
+    let stack = NativeStack(spacing: 12, insets: .init(16))
+    let top = NativeStack(.horizontal, spacing: 10)
+    top.append(ContentAction("Close", in: context, action: close).named("harness-auth-close"))
+    top.append(context.formHeading(title), share: 1)
+    stack.append(top)
+    stack.append(panel.detection)
+    stack.append(panel.form)
+    stack.append(panel.messages)
+    panel.content = NativeScrollPane(content: stack)
+    update(panel, in: context)
+    return panel
+  }
+
+  func update(_ view: NativeView, in context: NativeViewContext) {
+    guard let panel = view as? Panel else { return }
+    if let field = panel.form.content {
+      form.update(field, in: context)
+    } else {
+      panel.form.content = form.makeView(in: context)
+    }
+    panel.detection.content = detectionError.map { context.formDetail($0) }
+    panel.messages.content = NativeStack(
+      spacing: 8, views: [notice, error].compactMap { $0 }.map { context.formDetail($0) })
+  }
+
+  private final class Panel: NativeSlot {
+    let detection = NativeSlot(frame: .zero)
+    let form = NativeSlot(frame: .zero)
+    let messages = NativeSlot(frame: .zero)
   }
 }

@@ -1,11 +1,10 @@
+import OmnigentPlatform
+
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
-  /// A cell that draws a settled CLI block in AppKit, as ``CLIBlockView`` draws it: its text as
-  /// TextKit text laid out once per width (``CLITextDocument``) and shown as a drawing made
-  /// ahead or a live text view, the gutter's marker, a prompt's band, and the actions hover
-  /// reveals. Its height is SwiftUI's for the same block, known with no SwiftUI pass.
+  /// Displays a TextKit drawing or live text alongside the gutter, prompt band and hover actions.
+  /// ``CLITextDocument`` supplies the settled block’s height after one layout per width.
   final class TranscriptTableCLICell: NSView, TranscriptTableCell {
     private(set) var shown: TranscriptTableShown?
     private(set) var kind: TranscriptTableCellKind?

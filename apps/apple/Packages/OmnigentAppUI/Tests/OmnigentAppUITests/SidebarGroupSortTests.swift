@@ -1,5 +1,6 @@
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
@@ -250,7 +251,7 @@ struct SidebarGroupSortWiringTests {
     UserDefaults.standard.set("p1", forKey: expandedKey)
     defer { UserDefaults.standard.removeObject(forKey: expandedKey) }
     let view = window(session, WindowSelection(), store: store)
-    let screen = OffscreenWindow(view, width: 1200, height: 800)
+    let screen = OffscreenWindow(view.makeView(in: .init()), width: 1200, height: 800)
     defer { screen.close() }
 
     let expected = SessionGroupSorts(

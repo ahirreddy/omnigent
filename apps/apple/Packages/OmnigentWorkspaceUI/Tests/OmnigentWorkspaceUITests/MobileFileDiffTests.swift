@@ -1,5 +1,4 @@
 #if os(iOS)
-  import SwiftUI
   import Testing
   import UIKit
   import OmnigentViewTesting
@@ -22,7 +21,8 @@
     @Test("The diff selects source, pans on both axes and keeps the same line when split")
     func resize() async throws {
       let screen = try InProcessWindow(
-        DiffViewerView(diff: patch(), source: SampleWorkspaceDataSource()), width: 393, height: 360)
+        view: DiffViewerView(diff: patch(), source: SampleWorkspaceDataSource()).makeView(),
+        width: 393, height: 360)
       defer { screen.close() }
       await screen.settle()
       let view = try #require(screen.views(MobileFileDiffCollection.self).first)
@@ -58,10 +58,11 @@
     @Test(
       "Right-to-left unified code opens at its gutter and keeps the reader's horizontal position")
     func mirrored() async throws {
-      let screen = try InProcessWindow(
-        DiffViewerView(diff: patch(), source: SampleWorkspaceDataSource())
-          .environment(\.layoutDirection, .rightToLeft),
-        width: 393, height: 360)
+      let diff = DiffViewerView(diff: patch(), source: SampleWorkspaceDataSource())
+      let root = diff.makeView()
+      root.semanticContentAttribute = .forceRightToLeft
+      diff.update(root)
+      let screen = try InProcessWindow(view: root, width: 393, height: 360)
       defer { screen.close() }
       await screen.settle()
       let view = try #require(screen.views(MobileFileDiffCollection.self).first)
@@ -76,7 +77,8 @@
     @Test("Next and previous change reveal and identify the matching hunk")
     func navigate() async throws {
       let screen = try InProcessWindow(
-        DiffViewerView(diff: patch(), source: SampleWorkspaceDataSource()), width: 430, height: 380)
+        view: DiffViewerView(diff: patch(), source: SampleWorkspaceDataSource()).makeView(),
+        width: 430, height: 380)
       defer { screen.close() }
       await screen.settle()
       let view = try #require(screen.views(MobileFileDiffCollection.self).first)

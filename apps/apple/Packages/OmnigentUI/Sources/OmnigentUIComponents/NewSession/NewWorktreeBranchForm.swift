@@ -1,38 +1,46 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Names a new worktree's branch and what it starts from.
-struct NewWorktreeBranchForm: View {
-  @Binding var branch: String
-  @Binding var base: String
+struct NewWorktreeBranchForm {
+  @NativeValue var branch: String
+  @NativeValue var base: String
   let isValidBranch: (@MainActor (String) -> Bool)?
-  let use: (NewSessionWorktreeChoice) -> Void
-  let cancel: () -> Void
+  let use: @MainActor (NewSessionWorktreeChoice) -> Void
+  let cancel: @MainActor () -> Void
 
   private var isBranchValid: Bool {
     let name = branch.trimmingCharacters(in: .whitespaces)
     return isValidBranch?(name) ?? !name.isEmpty
   }
 
-  var body: some View {
-    Form {
-      TextField("Branch", text: $branch, prompt: Text("feature/my-change"))
-        .accessibilityIdentifier("new-session-branch")
-      TextField("From", text: $base, prompt: Text("Default branch"))
-        .accessibilityIdentifier("new-session-base-branch")
-      HStack {
-        Spacer()
-        Button("Cancel", action: cancel)
-        Button("Use Branch") {
-          use(
-            .new(
-              branch: branch.trimmingCharacters(in: .whitespaces),
-              base: base.trimmingCharacters(in: .whitespaces)))
-        }
-        .keyboardShortcut(.defaultAction)
-        .disabled(!isBranchValid)
-      }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let page = PageSheet(
+      "New Branch", action: "Use Branch", identifier: "new-session-use-branch",
+      in: context, cancel: cancel
+    ) {
+      guard isBranchValid else { return }
+      use(
+        .new(
+          branch: branch.trimmingCharacters(in: .whitespaces),
+          base: base.trimmingCharacters(in: .whitespaces)))
     }
-    .padding()
-    .frame(width: 320)
+    let name = ContentField("feature/my-change", text: $branch, in: context)
+    let parent = ContentField("Default branch", text: $base, in: context)
+    name.field.identify("new-session-branch")
+    parent.field.identify("new-session-base-branch")
+    name.focusWhenShown()
+    page.fields.append(context.formHeading("Branch"))
+    page.fields.append(name)
+    page.fields.append(context.formHeading("From"))
+    page.fields.append(parent)
+    page.validate { .init(enabled: isBranchValid) }
+    return page
   }
 }

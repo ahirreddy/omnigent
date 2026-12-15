@@ -1,6 +1,5 @@
 #if os(iOS)
   import OmnigentPlatform
-  import SwiftUI
   import UIKit
 
   /// Builds and measures iPhone and iPad text rows in the transcript’s current style.
@@ -10,6 +9,7 @@
     let images = TranscriptCollectionImageSizes()
     let streaming = TranscriptTableStreamingText()
     let environment: TranscriptTableEnvironment
+    let disclosures: TranscriptDisclosures
     private(set) var ramp = TypeRamp(body: TypeRamp.defaultBody)
     private(set) var cli: TranscriptCollectionCLIStyle?
     private(set) var style: MessageTextStyle?
@@ -17,13 +17,13 @@
     private(set) var layoutWidth = LayoutWidth.compact
     private(set) var hasHinge = false
     private(set) var locale = Locale.current
-    private(set) var layoutDirection = LayoutDirection.leftToRight
+    private(set) var layoutDirection = InterfaceDirection.leftToRight
     private(set) var maxWidth = Theme.transcriptWidth
     private(set) var promptCommands: [SlashCommand] = []
     private(set) var canOpenAttachments = false
     private(set) var bubble = UIColor.clear
     /// The bubble's color as resolved, which compares by value where `UIColor`s may not.
-    private var bubbleColor: Color.Resolved?
+    private var bubbleColor: NativeColor?
     /// The "Worked for" line's caption font at the transcript's text size, and its height.
     private(set) var captionFont = UIFont.preferredFont(forTextStyle: .caption1)
     private(set) var captionHeight: CGFloat = 0
@@ -41,18 +41,18 @@
     private(set) var drawnNow = 0
     /// Draws runs rows show at a new width; a test gives it its own.
     var redraws = MessageTextRunRedraws.shared
-    /// What each row was worked out to show, by id: its content version and the message a text
-    /// row draws, `nil` for a row SwiftUI keeps.
-    private var messages: [String: (version: Int, message: TranscriptTableTextMessage?)] = [:]
+    /// Renderer choice for each row and content version. Native blocks have no text content.
+    private var messages: [String: (version: Int, content: MessageContent?)] = [:]
 
     var cliMessages = BoundedCache<TranscriptCollectionCLIStyle.Version, TranscriptTableCLIText?>(
       limit: 256)
 
-    /// A drawing taller than this many pixels is more than a layer shows: its row stays SwiftUI's.
+    /// Switch to native blocks when a drawing would exceed the layer height limit in pixels.
     static let tallestDrawing: CGFloat = 16_384
 
-    init(environment: TranscriptTableEnvironment) {
+    init(environment: TranscriptTableEnvironment, disclosures: TranscriptDisclosures = .init()) {
       self.environment = environment
+      self.disclosures = disclosures
     }
 
     /// Refreshes the style from the current environment and reports changes.
@@ -62,15 +62,14 @@
       return refresh(from: values, wrapsCode: wrapsCode)
     }
 
-    /// Takes the transcript's environment `values`, without reading ``environment``: SwiftUI's
-    /// update that hands them over would come to depend on what it writes.
+    /// Take the new context without observing the values being updated.
     /// - Returns: Whether the style changed.
     @discardableResult
-    func refresh(from values: EnvironmentValues, wrapsCode: Bool) -> Bool {
+    func refresh(from values: NativeViewContext, wrapsCode: Bool) -> Bool {
       let readerChanged = images.refresh(values)
       let appearance = values.transcriptAppearance
       let traits = UITraitCollection(
-        preferredContentSizeCategory: UIContentSizeCategory(values.dynamicTypeSize))
+        preferredContentSizeCategory: values.dynamicTypeSize.category)
       // As ``ReadingProseStyle`` scales the chat text size with Dynamic Type.
       let percent = UIFontMetrics(forTextStyle: .body).scaledValue(
         for: 100, compatibleWith: traits)
@@ -80,11 +79,11 @@
         usesCompactLeading: values.hasDeviceHinge)
       let style = MessageTextStyle(environment: reading, code: MessageCodeFont())
       let isEnabled =
-        values.messageTextRenderer == .textKit && !appearance.isCLI
+        !appearance.isCLI
         && appearance.outputRendering == .rich
       let cli = TranscriptCollectionCLIStyle(values, bodyScale: percent / 100)
       let maxWidth = appearance.contentWidth.maxWidth
-      let bubbleColor = ThemeColor.userBubble.resolve(in: values).resolve(in: values)
+      let bubbleColor = ThemeColor.userBubble.resolve(in: values)
       let captionFont = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traits)
       guard
         readerChanged || style != self.style || cli != self.cli || isEnabled != self.isEnabled
@@ -110,7 +109,7 @@
       (self.maxWidth, promptCommands) = (maxWidth, values.promptCommands)
       canOpenAttachments = values.conversationActions.openAttachment != nil
       self.bubbleColor = bubbleColor
-      bubble = UIColor(Color(bubbleColor))
+      bubble = bubbleColor
       self.captionFont = captionFont
       captionHeight = captionFont.lineHeight.rounded(.up)
       scale = style.scale
@@ -141,39 +140,36 @@
   extension TranscriptCollectionTextStyle {
     // MARK: Messages
 
-    /// The message a text row draws for `row`, or `nil` when the row stays SwiftUI's; worked
-    /// out once per content version.
+    /// Resolve the text message once per content version. Native blocks return nil.
     func message(for row: TranscriptTableRow, version: Int) -> TranscriptTableTextMessage? {
       guard isEnabled else { return nil }
-      if let known = messages[row.id], known.version == version { return known.message }
+      if let known = messages[row.id], known.version == version {
+        return known.content?.selected(in: disclosures)
+      }
       let made =
         streaming.message(for: row, ramp: ramp, serial: serial)
-        ?? TranscriptTableTextMessage.make(row, ramp: ramp, commands: promptCommands)
-      let drawn = made.flatMap { message in
-        if message.collectionImage != nil { return message }
-        if message.usesProseEditor { return message.supportsProseEditor ? message : nil }
-        return Self.draws(message) || message.promptAccessory != nil || message.hasTrailingFigures
-          ? message : nil
+        ?? TranscriptTableTextMessage.make(
+          row, ramp: ramp, commands: promptCommands, awaitingPrompts: true)
+      let content = made.flatMap { message -> MessageContent? in
+        if message.promptFold != nil { return foldablePrompt(message, row: row) }
+        if message.collectionImage != nil { return .single(message) }
+        if message.row.isStreaming { return message.supportsProseEditor ? .single(message) : nil }
+        return Self.draws(message) || message.messageAccessory != nil || message.hasTrailingFigures
+          ? .single(message) : nil
       }
-      messages[row.id] = (version, drawn)
-      return drawn
+      messages[row.id] = (version, content)
+      return content?.selected(in: disclosures)
     }
 
-    /// Keeps row `id` SwiftUI's until the style changes: its text can't be drawn at the width
-    /// (a table wider than the column, a drawing taller than a layer shows).
+    /// Keep an oversized table or drawing in a block view until the style changes.
     func keepHosted(_ id: String, version: Int) {
       messages[id] = (version, nil)
     }
 
-    /// Whether a text row draws all of `message`: one run of text, in a prompt's bubble or over
-    /// an answer's "Worked for" line. Blocks only SwiftUI draws, the parts beside the text, an
-    /// author's avatar and the latest answer's action row keep the row SwiftUI's.
+    /// One drawn text run with an optional native status and elapsed line.
     static func draws(_ message: TranscriptTableTextMessage) -> Bool {
-      guard !message.decoration.showsActions, message.avatar == nil,
-        message.belowBubble == nil, message.promptFold == nil, message.entries.count == 1,
-        case .piece(let piece) = message.entries[0], case .text = piece.content
-      else { return false }
-      return true
+      (message.role == .answer || !message.decoration.showsActions)
+        && message.supportsPromptStatus && message.promptFold == nil && message.hasSingleTextBody
     }
 
     /// The document of `message`'s text run: built once per text, style, linked paths and
@@ -320,11 +316,11 @@
     func frames(of message: TranscriptTableTextMessage, runSize size: CGSize, width: CGFloat)
       -> TranscriptCollectionTextFrames
     {
-      let strip = promptLayout(for: message, width: width)
+      let strip = stripLayout(for: message, width: width)
       return TranscriptCollectionTextFrames(
         role: message.role, runSize: size, metrics: metrics(width: width), stripLayout: strip,
-        mirrored: strip != nil && layoutDirection == .rightToLeft,
-        workedHeight: message.role == .answer
+        mirrored: layoutDirection == .rightToLeft, hasAvatar: message.avatar != nil,
+        workedHeight: message.role == .answer && !message.decoration.showsActions
           ? message.decoration.workedFor.map { _ in captionHeight } : nil)
     }
 
@@ -370,7 +366,7 @@
       return typeset
     }
 
-    /// Inline math at `ramp`'s size, as the SwiftUI markdown asks for it.
+    /// Request inline math at the current text size.
     static func mathRequest(_ tex: String, ramp: TypeRamp) -> RichBlockRequest {
       RichBlockRequest(kind: .math(display: false, size: ramp.body), source: tex)
     }

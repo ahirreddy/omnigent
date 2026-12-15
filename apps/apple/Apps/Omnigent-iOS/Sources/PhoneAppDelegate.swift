@@ -1,12 +1,16 @@
 import OmnigentAppUI
 import OmnigentPlatform
+import OmnigentUIComponents
 import UIKit
 
 /// Installs phone supervision before launch finishes, so a notification action or a background
 /// refresh that launches the app reaches it.
-final class PhoneAppDelegate: NSObject, UIApplicationDelegate {
+@main
+final class PhoneAppDelegate: UIResponder, UIApplicationDelegate {
   /// The app's supervision coordinator, shared by every scene.
   static let supervision = PhoneSupervision()
+
+  static let theme = ThemePreferences()
 
   func application(
     _ application: UIApplication,
@@ -14,8 +18,8 @@ final class PhoneAppDelegate: NSObject, UIApplicationDelegate {
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
   ) -> Bool {
     Self.supervision.lastServerURL = {
-      IOSRootView.isDemoLaunch
-        ? nil : UserDefaults.standard.string(forKey: IOSRootView.lastServerKey)
+      IOSWorkspace.isDemoLaunch
+        ? nil : UserDefaults.standard.string(forKey: IOSWorkspace.lastServerKey)
     }
     Self.supervision.install()
     #if DEBUG
@@ -23,5 +27,15 @@ final class PhoneAppDelegate: NSObject, UIApplicationDelegate {
       PerfDriver.startIfRequested()
     #endif
     return true
+  }
+
+  func application(
+    _ application: UIApplication,
+    configurationForConnecting session: UISceneSession,
+    options: UIScene.ConnectionOptions
+  ) -> UISceneConfiguration {
+    let configuration = UISceneConfiguration(name: "Workspace", sessionRole: session.role)
+    configuration.delegateClass = PhoneSceneDelegate.self
+    return configuration
   }
 }

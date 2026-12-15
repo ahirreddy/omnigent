@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -18,11 +18,12 @@
     /// theme's accessible roles need, so they render unchanged.
     static let probe: OmnigentTheme = {
       let light = ThemePalette(
-        accent: Color(hex: 0x008000), brandAccent: Color(hex: 0xB000B0), link: Color(hex: 0x1967B5),
-        selection: Color(hex: 0x008000, alpha: 0.12), canvas: nil)
+        accent: NSColor(hex: 0x008000), brandAccent: NSColor(hex: 0xB000B0),
+        link: NSColor(hex: 0x1967B5),
+        selection: NSColor(hex: 0x008000, alpha: 0.12), canvas: nil)
       var dark = light
-      dark.brandAccent = Color(hex: 0xFF55FF)
-      dark.canvas = Color(hex: 0x0E0B19)
+      dark.brandAccent = NSColor(hex: 0xFF55FF)
+      dark.canvas = NSColor(hex: 0x0E0B19)
       return OmnigentTheme(id: "accent-probe", name: "Accent probe", light: light, dark: dark)
     }()
 
@@ -129,7 +130,7 @@
       /// How many more areas the window's accent may mark: controls (a menu button, a chosen
       /// box), folder icons and selection, as a Mac app uses its accent.
       var controls = 0
-      let make: @MainActor @Sendable () -> AnyView
+      let make: @MainActor @Sendable (NativeViewContext) -> NSView
 
       var testDescription: String { name }
     }
@@ -137,46 +138,50 @@
     nonisolated static let screens: [Screen] = [
       // The Projects menu and the project folders' icons take the window's accent.
       Screen(name: "sidebar", size: CGSize(width: 300, height: 860), primary: 0, controls: 3) {
-        AnyView(GallerySessionList())
+        sidebar.makeView(in: $0)
       },
       Screen(name: "header", size: CGSize(width: 900, height: 0), primary: 0) {
-        AnyView(SessionHeaderView(state: PreviewData.shellConversation))
+        SessionHeaderView(state: PreviewData.shellConversation).makeView(in: $0)
       },
       Screen(name: "composer-running-empty", size: CGSize(width: 760, height: 0), primary: 0) {
-        AnyView(
-          ComposerView(
-            draft: .constant(""), state: PreviewData.sessionComposer,
-            actions: ComposerActions(send: {})))
+        ComposerView(
+          draft: .constant(""), state: PreviewData.sessionComposer,
+          actions: ComposerActions(send: {})
+        ).makeView(in: $0)
       },
       Screen(name: "composer-draft", size: CGSize(width: 760, height: 0), primary: 1) {
-        AnyView(
-          ComposerView(
-            draft: .constant("Add a test for the expiry path"),
-            state: PreviewData.idleSessionComposer, actions: ComposerActions(send: {})))
+        ComposerView(
+          draft: .constant("Add a test for the expiry path"),
+          state: PreviewData.idleSessionComposer, actions: ComposerActions(send: {})
+        ).makeView(in: $0)
       },
       Screen(name: "new-session", size: CGSize(width: 900, height: 700), primary: 1) {
-        AnyView(
-          NewSessionPage(
-            draft: .constant("Fix the flaky test"), composer: PreviewData.startComposer,
-            actions: ComposerActions(send: {})))
+        NewSessionPage(
+          draft: .constant("Fix the flaky test"), composer: PreviewData.startComposer,
+          actions: ComposerActions(send: {})
+        ).makeView(in: $0)
       },
       Screen(name: "approval-card", size: CGSize(width: 720, height: 0), primary: 1) {
-        AnyView(DecisionCardView(card: PreviewData.codexCommand, respond: { _ in }).padding(20))
+        NativeStack(
+          insets: ContentInsets(20),
+          views: [
+            DecisionCardView(card: PreviewData.codexCommand, respond: { _ in }).makeView(in: $0)
+          ])
       },
       Screen(name: "server-settings", size: CGSize(width: 900, height: 600), primary: 0) {
-        AnyView(
-          ServerSettingsView(
-            state: PreviewData.serverSettings, selectedServer: .constant("dbx"),
-            actions: ServerSettingsActions()))
+        ServerSettingsView(
+          state: PreviewData.serverSettings, selectedServer: .constant("dbx"),
+          actions: ServerSettingsActions()
+        ).makeView(in: $0)
       },
       Screen(name: "transcript-running-tool", size: CGSize(width: 760, height: 900), primary: 0) {
-        AnyView(
-          TranscriptView(
-            state: runningTranscript, actions: ConversationActions(openSession: { _ in })))
+        TranscriptView(
+          state: runningTranscript, actions: ConversationActions(openSession: { _ in })
+        ).makeView(in: $0)
       },
       // The expanded request's Approve is the one primary action.
       Screen(name: "inbox", size: CGSize(width: 900, height: 700), primary: 1) {
-        AnyView(inbox)
+        inbox.makeView(in: $0)
       },
     ]
 
@@ -199,7 +204,26 @@
         ])
     }
 
-    @MainActor static var inbox: some View {
+    @MainActor private static var sidebar: SidebarView {
+      SidebarView(
+        state: PreviewData.sidebar, selection: .local(.session(PreviewData.sessionID)),
+        searchText: .local(""), actions: GalleryActions.sidebar { _ in })
+    }
+
+    @MainActor private static func render(
+      width: CGFloat, height: CGFloat?, scheme: InterfaceScheme,
+      _ build: (NativeViewContext) -> NSView
+    ) throws -> RenderSupport.Rendered {
+      try RenderSupport.render(width: width, height: height, scheme: scheme, layout: .regular) {
+        let context = $0.setting(\.omnigentTheme, probe)
+        let canvas = NativeStack()
+        canvas.backdrop = ThemeBackdrop(.canvas, in: context)
+        canvas.append(build(context), share: 1)
+        return canvas
+      }
+    }
+
+    @MainActor static var inbox: InboxView {
       InboxView(
         state: PreviewData.inbox,
         actions: InboxActions(open: { _ in }, markRead: { _ in }, respond: { _, _ in }))
@@ -208,11 +232,10 @@
     @Test(
       "the accent marks the primary action and the controls, nothing else", arguments: screens)
     func accentBudget(screen: Screen) throws {
-      for scheme in [ColorScheme.light, .dark] {
-        let rendered = try RenderSupport.render(
-          screen.make().omnigentAppearance(Self.probe).themeCanvas(), width: screen.size.width,
-          height: screen.size.height > 0 ? screen.size.height : nil, scheme: scheme,
-          layout: .regular)
+      for scheme in [InterfaceScheme.light, .dark] {
+        let rendered = try Self.render(
+          width: screen.size.width, height: screen.size.height > 0 ? screen.size.height : nil,
+          scheme: scheme, screen.make)
         try RenderSupport.write(rendered, name: "accent-\(screen.name)-\(scheme)")
         let accent = Self.regions(.accent, in: rendered)
         let allowed = screen.primary...(screen.primary + screen.controls)
@@ -225,9 +248,9 @@
     @Test("the sidebar's brand accent marks only sessions that need you")
     func brandOnlyForNeedsYou() throws {
       let needsYou = PreviewData.sidebar.list.sessions.filter { $0.attention == .needsYou }
-      let rendered = try RenderSupport.render(
-        GallerySessionList().omnigentAppearance(Self.probe).themeCanvas(), width: 300, height: 860,
-        scheme: .light, layout: .regular)
+      let rendered = try Self.render(width: 300, height: 860, scheme: .light) {
+        Self.sidebar.makeView(in: $0)
+      }
       let brand = Self.regions(.brand, in: rendered, cell: 20)
       #expect(brand >= min(needsYou.count, 1), "the Needs you signal should show")
       // The Needs you rows, plus the quick filter's count.
@@ -237,10 +260,10 @@
     @Test("the Inbox's brand accent marks only what needs you")
     func inboxBrandOnlyForNeedsYou() throws {
       let needsYou = PreviewData.inbox.items.filter(\.isUnresolved).count
-      for scheme in [ColorScheme.light, .dark] {
-        let rendered = try RenderSupport.render(
-          Self.inbox.omnigentAppearance(Self.probe).themeCanvas(), width: 900, height: 700,
-          scheme: scheme, layout: .regular)
+      for scheme in [InterfaceScheme.light, .dark] {
+        let rendered = try Self.render(width: 900, height: 700, scheme: scheme) {
+          Self.inbox.makeView(in: $0)
+        }
         let brand = Self.regions(.brand, in: rendered, cell: 20)
         #expect(brand >= 1, "the Needs you signal should show")
         // Each request's "Needs you" label, plus the header's count.
@@ -250,13 +273,13 @@
 
     @Test("selection and focus are softened, never the accent itself")
     func softRoles() {
-      var environment = EnvironmentValues()
+      var environment = NativeViewContext()
       environment.omnigentTheme = Self.probe
-      for scheme in [ColorScheme.light, .dark] {
+      for scheme in [InterfaceScheme.light, .dark] {
         environment.colorScheme = scheme
-        let selection = ThemeColor.rowSelection.resolve(in: environment).resolve(in: environment)
+        let selection = ThemeColor.rowSelection.resolve(in: environment).components
         #expect(selection.opacity < 0.2)
-        let focus = ThemeColor.focus.resolve(in: environment).resolve(in: environment)
+        let focus = ThemeColor.focus.resolve(in: environment).components
         #expect(!(focus.green > 0.8 && focus.red < 0.3), "focus must not use the accent")
       }
     }

@@ -1,13 +1,13 @@
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
 
 /// An extension's page at `/extensions/<extension id>/<route>`: a spinner while the extensions
 /// are read, the page once its extension lists it, else "Page not found", as the web's
 /// `ExtensionPageRoute`. The page mounts while it shows and is torn down when it leaves.
-struct ExtensionPageAdapter: View {
+struct ExtensionPageAdapter: PageAdapter {
   let connection: ConnectionStore
   let extensionID: String
   let route: String
@@ -16,26 +16,28 @@ struct ExtensionPageAdapter: View {
   /// Opens New session, filed into a project when given.
   let newSession: @MainActor (ProjectSummary?) -> Void
 
-  @State private var controller: ExtensionPageController?
-  @Environment(\.openURL) private var openURL
+  var local = NativeValue<ExtensionPageController?>.local(nil)
+  var identity: AnyHashable { ObjectIdentifier(connection) }
 
-  var body: some View {
-    Group {
-      if let controller {
+  func render(in page: PageAdapterContent<Self>) {
+    let open = page.context.openURL
+    page.load("mount", key: mountKey) { mount(open: open) }
+    if let controller = local.value {
+      page.show(
         ExtensionPageView(
           state: controller.state, channel: controller.channel,
           actions: ExtensionPageActions(
             retry: { controller.retry() },
-            themeChanged: { controller.themeChanged(dark: $0) }))
-      } else {
+            themeChanged: { controller.themeChanged(dark: $0) })))
+    } else {
+      page.show(
         ExtensionPageView(
           state: ExtensionPageState(title: "", phase: isReading ? .loading : .notFound),
-          channel: ExtensionFrameChannel(), actions: .inert)
-      }
+          channel: ExtensionFrameChannel(), actions: .inert))
     }
-    .task(id: mountKey) { mount() }
-    .onDisappear { controller?.stop() }
   }
+
+  func stop() { local.value?.stop() }
 
   private var resolved: (Extension, ExtensionPage)? {
     connection.extensions?.page(extensionID: extensionID, route: route)
@@ -48,10 +50,11 @@ struct ExtensionPageAdapter: View {
     "\(extensionID)/\(route)/\(resolved?.1.id ?? "")"
   }
 
-  private func mount() {
+  private func mount(open: @escaping @MainActor (URL) -> Void) {
+    let controller = local.value
     guard let resolved else {
       controller?.stop()
-      controller = nil
+      local.value = nil
       return
     }
     let (item, page) = resolved
@@ -63,8 +66,8 @@ struct ExtensionPageAdapter: View {
     let made = Self.controller(
       item, page: page, connection: connection,
       routes: ExtensionNavigationRoutes(
-        show: show, newSession: newSession, openExternal: { openURL($0) }))
-    controller = made
+        show: show, newSession: newSession, openExternal: open))
+    local.value = made
     made.start()
   }
 

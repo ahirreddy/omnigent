@@ -1,159 +1,13 @@
-import SwiftUI
+import OmnigentPlatform
 
-/// The controls both layouts place.
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
 extension AutomationEditorSheet {
-  /// The sandbox option's tag in the host picker.
   static let sandboxTag = "\u{0}sandbox"
-
-  var nameField: some View {
-    TextField("Name", text: $draft.name, prompt: Text("Name your automation"))
-      .accessibilityIdentifier("automation-name")
-  }
-
-  /// Schedule or an integration, as the web's Trigger type; only a new automation switches.
-  var triggerTypePicker: some View {
-    Picker("Trigger type", selection: triggerTypeSelection) {
-      Label("Schedule", systemImage: "clock").tag("schedule")
-      ForEach(context.triggerTypes) { type in
-        Label(type.name, systemImage: AutomationTemplateCard.symbol(forSource: type.id))
-          .tag(type.id)
-      }
-      // A template opened where the types aren't listed still names its own.
-      if let source = draft.trigger?.source,
-        !context.triggerTypes.contains(where: { $0.id == source })
-      {
-        Label(
-          context.trigger?.serviceName.isEmpty == false
-            ? context.trigger?.serviceName ?? source : source,
-          systemImage: AutomationTemplateCard.symbol(forSource: source)
-        )
-        .tag(source)
-      }
-    }
-    .disabled(context.switchTriggerType == nil || context.isSaving)
-    .help("Trigger type")
-    .accessibilityIdentifier("automation-trigger-type")
-  }
-
-  private var triggerTypeSelection: Binding<String> {
-    Binding(
-      get: { draft.trigger?.source ?? "schedule" },
-      set: { id in
-        guard id != (draft.trigger?.source ?? "schedule") else { return }
-        context.switchTriggerType?(id == "schedule" ? nil : id)
-      })
-  }
-
-  /// The schedule's frequency and time, or the rule kept as it is until a new one is chosen.
-  var scheduleRows: some View {
-    AutomationScheduleRows(draft: $draft, context: context)
-  }
-
-  @ViewBuilder var scheduleProblem: some View {
-    if let problem = context.scheduleProblem {
-      Text(problem).font(.callout).foregroundStyle(Theme.failure)
-        .accessibilityIdentifier("automation-schedule-problem")
-    }
-  }
-
-  /// A saved trigger's schedule that doesn't fit where it runs now, with its replacement.
-  @ViewBuilder var triggerScheduleReplacement: some View {
-    if isTrigger, context.triggerScheduleUnsupported {
-      HStack(spacing: Theme.Spacing.medium) {
-        Text(
-          "This automation\u{2019}s saved schedule isn\u{2019}t supported by the current run setup."
-        )
-        .fixedSize(horizontal: false, vertical: true)
-        Spacer(minLength: 0)
-        if let replace = context.useSupportedTriggerSchedule {
-          Button("Use supported schedule", action: replace)
-            .controlSize(.small)
-            .accessibilityIdentifier("automation-trigger-schedule-replacement")
-        }
-      }
-      .font(.callout)
-    }
-  }
-
-  /// Where it runs: a host, or a new sandbox each run.
-  var hostPicker: some View {
-    Picker("Run on", selection: hostSelection) {
-      if draft.hostID.isEmpty, !draft.runsInSandbox {
-        Text(context.isEditing ? "Most recently active host" : "Pick a host").tag("")
-      }
-      if let sandbox = context.sandboxLabel ?? (draft.runsInSandbox ? "New Sandbox" : nil) {
-        Label(sandbox, systemImage: "shippingbox").tag(Self.sandboxTag)
-      }
-      ForEach(context.hosts) { Label($0.name, systemImage: "desktopcomputer").tag($0.id) }
-      if !draft.hostID.isEmpty, !context.hosts.contains(where: { $0.id == draft.hostID }) {
-        Text(draft.hostID).tag(draft.hostID)
-      }
-    }
-    .help("Run on")
-    .accessibilityIdentifier("automation-host")
-  }
-
-  private var hostSelection: Binding<String> {
-    Binding(
-      get: { draft.runsInSandbox ? Self.sandboxTag : draft.hostID },
-      set: { tag in
-        if tag == Self.sandboxTag {
-          draft.runsInSandbox = true
-          draft.hostID = ""
-          draft.workspace = ""
-        } else {
-          draft.runsInSandbox = false
-          draft.hostID = tag
-        }
-      })
-  }
-
-  var agentPicker: some View {
-    Picker("Agent", selection: $draft.agentID) {
-      if draft.agentID.isEmpty { Text("Choose an agent").tag("") }
-      ForEach(context.agents) { Text($0.name).tag($0.id) }
-      if !draft.agentID.isEmpty, !context.agents.contains(where: { $0.id == draft.agentID }) {
-        Text(draft.agentID).tag(draft.agentID)
-      }
-    }
-    .help("Agent")
-    .accessibilityIdentifier("automation-agent")
-  }
-
-  /// The harness offers permission modes, or one is saved.
-  var offersPermissions: Bool {
-    guard let options = context.overrides else { return false }
-    return !options.permissionModes.isEmpty || !draft.permissionMode.isEmpty
-  }
-
-  /// The harness's permission modes; shown where ``offersPermissions``.
-  var permissionPicker: some View {
-    let modes = context.overrides?.permissionModes ?? []
-    return Picker("Permissions", selection: $draft.permissionMode) {
-      Text("Default permissions").tag("")
-      ForEach(modes) { Text($0.name).tag($0.id) }
-      if !draft.permissionMode.isEmpty, !modes.contains(where: { $0.id == draft.permissionMode }) {
-        Text(draft.permissionMode).tag(draft.permissionMode)
-      }
-    }
-    .help("Permissions")
-    .accessibilityIdentifier("automation-permission-mode")
-  }
-
-  /// What a pick under Run on, Agent or Permissions means, and what blocks Save there.
-  @ViewBuilder var runNotes: some View {
-    if let blocker = context.blocker {
-      Label(blocker, systemImage: "exclamationmark.triangle")
-        .font(.callout).foregroundStyle(Theme.failure)
-        .accessibilityIdentifier("automation-blocker")
-    }
-    if let note = hostNote {
-      Text(note).font(.callout).foregroundStyle(.secondary)
-    }
-    if let note = context.agentNote {
-      Text(note).font(.callout).foregroundStyle(.secondary)
-    }
-  }
 
   /// Said about where it runs, only where it changes what a run does.
   private var hostNote: String? {
@@ -171,225 +25,286 @@ extension AutomationEditorSheet {
     return nil
   }
 
-  /// One row under Advanced settings: a label and its control, or, without a label, form rows
-  /// of their own (an edit's schedule).
+  static let costHelp =
+    "Each run gets a fresh budget, including when continuing an existing session: its recorded spend at the start of the run plus this amount. Reaching that threshold blocks further model requests and tool calls, but an in-progress response can overshoot it. Leave blank for no automation cost limit. Changes apply to future runs."
+
+  func triggerTypePicker(in environment: NativeViewContext) -> NativeView {
+    var options = [("schedule", "Schedule")] + context.triggerTypes.map { ($0.id, $0.name) }
+    if let source = draft.trigger?.source, !options.contains(where: { $0.0 == source }) {
+      let name = context.trigger?.serviceName ?? ""
+      options.append((source, name.isEmpty ? source : name))
+    }
+    let selection = NativeValue(
+      get: { draft.trigger?.source ?? "schedule" },
+      set: { id in
+        guard id != (draft.trigger?.source ?? "schedule") else { return }
+        context.switchTriggerType?(id == "schedule" ? nil : id)
+      })
+    let enabled = environment.isEnabled && context.switchTriggerType != nil && !context.isSaving
+    return environment.setting(\.isEnabled, enabled).formChoice(
+      "Trigger type", selection: selection,
+      options: options, identifier: "automation-trigger-type")
+  }
+
+  func triggerScheduleReplacement(in environment: NativeViewContext) -> NativeView {
+    let note = contentLabel(
+      "This automation’s saved schedule isn’t supported by the current run setup.",
+      font: environment.font(.callout))
+    guard let replace = context.useSupportedTriggerSchedule else { return note }
+    let button = ContentAction("Use supported schedule", in: environment, action: replace)
+    return ContentPair(note, button.named("automation-trigger-schedule-replacement"))
+  }
+
+  private func hostPicker(in environment: NativeViewContext) -> NativeView {
+    var options: [(String, String)] = []
+    if draft.hostID.isEmpty, !draft.runsInSandbox {
+      options.append(("", context.isEditing ? "Most recently active host" : "Pick a host"))
+    }
+    if let sandbox = context.sandboxLabel ?? (draft.runsInSandbox ? "New Sandbox" : nil) {
+      options.append((Self.sandboxTag, sandbox))
+    }
+    options.append(contentsOf: context.hosts.map { ($0.id, $0.name) })
+    if !draft.hostID.isEmpty, !context.hosts.contains(where: { $0.id == draft.hostID }) {
+      options.append((draft.hostID, draft.hostID))
+    }
+    return environment.formChoice(
+      "Run on", selection: hostSelection, options: options, identifier: "automation-host")
+  }
+
+  var hostSelection: NativeValue<String> {
+    NativeValue(
+      get: { draft.runsInSandbox ? Self.sandboxTag : draft.hostID },
+      set: { tag in
+        var updated = draft
+        if tag == Self.sandboxTag {
+          updated.runsInSandbox = true
+          updated.hostID = ""
+          updated.workspace = ""
+        } else {
+          updated.runsInSandbox = false
+          updated.hostID = tag
+        }
+        if draft.hostID != updated.hostID || updated.runsInSandbox { updated.baseBranch = nil }
+        draft = updated
+      })
+  }
+
+  var offersPermissions: Bool {
+    guard let options = context.overrides else { return false }
+    return !options.permissionModes.isEmpty || !draft.permissionMode.isEmpty
+  }
+
+  func runSettings(in environment: NativeViewContext) -> NativeView {
+    let section = environment.formSection(views: [hostPicker(in: environment)])
+    section.append(
+      picker(
+        "Agent", identifier: "automation-agent", selection: $draft.agentID,
+        options: context.agents, empty: draft.agentID.isEmpty ? "Choose an agent" : nil,
+        in: environment))
+    if offersPermissions {
+      section.append(
+        picker(
+          "Permissions", identifier: "automation-permission-mode", selection: $draft.permissionMode,
+          options: context.overrides?.permissionModes ?? [], empty: "Default permissions",
+          in: environment))
+    }
+    if let blocker = context.blocker {
+      section.append(environment.formDetail(blocker, color: .systemRed).named("automation-blocker"))
+    }
+    if let hostNote { section.append(environment.formDetail(hostNote)) }
+    if let note = context.agentNote { section.append(environment.formDetail(note)) }
+    return section
+  }
+
+  func picker(
+    _ title: String, identifier: String, selection: NativeValue<String>,
+    options: [AutomationOption], empty: String? = "Default", in environment: NativeViewContext
+  ) -> NativeView {
+    var items = options.map { ($0.id, $0.name) }
+    if let empty { items.insert(("", empty), at: 0) }
+    let current = selection.value
+    if !current.isEmpty, !options.contains(where: { $0.id == current }) {
+      items.append((current, current))
+    }
+    return environment.formChoice(
+      title, selection: selection, options: items, identifier: identifier)
+  }
+
+  /// The id is stable as controls above an editor appear or disappear.
   struct AdvancedRow: Identifiable {
     let id: String
     let label: String?
-    let control: AnyView
+    let build: @MainActor (NativeViewContext) -> NativeView
 
-    init(_ id: String, _ label: String?, _ control: some View) {
+    init(
+      _ id: String, _ label: String?, build: @escaping @MainActor (NativeViewContext) -> NativeView
+    ) {
       self.id = id
       self.label = label
-      self.control = AnyView(control)
-    }
-
-    /// The row in a form.
-    @ViewBuilder var formRow: some View {
-      if let label {
-        LabeledContent(label) { control }
-          .accessibilityElement(children: .contain)
-          .accessibilityIdentifier("automation-advanced-\(id)")
-      } else {
-        control
-      }
+      self.build = build
     }
   }
 
-  /// The rows under Advanced settings, in the web's order.
   func advancedRows() -> [AdvancedRow] {
     var rows = overrideRows
     if context.supportsSessionModes, !isTrigger, draft.sourceSessionID == nil {
-      rows.append(AdvancedRow("session", "Session continuity", sessionPicker))
+      rows.append(
+        AdvancedRow("session", "Session continuity") { sessionPicker(task: false, in: $0) })
     }
     if draft.trigger != nil, !context.isEditing {
-      rows.append(AdvancedRow("task-session", "Session continuity", taskSessionPicker))
+      rows.append(
+        AdvancedRow("task-session", "Session continuity") { sessionPicker(task: true, in: $0) })
     }
     if context.isEditing, draft.continuesSession, context.hasContinuingSession {
-      rows.append(AdvancedRow("reset", "Start a new session on the next run", resetToggle))
+      let title = "Start a new session on the next run"
+      rows.append(
+        AdvancedRow("reset", title) {
+          ContentToggle(
+            title, isOn: $draft.startNewSession, identifier: "automation-start-new-session", in: $0)
+        })
     }
     if !context.mcpServices.isEmpty {
-      rows.append(AdvancedRow("mcp", "MCP services", mcpMenu))
+      rows.append(AdvancedRow("mcp", "MCP services") { mcpMenu(in: $0) })
     }
     if scheduleInAdvanced {
-      rows.append(AdvancedRow("schedule", nil, scheduleRows))
+      rows.append(
+        AdvancedRow("schedule", nil) {
+          AutomationScheduleRows(draft: $draft, context: context).makeView(in: $0)
+        })
     }
     if !isTrigger, draft.schedule != nil {
       rows.append(
-        AdvancedRow(
-          "ends", "Ends",
+        AdvancedRow("ends", "Ends") {
           ScheduleEndFields(
-            choice: scheduleBinding, anchoredScheduling: context.anchoredScheduling, inline: true)
-        ))
+            choice: scheduleBinding, anchoredScheduling: context.anchoredScheduling, inline: true
+          )
+          .makeView(in: $0)
+        })
     }
+    rows += workspaceRows
+    rows.append(AdvancedRow("cost", "Cost limit per run (USD)") { costField(in: $0) })
+    return rows + workerRows
+  }
+
+  private var workspaceRows: [AdvancedRow] {
+    var rows: [AdvancedRow] = []
     if !draft.runsInSandbox {
-      rows.append(AdvancedRow("workspace", "Workspace", workspaceField))
+      rows.append(
+        AdvancedRow("workspace", "Workspace") { environment in
+          let field = AutomationWorkspaceField(draft: $draft, browse: context.browseWorkspace)
+          return ContentPair(
+            contentLabel("Workspace", font: environment.font(.body)),
+            field.makeView(in: environment))
+        })
     }
     if AutomationWorktreeRow.shows(draft, check: context.worktreeCheck) {
       rows.append(
-        AdvancedRow(
-          "worktree", nil, AutomationWorktreeRow(draft: $draft, check: context.worktreeCheck)))
+        AdvancedRow("worktree", nil) {
+          AutomationWorktreeRow(draft: $draft, check: context.worktreeCheck).makeView(in: $0)
+        })
     }
     if context.supportsProjects {
-      rows.append(AdvancedRow("project", "Project", projectPicker))
+      rows.append(
+        AdvancedRow("project", "Project") { environment in
+          let menu = AutomationProjectMenu(draft: $draft, projects: context.projects).makeView(
+            in: environment)
+          return ContentPair(contentLabel("Project", font: environment.font(.body)), menu)
+        })
     }
-    rows.append(AdvancedRow("cost", "Cost limit per run (USD)", costField))
-    rows += workerRows
     return rows
   }
 
-  /// The model and effort, which the web picks beside the agent.
   private var overrideRows: [AdvancedRow] {
     guard let options = context.overrides else { return [] }
     var rows: [AdvancedRow] = []
     if options.takesModel || !options.models.isEmpty || !draft.model.isEmpty {
       rows.append(
-        AdvancedRow(
-          "model", "Model",
-          overridePicker("Model", selection: $draft.model, options: options.models)
-            .accessibilityIdentifier("automation-model")))
+        AdvancedRow("model", "Model") {
+          picker(
+            "Model", identifier: "automation-model", selection: $draft.model,
+            options: options.models, in: $0)
+        })
     }
     if !options.efforts.isEmpty || !draft.effort.isEmpty {
       rows.append(
-        AdvancedRow(
-          "effort", "Effort",
-          overridePicker("Effort", selection: $draft.effort, options: options.efforts)
-            .accessibilityIdentifier("automation-effort")))
+        AdvancedRow("effort", "Effort") {
+          picker(
+            "Effort", identifier: "automation-effort", selection: $draft.effort,
+            options: options.efforts, in: $0)
+        })
     }
     return rows
   }
 
-  private var sessionPicker: some View {
-    Picker(
-      "Session continuity",
-      selection: newForWorkflow($draft.continuesSession, required: context.workflowNeedsNewSessions)
-    ) {
-      Text("New session each run").tag(false)
-      Text("Continue one session").tag(true)
-    }
-    .labelsHidden()
-    .fixedSize()
-    .disabled(context.workflowNeedsNewSessions)
-    .accessibilityIdentifier("automation-session-mode")
+  private func sessionPicker(task: Bool, in environment: NativeViewContext) -> NativeView {
+    let shared =
+      task
+      ? NativeValue(
+        get: { draft.trigger?.taskSession ?? false }, set: { draft.trigger?.taskSession = $0 })
+      : $draft.continuesSession
+    let fixed = task ? context.workflowNeedsNewWorkers : context.workflowNeedsNewSessions
+    let options =
+      task
+      ? [(false, "New session for each match"), (true, "One task session for all matches")]
+      : [(false, "New session each run"), (true, "Continue one session")]
+    let selection = fixed ? NativeValue<Bool>.constant(false) : shared
+    return environment.setting(\.isEnabled, environment.isEnabled && !fixed).formChoice(
+      "Session continuity", selection: selection, options: options,
+      identifier: task ? "automation-trigger-session-mode" : "automation-session-mode")
   }
 
-  private var taskSessionPicker: some View {
-    let shared = Binding(
-      get: { draft.trigger?.taskSession ?? false }, set: { draft.trigger?.taskSession = $0 })
-    return Picker(
-      "Session continuity",
-      selection: newForWorkflow(shared, required: context.workflowNeedsNewWorkers)
-    ) {
-      Text("New session for each match").tag(false)
-      Text("One task session for all matches").tag(true)
-    }
-    .labelsHidden()
-    .fixedSize()
-    .disabled(context.workflowNeedsNewWorkers)
-    .accessibilityIdentifier("automation-trigger-session-mode")
-  }
-
-  /// Each run of a workflow needs its own session, so the choice shows a new one, fixed.
-  private func newForWorkflow(_ shared: Binding<Bool>, required: Bool) -> Binding<Bool> {
-    Binding(
-      get: { shared.wrappedValue && !required },
-      set: { shared.wrappedValue = $0 })
-  }
-
-  private var resetToggle: some View {
-    Toggle("Start a new session on the next run", isOn: $draft.startNewSession)
-      .labelsHidden()
-      #if os(macOS)
-        .toggleStyle(.checkbox)
-      #endif
-      .accessibilityIdentifier("automation-start-new-session")
-  }
-
-  /// The MCP services every run starts with, picked in a menu, as the web's MCP popover.
-  private var mcpMenu: some View {
-    Menu {
-      Section("Every run starts with these. Runs are unattended, so sign in to each one now.") {
-        ForEach(context.mcpServices) { service in
-          Toggle(
-            isOn: Binding(
-              get: { draft.mcpServices.contains(service.id) },
-              set: { isOn in
-                draft.mcpServices.removeAll { $0 == service.id }
-                if isOn { draft.mcpServices.append(service.id) }
-              })
-          ) {
-            Text(service.title)
-            if !service.isConnected { Text("Not signed in") }
-          }
-          .accessibilityIdentifier("automation-mcp-\(service.id)")
-        }
-      }
-    } label: {
-      Label(mcpSummary, systemImage: "powerplug")
-    }
-    .fixedSize()
-    .accessibilityIdentifier("automation-mcp-services")
-  }
-
-  private var mcpSummary: String {
+  private func mcpMenu(in environment: NativeViewContext) -> NativeView {
     let offered = draft.mcpServices.filter { id in context.mcpServices.contains { $0.id == id } }
-    return offered.isEmpty ? "No MCPs" : "MCPs \u{00B7} \(offered.count)"
+    let title = offered.isEmpty ? "No MCPs" : "MCPs · \(offered.count)"
+    let menu = contentMenu(title, symbol: "powerplug", iconOnly: false, in: environment) {
+      context.mcpServices.map { service in
+        let title = service.isConnected ? service.title : "\(service.title) (Not signed in)"
+        let selected = draft.mcpServices.contains(service.id)
+        return .action(
+          .init(
+            title: title, symbol: selected ? "checkmark" : nil,
+            identifier: "automation-mcp-\(service.id)"
+          ) {
+            draft.mcpServices.removeAll { $0 == service.id }
+            if !selected { draft.mcpServices.append(service.id) }
+          })
+      }
+    }
+    menu.explain("Every run starts with these. Runs are unattended, so sign in to each one now.")
+    return ContentPair(
+      contentLabel("MCP services", font: environment.font(.body)),
+      menu.named("automation-mcp-services"))
   }
 
-  /// A folder on the pinned host; empty is its home directory.
-  private var workspaceField: some View {
-    AutomationWorkspaceField(draft: $draft, browse: context.browseWorkspace)
+  private func costField(in environment: NativeViewContext) -> NativeView {
+    let label = "Cost limit per run (USD)"
+    let field = ContentField("No limit", text: $draft.maxCost, in: environment)
+    field.identifyEditor("automation-cost-limit")
+    field.field.describeContent(label)
+    field.field.explain(Self.costHelp)
+    return ContentPair(
+      contentLabel(label, font: environment.font(.body)), SizedContent(field, width: 128))
   }
 
-  private var projectPicker: some View {
-    AutomationProjectMenu(draft: $draft, projects: context.projects)
-  }
-
-  static let costHelp =
-    "Each run gets a fresh budget, including when continuing an existing session: its recorded spend at the start of the run plus this amount. Reaching that threshold blocks further model requests and tool calls, but an in-progress response can overshoot it. Leave blank for no automation cost limit. Changes apply to future runs."
-
-  private var costField: some View {
-    TextField("Cost limit per run (USD)", text: $draft.maxCost, prompt: Text("No limit"))
-      .labelsHidden()
-      .multilineTextAlignment(.trailing)
-      .frame(width: 128)
-      .help(Self.costHelp)
-      .accessibilityHint(Self.costHelp)
-      .accessibilityIdentifier("automation-cost-limit")
-  }
-
-  /// What the Advanced settings say: why one can't be saved, and what a choice means.
-  @ViewBuilder var advancedNotes: some View {
+  func advancedNotes(in environment: NativeViewContext) -> [NativeView] {
+    var notes: [NativeView] = []
     if let problem = context.costLimitProblem {
-      Text(problem).font(.callout).foregroundStyle(Theme.failure)
-        .accessibilityIdentifier("automation-cost-limit-problem")
+      notes.append(
+        environment.formDetail(problem, color: .systemRed).named("automation-cost-limit-problem"))
     }
     if let message = context.overrides?.catalogMessage {
-      Text(message).font(.callout).foregroundStyle(.secondary)
+      notes.append(environment.formDetail(message))
     }
     if let problem = context.mcpProblem {
-      Text(problem).font(.callout).foregroundStyle(Theme.failure)
+      notes.append(environment.formDetail(problem, color: .systemRed))
     }
     if draft.runsInSandbox, let notice = context.sandboxNotice {
-      Text(notice).font(.callout).foregroundStyle(.secondary)
-        .accessibilityIdentifier("automation-sandbox-notice")
+      notes.append(environment.formDetail(notice).named("automation-sandbox-notice"))
     }
-    if scheduleInAdvanced { scheduleProblem }
-  }
-
-  func overridePicker(
-    _ title: String, selection: Binding<String>, options: [AutomationOption]
-  ) -> some View {
-    Picker(title, selection: selection) {
-      Text("Default").tag("")
-      ForEach(options) { Text($0.name).tag($0.id) }
-      if !selection.wrappedValue.isEmpty,
-        !options.contains(where: { $0.id == selection.wrappedValue })
-      {
-        Text(selection.wrappedValue).tag(selection.wrappedValue)
-      }
+    if scheduleInAdvanced, let problem = context.scheduleProblem {
+      notes.append(
+        environment.formDetail(problem, color: .systemRed).named("automation-schedule-problem"))
     }
-    .labelsHidden()
-    .fixedSize()
+    return notes
   }
 }

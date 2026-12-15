@@ -1,5 +1,5 @@
+import OmnigentPlatform
 import OmnigentWorkspaceUI
-import SwiftUI
 
 #if canImport(AppKit)
   import AppKit
@@ -7,7 +7,7 @@ import SwiftUI
   import UIKit
 #endif
 
-/// The code font Settings › Appearance › Code typography chose, read where SwiftUI tracks it.
+/// A snapshot of the code typography selected in Settings › Appearance.
 nonisolated struct MessageCodeFont: Hashable, Sendable {
   var size: Double
   var family: String
@@ -39,14 +39,14 @@ nonisolated struct MessageTextStyle: Hashable, Sendable {
   var code: MessageCodeFont
   var isDark: Bool
   var isRightToLeft: Bool
-  var link: Color.Resolved
+  var link: NativeColor
   /// A sent prompt's leading command (``PromptCommand``), in the composer's tint.
-  var accent: Color.Resolved
-  var codeSurface: Color.Resolved
+  var accent: NativeColor
+  var codeSurface: NativeColor
   var tableColors: MessageTableColors
-  var hover: Color.Resolved
-  var border: Color.Resolved
-  /// The display's pixels per point, which SwiftUI rounds a line's baseline to.
+  var hover: NativeColor
+  var border: NativeColor
+  /// Pixels per point, used to align line baselines to the display.
   var scale: CGFloat
 
   /// Whether text in this style looks as in `other`'s, on whatever display: only the scale
@@ -57,15 +57,15 @@ nonisolated struct MessageTextStyle: Hashable, Sendable {
     return self == other
   }
 
-  @MainActor init(environment: EnvironmentValues, code: MessageCodeFont) {
+  @MainActor init(environment: NativeViewContext, code: MessageCodeFont) {
     ramp = environment.typeRamp
     ramp.usesBoldText = environment.legibilityWeight == .bold
     self.code = code
     scale = environment.displayScale
     isDark = environment.colorScheme == .dark
     isRightToLeft = environment.layoutDirection == .rightToLeft
-    func resolved(_ color: ThemeColor) -> Color.Resolved {
-      color.resolve(in: environment).resolve(in: environment)
+    func resolved(_ color: ThemeColor) -> NativeColor {
+      color.resolve(in: environment)
     }
     link = resolved(.link)
     accent = resolved(.controlTint)
@@ -93,7 +93,7 @@ nonisolated extension TypeRamp {
 /// so text can be built off it. Fonts and colors don't change once made.
 nonisolated struct MessageTextPalette: @unchecked Sendable {
   let style: MessageTextStyle
-  let text: PlatformColor
+  private(set) var text: PlatformColor
   let secondary: PlatformColor
   let tertiary: PlatformColor
   let separator: PlatformColor
@@ -109,6 +109,12 @@ nonisolated struct MessageTextPalette: @unchecked Sendable {
   let codeFont: PlatformFont
   private let tokenColors: [CodeToken: PlatformColor]
 
+  var secondaryProse: Self {
+    var palette = self
+    palette.text = secondary
+    return palette
+  }
+
   @MainActor init(_ style: MessageTextStyle) {
     self.style = style
     let labels = MessageTextPlatform.labelColors(isDark: style.isDark)
@@ -116,14 +122,14 @@ nonisolated struct MessageTextPalette: @unchecked Sendable {
     secondary = labels.secondary
     tertiary = labels.tertiary
     separator = labels.separator
-    // The parser's inline code fill: `Color.secondary.opacity(0.14)`.
+    // The parser's inline code fill: `NativeColor.secondaryText.applyingOpacity(0.14)`.
     inlineCodeBackground = labels.secondary.withAlphaComponent(
       labels.secondary.cgColor.alpha * 0.14)
-    link = PlatformColor(Color(style.link))
-    accent = PlatformColor(Color(style.accent))
-    codeSurface = PlatformColor(Color(style.codeSurface))
-    hover = PlatformColor(Color(style.hover))
-    border = PlatformColor(Color(style.border))
+    link = style.link
+    accent = style.accent
+    codeSurface = style.codeSurface
+    hover = style.hover
+    border = style.border
     sectionFont = .systemFont(
       ofSize: MessageTextPlatform.captionSize, weight: style.ramp.weight(.medium))
     codeFont = style.code.font(
@@ -159,13 +165,13 @@ nonisolated struct MessageTextPalette: @unchecked Sendable {
   }
 
   @MainActor private static func color(_ token: CodeToken, isDark dark: Bool) -> PlatformColor {
-    let color: Color =
+    let color: NativeColor =
       switch token {
       case .syntax(let syntax): WorkspaceTheme.tokenColor(syntax, dark ? .dark : .light)
       case .inserted: dark ? StatusColors.diffAdded.dark : StatusColors.diffAdded.light
       case .deleted: dark ? StatusColors.diffRemoved.dark : StatusColors.diffRemoved.light
       case .header: dark ? StatusColors.info.dark : StatusColors.info.light
       }
-    return PlatformColor(color)
+    return color
   }
 }

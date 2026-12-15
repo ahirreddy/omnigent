@@ -1,6 +1,7 @@
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
+  import Observation
+  import OmnigentPlatform
   import Testing
   import UIKit
 
@@ -17,31 +18,35 @@
       var enabled = true
     }
 
-    private struct Trigger: View {
-      let feed: Feed
-      var cli = false
-
-      var body: some View {
+    private func trigger(_ feed: Feed, cli: Bool = false) -> UIView {
+      ComposerTouchHost { view, context in
         var tray = ComposerTray()
         tray.indicators = ComposerTaskIndicators(subagents: feed.children)
         var actions = ComposerActions(send: {})
         if feed.enabled { actions.extras.indicators.openSubagent = { feed.opened.append($0) } }
-        return Group {
-          if cli {
-            CLIStatusLine(
-              state: ComposerViewState(tray: tray), actions: actions, warnings: [],
-              showsWarnings: .constant(false))
-          } else {
-            ComposerTrayView(tray: tray, context: nil, actions: actions.extras)
+        if cli {
+          let line = CLIStatusLine(
+            state: ComposerViewState(tray: tray), actions: actions, warnings: [],
+            showsWarnings: .constant(false))
+          if let status = view as? ComposerStatus {
+            line.update(status, in: context)
+            return status
           }
+          return line.makeView(in: context)
         }
+        let bar = ComposerTrayView(tray: tray, context: nil, actions: actions.extras)
+        if let status = view as? ComposerStatus {
+          bar.update(status, in: context)
+          return status
+        }
+        return bar.makeView(in: context)
       }
     }
 
     @Test("The composer opens the latest child from a reused row and dismisses")
     func liveChooser() async throws {
       let feed = Feed()
-      let screen = try InProcessWindow(Trigger(feed: feed))
+      let screen = try InProcessWindow(view: trigger(feed))
       defer { screen.close() }
       try await screen.activate("composer-subagents")
       await screen.settle(.milliseconds(400))
@@ -83,7 +88,7 @@
     @Test("Hardware arrows reveal the selection and Return opens the same child after a prepend")
     func keyboardSelection() async throws {
       let feed = Feed()
-      let screen = try InProcessWindow(Trigger(feed: feed, cli: true))
+      let screen = try InProcessWindow(view: trigger(feed, cli: true))
       defer { screen.close() }
       try await screen.activate("composer-subagents")
       await screen.settle(.milliseconds(400))
@@ -119,7 +124,7 @@
       ]
       feed.enabled = false
       let screen = try InProcessWindow(
-        Trigger(feed: feed, cli: true), width: 940, height: 720, horizontalSizeClass: .regular)
+        view: trigger(feed, cli: true), width: 940, height: 720, horizontalSizeClass: .regular)
       defer { screen.close() }
       try await screen.activate("composer-subagents")
       await screen.settle(.milliseconds(400))

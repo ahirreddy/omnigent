@@ -2,7 +2,7 @@
   import AppKit
   import Observation
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -26,13 +26,13 @@
     }
 
     private func inboxSource(_ badge: @escaping @MainActor () -> String?) throws
-      -> MacSidebarNavigationSource
+      -> SidebarNavigationSource
     {
       var actions = SidebarActions(sessions: SessionListActions())
       actions.live = SidebarLive(
         row: { _, _ in nil }, counts: { SidebarCounts() }, inboxBadge: badge)
       return try #require(
-        MacSidebarNavigationSource(
+        SidebarNavigationSource(
           .inbox, state: SidebarViewState(list: SessionListViewState(sessions: [])), selection: nil,
           actions: actions))
     }
@@ -106,9 +106,9 @@
     }
 
     private func sessionSource(_ id: String, read: @escaping @MainActor () -> SessionRow)
-      -> MacSidebarSessionSource
+      -> SidebarSessionSource
     {
-      MacSidebarSessionSource(
+      SidebarSessionSource(
         selected: false, drag: .init(id: id, payload: nil, joinsNest: false),
         snapshot: SidebarRowContent(session: row(id, title: id).session),
         live: SidebarLive(
@@ -124,7 +124,7 @@
       func show(_ id: String) {
         let source = sessionSource(id) { row(id, title: live.title) }
         cell.show(
-          source, rich: .init(id: .session(id), content: { AnyView(EmptyView()) }),
+          source, id: .session(id),
           environment: .init())
       }
       parent.update { show("first") }
@@ -153,7 +153,7 @@
       }
       func show() {
         cell.show(
-          source, rich: .init(id: .session("session"), content: { AnyView(EmptyView()) }),
+          source, id: .session("session"),
           environment: .init())
         cell.viewWillDraw()
       }
@@ -189,16 +189,15 @@
             rowReads += 1
             return row("first", title: live.title)
           }
-        }, content: { AnyView(EmptyView()) })
+        })
       let screen = OffscreenWindow(
         MacSidebarTable(
           makeOutline: { _ in
             MacSidebarOutline([
-              .init(id: .navigation(.inbox), destination: .inbox, navigation: inbox) {
-                AnyView(EmptyView())
-              }, session,
+              .init(id: .navigation(.inbox), destination: .inbox, navigation: inbox), session,
             ])
-          }, selection: .constant(nil), rename: { _ in }, delete: {}, cancel: {}),
+          }, selection: .constant(nil), rename: { _ in }, delete: {}, cancel: {}
+        ).makeView(),
         width: 320, height: 180)
       defer { screen.close() }
       let table = try #require(screen.allViews.compactMap { $0 as? NSTableView }.first)
@@ -230,7 +229,7 @@
     func liveAfterReuse() async {
       let old = Live()
       let current = Live()
-      let observer = MacSidebarCellObservation()
+      let observer = SidebarCellObservation()
       var values: [String?] = []
       observer.observe({ old.badge }, apply: { values.append($0) })
       observer.startIfNeeded()
@@ -252,6 +251,44 @@
   }
 
   extension MacSidebarCellObservationTests {
+    @Test("A subscription keeps its latest value on rebind and skips unchanged live rows")
+    func retainedLiveFeed() async {
+      let live = Live()
+      let feed = SidebarSessionFeed()
+      var reads = 0
+      var first: [String] = []
+      var second: [String] = []
+      let source = sessionSource("session") {
+        reads += 1
+        _ = live.badge
+        return row("session", title: live.title)
+      }
+      feed.follow(source) { first.append($0.session.title) }
+      feed.startIfNeeded()
+      #expect(first == ["session", "Active"])
+      feed.follow(source) { second.append($0.session.title) }
+      feed.startIfNeeded()
+      #expect(second == ["Active"] && reads == 1)
+
+      live.badge = "another session changed"
+      for _ in 0..<120 where reads < 2 { await Task.yield() }
+      #expect(reads == 2 && second == ["Active"])
+      live.title = "Renamed"
+      for _ in 0..<120 where second.count < 2 { await Task.yield() }
+      #expect(second == ["Active", "Renamed"])
+      #expect(first == ["session", "Active"])
+
+      var replacement = source
+      replacement.account = "other"
+      live.title = "New account"
+      var switched: [String] = []
+      feed.follow(replacement) { switched.append($0.session.title) }
+      #expect(switched == ["session"])
+      feed.startIfNeeded()
+      #expect(switched == ["session", "New account"])
+      feed.cancel()
+    }
+
     private final class SessionBindings {
       var sessions = ["one", "two", "three"].map { SessionSummary(id: $0, title: $0) }
       var bindings: [String] = []
@@ -276,7 +313,7 @@
           session: {
             fixture.bindings.append(session.id)
             let actions = SessionListActions(setPinned: { _, _ in fixture.pinnedFrom = inbox })
-            return MacSidebarSessionSource(
+            return SidebarSessionSource(
               selected: session.id == selected,
               drag: .init(id: session.id, payload: nil, joinsNest: false),
               snapshot: .init(session: session), live: nil,
@@ -287,7 +324,7 @@
                 }
                 return face
               }, drop: { _, _ in false })
-          }, content: { AnyView(EmptyView()) })
+          })
       }
       return MacSidebarTable(
         makeOutline: { _ in MacSidebarOutline(rows) }, selection: .constant(selection),
@@ -304,7 +341,8 @@
     )
     func retainedSessionBindings() async throws {
       let fixture = SessionBindings()
-      let screen = OffscreenWindow(list(fixture, inbox: 0, selected: nil), width: 320, height: 300)
+      let view = list(fixture, inbox: 0, selected: nil).makeView()
+      let screen = OffscreenWindow(view, width: 320, height: 300)
       defer { screen.close() }
       await screen.settleTasks()
       let table = try #require(screen.allViews.compactMap { $0 as? MacSidebarListView }.first)
@@ -313,10 +351,11 @@
       let pin = try #require(first.face.accessibilityCustomActions()?.first { $0.name == "Pin" })
       func update(inbox: Int, selected: String?) async -> Set<String> {
         fixture.bindings.removeAll()
-        screen.host.rootView = list(fixture, inbox: inbox, selected: selected)
+        view.apply(list(fixture, inbox: inbox, selected: selected), in: .init())
         await screen.settleTasks()
         return Set(fixture.bindings)
       }
+      #expect(await update(inbox: 0, selected: nil).isEmpty)
       #expect(await update(inbox: 1, selected: nil).isEmpty)
       #expect(await update(inbox: 1, selected: "two") == ["two"])
       #expect(await update(inbox: 2, selected: "three") == ["two", "three"])

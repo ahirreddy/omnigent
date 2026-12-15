@@ -1,7 +1,7 @@
 #if os(iOS)
   import Observation
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   import UIKit
 
@@ -14,7 +14,7 @@
     func discloseFamily(width: Int) async throws {
       let live = FamilySidebar()
       let window = try InProcessWindow(
-        live,
+        view: SidebarHarness { live.sidebar },
         width: CGFloat(width), horizontalSizeClass: width == 393 ? .compact : .regular)
       defer { window.close() }
       await window.settle()
@@ -33,23 +33,36 @@
         ])
       #expect(live.model.selection == .session("solo"))
       #expect(window.shows("session-row-coord"))
-      let list = try #require(window.views(UICollectionView.self).first)
+      let list = try #require(
+        window.views(UITableView.self).first { $0.delegate is MobileAllSessionsController })
       let sessions = list.numberOfSections - 1
-      #expect(list.numberOfItems(inSection: sessions) == 2)
+      #expect(list.numberOfRows(inSection: sessions) == 2)
       #expect(!window.shows("session-row-impl"))
       #expect(try window.value(of: toggle) == "Collapsed")
       button.sendActions(for: .primaryActionTriggered)
       await window.settle()
-      #expect(list.numberOfItems(inSection: sessions) > 2)
+      #expect(list.numberOfRows(inSection: sessions) > 2)
       #expect(live.model.state.collapsedFamilies.isEmpty)
       #expect(live.model.selection == .session("solo"))
       #expect(window.shows("session-row-impl"))
+
+      try await window.activate(toggle)
+      live.model.state.display.groupBy = .status
+      live.model.state.list.unreadIds = ["impl"]
+      await window.settle()
+      #expect(try window.value(of: toggle) == "Collapsed")
+      live.model.state.list.unreadIds = []
+      await window.settle()
+      #expect(!window.shows("session-row-impl"))
+      #expect(try window.value(of: toggle) == "Collapsed")
+      try await window.activate(toggle)
+      #expect(window.shows("session-row-impl"))
     }
 
-    private struct FamilySidebar: View {
+    private struct FamilySidebar {
       let model = FamilyState()
 
-      var body: some View {
+      var sidebar: SidebarView {
         var actions = SidebarActions(sessions: .init())
         actions.setFamilyCollapsed = { key, collapsed in
           if collapsed {
@@ -60,7 +73,7 @@
         }
         return SidebarView(
           state: model.state,
-          selection: Binding(get: { model.selection }, set: { model.selection = $0 }),
+          selection: NativeValue(get: { model.selection }, set: { model.selection = $0 }),
           searchText: .constant(""), actions: actions)
       }
     }
@@ -75,10 +88,10 @@
       var info = SessionRowInfo()
       info.goal = .init(objective: "Run the checks", status: "active")
       var row = makeRow(session, info: info)
-      var environment = EnvironmentValues()
-      environment.defaultMinListRowHeight = 66
+      var environment = NativeViewContext()
+      environment.dynamicTypeSize = .init(.accessibilityLarge)
       let face = MobileSessionFaceView()
-      func show(_ family: SessionRowFamily, _ direction: LayoutDirection) {
+      func show(_ family: SessionRowFamily, _ direction: InterfaceDirection) {
         row.family = family
         environment.layoutDirection = direction
         face.show(
@@ -91,7 +104,8 @@
       show(.nested(continues: false), .leftToRight)
       let layer = try #require(face.layer.sublayers?.compactMap { $0 as? CAShapeLayer }.first)
       let last = try #require(layer.path?.boundingBoxOfPath)
-      let beyond = (environment.defaultMinListRowHeight - face.bounds.height) / 2
+      let rowHeight = max(44, environment.font(.body).lineHeight + 18)
+      let beyond = max(0, (rowHeight - face.bounds.height) / 2)
       #expect(abs(last.minY + beyond) < 0.1)
       #expect(abs(last.maxY - face.title.convert(face.title.bounds, to: face).midY) < 0.1)
       #expect(abs(last.minX - SessionFamilyMetrics.connectorX) < 0.1)

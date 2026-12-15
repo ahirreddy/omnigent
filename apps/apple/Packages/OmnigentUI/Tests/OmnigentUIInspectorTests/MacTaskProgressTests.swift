@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -22,7 +22,8 @@
         TasksPanel(
           content: TasksPanelContent(
             state: .loaded(state), perform: { _, _ in }, stop: {}, continuePlan: {},
-            showInChat: { _ in }, retry: {}, shown: {})), width: 420, height: 400)
+            showInChat: { _ in }, retry: {}, shown: {})
+        ).makeView(), width: 420, height: 400)
       defer { screen.close() }
       let strip = try #require(screen.allViews.compactMap { $0 as? MacTaskProgressView }.first)
       let button = strip.buttons[44]
@@ -52,11 +53,9 @@
       var actions = WorkflowDetailActions()
       actions.openTask = { calls.append("\($0) \($1)") }
       actions.taskAction = { calls.append("\($0) \($1) \($2.rawValue)") }
-      var direction = LayoutDirection.leftToRight
-      func page() -> some View {
-        WorkflowRunStrip(run: run, actions: actions).environment(\.layoutDirection, direction)
-      }
-      let screen = OffscreenWindow(page(), width: 240, height: 80)
+      var context = NativeViewContext()
+      let host = WorkflowRunStrip(run: run, actions: actions).makeView(in: context)
+      let screen = OffscreenWindow(host, width: 240, height: 80)
       defer { screen.close() }
       let strip = try #require(screen.allViews.compactMap { $0 as? MacTaskProgressView }.first)
       let button = strip.buttons[0]
@@ -68,8 +67,8 @@
       run.id = "replacement"
       run.sessionID = "second"
       run.steps[1].action = TaskMenuItem(kind: .retry, title: "Retry")
-      direction = .rightToLeft
-      screen.host.rootView = page()
+      context.layoutDirection = .rightToLeft
+      WorkflowRunStrip(run: run, actions: actions).update(host, in: context)
       screen.settle()
       #expect(strip.buttons[1] === button)
       #expect(screen.window.firstResponder === button)

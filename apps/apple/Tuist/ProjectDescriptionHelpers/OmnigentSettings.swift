@@ -51,7 +51,6 @@ public enum Omnigent {
         "DEVELOPMENT_TEAM": .string(developmentTeam),
         "MARKETING_VERSION": .string(marketingVersion),
         "CURRENT_PROJECT_VERSION": .string(buildNumber),
-        "ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS": "YES",
       ]) { _, new in new },
       configurations: [
         .debug(
@@ -92,6 +91,9 @@ public enum Omnigent {
     .settings(
       base: [
         "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
+        // The shared icon needs no generated accessors or UI framework extensions.
+        "ASSETCATALOG_COMPILER_GENERATE_ASSET_SYMBOLS": "NO",
+        "ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS": "NO",
         // The apps have no asset catalog with an AccentColor: the accent is the theme's, set
         // with `.tint` at the root. Naming one only warns that it is missing.
         "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": "",

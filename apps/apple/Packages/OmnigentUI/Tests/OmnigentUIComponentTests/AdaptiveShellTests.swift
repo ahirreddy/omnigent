@@ -2,11 +2,40 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
+  import Observation
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
+
+  @MainActor
+  func titledShell(_ view: NSView, width: CGFloat, height: CGFloat = 700) -> OffscreenWindow<NSView>
+  {
+    let screen = OffscreenWindow(view, width: width, height: height)
+    let frame = screen.window.frame
+    screen.window.contentView = nil
+    screen.window.styleMask = [.titled, .resizable, .fullSizeContentView]
+    screen.window.setFrame(frame, display: false)
+    screen.window.contentView = screen.host
+    screen.settle(0.5)
+    return screen
+  }
+
+  extension OffscreenWindow where Content == NSView {
+    var visibleToolbarControls: [NSView] {
+      var pending = (window.toolbar?.visibleItems ?? []).compactMap(\.view)
+      var controls = [NSView]()
+      while let view = pending.popLast() {
+        guard !view.isHiddenOrHasHiddenAncestor, !view.visibleRect.isEmpty else { continue }
+        controls.append(view)
+        pending.append(contentsOf: view.subviews)
+      }
+      return controls.sorted {
+        $0.convert($0.bounds, to: host).minX < $1.convert($1.bounds, to: host).minX
+      }
+    }
+  }
 
   /// The trailing items a detail reports, changed from the test, and how often the shell built
   /// its detail.
@@ -15,51 +44,56 @@
   private final class ReportedItems {
     var count: Int?
     @ObservationIgnored var detailBuilds = 0
+    let changes = NativeObservation()
   }
 
-  /// Reports the trailing items the test set, without the shell's harness rendering for it.
-  private struct ReportsTrailingItems: ViewModifier {
-    let fixed: Int?
-    let items: ReportedItems?
-
-    func body(content: Content) -> some View {
-      content.preference(key: TitlebarTrailingItems.self, value: items.map(\.count) ?? fixed)
-    }
-  }
-
-  private struct ShellHarness: View {
+  @MainActor
+  private struct ShellHarness {
     let spy: SidebarSpy
     var tabs: (state: TabsState, actions: TabActions)?
     var toggle: SidebarToggle?
-    var sizeClass: UserInterfaceSizeClass?
+    var width: LayoutWidth = .regular
     var trailingItems: Int?
     var items: ReportedItems?
 
-    var body: some View {
-      AppShell(
-        sidebar: spy.state, selection: Binding(get: { spy.selection }, set: { spy.selection = $0 }),
-        searchText: Binding(get: { spy.search }, set: { spy.search = $0 }), actions: spy.actions,
-        tabs: tabs, detail: detail
-      )
-      .environment(\.sidebarToggle, toggle)
-      .environment(\.horizontalSizeClass, sizeClass)
+    func makeView() -> NSView {
+      var context = NativeViewContext()
+      context.sidebarToggle = toggle
+      context.layoutWidth = width
+      let shell = AppShell(
+        sidebar: spy.state,
+        selection: NativeValue(get: { spy.selection }, set: { spy.selection = $0 }),
+        searchText: NativeValue(get: { spy.search }, set: { spy.search = $0 }),
+        actions: spy.actions,
+        tabs: tabs, detail: detail)
+      return shell.makeView(in: context)
     }
 
-    private func detail(_ destination: SidebarDestination?) -> some View {
-      items?.detailBuilds += 1
-      return Text("detail of \(destination.map { "\($0)" } ?? "nothing")")
-        .modifier(ReportsTrailingItems(fixed: trailingItems, items: items))
+    private func detail(_ destination: SidebarDestination?, _ context: NativeViewContext) -> NSView
+    {
+      if let items {
+        items.detailBuilds += 1
+        let report = context.titlebarTrailingItems
+        items.changes.bind { [weak items] in
+          items?.count
+        } update: {
+          report?($0)
+        }
+      } else {
+        context.titlebarTrailingItems?(trailingItems)
+      }
+      return NSTextField(labelWithString: "detail of \(destination.map { "\($0)" } ?? "nothing")")
     }
   }
 
   @Suite("Adaptive: the window's shell", .serialized)
   @MainActor
   struct AdaptiveShellTests {
-    func shell(_ harness: some View, width: CGFloat = 1_100) -> OffscreenWindow<AnyView> {
-      OffscreenWindow(AnyView(harness), width: width, height: 700)
+    private func shell(_ harness: ShellHarness, width: CGFloat = 1_100) -> OffscreenWindow<NSView> {
+      OffscreenWindow(harness.makeView(), width: width, height: 700)
     }
 
-    private func item(_ screen: OffscreenWindow<AnyView>) -> [NSSplitViewItem] {
+    private func item(_ screen: OffscreenWindow<NSView>) -> [NSSplitViewItem] {
       let split = screen.allViews.lazy.compactMap { $0 as? NSSplitView }.first
       return (split?.delegate as? NSSplitViewController)?.splitViewItems ?? []
     }
@@ -89,17 +123,13 @@
 
     @Test("The toolbar's sidebar button hides the sidebar, and shows it again")
     func toolbarButtonHidesSidebar() async throws {
-      // Titled from the start: SwiftUI adds its button to a window that has a titlebar then.
       let screen = OffscreenWindow(
-        AnyView(ShellHarness(spy: SidebarSpy(SidebarFixture.state))), width: 1_100, height: 700,
-        styleMask: [.titled, .resizable, .fullSizeContentView], sceneBridging: [.toolbars, .title])
+        ShellHarness(spy: SidebarSpy(SidebarFixture.state)).makeView(), width: 1_100, height: 700,
+        styleMask: [.titled, .resizable, .fullSizeContentView])
       defer { screen.close() }
       let sidebar = try #require(item(screen).first)
-      // SwiftUI's own button: it sets the split view's visibility binding, not the item.
       let button = {
-        toolbarItems(screen).first {
-          $0.itemIdentifier.rawValue == "com.apple.SwiftUI.navigationSplitView.toggleSidebar"
-        }
+        toolbarItems(screen).first { $0.itemIdentifier.rawValue == "workspace.sidebar" }
       }
       // The toolbar places its items in the first layout pass after the window has them.
       screen.window.setContentSize(CGSize(width: 1_100, height: 701))
@@ -119,12 +149,14 @@
       defer { screen.close() }
       let detail = try #require(item(screen).last)
       #expect(!detail.automaticallyAdjustsSafeAreaInsets)
-      // Its marker view in the column takes no clicks.
-      let marker = try #require(
-        screen.allViews.first {
-          String(reflecting: Swift.type(of: $0)).contains("DetailBesideSidebar")
-        })
-      #expect(marker.hitTest(.zero) == nil)
+      let list = try #require(item(screen).first?.viewController.view)
+      let page = detail.viewController.view
+      let leading = list.convert(list.bounds, to: screen.host)
+      let trailing = page.convert(page.bounds, to: screen.host)
+      #expect(trailing.width > 0 && trailing.minX >= leading.maxX)
+      let tracker = try #require(
+        screen.allViews.compactMap { $0 as? LeadingEdgePointerTracker }.first)
+      #expect(tracker.hitTest(.zero) == nil)
     }
 
     @Test("A toggle with no shell does nothing, and toggling flips between shown and hidden")
@@ -136,21 +168,20 @@
     }
 
     /// A window with a titlebar, so the shell's toolbar has somewhere to go.
-    func titled(_ harness: some View, width: CGFloat = 1_100) -> OffscreenWindow<AnyView> {
-      let screen = shell(harness, width: width)
-      screen.window.contentView = nil
-      screen.window.styleMask = [.titled, .resizable, .fullSizeContentView]
-      screen.host.sceneBridgingOptions = [.toolbars, .title]
-      screen.window.contentView = screen.host
-      screen.settle(0.5)
-      return screen
+    private func titled(_ harness: ShellHarness, width: CGFloat = 1_100) -> OffscreenWindow<NSView>
+    {
+      titled(harness.makeView(), width: width)
+    }
+
+    func titled(_ view: NSView, width: CGFloat = 1_100) -> OffscreenWindow<NSView> {
+      titledShell(view, width: width)
     }
 
     private func tabs() -> (state: TabsState, actions: TabActions) {
       (TabsState(tabs: [TabFixture.tab("a")], selectedID: "a"), TabSpy().actions)
     }
 
-    func toolbarItems(_ screen: OffscreenWindow<AnyView>) -> [NSToolbarItem] {
+    func toolbarItems(_ screen: OffscreenWindow<NSView>) -> [NSToolbarItem] {
       screen.window.toolbar?.items ?? []
     }
 
@@ -160,37 +191,41 @@
       let screen = titled(ShellHarness(spy: spy, tabs: tabs(), trailingItems: 2))
       defer { screen.close() }
       let items = toolbarItems(screen)
-      // The strip, a flexible space and the controls.
-      #expect(items.count == 3)
-      #expect(items.compactMap(\.view).count == 2)
+      #expect(
+        items.map(\.itemIdentifier.rawValue).filter { $0.hasPrefix("workspace.") }
+          == ["workspace.sidebar", "workspace.separator", "workspace.tabs", "workspace.controls"])
+      #expect(items.first { $0.itemIdentifier.rawValue == "workspace.tabs" }?.view != nil)
+      #expect(items.first { $0.itemIdentifier.rawValue == "workspace.controls" }?.view != nil)
       #expect(try screen.shows("detail of nothing"))
     }
 
     @Test("The strip takes the detail's width less what the screen says sits beside it")
-    func stripWidth() throws {
-      func stripWidth(trailingItems: Int?, windowWidth: CGFloat = 1_100) throws -> CGFloat {
+    func stripWidth() async throws {
+      func stripWidth(trailingItems: Int?, windowWidth: CGFloat = 1_100) async throws -> CGFloat {
         let spy = SidebarSpy(SidebarFixture.state)
         let screen = titled(
           ShellHarness(spy: spy, tabs: tabs(), trailingItems: trailingItems), width: windowWidth)
         defer { screen.close() }
-        let view = try #require(toolbarItems(screen).first?.view)
-        return try #require(view.subviews.first).frame.width
+        let view = try #require(
+          toolbarItems(screen).first { $0.itemIdentifier.rawValue == "workspace.tabs" }?.view)
+        await screen.settleTasks()
+        return view.fittingSize.width
       }
       // A screen that doesn't report its items gets room for all of them.
-      let reported = try stripWidth(trailingItems: 2)
-      let reserved = try stripWidth(trailingItems: nil)
+      let reported = try await stripWidth(trailingItems: 2)
+      let reserved = try await stripWidth(trailingItems: nil)
       #expect(
         reported - reserved == TitlebarMetrics.trailingReserve
           - TitlebarMetrics.trailingWidth(items: 2)
       )
       // In a tight window it stops shrinking, and the toolbar folds trailing items instead.
-      let tight = try stripWidth(trailingItems: nil, windowWidth: 600)
-      let tighter = try stripWidth(trailingItems: nil, windowWidth: 560)
+      let tight = try await stripWidth(trailingItems: nil, windowWidth: 600)
+      let tighter = try await stripWidth(trailingItems: nil, windowWidth: 560)
       #expect(tight == tighter)
     }
 
     @Test("A tab with other trailing items resizes the strip without rendering the shell again")
-    func trailingItemsResizeOnlyTheStrip() throws {
+    func trailingItemsResizeOnlyTheStrip() async throws {
       let items = ReportedItems()
       items.count = 2
       let screen = titled(
@@ -198,14 +233,15 @@
       defer { screen.close() }
       // The detail column is measured again, at the window's new width.
       screen.window.setContentSize(CGSize(width: 1_200, height: 700))
-      screen.settle(0.5)
-      let strip = try #require(toolbarItems(screen).first?.view)
+      await screen.settleTasks()
+      let strip = try #require(
+        toolbarItems(screen).first { $0.itemIdentifier.rawValue == "workspace.tabs" }?.view)
       let reported = strip.fittingSize.width
       let builds = items.detailBuilds
 
       // What switching from a conversation to a terminal or a web page does.
       items.count = nil
-      screen.settle(0.5)
+      await screen.settleTasks()
 
       let itemsWidth = TitlebarMetrics.trailingWidth(items: 2)
       #expect(reported - strip.fittingSize.width == TitlebarMetrics.trailingReserve - itemsWidth)
@@ -215,18 +251,22 @@
     @Test("A compact window puts a Tabs button in the bar instead of the strip")
     func compactTabs() throws {
       let spy = SidebarSpy(SidebarFixture.state)
-      let screen = titled(ShellHarness(spy: spy, tabs: tabs(), sizeClass: .compact), width: 500)
+      let screen = titled(ShellHarness(spy: spy, tabs: tabs(), width: .compact), width: 500)
       defer { screen.close() }
-      #expect(toolbarItems(screen).count == 1)
+      let ids = toolbarItems(screen).map(\.itemIdentifier.rawValue)
+      #expect(ids.contains("workspace.controls"))
+      #expect(!ids.contains("workspace.tabs"))
       #expect(try screen.shows("detail of nothing"))
     }
 
-    @Test("Without tabs the bar is empty")
+    @Test("Without tabs the bar keeps its sidebar toggle and omits tab controls")
     func noTabs() {
       let spy = SidebarSpy(SidebarFixture.state)
       let screen = titled(ShellHarness(spy: spy))
       defer { screen.close() }
-      #expect(toolbarItems(screen).compactMap(\.view).isEmpty)
+      let ids = toolbarItems(screen).map(\.itemIdentifier.rawValue)
+      #expect(ids.contains("workspace.sidebar"))
+      #expect(!ids.contains("workspace.tabs") && !ids.contains("workspace.controls"))
     }
 
     @Test("A collapsed sidebar peeks when the pointer rests on the window's edge")
@@ -238,7 +278,7 @@
       toggle()
       screen.settle(0.3)
       let tracker = try #require(
-        screen.allViews.first { String(describing: Swift.type(of: $0)).contains("TrackingView") })
+        screen.allViews.first { $0 is LeadingEdgePointerTracker })
       let edge = try #require(
         NSEvent.mouseEvent(
           with: .mouseMoved, location: CGPoint(x: 2, y: 100), modifierFlags: [],
@@ -251,7 +291,8 @@
       #expect(try await screen.waitUntil { try sidebarRows() > rowsBefore })
       screen.settle(0.3)
       let peekMarker = screen.allViews.contains {
-        $0.frame.width == SidebarPeekOverlay<EmptyView>.panelWidth
+        $0.accessibilityIdentifier() == "sidebar-peek" && !$0.isHidden
+          && $0.frame.width == AppShellMetrics.sidebarIdealWidth
       }
       #expect(peekMarker)
     }

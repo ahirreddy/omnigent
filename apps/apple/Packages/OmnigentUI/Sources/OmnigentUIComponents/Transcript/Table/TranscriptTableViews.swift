@@ -1,7 +1,6 @@
 #if os(macOS)
   import AppKit
   import QuartzCore
-  import SwiftUI
 
   /// The table transcript's clip view: AppKit asks it to constrain every bounds change, scrolls
   /// included, so the controller measures the rows a scroll is about to show before they show,
@@ -27,15 +26,12 @@
     }
   }
 
-  /// The table transcript's scroll view: it tells the controller about wheel and trackpad
-  /// events, which are the reader's scrolls, before it scrolls for them. Overriding
-  /// `scrollWheel` keeps it out of responsive scrolling, as SwiftUI's scroll view is: that
-  /// scrolls a gesture on its own thread from the window's event queue. A gesture that began
-  /// here stays here as code blocks and tables that scroll sideways pass under the pointer.
+  /// Overriding `scrollWheel` keeps responsive scrolling from bypassing gesture routing.
+  /// A gesture that starts on the transcript stays there as code blocks and tables with
+  /// horizontal scrollers pass under the pointer.
   final class TranscriptTableScrollView: NSScrollView, RoutedScroller {
     weak var owner: TranscriptTableController?
-    /// The soft edges under the bars: rows fade out as they pass under them, as SwiftUI's soft
-    /// scroll edge effect fades the stack's.
+    /// Rows fade as they pass beneath the bars.
     let edgeMask = CAGradientLayer()
 
     override func reflectScrolledClipView(_ clipView: NSClipView) {
@@ -59,9 +55,8 @@
       super.scrollWheel(with: event)
     }
 
-    /// The transcript fills what SwiftUI gives it; its size never follows its content. AppKit
-    /// invalidates it as the rows' height or the scrollers change, which would have SwiftUI lay
-    /// the whole window out again on a scroll's every step.
+    /// The parent sets the viewport size. Propagating row and scroller size changes would
+    /// trigger window layout during scrolling.
     override func invalidateIntrinsicContentSize() {}
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {

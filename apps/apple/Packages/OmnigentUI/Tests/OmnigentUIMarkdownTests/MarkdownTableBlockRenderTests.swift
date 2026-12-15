@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -23,10 +23,13 @@
 
     @Test(
       "a table paints a full-width card, inset grid and shaded header",
-      arguments: [ColorScheme.light, .dark])
-    func cardAndGrid(scheme: ColorScheme) throws {
+      arguments: [InterfaceScheme.light, .dark])
+    func cardAndGrid(scheme: InterfaceScheme) throws {
       let rendered = try RenderSupport.render(
-        MarkdownView(Self.reply).padding(), width: 720, scheme: scheme, layout: .regular)
+        width: 720, scheme: scheme, layout: .regular
+      ) { context in
+        NativeStack(insets: .init(16), views: [MarkdownView(Self.reply).makeView(in: context)])
+      }
       try RenderSupport.write(
         rendered, name: "markdown-table-\(scheme == .dark ? "dark" : "light")")
       let image = rendered.image
@@ -53,15 +56,20 @@
 
     @Test("The expanded table keeps its actions available above the two-axis scroll area")
     func expandedScroll() throws {
-      var closed = false
       let wide = AttributedString(String(repeating: "Column ", count: 12))
       let table = MarkdownTable(
         header: [wide, wide, wide],
         rows: (0..<30).map { [AttributedString("Entry \($0)"), "Middle", "Last"] },
         alignments: [.leading, .center, .trailing])
       let window = OffscreenWindow(
-        ExpandedTable(table: table) { closed = true }, width: 420, height: 260)
+        MarkdownTableBlock(table: table).makeView(in: .init()), width: 420, height: 260)
       defer { window.close() }
+      let expand = try #require(
+        window.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "markdown.table.expand"
+        })
+      try window.click(expand)
+      try #require(window.activeWindow is MacExpandedMarkdownTable)
       let scroll = try #require(
         window.allViews.compactMap { $0 as? NSScrollView }.first {
           guard let document = $0.documentView else { return false }
@@ -69,7 +77,7 @@
             && document.frame.height > $0.contentView.bounds.height + 100
         })
       let copy = try #require(
-        window.allViews.compactMap { $0 as? NSPopUpButton }.first {
+        window.allViews.compactMap { $0 as? NSButton }.first {
           $0.accessibilityIdentifier() == "markdown.table.copy"
         })
       let toolbarFrame = copy.convert(copy.bounds, to: nil)
@@ -78,8 +86,12 @@
       window.settle()
       #expect(scroll.contentView.bounds.minX > 70 && scroll.contentView.bounds.minY > 100)
       #expect(copy.convert(copy.bounds, to: nil) == toolbarFrame)
-      try window.clickControl(at: window.controlFrames.count - 1)
-      #expect(closed)
+      let done = try #require(
+        window.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "markdown.table.done"
+        })
+      try window.click(done)
+      #expect(window.window === window.activeWindow)
     }
 
     @Test(
@@ -98,7 +110,7 @@
         return
       }
       #expect(MacMarkdownTable.supports(table))
-      // A separate file citation requires the hosted grid even with an explicit web link.
+      // A separate file citation requires the row to resolve workspace links.
       guard case .paragraph(let citation)? = MarkdownParser.parse("`Sources/Report.swift`").first
       else {
         Issue.record("Expected a file citation")
@@ -109,11 +121,10 @@
       let root = TranscriptTableBlockRoot(
         block: .table(table), width: 735, environment: TranscriptTableEnvironment(),
         gridMeasurement: MacMarkdownTable.Measurement())
-      let screen = OffscreenWindow(root, width: 735, height: 750)
+      let screen = OffscreenWindow(root.makeView(reusing: nil), width: 735, height: 750)
       defer { screen.close() }
       for width: CGFloat in [735, 510, 890] {
         screen.window.setContentSize(CGSize(width: width, height: 750))
-        screen.host.rootView.width = width
         screen.settle()
         if width == 510 {
           let scroll = try #require(

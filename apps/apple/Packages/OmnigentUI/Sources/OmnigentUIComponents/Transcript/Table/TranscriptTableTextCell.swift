@@ -1,12 +1,9 @@
 #if os(macOS)
   import AppKit
   import OmnigentPlatform
-  import SwiftUI
 
-  /// A cell that draws a settled message in AppKit: its markdown as TextKit text
-  /// (``MessageTextContentView``, laid out once per width and kept), a user's bubble, and the
-  /// actions that hover reveals. Its height comes from the text's measurement, with no SwiftUI
-  /// pass.
+  /// An AppKit message cell with TextKit runs, a prompt bubble and hover actions.
+  /// The row height comes from the measured runs, blocks and accessories.
   final class TranscriptTableTextCell: NSView, TranscriptTableCell {
     private(set) var shown: TranscriptTableShown?
     private(set) var kind: TranscriptTableCellKind?
@@ -19,7 +16,7 @@
     private(set) var message: TranscriptTableTextMessage?
     /// One view per run of text blocks, top to bottom.
     var runs: [TranscriptTableTextRun] = []
-    /// One hosting view per part beside the text, top to bottom.
+    /// Accessory views in display order.
     private(set) var accessoryViews: [any TranscriptTableAccessorySurface] = []
     /// The runs shown as live text views.
     var texts: [MessageTextContentView] {
@@ -31,11 +28,13 @@
     let bubbleView = TranscriptTableBubbleView()
     var workedLabel: NSTextField?
     var actionsView: TranscriptMessageActionsView?
+    var awaitingPrompt: TranscriptAwaitingPrompt?
+    var submissionChanges: NativeObservation?
     /// Where the actions' row starts (under the text, or on the "Worked for" line) and ends.
     var actionsTop: CGFloat = 0
     var actionsLineHeight: CGFloat = 0
     var actionsTrailing: CGFloat = 0
-    /// The message's own frame, as its SwiftUI row lays it out.
+    /// The message rectangle inside the cell.
     var contentFrame: CGRect = .zero
     /// A shared session author's initials beside their prompt, made once one shows.
     var avatarView: TranscriptTableAvatarView?
@@ -93,7 +92,8 @@
           ?? TranscriptTableTextMessage.make(
             row, ramp: style.ramp, expandsPrompt: folds.isExpanded(row.id, isLive: false),
             expandsOrigin: folds.isExpanded(SessionOrigin.disclosureKey(row.id), isLive: false),
-            commands: style.promptCommands, attachmentOnlyAnswers: style.usesNativeTableGrid),
+            commands: style.promptCommands, attachmentOnlyAnswers: style.usesNativeTableGrid,
+            awaitingPrompts: style.usesNativeTableGrid),
         let textStyle = style.style
       else {
         releaseContent()
@@ -128,7 +128,7 @@
       }
       let previous = height
       height = layOutContent(metrics: metrics, textWidth: textWidth, message: message)
-      refreshActions()
+      configureActions(for: message.row)
       showFlash(style.environment.values?.transcriptFocus?.flashedRowID)
       if isRestyle, abs(previous - height) >= 0.5 { idealSizeChanged?(self) }
     }
@@ -154,10 +154,8 @@
       return documents
     }
 
-    /// Shows `pieces` laid out `width` wide. A text run shows as a raster drawn ahead when the
-    /// surface draws runs ahead and one is kept, else as a live view borrowed from
-    /// ``MessageTextViews`` (and drawn ahead for next time); a block is hosted. Views that
-    /// already show a piece stay.
+    /// Retains matching runs and blocks across updates. For new text, use a cached raster
+    /// when available or borrow a live view from ``MessageTextViews``.
     func adopt(
       _ pieces: [MessageTextPiece], documents: [Int: MessageTextDocument], width: CGFloat
     ) {
@@ -223,7 +221,7 @@
       view.removeFromSuperview()
     }
 
-    /// A hosted block took another height: the cell lays out again and tells the table.
+    /// Relays a block’s height change to the table after laying the message out again.
     func blockSizeChanged() {
       guard let message, let laidOut, !isLayingOut else { return }
       isLayingOut = true
@@ -235,10 +233,8 @@
       if abs(previous - height) >= 0.5 { idealSizeChanged?(self) }
     }
 
-    /// A live text view's or a hosted piece's height changed by itself (a code block's Wrap
-    /// turned, a part opened): the cell lays out again on the next pass and tells the table.
-    /// AppKit's own calls while the cell shows or lays out change nothing it isn't laying out
-    /// already.
+    /// Coalesce wrap and disclosure changes into the next layout pass. Invalidations during
+    /// layout already contribute to the current measurement.
     override func invalidateIntrinsicContentSize() {
       guard !isLayingOut, !awaitsLayout, message != nil else { return }
       awaitsLayout = true
@@ -260,8 +256,7 @@
       }
     }
 
-    /// The reader opened a message from another session, or collapsed it again; the choice is
-    /// kept where the SwiftUI row keeps it.
+    /// Save the disclosure choice by message ID so it survives cell reuse.
     func toggleOrigin() {
       guard let message, let fold = message.originFold else { return }
       folds.setExpanded(fold == .collapsed, for: SessionOrigin.disclosureKey(message.row.id))

@@ -1,16 +1,17 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
-  struct MacPolicyTable: NSViewRepresentable {
+  struct MacPolicyTable: NativeControlConfiguration {
     let rows: [ServerSettingRow]
     let setEnabled: (@MainActor (ServerSettingRow, Bool) -> Void)?
     let remove: (@MainActor (ServerSettingRow) -> Void)?
     let requestRemoval: @MainActor (PolicyRemoval) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
-    func makeNSView(context: Context) -> NSScrollView { context.coordinator.scroll }
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
+    typealias Control = NSScrollView
+    func makeControl(context: Context) -> NSScrollView { context.coordinator.scroll }
+    func refresh(_ scroll: NSScrollView, context: Context) {
       context.coordinator.update(
         self, enabled: context.environment.isEnabled,
         rightToLeft: context.environment.layoutDirection == .rightToLeft)

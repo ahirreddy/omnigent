@@ -35,6 +35,36 @@
       #expect(await eventually { controller.visibleText().contains("seeded screen") })
     }
 
+    @Test("Chat can read the queued prompt before Terminal opens without resizing the host")
+    func queueBeforeTheFirstSize() async throws {
+      let connection = EchoTerminalConnection(prompt: "ready")
+      let controller = try TerminalSurfaceController(connection: connection)
+      controller.render(.resetScreen)
+      let prompt = "\u{1b}[18;1H❯ queued input\r\nctrl+x ctrl+s to send now"
+      controller.render(.bytes(Array(prompt.utf8)))
+      #expect(controller.styledScreenTail() == nil)
+      let screen = try #require(controller.styledScreenTailForQueue())
+      #expect(screen.contains("queued input"))
+      #expect(screen.contains("ctrl+x ctrl+s to send now"))
+      controller.render(.bytes(Array("\r\nnext line".utf8)))
+      let updated = try #require(controller.styledScreenTailForQueue())
+      #expect(updated.contains("next line"))
+      #expect(await eventually { controller.visibleText().contains(connection.prompt) })
+      #expect(controller.gridSize == nil)
+      #expect(connection.sizes.isEmpty)
+      #expect(connection.received.isEmpty)
+
+      controller.resize(points: CGSize(width: 960, height: 640), scale: 2)
+      let grid = try #require(controller.gridSize)
+      let mounted = try #require(controller.styledScreenTailForQueue())
+      #expect(mounted.contains("queued input"))
+      #expect(mounted == controller.styledScreenTail())
+      #expect(connection.sizes == [grid])
+      #expect(connection.received.isEmpty)
+      connection.simulateDrop()
+      #expect(controller.styledScreenTailForQueue() == nil)
+    }
+
     @Test("a surface that never gets a size parses its output rather than hold it without end")
     func outputPastTheHeldLimit() throws {
       let controller = try TerminalSurfaceController(connection: EchoTerminalConnection())

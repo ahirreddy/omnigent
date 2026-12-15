@@ -1,6 +1,6 @@
 #if DEBUG
   import AppKit
-  import SwiftUI
+
   import Testing
 
   #if OMNIGENT_CHROMIUM
@@ -122,16 +122,18 @@
       #expect(window.frame.maxY == top)
     }
 
-    /// Clicks and VoiceOver actions find a SwiftUI window's controls in its own accessibility tree.
-    @Test func aSwiftUIWindowsControlsAreFound() {
+    /// Clicks and VoiceOver actions find an AppKit window's controls in its own accessibility tree.
+    @Test func appKitWindowControlsAreFound() {
       let window = NSWindow(
         contentRect: CGRect(x: 0, y: 0, width: 300, height: 200), styleMask: .titled,
         backing: .buffered, defer: false)
-      window.contentView = NSHostingView(
-        rootView: VStack {
-          Button("Send") {}
-          Toggle("Notify", isOn: .constant(true))
-        }.frame(width: 300, height: 200))
+      let send = NSButton(title: "Send", target: nil, action: nil)
+      send.setAccessibilityLabel("Send")
+      let notify = NSButton(checkboxWithTitle: "Notify", target: nil, action: nil)
+      notify.state = .on
+      let stack = NSStackView(views: [send, notify])
+      stack.orientation = .vertical
+      window.contentView = stack
       window.contentView?.layoutSubtreeIfNeeded()
       ChaosTargets.buildAccessibilityTree()
       RunLoop.main.run(until: Date().addingTimeInterval(0.2))

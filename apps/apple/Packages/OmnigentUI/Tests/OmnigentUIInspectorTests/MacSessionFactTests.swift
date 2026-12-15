@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -17,11 +17,8 @@
           header: SessionHeader(
             id: "facts-session", title: "Test", failureMessage: "Keep this selection"),
           rows: []))
-      struct Contents: View {
-        let model: EditedValue<ConversationViewState>
-        var body: some View { SessionInspectorView(state: model.value) }
-      }
-      let screen = OffscreenWindow(Contents(model: model), width: 320, height: 610)
+      let view = SessionInspectorView(state: model.value).makeView()
+      let screen = OffscreenWindow(view, width: 320, height: 610)
       defer { screen.close() }
       await screen.settleTasks()
       let copy = try #require(screen.allViews.compactMap { $0 as? MacToolCopyButton }.first)
@@ -32,6 +29,7 @@
       #expect(failure.isSelectable)
       #expect(screen.window.makeFirstResponder(copy))
       model.value.header.settings = SessionSettings(harness: "codex", baseModel: "Late model")
+      SessionInspectorView(state: model.value).update(view, in: .init())
       await screen.settleTasks()
       #expect(screen.window.firstResponder === copy)
       #expect(try #require(screen.allViews.compactMap { $0 as? MacToolCopyButton }.first) === copy)
@@ -43,6 +41,7 @@
       let editor = try #require(failure.currentEditor())
       editor.selectedRange = NSRange(location: 5, length: 4)
       model.value.header.status = .running
+      SessionInspectorView(state: model.value).update(view, in: .init())
       await screen.settleTasks()
       #expect(failure.currentEditor() === editor)
       #expect(editor.selectedRange == NSRange(location: 5, length: 4))
@@ -62,9 +61,10 @@
           failureMessage:
             "There were several problems opening one of the remote files. Please try again later."
         ), rows: [])
+      var context = NativeViewContext()
+      context.layoutDirection = .rightToLeft
       let screen = OffscreenWindow(
-        SessionInspectorView(state: state)
-          .environment(\.layoutDirection, .rightToLeft), width: 290, height: 540)
+        SessionInspectorView(state: state).makeView(in: context), width: 290, height: 540)
       defer { screen.close() }
       await screen.settleTasks()
       let rows = screen.allViews.compactMap { $0 as? MacSessionFactRow }

@@ -4,44 +4,9 @@ import OmnigentCoreFFI
 import OmnigentRemoteBrowser
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
 
-/// Binds a window's session tabs to the connected server: restores the window's page, reads
-/// each session's saved tabs when it first shows, registers them for saving, closes browser
-/// pages with their tabs, and keeps the recently shown sessions open.
-struct TabRestoration: ViewModifier {
-  let session: ServerSession
-  let context: TabWindowContext
-  /// Applies the window's saved page (unless the host already chose one) once bound.
-  let restored: @MainActor (SidebarDestination?) -> Void
-
-  @State private var bound: TabRestorationBinding.Scope?
-  #if os(macOS)
-    @Environment(\.windowOwnsTabRestoration) private var windowOwnsTabRestoration
-  #endif
-
-  @ViewBuilder func body(content: Content) -> some View {
-    #if os(macOS)
-      if windowOwnsTabRestoration { content } else { restoring(content) }
-    #else
-      restoring(content)
-    #endif
-  }
-
-  private func restoring(_ content: Content) -> some View {
-    let binding = TabRestorationBinding(session: session, context: context, restored: restored)
-    return
-      content
-      .onChange(of: binding.scope, initial: true) {
-        var current = bound
-        binding.bind(&current)
-        bound = current
-      }
-      .onChange(of: session.tabs.liveSessionIDs, initial: true) { _, wanted in
-        session.keepOpen(wanted)
-      }
-  }
-
+/// Persistence and cleanup shared by standalone pages and window-owned tab restoration.
+enum TabRestoration {
   /// Saves each window's view, refreshing cached titles and browser states for edited groups.
   static func state(
     _ tabs: SessionTabGroups, session: ServerSession, browser: (any BrowserTabHosting)?

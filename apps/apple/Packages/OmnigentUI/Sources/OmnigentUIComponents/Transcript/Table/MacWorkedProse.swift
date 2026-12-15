@@ -1,6 +1,5 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
   /// A thinking paragraph has the same selectable field, line height and link handling as the chat.
   final class MacWorkedProse: NSView, MacMarkdownLinkOwner {
@@ -71,10 +70,12 @@
           let insets = field.alignmentRectInsets
           let fieldWidth = width + insets.left + insets.right
           let bounds = NSRect(x: 0, y: 0, width: fieldWidth, height: .greatestFiniteMagnitude)
-          let row = ceil(field.cell?.cellSize(forBounds: bounds).height ?? 0)
+          let row = field.cell?.cellSize(forBounds: bounds).height ?? 0
           field.frame = NSRect(x: -insets.left, y: height, width: fieldWidth, height: row)
           height += row
         }
+        // Match the streaming text view by rounding once across all paragraphs.
+        height = ceil(height)
       }
       frame = CGRect(x: Theme.Spacing.section, y: top, width: width, height: height)
       return height

@@ -1,9 +1,9 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// The tab contents keep their own hosts and responders while the dividers and drop targets move.
-  struct MacWorkspacePaneHost: NSViewRepresentable {
+  struct MacWorkspacePaneHost: NativeControlConfiguration {
     let controls: WorkspacePaneDividers?
     let classic: TabSplitState?
     let fraction: Double
@@ -11,21 +11,22 @@
     let tracker: TabDragTracker?
     let focus: @MainActor (CGPoint) -> Void
 
-    @Environment(\.isTabContentHidden) private var hidden
+    typealias Coordinator = Void
+    typealias Control = MacWorkspacePaneView
+    func makeControl(context: Context) -> MacWorkspacePaneView { MacWorkspacePaneView() }
 
-    func makeNSView(context: Context) -> MacWorkspacePaneView { MacWorkspacePaneView() }
-
-    func updateNSView(_ view: MacWorkspacePaneView, context: Context) {
+    func refresh(_ view: MacWorkspacePaneView, context: Context) {
       let environment = context.environment
       if let controls {
-        let color = ThemeColor.border.resolve(in: environment).resolve(in: environment)
+        let color = ThemeColor.border.resolve(in: environment)
         view.setDividers(controls, color: NSColor(cgColor: color.cgColor) ?? .separatorColor)
       } else {
         view.clearDividers()
       }
       view.setFocus(classic?.focused, fraction: fraction, locale: environment.locale)
+      let hidden = context.environment.isTabContentHidden
       view.trackClicks(!hidden && (classic != nil || isTiled) ? focus : nil)
-      let color = ThemeColor.focus.resolve(in: environment).resolve(in: environment)
+      let color = ThemeColor.focus.resolve(in: environment)
       view.updateDropPreview(
         tracker: hidden ? nil : tracker, tiled: isTiled, fraction: classic == nil ? 0.5 : fraction,
         style: .init(

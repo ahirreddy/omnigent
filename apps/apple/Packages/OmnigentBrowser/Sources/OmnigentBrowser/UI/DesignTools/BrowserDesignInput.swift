@@ -1,43 +1,5 @@
 #if os(macOS)
   internal import AppKit
-  internal import SwiftUI
-
-  /// A transparent layer over the page that takes the pointer and the keys while a tool is
-  /// open, so the page sees none of them. The wheel still scrolls the page when `scrolls`.
-  struct BrowserDesignInput: NSViewRepresentable {
-    let handlers: BrowserDesignInputHandlers
-    let cursor: NSCursor
-    let scrolls: Bool
-    /// The page's view, which the wheel scrolls and the keys go back to.
-    let page: NSView?
-    /// The view that takes typing for the page.
-    let pageKeyboard: NSView?
-
-    func makeNSView(context: Context) -> BrowserDesignInputView {
-      let view = BrowserDesignInputView()
-      update(view)
-      return view
-    }
-
-    func updateNSView(_ view: BrowserDesignInputView, context: Context) {
-      update(view)
-    }
-
-    static func dismantleNSView(_ view: BrowserDesignInputView, coordinator: ()) {
-      view.handBackKeys()
-    }
-
-    private func update(_ view: BrowserDesignInputView) {
-      view.handlers = handlers
-      view.scrollTarget = scrolls ? page : nil
-      view.pageKeyboard = pageKeyboard
-      if view.cursor != cursor {
-        view.cursor = cursor
-        view.window?.invalidateCursorRects(for: view)
-      }
-    }
-  }
-
   /// The input layer's view: tracks the pointer, swallows the page's keys and context menu.
   final class BrowserDesignInputView: NSView {
     var handlers = BrowserDesignInputHandlers()

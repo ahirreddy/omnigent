@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 /// Menu actions that a ``FocusedActionsRelay`` can publish as a focused value.
 @MainActor

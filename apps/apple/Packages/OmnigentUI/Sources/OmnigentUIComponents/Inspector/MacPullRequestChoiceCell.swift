@@ -7,12 +7,12 @@
     let rtl: Bool
     let failure: NSColor
 
-    func titleFont(for row: MacPullRequestChoiceRow) -> NSFont {
+    func titleFont(for row: RequestChoiceRow) -> NSFont {
       if case .heading = row { return .systemFont(ofSize: captionSize, weight: .semibold) }
       return .systemFont(ofSize: bodySize)
     }
 
-    func geometry(for row: MacPullRequestChoiceRow, width: CGFloat) -> Geometry {
+    func geometry(for row: RequestChoiceRow, width: CGFloat) -> Geometry {
       let margin: CGFloat = 7
       let hasCheck = row.item != nil
       let start = hasCheck ? margin + 22 : margin
@@ -53,7 +53,7 @@
     let check = MacPressButton()
     private let title = NSTextField(wrappingLabelWithString: "")
     private let detail = NSTextField(wrappingLabelWithString: "")
-    private var row: MacPullRequestChoiceRow?
+    private var row: RequestChoiceRow?
     private var style: MacChoiceStyle?
     private var checked = false
     var toggle: (() -> Void)?
@@ -80,8 +80,7 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-    func apply(_ row: MacPullRequestChoiceRow, style: MacChoiceStyle, checked: Bool, enabled: Bool)
-    {
+    func apply(_ row: RequestChoiceRow, style: MacChoiceStyle, checked: Bool, enabled: Bool) {
       self.checked = checked
       check.state = checked ? .on : .off
       check.setAccessibilityValue(checked)

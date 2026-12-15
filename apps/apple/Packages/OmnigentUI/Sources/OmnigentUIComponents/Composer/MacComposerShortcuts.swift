@@ -1,10 +1,9 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
   /// Routes the first key-down for a composer command and consumes its subsequent repeats.
   struct MacComposerShortcuts {
-    private static let keys: [UInt16: KeyEquivalent] = [
+    private static let keys: [UInt16: ShortcutKey] = [
       36: .return, 76: .return, 48: .tab, 51: .delete, 53: .escape,
       125: .downArrow, 126: .upArrow,
     ]
@@ -12,7 +11,7 @@
 
     mutating func handle(
       code: UInt16, flags: NSEvent.ModifierFlags, isRepeat: Bool, acceptsCommands: Bool,
-      perform: (KeyEquivalent, EventModifiers) -> KeyPress.Result
+      perform: (ShortcutKey, ShortcutModifiers) -> ShortcutResult
     ) -> Bool {
       guard acceptsCommands else {
         handledKey = nil
@@ -21,7 +20,7 @@
       if isRepeat { return handledKey == code }
       handledKey = nil
       guard let key = Self.keys[code] else { return false }
-      var modifiers: EventModifiers = []
+      var modifiers: ShortcutModifiers = []
       if flags.contains(.shift) { modifiers.insert(.shift) }
       if flags.contains(.option) { modifiers.insert(.option) }
       if flags.contains(.command) { modifiers.insert(.command) }

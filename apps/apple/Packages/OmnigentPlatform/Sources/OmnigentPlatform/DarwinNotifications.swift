@@ -2,7 +2,11 @@
   import Dispatch
   import Foundation
   import OSLog
-  public import SwiftUI
+  #if os(macOS)
+    public import AppKit
+  #else
+    public import UIKit
+  #endif
   import notify
 
   /// Darwin notifications that another process posts (`notifyutil -p <name>`), for debug-build
@@ -33,36 +37,53 @@
     }
   }
 
-  extension View {
-    /// Runs `action` with the name's suffix after `ai.omnigent.perf.` whenever one of `names`
-    /// is posted while the view is on screen (debug measurement hooks).
-    /// - Parameters:
-    ///   - names: Suffixes after `ai.omnigent.perf.`.
-    ///   - action: Runs on the main thread with the posted suffix.
-    /// - Returns: The view.
-    public func perfHooks(_ names: [String], action: @escaping @MainActor (String) -> Void)
-      -> some View
-    {
-      modifier(PerfHooks(names: names, action: action))
+  /// Non-interactive observer tied to the lifetime of a visible measurement target.
+  @MainActor public final class PerformanceHooks: NativeView {
+    private let names: [String]
+    private let action: @MainActor (String) -> Void
+    private var tokens: [Int32] = []
+
+    /// Subscribe to the named performance signals while attached to a window.
+    public init(_ names: [String], action: @escaping @MainActor (String) -> Void) {
+      self.names = names
+      self.action = action
+      super.init(frame: .zero)
+      #if os(iOS)
+        isUserInteractionEnabled = false
+      #endif
     }
-  }
 
-  private struct PerfHooks: ViewModifier {
-    let names: [String]
-    let action: @MainActor (String) -> Void
-    @State private var tokens: [Int32] = []
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
 
-    func body(content: Content) -> some View {
-      content
-        .onAppear {
-          tokens = names.map { name in
-            DarwinNotifications.observe("ai.omnigent.perf.\(name)") { action(name) }
-          }
+    isolated deinit { cancel() }
+
+    #if os(macOS)
+      public override func hitTest(_ point: NSPoint) -> NSView? { nil }
+      public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        update(attached: unsafe window != nil)
+      }
+    #else
+      public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        update(attached: window != nil)
+      }
+    #endif
+
+    private func update(attached: Bool) {
+      cancel()
+      guard attached else { return }
+      tokens = names.map { name in
+        DarwinNotifications.observe("ai.omnigent.perf.\(name)") { [weak self] in
+          self?.action(name)
         }
-        .onDisappear {
-          tokens.forEach(DarwinNotifications.cancel)
-          tokens = []
-        }
+      }
+    }
+
+    private func cancel() {
+      tokens.forEach(DarwinNotifications.cancel)
+      tokens.removeAll()
     }
   }
 

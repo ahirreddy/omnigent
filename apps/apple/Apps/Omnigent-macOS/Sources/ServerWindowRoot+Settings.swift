@@ -3,7 +3,6 @@ import OmnigentAppUI
 import OmnigentDesktop
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
 
 #if OMNIGENT_CHROMIUM
   import OmnigentDesktopUpdate
@@ -11,13 +10,11 @@ import SwiftUI
 
 extension ServerWindowRoot {
   /// The window's Settings page, over everything else the window shows.
-  func settingsPage(_ settings: SettingsNavigator) -> some View {
+  func settingsPage(_ settings: SettingsNavigator) -> AppSettingsView {
     #if OMNIGENT_CHROMIUM
       AppSettingsView(services: services, updater: updater, navigator: settings)
-        .retainsGeneralSettings(in: workspace.generalSettings, for: id)
     #else
       AppSettingsView(services: services, navigator: settings)
-        .retainsGeneralSettings(in: workspace.generalSettings, for: id)
     #endif
   }
 
@@ -42,24 +39,6 @@ extension ServerWindowRoot {
   ) {
     if Self.leavesSettings(route) { settings.close() }
     apply(route, in: session, openSettingsAt: .settingsPage(settings))
-  }
-}
-
-/// A server window's Settings: the page over the window's content, left when the window goes
-/// somewhere else, and reached from Omnigent > Settings and the menu bar through the desktop.
-struct WindowSettingsHost<Page: View>: ViewModifier {
-  let settings: SettingsNavigator
-  @Binding var selection: SidebarDestination?
-  let window: UUID
-  let desktop: DesktopController
-  let page: Page
-
-  func body(content: Content) -> some View {
-    content
-      .settingsPage(settings) { page }
-      .leavesSettings(settings, onChangeOf: $selection)
-      .serverWindowSettings(
-        window, desktop: desktop, page: ServerWindowRoot.windowPage(settings))
   }
 }
 

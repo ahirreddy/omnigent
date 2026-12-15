@@ -1,7 +1,13 @@
 public import Foundation
 public import Observation
+public import OmnigentPlatform
 public import OmnigentWorkspaceUI
-public import SwiftUI
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// What a workspace folder holds, by name.
 nonisolated public struct WorkspaceFolderListing: Hashable, Sendable {
@@ -270,18 +276,26 @@ public final class WorkspaceFileLinks {
   }
 }
 
-/// A path a message cites, as found in the markdown.
-nonisolated struct CitedPath: Hashable, Sendable {
-  var text: String
-  var explicit: Bool
-}
-
-extension EnvironmentValues {
+extension NativeViewContext {
   /// The session's workspace file links; `nil` leaves paths as plain text.
-  @Entry public var workspaceFileLinks: WorkspaceFileLinks?
+  public var workspaceFileLinks: WorkspaceFileLinks? {
+    get { self[WorkspaceFileLinksOption.self] }
+    set { self[WorkspaceFileLinksOption.self] = newValue }
+  }
+
+  private enum WorkspaceFileLinksOption: NativeContextKey {
+    static let defaultValue: WorkspaceFileLinks? = nil
+  }
 
   /// Reads images as the displayed conversation, even if its parent hosts the Files panel.
-  @Entry public var workspaceImageLinks: WorkspaceFileLinks?
+  public var workspaceImageLinks: WorkspaceFileLinks? {
+    get { self[WorkspaceImageLinksOption.self] }
+    set { self[WorkspaceImageLinksOption.self] = newValue }
+  }
+
+  private enum WorkspaceImageLinksOption: NativeContextKey {
+    static let defaultValue: WorkspaceFileLinks? = nil
+  }
 }
 
 extension WorkspaceFileLinks {
@@ -295,7 +309,7 @@ extension WorkspaceFileLinks {
         )
       else { continue }
       linked[run.range].link = url
-      linked[run.range].underlineStyle = .single
+      linked[run.range].underlineStyle = NSUnderlineStyle.single
     }
     return linked
   }
@@ -338,8 +352,8 @@ extension WorkspaceFileLinks {
   }
 
   /// Routes in-app file links to ``open(_:)`` and every other link to `fallback`.
-  func openURLAction(fallback: OpenURLAction) -> OpenURLAction {
-    OpenURLAction { [weak self] url in
+  func openURLAction(fallback: @escaping @MainActor (URL) -> Void) -> @MainActor (URL) -> Void {
+    { [weak self] url in
       if url.scheme == "omnigent-file-unavailable" {
         if let cited = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(
           where: { $0.name == "path" })?.value
@@ -350,47 +364,14 @@ extension WorkspaceFileLinks {
             self?.report?(message)
           }
         }
-        return .handled
+        return
       }
       guard let target = WorkspaceFileTarget(url: url) else {
         fallback(url)
-        return .handled
+        return
       }
       self?.open(target)
-      return .handled
-    }
-  }
-}
-
-nonisolated extension MarkdownBlock {
-  /// Every path the blocks cite, in order, without repeats.
-  static func citedPaths(in blocks: [MarkdownBlock]) -> [CitedPath] {
-    var seen = Set<CitedPath>()
-    var result: [CitedPath] = []
-    func add(_ text: AttributedString) {
-      for run in text.runs {
-        guard let cited = run[WorkspacePathAttribute.self] else { continue }
-        let path = CitedPath(
-          text: cited, explicit: run[WorkspacePathIsExplicitAttribute.self] ?? false)
-        if seen.insert(path).inserted { result.append(path) }
-      }
-    }
-    visitInlineText(in: blocks, add)
-    return result
-  }
-
-  /// Visits all rendered inline text in document order, including nested containers and tables.
-  static func visitInlineText(in blocks: [MarkdownBlock], _ visit: (AttributedString) -> Void) {
-    for block in blocks {
-      switch block {
-      case .paragraph(let text), .heading(_, let text): visit(text)
-      case .quote(let inner): visitInlineText(in: inner, visit)
-      case .list(_, _, let items): for item in items { visitInlineText(in: item.blocks, visit) }
-      case .table(let table):
-        for cell in table.header { visit(cell) }
-        for row in table.rows { for cell in row { visit(cell) } }
-      case .code, .rule, .html, .image, .math, .videos: break
-      }
+      return
     }
   }
 }

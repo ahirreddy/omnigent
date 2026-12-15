@@ -1,112 +1,118 @@
-import AppKit
-import OmnigentPlatform
-public import SwiftUI
+public import AppKit
+import Observation
+public import OmnigentPlatform
 import UniformTypeIdentifiers
 
-/// The Local Server settings, as shown on the Settings window's Local Server tab, for apps that
-/// build their own Settings window.
-public struct LocalServerSettingsView: View {
+/// Local Server preferences for apps that build their own Settings window.
+public struct LocalServerSettingsView {
   private let desktop: DesktopController
 
-  /// Creates the view.
-  /// - Parameter desktop: The shell services.
+  /// Creates the view with this desktop's services.
   public init(desktop: DesktopController) {
     self.desktop = desktop
   }
 
-  /// The form.
-  public var body: some View {
+  /// Builds the scrolling, native settings form.
+  public func makeView(in context: NativeViewContext = .init()) -> NSView {
     LocalServerSettingsTab(
       manager: desktop.localServer, preferences: desktop.localServerPreferences,
-      showLogs: desktop.showServerLogs)
+      showLogs: desktop.showServerLogs
+    ).makeView(in: context)
   }
 }
 
-/// Settings > Local Server: status, the CLI, startup options, the menu bar extra and logs. The
-/// App Store edition shows only the explanation of why it cannot run a server.
-struct LocalServerSettingsTab: View {
+@Observable final class LocalServerSettingsTab {
   let manager: LocalServerManager
-  @Bindable var preferences: LocalServerPreferences
-  let showLogs: (OpenWindowAction) -> Void
-  @Environment(\.openWindow) private var openWindow
-  @State private var message: String?
+  let preferences: LocalServerPreferences
+  let showLogs: () -> Void
+  private var message: String?
 
-  var body: some View {
-    Form {
+  init(
+    manager: LocalServerManager, preferences: LocalServerPreferences,
+    showLogs: @escaping () -> Void
+  ) {
+    self.manager = manager
+    self.preferences = preferences
+    self.showLogs = showLogs
+  }
+
+  func makeView(in context: NativeViewContext = .init()) -> MacGeneralSettingsForm {
+    if manager.capability.isAvailable, manager.cli == .notChecked {
+      Task { [manager] in await manager.refreshCLI() }
+    }
+    return MacGeneralSettingsForm(in: context) { [self] context in
       if case .unavailable(let reason) = manager.capability {
-        Section {
-          Label(reason.explanation, systemImage: "lock.shield")
-            .fixedSize(horizontal: false, vertical: true)
-        }
-        menuBarSection
-      } else {
-        statusSection
-        cliSection
-        startupSection
-        menuBarSection
-        logsSection
+        return [
+          DesktopSettingsSection(rows: [LocalServerNotice.content(reason.explanation, locked: true)]
+          ),
+          menuBarSection,
+        ]
       }
+      return [
+        statusSection(context.locale), cliSection(context.locale), startupSection(context.locale),
+        menuBarSection, logsSection,
+      ]
     }
-    .formStyle(.grouped)
   }
 
-  private var statusSection: some View {
-    Section {
-      LocalServiceRow(
+  private var fields: NativeValue<LocalServerPreferences> { .constant(preferences) }
+
+  private func statusSection(_ locale: Locale) -> DesktopSettingsSection {
+    var rows: [NativeSettingsContent] = []
+    rows.append(
+      LocalServiceSettings(
         title: "Server", tone: manager.server.tone, summary: manager.server.summary,
-        startTitle: "Start", canStart: manager.server.canStart,
-        canStop: manager.server.canStop, start: { LocalServerActions.startServer(manager) },
-        stop: { LocalServerActions.stopServer(manager) })
-      if let ownership = manager.server.ownership {
-        LabeledContent("Started by", value: ownership.label)
-      }
-      if let version = manager.server.endpoint?.manifest?.serverVersion {
-        LabeledContent("Server version", value: version)
-      }
-      LocalServiceRow(
-        title: "Host", tone: manager.host.tone, summary: manager.host.summary,
-        startTitle: "Start\u{2026}", canStart: manager.host.canStart,
-        canStop: manager.host.canStop,
-        start: { LocalServerActions.startHost(manager, fallback: nil) },
-        stop: { LocalServerActions.stopHost(manager) })
-    } header: {
-      Text("This Mac")
-    } footer: {
-      Text(
-        "Hosting lets a server run agents on this Mac. This Mac's own server hosts without "
-          + "asking; any other server asks first.")
+        startTitle: "Start", canStart: manager.server.canStart, canStop: manager.server.canStop,
+        start: { [manager] in LocalServerActions.startServer(manager) },
+        stop: { [manager] in LocalServerActions.stopServer(manager) }
+      ).content)
+    if let ownership = manager.server.ownership {
+      rows.append(
+        SettingsValueRow.content(
+          String(localized: "Started by", locale: locale), value: ownership.label))
     }
+    if let version = manager.server.endpoint?.manifest?.serverVersion {
+      rows.append(
+        SettingsValueRow.content(
+          String(localized: "Server version", locale: locale), value: version))
+    }
+    rows.append(
+      LocalServiceSettings(
+        title: "Host", tone: manager.host.tone, summary: manager.host.summary,
+        startTitle: "Start…", canStart: manager.host.canStart, canStop: manager.host.canStop,
+        start: { [manager] in LocalServerActions.startHost(manager, fallback: nil) },
+        stop: { [manager] in LocalServerActions.stopHost(manager) }
+      ).content)
+    return DesktopSettingsSection(
+      "This Mac",
+      footer:
+        "Hosting lets a server run agents on this Mac. This Mac's own server hosts without asking; any other server asks first.",
+      rows: rows)
   }
 
-  private var cliSection: some View {
-    Section {
-      LabeledContent("Command") {
-        Text(cliDescription)
-          .foregroundStyle(manager.cli.resolution == nil ? .red : .primary)
-          .textSelection(.enabled)
-          .multilineTextAlignment(.trailing)
-      }
-      if case .missing(let error) = manager.cli {
-        Text(error.message).font(.callout).foregroundStyle(.secondary)
-      }
-      HStack {
-        Button("Choose\u{2026}") { chooseCLI() }
-        Button("Use Automatic") {
+  private func cliSection(_ locale: Locale) -> DesktopSettingsSection {
+    var rows: [NativeSettingsContent] = []
+    rows.append(
+      SettingsValueRow.content(
+        String(localized: "Command", locale: locale), value: cliDescription,
+        error: manager.cli.resolution == nil, selectable: true))
+    if case .missing(let error) = manager.cli {
+      rows.append(LocalServerNotice.content(error.message))
+    }
+    rows.append(
+      LocalSettingsActions.content([
+        .init("Choose…", help: "Choose command-line tool", perform: chooseCLI),
+        .init("Use Automatic", enabled: preferences.cliPath != nil) { [self] in
           preferences.cliPath = nil
           Task { await manager.refreshCLI() }
-        }
-        .disabled(preferences.cliPath == nil)
-        Spacer()
-        Button("Refresh") { Task { await manager.refreshCLI() } }
-      }
-    } header: {
-      Text("Command-Line Tool")
-    } footer: {
-      Text(
-        "Automatic looks on your login shell's PATH, then in ~/.local/bin (uv tool, pipx), "
-          + "Homebrew and ~/.cargo/bin.")
-    }
-    .task { if manager.cli == .notChecked { await manager.refreshCLI() } }
+        },
+        .init("Refresh", trailing: true) { [manager] in Task { await manager.refreshCLI() } },
+      ]))
+    return DesktopSettingsSection(
+      "Command-Line Tool",
+      footer:
+        "Automatic looks on your login shell's PATH, then in ~/.local/bin (uv tool, pipx), Homebrew and ~/.cargo/bin.",
+      rows: rows)
   }
 
   private var cliDescription: String {
@@ -117,66 +123,60 @@ struct LocalServerSettingsTab: View {
     }
   }
 
-  private var startupSection: some View {
-    Section {
-      Toggle("Start the server when Omnigent opens", isOn: $preferences.startOnLaunch)
-      Toggle("Restart the server or host after a crash", isOn: $preferences.restartOnCrash)
-      Toggle("Choose port automatically", isOn: automaticPort)
-      if let port = preferences.port {
-        TextField("Port", value: fixedPort(default: port), format: .number.grouping(.never))
-      }
-      LabeledContent("Data directory") {
-        Text(manager.dataDirectory.path).textSelection(.enabled).truncationMode(.middle)
-      }
-      HStack {
-        Button("Choose\u{2026}") { chooseDataDirectory() }
-        Button("Use Default") { preferences.dataDirectory = nil }
-          .disabled(preferences.dataDirectory == nil)
-      }
-    } header: {
-      Text("Server")
-    } footer: {
-      Text(
-        "An automatic port uses 6767 when it is free and is shared with `omnigent run` in "
-          + "Terminal. A fixed port runs a separate server. Changes apply the next time the "
-          + "server starts.")
+  private func startupSection(_ locale: Locale) -> DesktopSettingsSection {
+    var rows: [NativeSettingsContent] = []
+    rows.append(
+      LocalPreferenceRow.toggle("Start the server when Omnigent opens", fields.startOnLaunch))
+    rows.append(
+      LocalPreferenceRow.toggle(
+        "Restart the server or host after a crash", fields.restartOnCrash))
+    rows.append(LocalPreferenceRow.toggle("Choose port automatically", automaticPort))
+    if preferences.port != nil {
+      rows.append(LocalPreferenceRow.port(preferences))
     }
+    rows.append(
+      SettingsValueRow.content(
+        String(localized: "Data directory", locale: locale), value: manager.dataDirectory.path,
+        selectable: true, lineBreakMode: .byTruncatingMiddle))
+    rows.append(
+      LocalSettingsActions.content([
+        .init("Choose…", help: "Choose data directory", perform: chooseDataDirectory),
+        .init("Use Default", enabled: preferences.dataDirectory != nil) { [preferences] in
+          preferences.dataDirectory = nil
+        },
+      ]))
+    return DesktopSettingsSection(
+      "Server",
+      footer:
+        "An automatic port uses 6767 when it is free and is shared with `omnigent run` in Terminal. A fixed port runs a separate server. Changes apply the next time the server starts.",
+      rows: rows)
   }
 
-  private var menuBarSection: some View {
-    Section {
-      Toggle("Show Omnigent in the menu bar", isOn: $preferences.showsMenuBarExtra)
-        .accessibilityIdentifier("settings.local-server.menu-bar")
-        .modifier(SearchableSettingsRow("settings.local-server.menu-bar"))
-    } header: {
-      Text("Menu Bar")
-    }
+  private var menuBarSection: DesktopSettingsSection {
+    let rows = [
+      LocalPreferenceRow.toggle(
+        "Show Omnigent in the menu bar", fields.showsMenuBarExtra,
+        anchor: "settings.local-server.menu-bar")
+    ]
+    return DesktopSettingsSection("Menu Bar", rows: rows)
   }
 
-  private var logsSection: some View {
-    Section {
-      HStack {
-        Button("Show Server Logs") { showLogs(openWindow) }
-        Button("Open Log Folder") { message = LocalServerActions.revealLogFolder(manager) }
-      }
-      if let message {
-        Text(message).font(.callout).foregroundStyle(.secondary)
-      }
-    } header: {
-      Text("Logs")
-    }
+  private var logsSection: DesktopSettingsSection {
+    var rows: [NativeSettingsContent] = []
+    rows.append(
+      LocalSettingsActions.content([
+        .init("Show Server Logs") { [showLogs] in showLogs() },
+        .init("Open Log Folder") { [self] in message = LocalServerActions.revealLogFolder(manager)
+        },
+      ]))
+    if let message { rows.append(LocalServerNotice.content(message)) }
+    return DesktopSettingsSection("Logs", rows: rows)
   }
 
-  private var automaticPort: Binding<Bool> {
-    Binding(
-      get: { preferences.port == nil },
-      set: { preferences.port = $0 ? nil : 6767 })
-  }
-
-  private func fixedPort(default port: Int) -> Binding<Int> {
-    Binding(
-      get: { preferences.port ?? port },
-      set: { preferences.port = (1...65_535).contains($0) ? $0 : preferences.port })
+  private var automaticPort: NativeValue<Bool> {
+    NativeValue(
+      get: { [preferences] in preferences.port == nil },
+      set: { [preferences] in preferences.port = $0 ? nil : 6767 })
   }
 
   private func chooseCLI() {

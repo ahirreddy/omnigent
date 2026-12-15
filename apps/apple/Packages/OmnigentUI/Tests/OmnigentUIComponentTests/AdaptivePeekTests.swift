@@ -2,38 +2,34 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
+  @testable import OmnigentUITestSupport
 
   @MainActor
-  @Observable
   private final class Host {
-    var isCollapsed = true
+    let columns = ShellColumns(.detailOnly)
+
+    var isCollapsed: Bool {
+      get { columns.sidebar?.isCollapsed == true }
+      set { columns.sidebar?.isCollapsed = newValue }
+    }
   }
 
   @Suite("Adaptive: the sidebar peek", .serialized)
   @MainActor
   struct AdaptivePeekTests {
-    private struct PeekHarness: View {
-      let host: Host
-      var startsShown = false
-
-      var body: some View {
-        Color.clear
-          .modifier(
-            SidebarPeekOverlay(isCollapsed: host.isCollapsed, startsShown: startsShown) {
-              Text("peek panel")
-            })
-      }
+    private func tracker(_ screen: OffscreenWindow<NSView>) -> NSView? {
+      screen.allViews.first { $0 is LeadingEdgePointerTracker && !$0.isHidden }
     }
 
-    private func tracker(_ screen: OffscreenWindow<AnyView>) -> NSView? {
-      screen.allViews.first { String(describing: Swift.type(of: $0)).contains("TrackingView") }
+    private func peeking(_ screen: OffscreenWindow<NSView>) -> Bool {
+      screen.drawnViews.contains { $0.accessibilityIdentifier() == "sidebar-peek" }
     }
 
-    private func moved(_ screen: OffscreenWindow<AnyView>, toX pointX: CGFloat) throws -> NSEvent {
+    private func moved(_ screen: OffscreenWindow<NSView>, toX pointX: CGFloat) throws -> NSEvent {
       try #require(
         NSEvent.mouseEvent(
           with: .mouseMoved, location: CGPoint(x: pointX, y: 100), modifierFlags: [],
@@ -42,19 +38,30 @@
     }
 
     private func screen(
-      _ host: Host, startsShown: Bool = false, direction: LayoutDirection = .leftToRight
-    )
-      -> OffscreenWindow<AnyView>
-    {
-      OffscreenWindow(
-        AnyView(
-          PeekHarness(host: host, startsShown: startsShown).environment(
-            \.layoutDirection, direction)
-        ), width: 800, height: 500)
+      _ host: Host, direction: InterfaceDirection = .leftToRight
+    ) -> OffscreenWindow<NSView> {
+      let surface = WorkspaceColumns(columns: host.columns)
+      var context = NativeViewContext()
+      context.layoutDirection = direction
+      surface.prepare(in: context)
+      let sidebar = SidebarView(
+        state: SidebarFixture.state, selection: .constant(nil), searchText: .constant(""),
+        actions: SidebarActions(sessions: SessionListActions()))
+      surface.onPeekChange = { [weak surface] in surface?.showSidebar(sidebar, in: context) }
+      surface.showSidebar(sidebar, in: context)
+      return OffscreenWindow(surface, width: 800, height: 500)
+    }
+
+    private func revealed(_ host: Host) async throws -> OffscreenWindow<NSView> {
+      let screen = screen(host)
+      let view = try #require(tracker(screen))
+      try view.mouseEntered(with: moved(screen, toX: 2))
+      #expect(await screen.waitUntil { peeking(screen) })
+      return screen
     }
 
     /// Waits out a peek delay: the timer runs on the main actor.
-    private func wait(_ duration: Duration, _ screen: OffscreenWindow<AnyView>) async throws {
+    private func wait(_ duration: Duration, _ screen: OffscreenWindow<NSView>) async throws {
       try await Task.sleep(for: duration + .milliseconds(30))
       screen.settle(0.05)
     }
@@ -65,11 +72,12 @@
       let screen = screen(host)
       defer { screen.close() }
       let view = try #require(tracker(screen))
-      #expect(try !screen.shows("peek panel"))
+      #expect(!peeking(screen))
       try view.mouseEntered(with: moved(screen, toX: 2))
       screen.settle(0.02)
-      #expect(try !screen.shows("peek panel"))
-      #expect(try await screen.waitUntil { try screen.shows("peek panel") })
+      #expect(!peeking(screen))
+      #expect(await screen.waitUntil { peeking(screen) })
+      #expect(try screen.shows("Beta"))
     }
 
     @Test("Passing over the edge doesn't flash the panel")
@@ -85,29 +93,29 @@
       for _ in 0..<3 { await Task.yield() }
       try view.mouseMoved(with: moved(screen, toX: 300))
       try await wait(SidebarPeek.revealDelay, screen)
-      #expect(try !screen.shows("peek panel"))
+      #expect(!peeking(screen))
     }
 
     @Test("Moving off the panel hides it after a moment, and leaving the window does too")
     func hides() async throws {
       let host = Host()
-      let screen = screen(host, startsShown: true)
+      let screen = try await revealed(host)
       defer { screen.close() }
       let view = try #require(tracker(screen))
-      #expect(try screen.shows("peek panel"))
+      #expect(peeking(screen))
       try view.mouseMoved(with: moved(screen, toX: 100))
       try await wait(SidebarPeek.hideDelay, screen)
-      #expect(try screen.shows("peek panel"))
+      #expect(peeking(screen))
 
       try view.mouseExited(with: moved(screen, toX: 0))
       // The delay runs on this machine's timers, which may be late: wait for the panel to go.
-      #expect(try await screen.waitUntil { try !screen.shows("peek panel") })
+      #expect(await screen.waitUntil { !peeking(screen) })
     }
 
     @Test("Coming back onto the panel while it waits to hide keeps it")
     func returnsBeforeHiding() async throws {
       let host = Host()
-      let screen = screen(host, startsShown: true)
+      let screen = try await revealed(host)
       defer { screen.close() }
       let view = try #require(tracker(screen))
       try view.mouseExited(with: moved(screen, toX: 0))
@@ -117,7 +125,7 @@
       try view.mouseMoved(with: moved(screen, toX: 100))
       screen.settle(0.005)
       try await wait(SidebarPeek.hideDelay, screen)
-      #expect(try screen.shows("peek panel"))
+      #expect(peeking(screen))
     }
 
     @Test("In a right-to-left window the edge is on the right")
@@ -128,9 +136,10 @@
       let view = try #require(tracker(screen))
       try view.mouseMoved(with: moved(screen, toX: 2))
       try await wait(SidebarPeek.revealDelay, screen)
-      #expect(try !screen.shows("peek panel"))
+      #expect(!peeking(screen))
       try view.mouseMoved(with: moved(screen, toX: 798))
-      #expect(try await screen.waitUntil { try screen.shows("peek panel") })
+      #expect(await screen.waitUntil { peeking(screen) })
+      #expect(try screen.shows("Beta"))
     }
 
     @Test("A sheet over the window stops the edge from revealing the panel")
@@ -144,10 +153,10 @@
       screen.window.beginSheet(sheet, completionHandler: nil)
       defer { screen.window.endSheet(sheet) }
       try await wait(SidebarPeek.revealDelay, screen)
-      #expect(try !screen.shows("peek panel"))
+      #expect(!peeking(screen))
       try view.mouseMoved(with: moved(screen, toX: 2))
       try await wait(SidebarPeek.revealDelay, screen)
-      #expect(try !screen.shows("peek panel"))
+      #expect(!peeking(screen))
     }
 
     @Test("The tracker takes no clicks, and keeps one tracking area")
@@ -165,18 +174,18 @@
     }
 
     @Test("A pinned sidebar has no peek or tracker, and pinning ends a peek")
-    func pinning() throws {
+    func pinning() async throws {
       let host = Host()
-      let screen = screen(host, startsShown: true)
+      let screen = try await revealed(host)
       defer { screen.close() }
-      #expect(try screen.shows("peek panel"))
+      #expect(peeking(screen))
       host.isCollapsed = false
       screen.settle(0.4)
-      #expect(try !screen.shows("peek panel"))
+      #expect(!peeking(screen))
       #expect(tracker(screen) == nil)
       host.isCollapsed = true
       screen.settle(0.4)
-      #expect(try !screen.shows("peek panel"))
+      #expect(!peeking(screen))
     }
   }
 #endif

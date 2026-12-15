@@ -1,5 +1,11 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// The live turn's elapsed time, shared by the chat and CLI styles: "Working · 12s" in chat and
 /// "Working (12s · esc to interrupt)" in CLI, as the Codex CLI shows it.
@@ -33,57 +39,83 @@ nonisolated enum TurnElapsed {
 }
 
 /// Re-renders its content once a second while a start is known; otherwise once.
-struct ElapsedTimeline<Content: View>: View {
-  let start: Date?
-  @ViewBuilder let content: (Date) -> Content
+final class ElapsedTimeline: NativeSlot {
+  private var ticking: Task<Void, Never>?
+  private let label: ContentLabel
+  private let render: @MainActor (Date) -> String
 
-  var body: some View {
-    if let start {
-      TimelineView(.periodic(from: start, by: 1)) { context in content(context.date) }
-    } else {
-      content(Date())
+  init(
+    start: Date?, font: NativeFont, color: NativeColor = .secondaryText,
+    render: @escaping @MainActor (Date) -> String
+  ) {
+    self.render = render
+    label = contentLabel(render(Date()), font: font, color: color)
+    super.init(frame: .zero)
+    content = label
+    guard start != nil else { return }
+    attachmentDidChange = { [weak self] attached in self?.schedule(attached) }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+  isolated deinit { ticking?.cancel() }
+
+  private func schedule(_ attached: Bool) {
+    ticking?.cancel()
+    guard attached else { return }
+    ticking = Task { [weak self] in
+      while !Task.isCancelled {
+        self?.refresh()
+        do { try await Task.sleep(for: .seconds(1)) } catch { return }
+      }
     }
+  }
+
+  private func refresh() {
+    label.setContent(render(Date()))
+    contentParent?.requestLayout()
   }
 }
 
-/// "Worked for 3s" under a settled answer, with when it finished on hover.
-struct WorkedForLabel: View {
+extension TypingIndicator {
+  static func makeView(in context: NativeViewContext) -> NativeView {
+    SizedContent(
+      LoopingIndicator(shape: shape, motion: motion).makeView(in: context), width: size.width,
+      height: size.height)
+  }
+}
+
+extension LiveIndicator {
+  static func makeView(in context: NativeViewContext, color: ThemeColor = .running) -> NativeView {
+    SizedContent(
+      LoopingIndicator(shape: shape, motion: motion, color: color).makeView(in: context),
+      width: size.width, height: size.height)
+  }
+}
+
+struct WorkedForLabel {
   let duration: TimeInterval
   let finished: Date?
-
-  var body: some View {
-    Text(TurnElapsed.worked(duration))
-      .font(.caption)
-      .foregroundStyle(.secondary)
-      .help(finished.map { "Finished \(MessageTimestamp.format($0, now: Date()))" } ?? "")
-      .accessibilityIdentifier("worked-for")
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let label = contentLabel(
+      TurnElapsed.worked(duration), font: context.font(.caption1), color: .secondaryText)
+    label.explain(finished.map { "Finished \(MessageTimestamp.format($0, now: Date()))" })
+    return label.named("worked-for")
   }
 }
 
-/// A turn's status line: a glyph in a fixed column, then the text, so "Working", "Responding",
-/// "Preparing a reply" and "Interrupted" share one indent, one size and one color.
-struct TurnStatusRow<Glyph: View, Caption: View>: View {
-  @ViewBuilder let glyph: Glyph
-  @ViewBuilder let label: Caption
-
-  /// The glyph column: as wide as the typing dots.
-  static var glyphWidth: CGFloat { 26 }
-
-  var body: some View {
-    HStack(spacing: Theme.Spacing.small) {
-      glyph
-        .frame(width: Self.glyphWidth, alignment: .leading)
-        .accessibilityHidden(true)
-      label
-    }
-    .font(.callout)
-    .foregroundStyle(.secondary)
-    .accessibilityElement(children: .combine)
+enum TurnStatusRow {
+  static let glyphWidth: CGFloat = 26
+  static func make(glyph: NativeView, label: NativeView) -> NativeView {
+    let row = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
+    let column = NativeStack(.vertical, alignment: .start, views: [glyph])
+    row.append(column, fixed: glyphWidth)
+    row.append(label, share: 1)
+    return row
   }
 }
 
-/// The delivery evidence for a persisted startup prompt.
-struct StartupDeliveryLabel: View {
+struct StartupDeliveryLabel {
   let outcome: StartupDelivery
   let rowID: String
 
@@ -93,54 +125,59 @@ struct StartupDeliveryLabel: View {
   static let symbol = "exclamationmark.circle"
   var identifier: String { "message-undelivered-\(rowID)" }
 
-  var body: some View {
-    Label {
-      Text(title)
-    } icon: {
-      Image(systemName: Self.symbol)
-    }
-    .font(.caption).foregroundStyle(.secondary)
-    .accessibilityIdentifier(identifier)
+  func makeView(in context: NativeViewContext) -> NativeView {
+    #if os(macOS)
+      if let view = MacMessageAccessory(.startupDelivery(outcome), rowID: rowID, in: context) {
+        return view
+      }
+    #endif
+    return NativeStack(
+      .horizontal, spacing: Theme.Spacing.small, alignment: .center,
+      views: [
+        contentIcon(Self.symbol),
+        contentLabel(
+          String(localized: title), font: context.font(.caption1), color: .secondaryText),
+      ]
+    ).named(identifier)
   }
 }
 
-struct RespondingLabel: View {
+struct RespondingLabel {
   static let title: LocalizedStringResource = "Responding"
+  static let preparingTitle: LocalizedStringResource = "Preparing a reply"
+  var preparing = false
 
-  var body: some View {
-    TurnStatusRow {
-      LiveIndicator()
-    } label: {
-      Text(Self.title)
-    }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    TurnStatusRow.make(
+      glyph: preparing
+        ? TypingIndicator.makeView(in: context) : LiveIndicator.makeView(in: context),
+      label: contentLabel(
+        String(localized: preparing ? Self.preparingTitle : Self.title),
+        font: context.font(.callout), color: .secondaryText))
   }
 }
 
-struct AssistantMessageFooter: View {
+struct AssistantMessageFooter {
   let row: Row
   let decoration: MessageDecoration
   let actions: ConversationActions
-  let focus: FocusState<Bool>.Binding
+  let focus: NativeValue<Bool>
 
-  var body: some View {
-    if row.isStreaming, !row.text.isEmpty {
-      RespondingLabel()
+  func makeView(in context: NativeViewContext) -> NativeView {
+    if row.isStreaming {
+      return row.text.isEmpty ? NativeSlot(frame: .zero) : RespondingLabel().makeView(in: context)
     }
-    if !row.isStreaming {
-      if let workedFor = decoration.workedFor {
-        // The actions share the footer's line, at its trailing edge, so they add no height.
-        WorkedForLabel(duration: workedFor, finished: decoration.timestamp)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .overlay(alignment: .trailing) {
-            MessageActionRow(
-              row: row, actions: actions, timestamp: decoration.timestamp,
-              focus: focus)
-          }
-      } else {
-        MessageActionRow(
-          row: row, actions: actions, timestamp: decoration.timestamp, focus: focus,
-          overlaysGap: true)
-      }
+    let line = NativeStack(.horizontal, alignment: .center)
+    if let workedFor = decoration.workedFor {
+      line.append(
+        WorkedForLabel(duration: workedFor, finished: decoration.timestamp).makeView(in: context))
     }
+    line.appendSpace()
+    line.append(
+      MessageActionRow(
+        row: row, actions: actions, timestamp: decoration.timestamp,
+        focus: focus
+      ).makeView(in: context))
+    return line
   }
 }

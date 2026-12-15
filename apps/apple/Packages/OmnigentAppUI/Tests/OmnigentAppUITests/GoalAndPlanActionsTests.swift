@@ -1,10 +1,11 @@
+import AppKit
 import Observation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
 import OmnigentViewTextReading
-import SwiftUI
 import Synchronization
 import Testing
 
@@ -97,11 +98,15 @@ struct GoalAndPlanActionsTests {
   @Test("The goal sheet opens from its presenter")
   func presenter() async throws {
     let store = try await codexStore(server())
-    let view = Color.clear.modifier(
-      SessionGoalPresenter(
-        conversation: store, summary: nil, isPresented: .constant(true), report: { _ in }))
+    let view = NSView()
     let screen = OffscreenWindow(view, width: 500, height: 400)
     defer { screen.close() }
+    let presenter = SessionGoalPresenter(
+      conversation: store, summary: nil,
+      isPresented: .constant(true), report: { _ in })
+    let observation = SessionGoalObservation()
+    observation.update(presenter, in: NativeViewContext(view: view))
+    defer { observation.stop() }
     try await settle(screen, until: "the goal to be read") { store.tools.isGoalLoaded }
     try await pause(screen)
     #expect(try screen.shownText().contains { $0.localizedCaseInsensitiveContains("goal") })
@@ -117,22 +122,40 @@ struct GoalAndPlanActionsTests {
     let health = ConnectionHealth()
   }
 
-  private struct GoalHost: View {
-    let store: ConversationStore
-    let place: Place
-    var body: some View {
-      let store = place.selectedStore ?? self.store
-      Text(store.tools.goal?.objective ?? "No goal")
-        .modifier(
-          SessionGoalPresenter(
-            conversation: store, summary: place.summary, isPresented: .constant(false),
-            health: place.health, report: { _ in })
-        )
-        .environment(\.isTabContentHidden, place.hidden)
-        .environment(\.scenePhase, .active)
+  private final class GoalHost: NativeSlot {
+    private let observation = SessionGoalObservation()
+    private let changes = NativeObservation()
+
+    init(store: ConversationStore, place: Place) {
+      super.init(frame: .zero)
+      attachmentDidChange = { [weak self] attached in
+        guard let self else { return }
+        guard attached else {
+          changes.cancel()
+          observation.stop()
+          return
+        }
+        changes.observe { [weak self] in
+          guard let self else { return }
+          let source = place.selectedStore ?? store
+          let presenter = SessionGoalPresenter(
+            conversation: source, summary: place.summary,
+            isPresented: .constant(false), health: place.health, report: { _ in })
+          var context = NativeViewContext(view: self)
+          context.isTabContentHidden = place.hidden
+          context.windowIsActive = true
+          observation.update(presenter, in: context)
+          content = NSTextField(labelWithString: source.tools.goal?.objective ?? "No goal")
+        }
+      }
     }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
   }
 
+}
+extension GoalAndPlanActionsTests {
   @Test("A native Claude report reaches the mounted chat and sidebar without Codex requests")
   func reportedGoalLifecycle() async throws {
     let server = server()
@@ -144,7 +167,7 @@ struct GoalAndPlanActionsTests {
     let goal = SessionGoal(
       objective: "Ship the fix", status: "active", tokenBudget: nil, tokensUsed: 0,
       timeUsedSeconds: 0, canPause: false, canResume: false)
-    place.summary.goalObservation = SessionGoalObservation(
+    place.summary.goalObservation = OmnigentCoreFFI.SessionGoalObservation(
       source: "claude-native", reportedAt: 1, goal: goal)
     try await settle(screen, until: "the reported goal") { store.tools.goal == goal }
     #expect(try screen.shows("Ship the fix"))
@@ -154,14 +177,14 @@ struct GoalAndPlanActionsTests {
     #expect(
       SessionToolsAdapter.goalActions(store, summary: place.summary, dismiss: {}, report: { _ in })
         .clear != nil)
-    place.summary.goalObservation = SessionGoalObservation(
+    place.summary.goalObservation = OmnigentCoreFFI.SessionGoalObservation(
       source: "claude-native", reportedAt: 2, goal: nil)
     try await settle(screen, until: "the clear") { store.tools.goal == nil }
     #expect(try screen.shows("No goal"))
     #expect(SidebarAdapter.rowInfo(place.summary, isOwned: true).goal == nil)
     #expect(server.requests("GET", "/v1/sessions/conv/codex_goal").isEmpty)
 
-    place.summary.goalObservation = SessionGoalObservation(
+    place.summary.goalObservation = OmnigentCoreFFI.SessionGoalObservation(
       source: "claude-native", reportedAt: 3, goal: goal)
     try await settle(screen, until: "the first account's goal") { store.tools.goal == goal }
     let other = try await codexStore(
@@ -173,7 +196,7 @@ struct GoalAndPlanActionsTests {
     #expect(try screen.shows("No goal"))
     #expect(try !screen.shows("Ship the fix"))
     place.summary.id = "another-session"
-    place.summary.goalObservation = SessionGoalObservation(
+    place.summary.goalObservation = OmnigentCoreFFI.SessionGoalObservation(
       source: "claude-native", reportedAt: 4, goal: goal)
     try await pause(screen)
     #expect(!other.tools.isGoalLoaded)
@@ -187,7 +210,8 @@ struct GoalAndPlanActionsTests {
     let goal = SessionGoal(
       objective: "Check the index", status: "active", tokenBudget: nil, tokensUsed: 0,
       timeUsedSeconds: 0, canPause: true, canResume: false)
-    let first = SessionGoalObservation(source: "codex-native", reportedAt: 1, goal: goal)
+    let first = OmnigentCoreFFI.SessionGoalObservation(
+      source: "codex-native", reportedAt: 1, goal: goal)
     place.summary.goalObservation = first
     list.apply(.upsert(sessions: [place.summary]))
     let live = SidebarAdapter.live(list)
@@ -204,7 +228,7 @@ struct GoalAndPlanActionsTests {
     await store.tools.clearGoal()
     #expect(changed.withLock { $0 }, "A local clear invalidates the visible row")
     #expect(live.row(store.sessionID, false)?.info.goal == nil)
-    place.summary.goalObservation = SessionGoalObservation(
+    place.summary.goalObservation = OmnigentCoreFFI.SessionGoalObservation(
       source: "codex-native", reportedAt: 2, goal: goal)
     list.apply(.upsert(sessions: [place.summary]))
     #expect(live.row(store.sessionID, false)?.info.goal?.objective == goal.objective)
@@ -230,7 +254,7 @@ struct GoalAndPlanActionsTests {
     try await settle(screen, until: "the native terminal's goal") {
       store.tools.goal?.objective == "Ship it"
     }
-    #expect(try screen.shows("Ship it"))
+    try await settle(screen, untilShowing: "Ship it")
     #expect(server.requests("GET", path).count == 2)
     _ = place.health.observe(server: "https://example.com", signal: .disrupted(.offline))
     try await pause(screen)
@@ -238,7 +262,7 @@ struct GoalAndPlanActionsTests {
     server.route(path, method: "GET", .json(#"{"available":true,"goal":null}"#))
     _ = place.health.observe(server: "https://example.com", signal: .reachable)
     try await settle(screen, until: "the recovered server's clear") { store.tools.goal == nil }
-    #expect(try screen.shows("No goal"))
+    try await settle(screen, untilShowing: "No goal")
   }
 
   @Test("Plan mode turns on from the Add menu; a refusal says which way it failed")
@@ -306,7 +330,8 @@ extension GoalAndPlanActionsTests {
     let goal = SessionGoal(
       objective: "Original terminal", status: "active", tokenBudget: nil,
       tokensUsed: 0, timeUsedSeconds: 0, canPause: true, canResume: false)
-    let old = SessionGoalObservation(source: "codex-native", reportedAt: 2, goal: goal)
+    let old = OmnigentCoreFFI.SessionGoalObservation(
+      source: "codex-native", reportedAt: 2, goal: goal)
     original.goalObservation = old
     store.apply(revision: 2, change: .init(rows: [], header: original, sections: nil))
     #expect(store.tools.goal == goal)

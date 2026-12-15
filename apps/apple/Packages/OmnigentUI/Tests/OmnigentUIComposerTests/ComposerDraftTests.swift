@@ -1,5 +1,5 @@
 import Observation
-import SwiftUI
+import OmnigentPlatform
 import Synchronization
 import Testing
 
@@ -40,7 +40,7 @@ struct ComposerDraftTests {
     var made = 0
     let draft = ComposerDraft {
       made += 1
-      return Binding(get: { model.text }, set: { model.text = $0 })
+      return NativeValue(get: { model.text }, set: { model.text = $0 })
     }
     #expect(made == 0)
     draft.binding.wrappedValue = "typed"

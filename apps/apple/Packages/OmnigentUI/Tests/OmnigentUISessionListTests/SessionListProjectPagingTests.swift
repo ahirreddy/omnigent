@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -113,7 +113,7 @@
 
     @Test("Only the current visible folder request survives collapse and cell reuse")
     func nativePaging() async {
-      let pager = MacSidebarProjectSource.Pager()
+      let pager = SidebarProjectSource.Pager()
       let project = SessionProject(id: "folder", name: "Work", sessionIds: [])
       let menu = ProjectMenu(
         project: project, projects: [project], sort: .recent,
@@ -126,7 +126,7 @@
         let pages = ProjectFolderPages(
           visibleCount: count, hasMore: more, isLoading: loading, isLoaded: loaded, showMore: {},
           load: { calls += 1 }, showsAll: true)
-        let header = MacSidebarProjectSource(
+        let header = SidebarProjectSource(
           project: project, expanded: expanded, composing: false, opensBoard: true,
           memberCount: count, pages: pages, marker: nil, menu: menu, toggle: {},
           drop: { _ in false })

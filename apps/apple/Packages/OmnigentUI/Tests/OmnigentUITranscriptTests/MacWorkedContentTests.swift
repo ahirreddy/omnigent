@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
@@ -71,16 +71,16 @@
 
     @Test("Changing code wrapping inside a thought resizes its AppKit table row")
     func asynchronousDetailSize() async throws {
-      let defaults = UserDefaults.standard
-      let saved = defaults.object(forKey: codeBlockWordWrapKey)
+      let domain = UUID().uuidString
+      let defaults = try #require(UserDefaults(suiteName: domain))
+      defer { defaults.removePersistentDomain(forName: domain) }
       defaults.set(true, forKey: codeBlockWordWrapKey)
-      defer { defaults.set(saved, forKey: codeBlockWordWrapKey) }
       let longLine = String(repeating: "example ", count: 90)
       let source = "```swift\n" + longLine + "\n```"
       let screen = try await textTableScreen([
         TranscriptFixture.user("question"), thought(source), TranscriptFixture.toolCall("call"),
         TranscriptFixture.answer("answer", "Done."),
-      ])
+      ]) { $0.settingsDefaults = defaults }
       defer { screen.close() }
       let controller = try tableController(of: screen)
       let index = try #require(controller.model.rows.firstIndex { $0.kind == .worked })
@@ -104,6 +104,14 @@
         })
       #expect(
         fold.itemsView === content && reason.toggle.accessibilityValue() as? String == "Expanded")
+      reason.toggle.performClick(nil)
+      reason.toggle.performClick(nil)
+      await screen.settleTasks()
+      let reopened = try #require(
+        screen.drawnViews.compactMap { $0 as? MessageCodeHeaderView }.first {
+          $0.isDescendant(of: reason)
+        })
+      #expect(!reopened.wrapsLines && fold.idealHeight < wrapped - 10)
     }
 
     @Test("A single thought in history keeps its selectable Markdown and choice on reopen")
@@ -139,20 +147,39 @@
 
     @Test("A single live thought stays closed after the reader closes it during streaming")
     func singleLiveThought() async throws {
+      let source = "First paragraph.\n\nInspect **the source**."
       let conversation = LiveConversation(
         .init(
           header: TranscriptFixture.header,
           rows: [
-            TranscriptFixture.user("question"), thought("First", streaming: true),
+            TranscriptFixture.user("question"), thought(source, streaming: true),
           ]))
       conversation.state.header.status = .running
       let screen = transcriptScreen(
-        TextCellTableHost(conversation: conversation), width: textCellWidth)
+        { context in
+          TableTranscriptHost(conversation: conversation, actions: ConversationActions()).makeView(
+            in: context)
+        }, width: textCellWidth)
       defer { screen.close() }
       try await letTasksRun(screen)
       let first = try #require(screen.allViews.compactMap { $0 as? MacWorkedReasoning }.first)
       #expect(first.toggle.accessibilityValue() as? String == "Expanded")
+      let prose = try #require(first.subviews.compactMap { $0 as? MessageTextContentView }.first)
+      let initial = prose.document
+      let height = first.height
+      let selection = NSRange(location: 0, length: 5)
+      prose.textView.setSelectedRange(selection)
+      conversation.state.rows[1] = thought(
+        source + "\n\nRead [the guide](https://example.org/guide).", streaming: true)
+      conversation.state.revision += 1
+      try await letTasksRun(screen)
+      #expect(prose.isDescendant(of: first) && first.height > height)
+      #expect(prose.document.closedPrefix.origin === initial.closedPrefix.origin)
+      #expect(prose.document.links.first?.url.absoluteString == "https://example.org/guide")
+      #expect(prose.textView.string.contains("Inspect the source."))
+      #expect(prose.textView.selectedRange() == selection)
       try screen.click(first.toggle)
+      #expect(!prose.isDescendant(of: first))
       conversation.state.rows[1] = thought("A later update", streaming: true)
       conversation.state.revision += 1
       try await letTasksRun(screen)
@@ -195,11 +222,23 @@
         content.subviews.contains { $0 === routing } && content.subviews.contains { $0 === sent })
       #expect(sent.frame.minY < reason.frame.minY && reason.frame.minY < routing.frame.minY)
       #expect(
-        !content.show(
+        content.show(
           [route, .activity(TranscriptFixture.activityRow(.terminal))], id: "work", version: 3,
           width: 300))
+      #expect(content.subviews.contains { $0 is MacTerminalActivity })
+      #expect(
+        content.show(
+          [route, .activity(TranscriptFixture.activityRow(.unknown))], id: "work", version: 4,
+          width: 300))
+      #expect(content.subviews.contains { $0 is MacDetailedActivity })
+      #expect(
+        !content.show(
+          [route, .message(TranscriptFixture.answer("answer", "Done."))], id: "work", version: 5,
+          width: 300))
     }
+  }
 
+  extension MacWorkedContentTests {
     @Test("A fresh live thought opens, stays closed across deltas, and starts a new stream")
     func liveChoice() throws {
       let folds = TranscriptTableFolds()
@@ -223,6 +262,17 @@
       show("New stream", live: true, version: 4)
       #expect(reason.toggle.accessibilityValue() as? String == "Expanded")
       #expect(folds.disclosures.madeChoice("reasoning-thought") == nil)
+      let field = try #require(reason.subviews.compactMap { $0 as? MessageTextContentView }.first)
+      let foreground = unsafe field.document.text.attribute(
+        .foregroundColor, at: 0, effectiveRange: nil)
+      #expect(field.document.palette.secondary.isEqual(foreground))
+      let plainHeight = reason.height
+      show("New stream\n\n```swift\nlet value = 1\n```", live: true, version: 5)
+      #expect(!field.isDescendant(of: reason))
+      #expect(reason.height > plainHeight)
+      show("Revised", live: true, version: 6)
+      let revised = try #require(reason.subviews.compactMap { $0 as? MessageTextContentView }.first)
+      #expect(revised.textView.string == "Revised")
     }
   }
 
@@ -277,21 +327,44 @@
 
     private func checkHeights(
       _ body: MacWorkedProse, source: String, environment: TranscriptTableEnvironment,
-      on screen: OffscreenWindow<AnyView>
+      on screen: OffscreenWindow<NSView>
     ) {
       for width: CGFloat in [body.frame.width, 260] {
         let root = TranscriptReasoningDetail(
-          source: source, streaming: false, environment: environment
-        )
-        .frame(width: width, alignment: .leading).fixedSize(horizontal: false, vertical: true)
-        let hosted = NSHostingView(rootView: root)
-        hosted.sizingOptions = [.intrinsicContentSize]
-        hosted.safeAreaRegions = []
-        hosted.sceneBridgingOptions = []
+          source: source, streaming: false, environment: environment, width: width)
+        let hosted = root.makeView(reusing: nil)
         screen.host.addSubview(hosted)
-        #expect(body.place(width: width, top: 0) == ceil(hosted.intrinsicContentSize.height))
+        #expect(
+          body.place(width: width, top: 0) == ceil(hosted.contentSizeThatFits(width: width).height))
         hosted.removeFromSuperview()
       }
+    }
+  }
+  extension MacWorkedContentTests {
+    @Test("Unsupported activities preserve the fallback summary, their badge and raw details")
+    func unknownActivity() async throws {
+      let unsupported = TranscriptFixture.activityRow(
+        .unknown, id: "unsupported", title: "",
+        details: [.init(id: "raw", title: "Raw", text: "Original payload")])
+      let screen = try await textTableScreen([unsupported])
+      defer { screen.close() }
+      let controller = try tableController(of: screen)
+      let index = try #require(controller.model.index(of: unsupported.id))
+      let cell = try #require(controller.realizedCell(at: index) as? MacActivityDisclosureCell)
+      let item = try #require(cell.content as? MacDetailedActivity)
+      #expect(item.toggle.accessibilityIdentifier() == "unknown-toggle-unsupported")
+      #expect(item.toggle.accessibilityLabel() == "Unsupported item")
+      let labels = item.subviews.compactMap { $0 as? NSTextField }
+      #expect(labels.contains { $0.stringValue == "Unsupported" && !$0.isHidden })
+      let closed = item.height
+      try screen.click(item.toggle)
+      #expect(
+        await screen.waitUntil { controller.model.height(at: index) > closed + Theme.Spacing.row })
+      #expect(
+        labels.contains { $0.stringValue == "This item type is not supported in the app yet." })
+      #expect(controller.disclosures.madeChoice("unknown-unsupported") == true)
+      let fields = screen.allViews.compactMap { $0 as? NSTextField }
+      #expect(fields.contains { $0.stringValue == "Original payload" && $0.isSelectable })
     }
   }
 #endif

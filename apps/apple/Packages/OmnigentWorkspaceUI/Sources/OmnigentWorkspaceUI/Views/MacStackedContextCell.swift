@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// A reusable hunk heading or the controls for the unchanged lines beside it.
   final class MacStackedContextCell: NSTableCellView {
@@ -25,7 +25,7 @@
       fatalError("init(coder:) is unavailable")
     }
 
-    func show(_ row: StackedDiffRow, model: MacStackedDiffTable, environment: EnvironmentValues) {
+    func show(_ row: StackedDiffRow, model: StackedDiffPage, environment: NativeViewContext) {
       let label: String
       let loading: Bool
       let issue: String?

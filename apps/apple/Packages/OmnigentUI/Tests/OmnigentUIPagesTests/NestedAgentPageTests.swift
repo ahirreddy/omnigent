@@ -1,8 +1,8 @@
 #if os(macOS)
   import AppKit
+  import OmnigentPlatform
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentUIComponents
@@ -19,7 +19,7 @@
         draft: .constant(""), composer: ComposerViewState(purpose: .start),
         actions: ComposerActions(send: {}), heading: "Add nested agent",
         subtitle: "A new conversation alongside Coordinator")
-      let screen = OffscreenWindow(page.frame(width: 800, height: 600), width: 800, height: 600)
+      let screen = OffscreenWindow(page.makeView(in: .init()), width: 800, height: 600)
       defer { screen.close() }
       #expect(try screen.shows("Add nested agent"))
       #expect(try screen.shows("A new conversation alongside Coordinator"))
@@ -32,7 +32,7 @@
         NewSessionNotice(
           title: "Add nested agent", message: "Source session is unavailable.",
           action: (title: "Continue in a new session", run: { log.add("continue") })
-        ).frame(width: 600, height: 400), width: 600, height: 400)
+        ).makeView(in: .init()), width: 600, height: 400)
       defer { offering.close() }
       #expect(try offering.shows("Source session is unavailable."))
       try offering.clickControl(at: 0)
@@ -41,7 +41,7 @@
       let waiting = OffscreenWindow(
         NewSessionNotice(
           title: "Add nested agent", message: "Loading source session\u{2026}", isWaiting: true
-        ).frame(width: 600, height: 400), width: 600, height: 400)
+        ).makeView(in: .init()), width: 600, height: 400)
       defer { waiting.close() }
       // A busy machine can take more than one settle to draw the spinner's label.
       _ = try MainLoop.settle(until: { try waiting.shows("Loading source session\u{2026}") })
@@ -66,7 +66,7 @@
     @Test("the shortcuts sheet takes the server's offer")
     func shortcutsSheet() throws {
       let screen = OffscreenWindow(
-        KeyboardShortcutsSheet(nestedAgents: true).frame(width: 540, height: 620),
+        KeyboardShortcutsSheet(nestedAgents: true),
         width: 540, height: 620)
       defer { screen.close() }
       #expect(try screen.shows("Add a nested agent to the current session"))

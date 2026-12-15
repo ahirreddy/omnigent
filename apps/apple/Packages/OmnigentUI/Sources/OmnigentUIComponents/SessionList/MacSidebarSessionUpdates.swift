@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// Inputs to a session row that can change when its enclosing sidebar updates.
   struct MacSidebarSessionInputs: Equatable {
@@ -51,13 +51,13 @@
 
     private struct Appearance: Equatable {
       let theme: OmnigentTheme
-      let scheme: ColorScheme
-      let contrast: ColorSchemeContrast
+      let scheme: InterfaceScheme
+      let contrast: InterfaceContrast
       let scale: CGFloat
       let locale: Locale
-      let direction: LayoutDirection
-      let size: DynamicTypeSize
-      let weight: LegibilityWeight?
+      let direction: InterfaceDirection
+      let size: InterfaceTextSize
+      let weight: InterfaceTextWeight?
       let voiceOver: Bool
       let reduceMotion: Bool
       let appearsActive: Bool
@@ -71,7 +71,7 @@
     private(set) var closedProjectRevision = 0
 
     mutating func affected(
-      _ next: MacSidebarSessionInputs?, environment: EnvironmentValues, quickActions: Bool
+      _ next: MacSidebarSessionInputs?, environment: NativeViewContext, quickActions: Bool
     ) -> Changes {
       let style = Appearance(
         theme: environment.omnigentTheme, scheme: environment.colorScheme,
@@ -103,9 +103,8 @@
         return previous == next ? .familyDisclosure : .all
       }
       let old = previous.selection
-      guard old != next.selection || previous.state.inboxCount != next.state.inboxCount else {
-        return .all
-      }
+      // Environment updates may repeat the same snapshot. Idle rows can pick up new
+      // action closures on interaction, just as they do on selection changes.
       previous.selection = next.selection
       previous.state.inboxCount = next.state.inboxCount
       guard previous == next else { return .all }
@@ -131,7 +130,7 @@
       let row = outline[index]
       guard let source = row.session?() else { return }
       cell.quickActions = quickActions
-      cell.show(source, rich: row, environment: environment)
+      cell.show(source, id: row.id, environment: environment)
       guard ageTimer == nil else { return }
       ageTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak table] _ in
         MainActor.assumeIsolated {

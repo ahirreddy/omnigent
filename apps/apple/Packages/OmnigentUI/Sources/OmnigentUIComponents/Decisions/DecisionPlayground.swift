@@ -1,5 +1,12 @@
 import Foundation
-import SwiftUI
+import Observation
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 extension PreviewData {
   /// A Claude tool approval with the tool input as its payload; a decline can carry a reply.
@@ -40,7 +47,7 @@ extension PreviewData {
 
 /// The decisions playground: v2 cards, the dock compact and expanded, and the iPhone layout.
 /// `OMNIGENT_PLAYGROUND_DECISIONS=cards|dock|phone` picks the first page.
-struct DecisionPlayground: View {
+@Observable final class DecisionPlayground {
   enum Page: String, CaseIterable, Identifiable {
     case cards
     case dock
@@ -57,12 +64,12 @@ struct DecisionPlayground: View {
     }
   }
 
-  @State private var page =
+  private var page =
     ProcessInfo.processInfo.environment["OMNIGENT_PLAYGROUND_DECISIONS"].flatMap(Page.init)
     ?? .cards
-  @State private var conversation = Self.conversation
-  @State private var draft = ""
-  @State private var drafts = Self.seededDrafts()
+  private var conversation = DecisionPlayground.conversation
+  private var draft = ""
+  private var drafts = DecisionPlayground.seededDrafts()
 
   /// The Claude tool card starts with "Tell the agent instead" open and a reply typed.
   private static func seededDrafts() -> DecisionDrafts {
@@ -81,98 +88,40 @@ struct DecisionPlayground: View {
     return state
   }
 
-  var body: some View {
-    VStack(spacing: 0) {
-      Picker("Page", selection: $page) {
-        ForEach(Page.allCases) { page in Text(page.title).tag(page) }
-      }
-      .pickerStyle(.segmented)
-      .labelsHidden()
-      .fixedSize()
-      .padding(Theme.Spacing.medium)
-      .accessibilityIdentifier("decision-playground-page")
-      Divider()
-      switch page {
-      case .cards: cards
-      case .dock: dock
-      case .phone: phone
-      }
-    }
-    .themeCanvas()
-    .environment(drafts)
+  func makeView(in values: NativeViewContext) -> NativeView {
+    let context = values.setting(\.decisionDrafts, drafts)
+    let stack = NativeStack(spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.medium))
+    stack.backdrop = ThemeBackdrop(.canvas, in: context)
+    let pages = NativeValue<Int>(
+      get: { [self] in Page.allCases.firstIndex(of: page) ?? 0 },
+      set: { [self] index in
+        if Page.allCases.indices.contains(index) { page = Page.allCases[index] }
+      })
+    let picker = ContentSegments(
+      "Page", labels: Page.allCases.map(\.title), selection: pages, in: context)
+    stack.append(NativeStack(alignment: .center, views: [picker.named("decision-playground-page")]))
+    stack.append(contentDivider())
+    stack.append(
+      ObservedContent { [self] in
+        switch page {
+        case .cards: cards(in: context)
+        case .dock: dock(in: context)
+        case .phone: phone(in: context.setting(\.layoutWidth, .compact))
+        }
+      }, share: 1)
+    return stack
+  }
+
+  private var binding: NativeValue<String> {
+    NativeValue(get: { [self] in draft }, set: { [self] in draft = $0 })
   }
 
   private var actions: ConversationActions {
     ConversationActions(
-      respond: { card, response in
+      respond: { [self] card, response in
         conversation.decisionPhases[card.id] = .answered(summary: response.summary)
         conversation.revision += 1
-      },
-      validateForm: PreviewData.validate)
-  }
-
-  // MARK: Cards
-
-  private var cards: some View {
-    ScrollView {
-      HStack(alignment: .top, spacing: Theme.Spacing.extraLarge) {
-        VStack(alignment: .leading, spacing: Theme.Spacing.large) {
-          card(PreviewData.codexCommand)
-          card(PreviewData.approval)
-          card(PreviewData.claudeBash)
-          card(PreviewData.antigravity)
-        }
-        .frame(width: 560)
-        VStack(alignment: .leading, spacing: Theme.Spacing.large) {
-          card(PreviewData.planReview)
-          card(PreviewData.choice)
-          card(
-            PreviewData.singleEdit, key: "failed",
-            phase: .failed(message: "The host is offline. Reconnect and try again."))
-          card(PreviewData.codexCommand, key: "answered", phase: .answered(summary: "Approved"))
-          DecisionCardView(card: PreviewData.claudeBash, style: .compact, respond: { _ in })
-          DecisionCardView(card: PreviewData.codexCommand, style: .compact, respond: { _ in })
-        }
-        .frame(width: 560)
-      }
-      .padding(Theme.Spacing.extraLarge)
-      .frame(maxWidth: .infinity)
-    }
-  }
-
-  private func card(
-    _ card: DecisionCard, key: String = "", phase: DecisionPhase = .pending
-  ) -> some View {
-    DecisionCardView(
-      card: card, phase: phase, isReadOnly: false,
-      context: card.permissions.command == nil ? "Claude Code" : "Codex",
-      respond: { _ in }, validate: { PreviewData.validate(card, $0) },
-      draft: drafts.binding("cards-\(card.id)\(key)")
-    )
-    .decisionApproveShortcut(card.id == PreviewData.codexCommand.id ? card.id : nil)
-  }
-
-  // MARK: Dock
-
-  private var dock: some View {
-    HStack(alignment: .bottom, spacing: Theme.Spacing.extraLarge) {
-      dockColumn("Compact", expanded: false)
-      dockColumn("Expanded", expanded: true)
-    }
-    .padding(Theme.Spacing.extraLarge)
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-  }
-
-  private func dockColumn(_ title: String, expanded: Bool) -> some View {
-    VStack(spacing: 0) {
-      Text(title).font(.headline).foregroundStyle(.secondary).padding(.bottom, Theme.Spacing.small)
-      Spacer(minLength: 0)
-      DecisionDock(state: conversation, actions: actions)
-        .environment(\.decisionDockStartsExpanded, expanded)
-      ComposerView(
-        draft: $draft, state: Self.composer, actions: ComposerActions(send: {}))
-    }
-    .frame(width: 620)
+      }, validateForm: PreviewData.validate)
   }
 
   private static var composer: ComposerViewState {
@@ -181,45 +130,90 @@ struct DecisionPlayground: View {
     return composer
   }
 
-  // MARK: Phone
-
-  private var phone: some View {
-    HStack(spacing: Theme.Spacing.extraLarge) {
-      phoneFrame {
-        NavigationStack {
-          ConversationScreen(
-            state: conversation, composer: Self.composer, draft: $draft,
-            showsInspector: .constant(false), actions: actions,
-            composerActions: ComposerActions(send: {}))
-        }
-      }
-      phoneFrame {
-        DecisionReviewScreen(
-          card: PreviewData.longEdit, phase: .pending, isReadOnly: false, context: "Claude Code",
-          respond: { _ in }, validate: nil, draft: drafts.binding("review"), close: {})
-      }
-      phoneFrame {
-        // The sheet a substantial request opens, shown in place for review.
-        DecisionSheet(
-          state: conversation, actions: actions, path: .constant([PreviewData.form.id]),
-          close: {})
-      }
+  private func cards(in context: NativeViewContext) -> NativeView {
+    let grid = NativeStack(
+      .horizontal, spacing: Theme.Spacing.extraLarge,
+      insets: .init(Theme.Spacing.extraLarge), alignment: .start)
+    let first = NativeStack(spacing: Theme.Spacing.large)
+    let second = NativeStack(spacing: Theme.Spacing.large)
+    func card(_ card: DecisionCard, key: String = "", phase: DecisionPhase = .pending) -> NativeView
+    {
+      DecisionCardView(
+        card: card, phase: phase, isReadOnly: false,
+        context: card.permissions.command == nil ? "Claude Code" : "Codex",
+        respond: { _ in }, validate: { PreviewData.validate(card, $0) },
+        draft: drafts.binding("cards-\(card.id)\(key)")
+      )
+      .makeView(
+        in: context.decisionApproveShortcut(card.id == PreviewData.codexCommand.id ? card.id : nil))
     }
-    .padding(Theme.Spacing.extraLarge)
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .background(.background.secondary)
+    for example in [
+      PreviewData.codexCommand, PreviewData.approval, PreviewData.claudeBash,
+      PreviewData.antigravity,
+    ] {
+      first.append(card(example))
+    }
+    second.append(card(PreviewData.planReview))
+    second.append(card(PreviewData.choice))
+    second.append(
+      card(
+        PreviewData.singleEdit, key: "failed",
+        phase: .failed(message: "The host is offline. Reconnect and try again.")))
+    second.append(
+      card(PreviewData.codexCommand, key: "answered", phase: .answered(summary: "Approved")))
+    for example in [PreviewData.claudeBash, PreviewData.codexCommand] {
+      second.append(
+        DecisionCardView(card: example, style: .compact, respond: { _ in }).makeView(in: context))
+    }
+    grid.append(first, share: 1)
+    grid.append(second, share: 1)
+    return NativeScrollPane(content: grid)
   }
 
-  private func phoneFrame(@ViewBuilder content: () -> some View) -> some View {
-    content()
-      .layoutWidth(.compact)
-      .environment(\.horizontalSizeClass, .compact)
-      .frame(width: 390)
-      .frame(maxHeight: 820)
-      .clipShape(RoundedRectangle(cornerRadius: 36, style: .continuous))
-      .overlay {
-        RoundedRectangle(cornerRadius: 36, style: .continuous).strokeBorder(
-          .separator, lineWidth: 2)
-      }
+  private func dock(in context: NativeViewContext) -> NativeView {
+    let grid = NativeStack(
+      .horizontal, spacing: Theme.Spacing.extraLarge,
+      insets: .init(Theme.Spacing.extraLarge), alignment: .fill)
+    for expanded in [false, true] {
+      let column = NativeStack(spacing: Theme.Spacing.small)
+      column.append(
+        contentLabel(
+          expanded ? "Expanded" : "Compact", font: context.font(.headline), color: .secondaryText))
+      column.appendSpace()
+      column.append(
+        DecisionDock(state: conversation, actions: actions)
+          .makeView(in: context.setting(\.decisionDockStartsExpanded, expanded)))
+      column.append(
+        ComposerView(draft: binding, state: Self.composer, actions: ComposerActions(send: {}))
+          .makeView(in: context))
+      grid.append(column, share: 1)
+    }
+    return grid
+  }
+
+  private func phone(in context: NativeViewContext) -> NativeView {
+    let grid = NativeStack(.horizontal, spacing: Theme.Spacing.extraLarge)
+    let pages = [
+      ConversationScreen(
+        state: conversation, composer: Self.composer, draft: binding,
+        showsInspector: .constant(false), actions: actions,
+        composerActions: ComposerActions(send: {})
+      ).makeView(in: context),
+      DecisionReviewScreen(
+        card: PreviewData.longEdit, phase: .pending, isReadOnly: false, context: "Claude Code",
+        respond: { _ in }, validate: nil, draft: drafts.binding("review"), close: {}
+      ).makeView(in: context),
+      DecisionSheet(
+        state: conversation, actions: actions, path: .constant([PreviewData.form.id]),
+        close: {}
+      ).makeView(in: context),
+    ]
+    for page in pages {
+      let frame = NativeStack(insets: .init(8))
+      frame.backdrop = ThemeBackdrop(.card(stroke: .border), in: context, radius: 36)
+      frame.append(page, share: 1)
+      grid.append(SizedContent(frame, width: 390, height: 820))
+    }
+    return NativeScrollPane(content: grid, axis: .horizontal)
   }
 }

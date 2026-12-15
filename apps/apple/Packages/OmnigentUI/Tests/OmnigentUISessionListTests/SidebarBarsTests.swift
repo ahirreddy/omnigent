@@ -1,44 +1,33 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
-
-  /// What the search box writes.
-  @MainActor @Observable
-  private final class SearchText {
-    var value = ""
-  }
-
-  private struct SearchBoxHost: View {
-    @Bindable var text: SearchText
-
-    var body: some View {
-      SidebarSearchBox(text: $text.value).frame(width: 240)
-    }
-  }
 
   /// The sidebar's header sits above its search field, and both hide the rows scrolling under
   /// them: the field is the sidebar's own, on the sidebar's own backdrop.
   @Suite("Sidebar: the bars over the list", .serialized)
   @MainActor
   struct SidebarBarsTests {
-    private func field(_ screen: OffscreenWindow<some View>) throws -> NSSearchField {
+    private func field(_ screen: OffscreenWindow<NSView>) throws -> NSSearchField {
       try #require(screen.allViews.compactMap { $0 as? NSSearchField }.first)
     }
 
     @Test("The search box shows the host's text, and its clear button empties it")
     func searchBox() throws {
-      let text = SearchText()
-      let screen = OffscreenWindow(SearchBoxHost(text: text), width: 260, height: 60)
+      let text = NativeValue.local("")
+      let boxModel = SidebarSearchBox(text: text)
+      let view = boxModel.makeView()
+      let screen = OffscreenWindow(view, width: 260, height: 60)
       defer { screen.close() }
       let box = try field(screen)
       #expect(box.placeholderString == "Search sessions")
 
       text.value = "zeta"
+      view.apply(boxModel, in: .init())
       screen.settle()
       #expect(box.stringValue == "zeta")
 
@@ -49,8 +38,10 @@
 
     @Test("Typing searches as the text changes, and a click on the field's clear button empties it")
     func clearButton() throws {
-      let text = SearchText()
-      let screen = OffscreenWindow(SearchBoxHost(text: text), width: 260, height: 60)
+      let text = NativeValue.local("")
+      let boxModel = SidebarSearchBox(text: text)
+      let view = boxModel.makeView()
+      let screen = OffscreenWindow(view, width: 260, height: 60)
       defer { screen.close() }
       let box = try field(screen)
       try screen.click(box)
@@ -78,13 +69,15 @@
       #expect(search.maxY <= firstRow.minY, "search \(search), first row \(firstRow)")
     }
 
-    private func materials(_ view: some View) -> (
-      screen: OffscreenWindow<AnyView>, found: [NSVisualEffectView]
+    private func materials(_ context: NativeViewContext, peek: Bool = false) -> (
+      screen: OffscreenWindow<NSView>, found: [NSVisualEffectView]
     ) {
       let screen = OffscreenWindow(
-        AnyView(view.frame(width: 200, height: 40)), width: 200, height: 40)
+        SidebarHarness(spy: SidebarSpy(SidebarFixture.state), isPeek: peek, in: context),
+        width: 320, height: 700)
       let found = screen.allViews.compactMap { $0 as? NSVisualEffectView }.filter {
-        $0.material == .sidebar && $0.blendingMode == .behindWindow && $0.state == .active
+        !$0.isHiddenOrHasHiddenAncestor && $0.material == .sidebar
+          && $0.blendingMode == .behindWindow && $0.state == .active
       }
       return (screen, found)
     }
@@ -92,19 +85,29 @@
     @Test("A bar draws the sidebar's own material, tinted where the theme tints its sidebar")
     func backdrop() {
       for theme in [OmnigentTheme.nord, .omni] {
-        for scheme in [ColorScheme.dark, .light] {
-          let drawn = materials(
-            SidebarBarBackdrop().environment(\.omnigentTheme, theme).environment(
-              \.colorScheme, scheme))
+        for scheme in [InterfaceScheme.dark, .light] {
+          var context = NativeViewContext()
+          context.omnigentTheme = theme
+          context.isDark = scheme == .dark
+          let drawn = materials(context)
           defer { drawn.screen.close() }
           #expect(drawn.found.count == 1, "\(theme.id) \(scheme)")
         }
       }
     }
 
+    @Test("Reduce Transparency replaces the material with the theme canvas")
+    func solidBackdrop() {
+      var context = NativeViewContext()
+      context.accessibilityReduceTransparency = true
+      let drawn = materials(context)
+      defer { drawn.screen.close() }
+      #expect(drawn.found.isEmpty)
+    }
+
     @Test("A peeking sidebar's bars stay on its glass panel")
     func peekHasNoBackdrop() {
-      let drawn = materials(SidebarBarBackdrop().environment(\.isSidebarPeek, true))
+      let drawn = materials(.init(), peek: true)
       defer { drawn.screen.close() }
       #expect(drawn.found.isEmpty)
     }

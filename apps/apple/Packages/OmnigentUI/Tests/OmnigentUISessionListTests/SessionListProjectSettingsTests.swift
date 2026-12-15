@@ -1,8 +1,9 @@
 #if os(macOS)
   import AppKit
+  import Observation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -15,27 +16,24 @@
     var calls: [String] = []
   }
 
-  private struct SettingsHarness: View {
-    let host: SettingsHost
-    let state: ProjectSettingsViewState
-
-    var body: some View {
-      Color.clear.sheet(isPresented: .constant(true)) {
-        ProjectSettingsSheet(
-          state: state, draft: Binding(get: { host.draft }, set: { host.draft = $0 }),
-          actions: ProjectSettingsActions(
-            save: { host.calls.append("save") }, cancel: { host.calls.append("cancel") }))
-      }
-    }
-  }
-
   @Suite("Session list: project settings", .serialized)
   @MainActor
   struct SessionListProjectSettingsTests {
     private func sheet(_ host: SettingsHost, _ state: ProjectSettingsViewState)
-      -> OffscreenWindow<AnyView>
+      -> OffscreenWindow<NSView>
     {
-      OffscreenWindow(AnyView(SettingsHarness(host: host, state: state)), width: 700, height: 700)
+      let screen = OffscreenWindow(NSView(), width: 700, height: 700)
+      let model = ProjectSettingsSheet(
+        state: state, draft: NativeValue(get: { host.draft }, set: { host.draft = $0 }),
+        actions: ProjectSettingsActions(
+          save: { host.calls.append("save") }, cancel: { host.calls.append("cancel") }))
+      let context = NativeViewContext(view: screen.host)
+      let presented = context.presentSheet(
+        "Project Settings", size: CGSize(width: 540, height: 620), showsDone: false
+      ) { model.makeView(in: $0) }
+      #expect(presented != nil)
+      screen.settle()
+      return screen
     }
 
     private var loaded: ProjectSettingsViewState {
@@ -138,14 +136,13 @@
     }
 
     @Test("Random worktree reveals the base branch")
-    func worktree() throws {
+    func worktree() async throws {
       let host = SettingsHost()
       let screen = sheet(host, loaded)
       defer { screen.close() }
       #expect(screen.firstTextField == nil)
-      let toggle = try #require(screen.allViews.lazy.compactMap { $0 as? NSSwitch }.first)
-      let frame = toggle.convert(toggle.bounds, to: screen.activeWindow.contentView)
-      try screen.click(CGPoint(x: frame.maxX - 2, y: frame.midY))
+      try screen.click(screen.projectButton("project-settings-worktree"))
+      await screen.settleTasks()
       #expect(host.draft.useWorktree)
       try screen.click(#require(screen.firstTextField))
       try screen.type("main")
@@ -157,10 +154,9 @@
       let host = SettingsHost()
       let screen = sheet(host, loaded)
       defer { screen.close() }
-      // The bar is last: Cancel, then Save.
-      try screen.clickControl(at: screen.controlFrames.count - 1)
+      try screen.click(screen.projectButton("project-settings-save"))
       #expect(host.calls == ["save"])
-      try screen.clickControl(at: screen.controlFrames.count - 2)
+      try screen.click(screen.projectButton("Cancel"))
       #expect(host.calls == ["save", "cancel"])
     }
 
@@ -176,8 +172,8 @@
         let host = SettingsHost()
         let screen = sheet(host, state)
         defer { screen.close() }
-        // With Save disabled, the last control is Cancel.
-        try screen.clickControl(at: screen.controlFrames.count - 1)
+        #expect(try !screen.projectButton("project-settings-save").isEnabled)
+        try screen.click(screen.projectButton("Cancel"))
         #expect(host.calls == ["cancel"])
       }
     }

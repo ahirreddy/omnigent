@@ -3,7 +3,6 @@ import OmnigentCoreFFI
 import OmnigentStores
 import OmnigentUIComponents
 import OmnigentWorkspaceUI
-import SwiftUI
 
 /// A changed file's header actions: the conversation count, earlier comments, Viewed, and
 /// opening the file on its provider (the web's `PullRequestFileActions` and
@@ -26,7 +25,7 @@ extension PullRequestChangesAdapter {
   static func headerActions(
     _ panel: SessionPanelStore, file: StackedDiffFile, viewed: PullRequestViewedState,
     reviewing: Bool
-  ) -> some View {
+  ) -> PullRequestFileActionsView {
     var state = fileActions(panel, file: file)
     let earlier =
       reviewing && hasEarlierComments(panel, path: file.path, previous: file.previousPath)
@@ -45,10 +44,13 @@ extension PullRequestChangesAdapter {
       }
     }
     let shown = state.earlierCommentsShown
+    var toggleEarlier: (@MainActor () -> Void)?
+    var toggleViewed: (@MainActor () -> Void)?
+    if earlier { toggleEarlier = { panel.setEarlierCommentsShown(file.path, !shown) } }
+    if state.offersViewed { toggleViewed = { panel.toggleViewed(file.path) } }
     return PullRequestFileActionsView(
       state: state,
-      toggleEarlier: earlier ? { panel.setEarlierCommentsShown(file.path, !shown) } : nil,
-      toggleViewed: state.offersViewed ? { panel.toggleViewed(file.path) } : nil)
+      toggleEarlier: toggleEarlier, toggleViewed: toggleViewed)
   }
 
   private static func hasEarlierComments(

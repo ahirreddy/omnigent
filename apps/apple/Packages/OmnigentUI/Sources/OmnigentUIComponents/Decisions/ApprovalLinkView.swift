@@ -1,4 +1,10 @@
-public import SwiftUI
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// Where an approval link's request stands, as the web's `/approve/<session>/<request>` page.
 nonisolated public enum ApprovalLinkState: Hashable, Sendable {
@@ -16,7 +22,7 @@ nonisolated public enum ApprovalLinkState: Hashable, Sendable {
 
 /// One approval request opened from a link, answered on its own: the web's approve page drawn
 /// as a sheet around the chat's own approval card.
-public struct ApprovalLinkView: View {
+public struct ApprovalLinkView {
   let state: ApprovalLinkState
   let respond: @MainActor (DecisionResponse) -> Void
   let openSession: (@MainActor () -> Void)?
@@ -39,77 +45,57 @@ public struct ApprovalLinkView: View {
   }
 
   /// The sheet: buttons along the bottom on the Mac, in the navigation bar on iPhone and iPad.
-  public var body: some View {
+  public func makeView(in context: NativeViewContext) -> NativeView {
+    let stack = NativeStack(spacing: Theme.Spacing.large, insets: .init(Theme.Spacing.large))
+    let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+    if let openSession {
+      row.append(
+        ContentAction("Open Session", in: context, action: openSession).named(
+          "approval-link-open-session"))
+    }
+    row.appendSpace()
+    let close = ContentAction("Done", in: context, action: done).named("approval-link-done")
+    row.append(close)
     #if os(macOS)
-      VStack(alignment: .leading, spacing: Theme.Spacing.large) {
-        content
-          .frame(maxWidth: .infinity, alignment: .leading)
-        HStack {
-          if let openSession { openSessionButton(openSession) }
-          Spacer()
-          doneButton
-        }
-      }
-      .padding(Theme.Spacing.large)
-      .frame(width: 520)
-      .accessibilityIdentifier("approval-link")
+      close.keyEquivalent = "\u{1B}"
+      stack.append(content(in: context), share: 1)
+      stack.append(row)
     #else
-      NavigationStack {
-        content
-          .padding(Theme.Spacing.large)
-          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-          .toolbar {
-            if let openSession {
-              ToolbarItem(placement: .topBarLeading) { openSessionButton(openSession) }
-            }
-            ToolbarItem(placement: .confirmationAction) { doneButton }
-          }
-      }
-      .accessibilityIdentifier("approval-link")
+      stack.append(row)
+      stack.append(content(in: context), share: 1)
     #endif
+    return stack.named("approval-link")
   }
 
-  private func openSessionButton(_ openSession: @escaping @MainActor () -> Void) -> some View {
-    Button("Open Session", action: openSession)
-      .accessibilityIdentifier("approval-link-open-session")
-  }
-
-  private var doneButton: some View {
-    Button("Done", action: done)
-      .keyboardShortcut(.cancelAction)
-      .accessibilityIdentifier("approval-link-done")
-  }
-
-  @ViewBuilder private var content: some View {
+  private func content(in context: NativeViewContext) -> NativeView {
     switch state {
-    case .loading:
-      ProgressView("Loading elicitation\u{2026}")
-        .frame(maxWidth: .infinity, minHeight: 120)
+    case .loading: return LoadingCaptionView(title: "Loading elicitation…")
     case .pending(let card, let phase):
-      ScrollView {
-        DecisionCardView(card: card, phase: phase, respond: { respond($0) })
-      }
-      #if os(macOS)
-        .frame(maxHeight: 520)
-      #endif
+      let decision = DecisionCardView(card: card, phase: phase, respond: { respond($0) })
+      return NativeScrollPane(content: decision.makeView(in: context))
     case .resolved:
-      ContentUnavailableView(
-        "Elicitation resolved", systemImage: "checkmark.circle",
-        description: Text(
-          "This approval request is no longer pending. It may have been resolved, timed out, or cancelled."
-        ))
+      return NativeStack(
+        spacing: Theme.Spacing.small,
+        views: [
+          contentCaption("Elicitation resolved", symbol: "checkmark.circle", in: context),
+          contentLabel(
+            "This approval request is no longer pending. It may have been resolved, timed out, or cancelled.",
+            font: context.font(.body)),
+        ])
     case .submitted(let approved):
-      ContentUnavailableView {
-        Label(
-          approved ? "Approved" : "Rejected",
-          systemImage: approved ? "checkmark.circle.fill" : "xmark.circle.fill"
-        )
-        .foregroundStyle(approved ? Theme.success : Theme.failure)
-      }
-      .accessibilityIdentifier("approval-link-submitted")
+      return contentCaption(
+        approved ? "Approved" : "Rejected",
+        symbol: approved ? "checkmark.circle.fill" : "xmark.circle.fill", in: context,
+        color: (approved ? Theme.success : Theme.failure).resolve(in: context)
+      )
+      .named("approval-link-submitted")
     case .failed(let message):
-      ContentUnavailableView(
-        "Error", systemImage: "exclamationmark.triangle", description: Text(message))
+      return NativeStack(
+        spacing: Theme.Spacing.small,
+        views: [
+          contentCaption("Error", symbol: "exclamationmark.triangle", in: context),
+          contentLabel(message, font: context.font(.body), selectable: true),
+        ])
     }
   }
 }

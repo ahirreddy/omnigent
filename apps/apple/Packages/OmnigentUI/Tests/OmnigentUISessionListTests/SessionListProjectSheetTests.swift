@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -75,7 +75,7 @@
       ]
       for marker in markers {
         let rendered = try RenderSupport.render(
-          SidebarMarkerView(marker: marker), width: 120, height: 30, scheme: .light,
+          SidebarMarkerView(marker: marker).makeView(), width: 120, height: 30, scheme: .light,
           layout: .regular)
         pictures.insert(try #require(rendered.image.representation(using: .png, properties: [:])))
       }
@@ -84,7 +84,7 @@
         SidebarMarker.sandboxOff.disconnectedTint(contrast: .increased)
           == SidebarMarker.disconnected.disconnectedTint(contrast: .increased))
       _ = try RenderSupport.render(
-        SidebarMarkerView(marker: .working), width: 120, height: 30, scheme: .light,
+        SidebarMarkerView(marker: .working).makeView(), width: 120, height: 30, scheme: .light,
         layout: .regular)
     }
 
@@ -93,19 +93,17 @@
       let spy = spy()
       let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 800)
       defer { screen.close() }
-      // Rows: 7 is the Projects header: New project is a button, the rest a menu.
-      let popUp = try #require(try screen.popUps(inRow: 7).first)
-      let menu = try screen.openMenu(popUp)
+      let menu = try screen.openMenu(try screen.headerAction("project-list-actions"))
       #expect(menu.item(named: "Expand all") != nil)
       #expect(menu.item(named: "Collapse all") == nil)
       #expect(menu.item(named: "Select sessions") != nil)
       try screen.choose("Expand all", in: menu)
       #expect(expanded() == "p1\np2")
-      let open = try screen.openMenu(try #require(try screen.popUps(inRow: 7).first))
+      let open = try screen.openMenu(try screen.headerAction("project-list-actions"))
       #expect(open.item(named: "Expand all") == nil)
       try screen.choose("Collapse all", in: open)
       #expect(expanded()?.isEmpty == true)
-      let sortChoices = try screen.openMenu(try #require(try screen.popUps(inRow: 7).first))
+      let sortChoices = try screen.openMenu(try screen.headerAction("project-list-actions"))
       let other = try #require(ProjectSort.allCases.first { $0 != .alphabetical })
       try screen.choose(other.title, in: sortChoices)
       #expect(spy.calls.contains("project sort \(other)"))
@@ -116,49 +114,45 @@
       let spy = spy()
       let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 800)
       defer { screen.close() }
-      let menu = try screen.openMenu(try #require(try screen.popUps(inRow: 7).first))
+      let menu = try screen.openMenu(try screen.headerAction("project-list-actions"))
       try screen.choose("Select sessions", in: menu)
       // Selecting hides the Projects header's buttons.
-      #expect(try screen.popUps(inRow: 7).isEmpty)
+      screen.settle()
+      #expect(
+        !screen.allViews.contains {
+          $0.accessibilityIdentifier() == "project-list-actions" && !$0.isHiddenOrHasHiddenAncestor
+        })
     }
 
-    /// The name sheet with its name already typed: a sheet's field editor takes no test input.
-    private struct NameHost: View {
-      let spy: SidebarSpy
-      @State private var prompt: ProjectPrompt?
-      @State private var name: String
-      @State private var deleting: SessionProject?
-
-      init(spy: SidebarSpy, prompt: ProjectPrompt, name: String) {
-        self.spy = spy
-        _prompt = State(initialValue: prompt)
-        _name = State(initialValue: name)
-      }
-
-      var body: some View {
-        Color.clear.modifier(
-          ProjectDialogs(
-            prompt: $prompt, name: $name, confirmingDelete: $deleting, actions: spy.actions))
-      }
+    private func nameSheet(
+      spy: SidebarSpy, prompt: ProjectPrompt, name: String
+    ) -> OffscreenWindow<NSView> {
+      let window = OffscreenWindow(NSView(), width: 500, height: 500)
+      let forms = ProjectDialogs(
+        prompt: .local(prompt), name: .local(name), confirmingDelete: .local(nil),
+        actions: spy.actions)
+      #expect(forms.present(in: NativeViewContext(view: window.host)))
+      window.settle()
+      return window
     }
 
     @Test("New project opens the sheet, with Create off until there's a name")
-    func newProjectButton() throws {
+    func newProjectButton() async throws {
       let spy = spy()
       let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 800)
       defer { screen.close() }
-      try screen.click(try #require(try screen.plainButtons(inRow: 7).first))
+      try screen.clickListElement("sidebar-new-project")
       #expect(screen.window.attachedSheet != nil)
       let fields = screen.allViews.compactMap { $0 as? NSTextField }.filter(\.isEditable)
       #expect(fields.count == 2)
-      let controlsWithoutCreate = screen.controlFrames.count
+      #expect(try !screen.projectButton("project-name-confirm").isEnabled)
       try screen.click(try #require(fields.first))
       try screen.type(" Side ")
-      #expect(screen.controlFrames.count == controlsWithoutCreate + 1)
+      await screen.settleTasks()
+      #expect(try screen.projectButton("project-name-confirm").isEnabled)
       try screen.click(try #require(fields.last))
       try screen.type("\u{1F680}\u{1F4A1}")
-      let create = try #require(screen.controlFrames.last)
-      try screen.click(CGPoint(x: create.midX, y: create.midY))
+      try screen.click(screen.projectButton("project-name-confirm"))
       // The name is trimmed and the icon keeps the latest emoji.
       #expect(spy.calls == ["create Side \u{1F4A1} -"])
       #expect(screen.window.attachedSheet == nil)
@@ -167,12 +161,10 @@
     @Test("Create trims the name, and files the session it was opened from")
     func createSubmits() throws {
       let spy = spy()
-      let screen = OffscreenWindow(
-        NameHost(spy: spy, prompt: .create(moving: SidebarFixture.beta), name: "  Side "),
-        width: 500, height: 500)
+      let screen = nameSheet(
+        spy: spy, prompt: .create(moving: SidebarFixture.beta), name: "  Side ")
       defer { screen.close() }
-      let create = try #require(screen.controlFrames.last)
-      try screen.click(CGPoint(x: create.midX, y: create.midY))
+      try screen.click(screen.projectButton("project-name-confirm"))
       #expect(spy.calls == ["create Side - beta"])
       #expect(screen.window.attachedSheet == nil)
     }
@@ -180,18 +172,16 @@
     @Test("a name past the server's limit can't be created")
     func tooLong() throws {
       let spy = spy()
-      let screen = OffscreenWindow(
-        NameHost(spy: spy, prompt: .create(moving: nil), name: String(repeating: "x", count: 121)),
-        width: 500, height: 500)
+      let screen = nameSheet(
+        spy: spy, prompt: .create(moving: nil), name: String(repeating: "x", count: 121))
       defer { screen.close() }
-      // Create is off, so the last control is Cancel.
-      let cancel = try #require(screen.controlFrames.last)
-      try screen.click(CGPoint(x: cancel.midX, y: cancel.midY))
+      #expect(try !screen.projectButton("project-name-confirm").isEnabled)
+      try screen.click(screen.projectButton("Cancel"))
       #expect(spy.calls.isEmpty)
     }
 
     @Test("Rename project starts from the name and icon, and Remove icon clears it")
-    func renameSheet() throws {
+    func renameSheet() async throws {
       let spy = spy()
       let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 800)
       defer { screen.close() }
@@ -200,11 +190,10 @@
       let fields = screen.allViews.compactMap { $0 as? NSTextField }.filter(\.isEditable)
       #expect(fields.first?.stringValue == "Work")
       #expect(fields.last?.stringValue == "\u{1F680}")
-      let remove = try #require(screen.plainButtons.first)
-      try screen.click(remove)
+      try screen.click(screen.projectButton("Remove icon"))
+      await screen.settleTasks()
       #expect(fields.last?.stringValue.isEmpty == true)
-      let rename = try #require(screen.controlFrames.last)
-      try screen.click(CGPoint(x: rename.midX, y: rename.midY))
+      try screen.click(screen.projectButton("project-name-confirm"))
       #expect(spy.calls == ["rename project p1 Work -"])
     }
 
@@ -215,20 +204,20 @@
       var allSessions = false
       let folder = ProjectMenu(
         project: work, projects: [work, home], sort: .recent, actions: spy.actions, rename: {},
-        confirmDelete: {}, showAll: Binding(get: { allSessions }, set: { allSessions = $0 }))
-      var disabled = EnvironmentValues()
+        confirmDelete: {}, showAll: NativeValue(get: { allSessions }, set: { allSessions = $0 }))
+      var disabled = NativeViewContext()
       disabled.isEnabled = false
       let inactive = folder.nativeMenu(in: disabled)
       #expect(inactive.items.allSatisfy { !$0.isEnabled })
       let move = try #require(inactive.item(withTitle: "Move")?.submenu)
       #expect(move.items.allSatisfy { !$0.isEnabled })
-      let active = folder.nativeMenu(in: EnvironmentValues())
+      let active = folder.nativeMenu(in: NativeViewContext())
       let toggle = try #require(active.item(withTitle: "Show All Sessions"))
       #expect(toggle.state == .off)
       active.performActionForItem(at: active.index(of: toggle))
       #expect(allSessions)
       #expect(
-        folder.nativeMenu(in: EnvironmentValues()).item(withTitle: "Show All Sessions")?.state
+        folder.nativeMenu(in: NativeViewContext()).item(withTitle: "Show All Sessions")?.state
           == .on)
     }
 
@@ -239,11 +228,20 @@
       defer { screen.close() }
       try screen.choose(
         "Rename project\u{2026}", in: try #require(try screen.menu(ofRow: workRow)))
-      let frames = screen.controlFrames
-      let cancel = try #require(frames.dropLast().last)
-      try screen.click(CGPoint(x: cancel.midX, y: cancel.midY))
+      try screen.click(screen.projectButton("Cancel"))
       #expect(spy.calls.isEmpty)
       #expect(screen.window.attachedSheet == nil)
+    }
+  }
+
+  extension OffscreenWindow {
+    func projectButton(_ name: String) throws -> NSButton {
+      try #require(
+        allViews.compactMap { $0 as? NSButton }.first {
+          !$0.isHiddenOrHasHiddenAncestor
+            && ($0.accessibilityIdentifier() == name || $0.title == name
+              || $0.accessibilityLabel() == name)
+        })
     }
   }
 #endif

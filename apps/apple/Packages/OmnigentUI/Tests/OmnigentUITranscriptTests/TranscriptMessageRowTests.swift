@@ -1,7 +1,8 @@
 #if os(macOS)
+  import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -21,8 +22,10 @@
     private func message(
       _ row: Row, decoration: MessageDecoration = MessageDecoration(),
       actions: ConversationActions = ConversationActions()
-    ) -> OffscreenWindow<AnyView> {
-      transcriptScreen(MessageRowView(row: row, decoration: decoration), actions: actions)
+    ) -> OffscreenWindow<NSView> {
+      transcriptScreen(
+        { context in MessageRowView(row: row, decoration: decoration).makeView(in: context) },
+        actions: actions)
     }
 
     @Test("A reply still preparing, a streaming one and a settled one say where they are")
@@ -157,12 +160,13 @@
     }
 
     @Test(
-      "A reply to an agent's questions shows each answer under its quoted question",
-      arguments: [MessageTextRenderer.swiftUI, .textKit])
-    func questionReply(renderer: MessageTextRenderer) throws {
+      "A reply to an agent's questions shows each answer under its quoted question")
+    func questionReply() throws {
       let view = transcriptScreen(
-        MessageRowView(row: Fixture.questionReply("u"), decoration: MessageDecoration())
-          .environment(\.messageTextRenderer, renderer))
+        { context in
+          MessageRowView(row: Fixture.questionReply("u"), decoration: MessageDecoration()).makeView(
+            in: context)
+        })
       defer { view.close() }
       let shown = try view.shownText()
       #expect(shown.contains("\u{21AA} Re: Color?"))
@@ -177,15 +181,14 @@
       let question = Fixture.answer("a", "Which color, and which size?")
       let state = ConversationViewState(
         header: Fixture.header, rows: [question, Fixture.questionReply("u")])
-      for renderer in [MessageTextRenderer.swiftUI, .textKit] {
-        for scheme in [ColorScheme.light, .dark] {
-          let rendered = try RenderSupport.render(
-            TranscriptView(state: state, actions: ConversationActions())
-              .environment(\.messageTextRenderer, renderer).themeCanvas().omnigentTheme(.omni),
-            width: 760, height: 260, scheme: scheme, layout: .regular)
-          let look = scheme == .dark ? "dark" : "light"
-          try RenderSupport.write(rendered, name: "question-reply-\(renderer.rawValue)-\(look)")
+      for scheme in [InterfaceScheme.light, .dark] {
+        let rendered = try RenderSupport.render(
+          width: 760, height: 260, scheme: scheme, layout: .regular
+        ) {
+          TranscriptView(state: state).makeView(in: $0)
         }
+        let look = scheme == .dark ? "dark" : "light"
+        try RenderSupport.write(rendered, name: "question-reply-\(look)")
       }
     }
 
@@ -205,10 +208,14 @@
 
     @Test("Given initials are capped at two, and a blank one is a question mark")
     func avatarGivenInitials() throws {
-      let long = transcriptScreen(AuthorAvatar(name: "Ada", initials: "abc", isIdle: true))
+      let long = transcriptScreen({ context in
+        AuthorAvatar(name: "Ada", initials: "abc", isIdle: true).makeView(in: context)
+      })
       defer { long.close() }
       #expect(try long.shows("AB"))
-      let blank = transcriptScreen(AuthorAvatar(name: "Ada", initials: ""))
+      let blank = transcriptScreen({ context in
+        AuthorAvatar(name: "Ada", initials: "").makeView(in: context)
+      })
       defer { blank.close() }
       #expect(try blank.shows("?"))
     }

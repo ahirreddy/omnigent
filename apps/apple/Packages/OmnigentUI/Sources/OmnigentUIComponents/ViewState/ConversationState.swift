@@ -347,14 +347,14 @@ public struct ConversationActions {
   /// Fork the whole session past a failure only a new session gets past, in another directory
   /// when `true` ("Continue in Another Directory…"); `nil` hides the error card's fork.
   public var forkToRecover: (@MainActor (_ inAnotherDirectory: Bool) -> Void)?
-  /// Fetch the sign-in the session's terminal waits on and open it; `nil` hides the error
-  /// card's Open Sign-In Link.
+  /// Opens the sign-in link the session's terminal is waiting for.
   public var openSignIn: (@MainActor () async -> SignInOutcome)?
   /// A session's title, for the "From @title" line on a message another session sent; `nil`
   /// while unknown, when the line reads "From another session".
   public var sessionTitle: (@MainActor (String) -> String?)?
-  /// Edit and resend: copies one of the viewer's sent messages into the composer; `nil` (a
-  /// read-only composer) hides it.
+  /// Resolves the current action by local pending row ID.
+  public var pendingSubmission: (@MainActor (String) -> PendingSubmission?)?
+  /// Copies a sent message into the composer when editing is allowed.
   public var editSentMessage: (@MainActor (Row) -> Void)?
   /// The signed-in viewer's id: only a message they wrote (or one with no author) can be edited.
   public var viewerID: String?

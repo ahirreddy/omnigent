@@ -1,6 +1,7 @@
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
+  import Observation
+  import OmnigentPlatform
   import Testing
   import UIKit
 
@@ -15,23 +16,31 @@
       var enabled = true
     }
 
-    private struct Composer: View {
-      let report: Report
-      let cli: Bool
-      @State private var draft = "Working draft"
-
-      var body: some View {
+    private func composer(_ report: Report, cli: Bool, toolbar: Bool = false) -> UIView {
+      let draft = NativeValue.local("Working draft")
+      return ComposerTouchHost { view, environment in
+        var context = environment
+        context.isEnabled = report.enabled
+        context.layoutWidth = .compact
+        context.showsApprovalsInSessionToolbar = toolbar
         var actions = ComposerActions(send: {})
         actions.extras.selectApprovalMode = { report.selected.append($0.id) }
         let state = ComposerViewState(approvalModes: report.modes)
-        return Group {
-          if cli {
-            CLIStatusLine(
-              state: state, actions: actions, warnings: [], showsWarnings: .constant(false))
-          } else {
-            ComposerView(draft: $draft, state: state, actions: actions)
+        if cli {
+          let line = CLIStatusLine(
+            state: state, actions: actions, warnings: [], showsWarnings: .constant(false))
+          if let status = view as? ComposerStatus {
+            line.update(status, in: context)
+            return status
           }
-        }.disabled(!report.enabled)
+          return line.makeView(in: context)
+        }
+        let composer = ComposerView(draft: draft, state: state, actions: actions)
+        if let view {
+          composer.update(view, in: context)
+          return view
+        }
+        return composer.makeView(in: context)
       }
     }
 
@@ -41,7 +50,7 @@
     func chat() async throws {
       let report = Report()
       let screen = try InProcessWindow(
-        Composer(report: report, cli: false).environment(\.layoutWidth, .compact))
+        view: composer(report, cli: false))
       defer { screen.close() }
       await screen.settle()
       let button = try #require(screen.views(MobileApprovalMenuButton.self).first)
@@ -77,7 +86,7 @@
     func statusLine() async throws {
       let report = Report()
       report.modes.options[0].isSwitchable = false
-      let screen = try InProcessWindow(Composer(report: report, cli: true))
+      let screen = try InProcessWindow(view: composer(report, cli: true))
       defer { screen.close() }
       await screen.settle()
       let button = try #require(screen.views(MobileApprovalMenuButton.self).first)
@@ -96,7 +105,7 @@
     @available(iOS 27.1, *)
     func toolbarSwitchesSessions() async throws {
       let report = Report()
-      let screen = try InProcessWindow(ToolbarHost(report: report))
+      let screen = try InProcessWindow(view: toolbar(report))
       defer { screen.close() }
       await screen.settle()
       let button = "session-toolbar-approvals"
@@ -117,27 +126,23 @@
       let report = Report()
       report.modes = ComposerSamples.codexModes(selected: "full-access")
       let screen = try InProcessWindow(
-        Composer(report: report, cli: cli).environment(\.showsApprovalsInSessionToolbar, true))
+        view: composer(report, cli: cli, toolbar: true))
       defer { screen.close() }
       await screen.settle()
       #expect(screen.views(MobileApprovalMenuButton.self).isEmpty)
     }
 
     @available(iOS 27.1, *)
-    private struct ToolbarHost: View {
-      let report: Report
-
-      var body: some View {
+    private func toolbar(_ report: Report) -> UIView {
+      ComposerTouchHost { _, context in
         var actions = ComposerActions(send: {})
         actions.extras.selectApprovalMode = { report.selected.append($0.id) }
-        let menus = SessionHarnessMenus(
-          state: ComposerViewState(approvalModes: report.modes), actions: actions)
-        return NavigationStack {
-          Text("Conversation")
-            .toolbar {
-              if let menus { SessionHarnessToolbar(menus: menus, sessionID: report.modes.title) }
-            }
-        }
+        guard
+          let menus = SessionHarnessMenus(
+            state: ComposerViewState(approvalModes: report.modes), actions: actions)
+        else { return UIView() }
+        return SessionHarnessToolbar(menus: menus, sessionID: report.modes.title).makeView(
+          in: context)
       }
     }
   }

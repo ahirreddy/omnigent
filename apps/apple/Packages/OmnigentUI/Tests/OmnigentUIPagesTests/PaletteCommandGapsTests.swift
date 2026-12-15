@@ -1,8 +1,8 @@
 #if os(macOS)
   import AppKit
+  import OmnigentPlatform
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentUIComponents
@@ -32,7 +32,7 @@
 
     private func palette(
       _ log: PaletteRunLog, offersEverything: Bool
-    ) -> OffscreenWindow<CommandPalette> {
+    ) -> OffscreenWindow<NSView> {
       let state = state(offersEverything: offersEverything)
       let view = CommandPalette(
         state: state, commands: PaletteCatalog.entries(state: state, commands: .init())
@@ -77,10 +77,14 @@
     @Test("a click on the presented palette's close button closes it without running anything")
     func closeButtonCloses() throws {
       let log = PaletteRunLog()
-      let root = Color.clear.commandPalette(
-        state: state(offersEverything: false),
-        actions: PaletteActions { log.performed.append($0) }, initiallyPresented: true)
+      let root = NSView()
       let screen = OffscreenWindow(root, width: 640, height: 560)
+      let owner = PalettePresentation()
+      var context = NativeViewContext(view: root)
+      owner.update(
+        context: &context, state: { state(offersEverything: false) },
+        actions: PaletteActions { log.performed.append($0) })
+      context.openCommandPalette?()
       defer { screen.close() }
       _ = MainLoop.settle(until: { screen.window.attachedSheet != nil })
       let sheet = try #require(screen.window.attachedSheet?.contentView)

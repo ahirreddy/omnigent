@@ -3,7 +3,6 @@
   import OmnigentPlatform
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentUIComponents
@@ -18,14 +17,41 @@
     private let family = EditedValue("")
     private let familyReady = EditedValue(true)
 
-    private struct FontRow: View {
-      let ready: EditedValue<Bool>
-      let family: EditedValue<String>
-      var body: some View {
-        if ready.value {
-          TextField("Font family", text: family.binding)
-            .modifier(SearchableSettingsRow("settings.code-font-family"))
+    private final class FontRow: NativeLayoutView {
+      private let field: ContentField
+      private let ready: EditedValue<Bool>
+      private let observation = NativeObservation()
+      private var context: NativeViewContext
+      private lazy var request = AppKitSettingsRow(
+        "settings.code-font-family", row: field, control: field.field)
+
+      init(ready: EditedValue<Bool>, family: EditedValue<String>, in context: NativeViewContext) {
+        self.context = context
+        self.ready = ready
+        field = ContentField("Font family", text: family.binding, in: context)
+        super.init(frame: .zero)
+        addSubview(field)
+        observation.bind {
+          ready.value
+        } update: { [weak self] loaded in
+          guard let self else { return }
+          field.isHidden = !loaded
+          update(self.context)
         }
+      }
+
+      func update(_ context: NativeViewContext) {
+        self.context = context
+        if ready.value { _ = request.update(in: context) }
+      }
+
+      override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        request.revealIfMounted()
+      }
+
+      override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+        field.preferredSize(in: limit)
       }
     }
 
@@ -33,22 +59,30 @@
       [
         SettingsPageCategory(
           "General", systemImage: "gearshape",
-          content: AnyView(Form { Text(verbatim: "General pane") }.formStyle(.grouped))),
+          content: NSTextField(labelWithString: "General pane")),
         SettingsPageCategory(
           "Appearance", systemImage: "paintpalette",
-          content: AnyView(
-            Form {
-              Toggle("Mode", isOn: .constant(true)).settingsSearchAnchor("settings.appearance")
-              FontRow(ready: familyReady, family: family)
-            }
-            .formStyle(.grouped))),
+          make: { context in
+            let toggle = SettingsSwitchRow(
+              title: "Mode", detail: "", identifier: "settings.appearance",
+              isOn: .constant(true))
+            return NativeStack(
+              spacing: 12,
+              views: [
+                toggle.makeView(in: context),
+                FontRow(ready: familyReady, family: family, in: context),
+              ])
+          },
+          update: { pane, context in
+            (pane.subviews.last as? FontRow)?.update(context)
+          }),
         SettingsPageCategory(
           "Servers", systemImage: "network", isWide: true,
-          content: AnyView(Text(verbatim: "Servers pane"))),
+          content: NSTextField(labelWithString: "Servers pane")),
       ]
     }
 
-    private func screen() -> OffscreenWindow<some View> {
+    private func screen() -> OffscreenWindow<NSView> {
       SystemSideEffects.reset()
       let log = log
       let entries = SettingsSearchIndex.entries(
@@ -63,10 +97,10 @@
           categories: categories, selection: selection.binding, search: search,
           back: { log.record("back") }
         )
-        .environment(\.flattensGlass, true), width: 900, height: 600)
+        .makeView(), width: 900, height: 600)
     }
 
-    private func type(_ text: String, in screen: OffscreenWindow<some View>) throws {
+    private func type(_ text: String, in screen: OffscreenWindow<NSView>) throws {
       let field = try #require(screen.searchFields.first)
       screen.window.makeFirstResponder(field)
       try screen.type(text)
@@ -118,6 +152,9 @@
       #expect(family.value == "Mono")
     }
 
+  }
+
+  extension SettingsPageSearchTests {
     @Test("A delayed result leaves focus in a newer search")
     func newQueryCancelsPendingFocus() async throws {
       familyReady.value = false
@@ -147,7 +184,8 @@
             entries: entries, focusRequest: focusRequest.binding, openServerPane: { _ in }),
           back: {})
       }
-      let screen = OffscreenWindow(page([general, theme]), width: 900, height: 600)
+      let view = page([general, theme]).makeView()
+      let screen = OffscreenWindow(view, width: 900, height: 600)
       defer { screen.close() }
       let table = try #require(screen.list)
       let field = try #require(screen.searchFields.first)
@@ -157,7 +195,7 @@
       try screen.selectRow(0)
       try screen.press(keyCode: 125, characters: "\u{F701}")
       #expect(table.selectedRow == 1 && selection.value == "General")
-      screen.host.rootView = page([theme, general])
+      page([theme, general]).update(view, in: .init())
       screen.settle()
       #expect(screen.list === table && table.selectedRow == 0)
       #expect(screen.window.firstResponder === table)
@@ -173,13 +211,14 @@
       let log = ActionLog()
       let general = SettingsPageCategory("General", systemImage: "gearshape") {
         log.record("build")
-        return AnyView(Text("General pane"))
+        return NSTextField(labelWithString: "General pane")
       }
       let screen = OffscreenWindow(
         SettingsPage(
           categories: [general], selection: selection.binding,
           search: .init(entries: [], focusRequest: focusRequest.binding, openServerPane: { _ in }),
-          back: { log.record("back") }), width: 900, height: 600)
+          back: { log.record("back") }
+        ).makeView(), width: 900, height: 600)
       defer { screen.close() }
       let field = try #require(screen.searchFields.first)
       let mounted = log.entries
@@ -204,7 +243,8 @@
           categories: categories, selection: selection.binding,
           search: .init(
             entries: [entry], focusRequest: focusRequest.binding, openServerPane: { _ in }),
-          back: {}), width: 900, height: 600)
+          back: {}
+        ).makeView(), width: 900, height: 600)
       defer { screen.close() }
       try type("find", in: screen)
       try screen.withAccessibilityTree {

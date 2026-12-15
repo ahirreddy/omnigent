@@ -1,6 +1,6 @@
 public import Foundation
 import Markdown
-public import SwiftUI
+public import OmnigentPlatform
 
 /// The links a chat can resolve from its own workspace and associated pull requests.
 nonisolated public struct ChatPullRequestReferences: Hashable, Sendable {
@@ -168,16 +168,25 @@ private enum ChatPullRequestScanner {
   }
 }
 
-extension EnvironmentValues {
+extension NativeViewContext {
   /// The session scope for a side question's answer.
-  @Entry public var chatPullRequestScope = ChatPullRequestReferences()
+  public var chatPullRequestScope: ChatPullRequestReferences {
+    get { self[ChatPullRequestScopeOption.self] }
+    set { self[ChatPullRequestScopeOption.self] = newValue }
+  }
+
+  private enum ChatPullRequestScopeOption: NativeContextKey {
+    static let defaultValue = ChatPullRequestReferences()
+  }
 }
 
-struct SideAnswerMarkdown: View {
+struct SideAnswerMarkdown {
   let answer: String
-  @Environment(\.chatPullRequestScope) private var scope
 
-  var body: some View {
-    MarkdownView(answer, isStreaming: false, linkedText: scope.resolve(answer))
+  func makeView(in context: NativeViewContext) -> NativeView {
+    MarkdownView(
+      answer, isStreaming: false, linkedText: context.chatPullRequestScope.resolve(answer)
+    )
+    .makeView(in: context)
   }
 }

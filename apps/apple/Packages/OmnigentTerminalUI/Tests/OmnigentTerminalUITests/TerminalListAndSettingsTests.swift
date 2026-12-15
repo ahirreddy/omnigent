@@ -1,8 +1,8 @@
 #if os(macOS)
   import AppKit
+  import OmnigentPlatform
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentTerminalUI
@@ -29,18 +29,7 @@
       let popups = allViews.compactMap { $0 as? NSPopUpButton }
         .sorted { $0.convert($0.bounds, to: host).minY < $1.convert($1.bounds, to: host).minY }
       let menu = try #require(popups[index].menu)
-      let willShow = Selector(("popUpButtonCell:willShowMenu:"))
-      if let delegate = menu.delegate as? NSObject, delegate.responds(to: willShow) {
-        _ = unsafe delegate.perform(willShow, with: popups[index].cell, with: menu)
-      }
       return menu
-    }
-
-    /// Where SwiftUI's own buttons are drawn, which `controlFrames` misses over a platform view.
-    fileprivate var drawnButtons: [CGRect] {
-      allViews.filter { String(describing: Swift.type(of: $0)) == "_FocusRingView" }
-        .map { $0.convert($0.bounds, to: host) }
-        .sorted { ($0.minY, $0.minX) < ($1.minY, $1.minX) }
     }
 
     /// The titles of the menu items that have one.
@@ -53,17 +42,15 @@
   private func listScreen(
     items: [TerminalListItem], shellChoices: [String] = ["zsh", "bash"], canEdit: Bool = true,
     errorMessage: String? = nil, actions: ListActions = ListActions()
-  ) -> OffscreenWindow<some View> {
+  ) -> OffscreenWindow<NSView> {
     SystemSideEffects.install()
     SystemSideEffects.reset()
-    let selection = Binding(get: { actions.selection }, set: { actions.selection = $0 })
+    let selection = NativeValue(get: { actions.selection }, set: { actions.selection = $0 })
     let screen = OffscreenWindow(
-      NavigationStack {
-        TerminalListView(
-          items: items, shellChoices: shellChoices, canEdit: canEdit, errorMessage: errorMessage,
-          selection: selection, onCreate: { actions.created.append($0) },
-          onClose: { actions.closed.append($0) })
-      }, width: 500, height: 400)
+      TerminalListView(
+        items: items, shellChoices: shellChoices, canEdit: canEdit, errorMessage: errorMessage,
+        selection: selection, onCreate: { actions.created.append($0) },
+        onClose: { actions.closed.append($0) }), width: 500, height: 400)
     screen.settle()
     return screen
   }
@@ -140,7 +127,7 @@
   @Suite("Terminal settings", .serialized)
   struct TerminalSettingsTests {
     /// Puts the shared runtime and the stored settings back after a test changes them.
-    private func withRestoredSettings(_ body: () throws -> Void) throws {
+    private func withRestoredSettings(_ body: () async throws -> Void) async throws {
       let runtime = try GhosttyRuntime.shared()
       let appearance = runtime.appearance
       let keys = [
@@ -158,18 +145,36 @@
           UserDefaults.standard.removeObject(forKey: key)
         }
       }
-      try body()
+      try await body()
+    }
+
+    private func checkSwitches(_ screen: OffscreenWindow<NSView>, runtime: GhosttyRuntime) throws {
+      let defaults = UserDefaults.standard
+      let switches = screen.allViews.compactMap { $0 as? NSSwitch }.map {
+        $0.convert($0.bounds, to: screen.host)
+      }.sorted { $0.midY < $1.midY }
+      let optionAsAlt = runtime.appearance.optionAsAlt
+      try screen.click(CGPoint(x: switches[0].midX, y: switches[0].midY))
+      screen.settle()
+      #expect(runtime.appearance.optionAsAlt != optionAsAlt)
+      #expect(defaults.bool(forKey: TerminalPreferences.optionAsAltKey) != optionAsAlt)
+      let blink = runtime.appearance.cursorBlink
+      try screen.click(CGPoint(x: switches[1].midX, y: switches[1].midY))
+      screen.settle()
+      #expect(runtime.appearance.cursorBlink != blink)
+      #expect(defaults.bool(forKey: TerminalPreferences.cursorBlinkKey) != blink)
+
     }
 
     @Test("each control changes the running terminals and is kept for the next launch")
-    func controls() throws {
-      try withRestoredSettings {
+    func controls() async throws {
+      try await withRestoredSettings {
         SystemSideEffects.install()
         let runtime = try GhosttyRuntime.shared()
         let defaults = UserDefaults.standard
         let screen = OffscreenWindow(TerminalSettingsView(), width: 600, height: 700)
         defer { screen.close() }
-        screen.settle(0.3)
+        await screen.settleTasks()
         let startingSize = runtime.appearance.fontSize
 
         // The stepper's upper half makes the font bigger.
@@ -201,17 +206,7 @@
         #expect(runtime.appearance.scrollback == scrollback)
         #expect(defaults.integer(forKey: TerminalPreferences.scrollbackKey) == scrollback.rawValue)
 
-        let switches = screen.controlFrames.filter { $0.height < 20 }
-        let optionAsAlt = runtime.appearance.optionAsAlt
-        try screen.click(CGPoint(x: switches[0].midX, y: switches[0].midY))
-        screen.settle()
-        #expect(runtime.appearance.optionAsAlt != optionAsAlt)
-        #expect(defaults.bool(forKey: TerminalPreferences.optionAsAltKey) != optionAsAlt)
-        let blink = runtime.appearance.cursorBlink
-        try screen.click(CGPoint(x: switches[1].midX, y: switches[1].midY))
-        screen.settle()
-        #expect(runtime.appearance.cursorBlink != blink)
-        #expect(defaults.bool(forKey: TerminalPreferences.cursorBlinkKey) != blink)
+        try checkSwitches(screen, runtime: runtime)
 
         try screen.choose(
           TerminalClipboardPolicy.block.title, in: try screen.popupMenu(at: 2))
@@ -224,7 +219,7 @@
 
   @Suite("The attached terminal's overlays", .serialized)
   struct AttachedTerminalOverlayTests {
-    private func attached(_ surface: NeverShownSurface) -> OffscreenWindow<SessionTerminalView> {
+    private func attached(_ surface: NeverShownSurface) -> OffscreenWindow<NSView> {
       let screen = OffscreenWindow(
         SessionTerminalView(controller: surface.controller), width: 600, height: 400)
       screen.settle(0.2)
@@ -245,10 +240,11 @@
         try await screen.waitUntil(idleRecheck: .milliseconds(50)) {
           try screen.shows("Terminal ended")
         })
-      let reattach = try #require(screen.drawnButtons.first)
-      try screen.click(CGPoint(x: reattach.midX, y: reattach.midY))
+      let reattach = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first { $0.title == "Reattach" })
+      try screen.click(reattach)
       #expect(await eventually { surface.controller.state == .attached(readOnly: false) })
-      screen.settle()
+      await screen.settleTasks()
       #expect(try !screen.shows("Terminal ended"))
     }
 
@@ -261,22 +257,24 @@
       let screen = attached(surface)
       defer { screen.close() }
       surface.controller.report("something broke")
-      screen.settle()
+      await screen.settleTasks()
       #expect(try screen.shows("something broke"))
       #expect(
         try await screen.waitUntil(idleRecheck: .milliseconds(50)) { try screen.shows("Read-only") }
       )
       let dismiss = try #require(screen.controlFrames.first)
       try screen.click(CGPoint(x: dismiss.midX, y: dismiss.midY))
+      await screen.settleTasks()
       #expect(surface.controller.lastError == nil)
       #expect(try !screen.shows("something broke"))
 
       surface.controller.remoteCopied("copied", policy: .ask)
-      screen.settle()
+      await screen.settleTasks()
       #expect(try screen.shows("The terminal copied 6 characters."))
       screen.window.recalculateKeyViewLoop()
-      let copy = try #require(screen.drawnButtons.first)
-      try screen.click(CGPoint(x: copy.midX, y: copy.midY))
+      let copy = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first { $0.title == "Copy" })
+      try screen.click(copy)
       #expect(surface.controller.pendingClipboard == nil)
       #expect(SystemSideEffects.pasteboard.string(forType: .string) == "copied")
     }
@@ -287,13 +285,13 @@
       #expect(await surface.ready())
       let screen = attached(surface)
       defer { screen.close() }
-      #expect(try !screen.shows("Close find"))
+      #expect(!screen.allViews.contains { ($0 as? NSButton)?.accessibilityLabel() == "Close find" })
       surface.controller.startSearch()
-      screen.settle()
-      #expect(try screen.shows("Close find"))
+      await screen.settleTasks()
+      #expect(screen.allViews.contains { ($0 as? NSButton)?.accessibilityLabel() == "Close find" })
       surface.controller.endSearch()
-      screen.settle()
-      #expect(try !screen.shows("Close find"))
+      await screen.settleTasks()
+      #expect(!screen.allViews.contains { ($0 as? NSButton)?.accessibilityLabel() == "Close find" })
     }
 
     @Test("a view that makes its own controller shows the terminal it makes")

@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   final class MacTaskRowTextView: NSView {
     private let title = NSTextField(wrappingLabelWithString: "")
@@ -45,17 +45,17 @@
       [title, detail, timestamp].filter { !$0.isHidden }.map(\.stringValue).joined(separator: ", ")
     }
 
-    func show(_ row: TaskRowState, emphasized: Bool, environment: EnvironmentValues, now: Date) {
+    func show(_ row: TaskRowState, emphasized: Bool, environment: NativeViewContext, now: Date) {
       title.stringValue = row.name
       title.font = .systemFont(
         ofSize: NSFont.preferredFont(forTextStyle: .callout).pointSize,
         weight: emphasized ? .medium : .regular)
-      title.textColor = NSColor(
-        (row.state == .waiting ? Theme.secondary : ThemeColor.primary).resolve(in: environment))
-      let secondary = NSColor(Theme.secondary.resolve(in: environment))
+      title.textColor = (row.state == .waiting ? Theme.secondary : ThemeColor.primary).resolve(
+        in: environment)
+      let secondary = Theme.secondary.resolve(in: environment)
       detail.textColor = secondary
       timestamp.textColor =
-        row.state == .running ? NSColor(ThemeColor.controlTint.resolve(in: environment)) : secondary
+        row.state == .running ? ThemeColor.controlTint.resolve(in: environment) : secondary
       showDetail(row.detail, secondary: secondary, environment: environment, now: now)
       showTimestamp(row, now: now)
       needsLayout = true
@@ -63,7 +63,7 @@
     }
 
     private func showDetail(
-      _ line: TaskDetailLine?, secondary: NSColor, environment: EnvironmentValues, now: Date
+      _ line: TaskDetailLine?, secondary: NSColor, environment: NativeViewContext, now: Date
     ) {
       detailLine = line
       detail.isHidden = line == nil
@@ -75,7 +75,7 @@
               string: lead,
               attributes: [
                 .font: NSFont.systemFont(ofSize: caption.pointSize, weight: .medium),
-                .foregroundColor: words.tint.map { NSColor($0.resolve(in: environment)) }
+                .foregroundColor: words.tint.map { $0.resolve(in: environment) }
                   ?? secondary,
               ]))
         }

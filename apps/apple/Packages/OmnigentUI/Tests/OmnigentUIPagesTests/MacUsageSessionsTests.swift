@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -29,7 +29,8 @@
         if let prefix { open = { opened.append(prefix + $0) } }
         return MacUsageSessionsTable(sessions: rows, order: .constant(order), open: open)
       }
-      let screen = OffscreenWindow(list("initial "), width: 780, height: 280)
+      let root = list("initial ").makeView()
+      let screen = OffscreenWindow(root, width: 780, height: 280)
       defer { screen.close() }
       let table = try #require(screen.allViews.compactMap { $0 as? NSTableView }.first)
       table.scrollRowToVisible(110)
@@ -39,7 +40,7 @@
       #expect(button.title == rows[110].title)
       #expect(screen.window.makeFirstResponder(button))
       rows[110].title = "Renamed session"
-      screen.host.rootView = list("current ")
+      root.apply(list("current "), in: .init())
       screen.settle()
       #expect(screen.window.firstResponder === button)
       #expect(button.title == "Renamed session")
@@ -50,13 +51,13 @@
       newer.id = "new"
       newer.updatedAt = rows[0].updatedAt.addingTimeInterval(60)
       rows.insert(newer, at: 0)
-      screen.host.rootView = list("reordered ")
+      root.apply(list("reordered "), in: .init())
       await screen.settleTasks()
       let focused = try #require(screen.window.firstResponder as? NSButton)
       #expect(focused.title == "Renamed session")
       #expect(focused.accessibilityPerformPress())
       #expect(opened.last == "reordered 110")
-      screen.host.rootView = list(nil)
+      root.apply(list(nil), in: .init())
       await screen.settleTasks()
       #expect(!focused.isEnabled && !focused.accessibilityPerformPress())
       let mounted = screen.allViews.filter { $0 is MacPressButton }.count
@@ -67,22 +68,26 @@
     func adaptiveSessions() throws {
       let state = UsageViewState(sessions: Array(sessions.prefix(3)))
       let actions = UsageActions(formatCost: { String(describing: $0) })
-      func page(_ direction: LayoutDirection, _ size: DynamicTypeSize) -> some View {
-        UsageView(state: state, actions: actions)
-          .environment(\.layoutDirection, direction)
-          .environment(\.dynamicTypeSize, size)
-      }
-      let screen = OffscreenWindow(page(.leftToRight, .large), width: 900, height: 1_100)
+      let page = UsageView(state: state, actions: actions)
+      let root = page.makeView()
+      let screen = OffscreenWindow(root, width: 900, height: 1_100)
       defer { screen.close() }
-      #expect(screen.allViews.contains { $0 is MacPressButton })
+      let normal = try #require(screen.allViews.compactMap { $0 as? NSTableView }.first)
+      let initialHeight = normal.rowHeight
       for (direction, size) in [
-        (LayoutDirection.rightToLeft, DynamicTypeSize.large),
-        (.leftToRight, .accessibility2),
+        (InterfaceDirection.rightToLeft, InterfaceTextSize.large),
+        (.leftToRight, .init(scale: 2)),
       ] {
-        screen.host.rootView = page(direction, size)
+        var environment = NativeViewContext()
+        environment.layoutDirection = direction
+        environment.dynamicTypeSize = size
+        page.update(root, in: environment)
         screen.settle()
-        #expect(screen.allViews.contains { $0 is NSTableView })
-        #expect(!screen.allViews.contains { $0 is MacPressButton })
+        let table = try #require(screen.allViews.compactMap { $0 as? NSTableView }.first)
+        #expect(table.userInterfaceLayoutDirection == direction)
+        let button = try #require(screen.allViews.compactMap { $0 as? MacPressButton }.first)
+        #expect(button.alignment == (direction == .rightToLeft ? .right : .left))
+        if size.isAccessibilitySize { #expect(table.rowHeight > initialHeight) }
       }
     }
 
@@ -92,7 +97,8 @@
       let sort = EditedValue([KeyPathComparator(\UsageSessionRow.updatedAt, order: .reverse)])
       let screen = OffscreenWindow(
         MacUsageSessionsTable(
-          sessions: rows, order: sort.binding, open: nil), width: 780, height: 280)
+          sessions: rows, order: sort.binding, open: nil
+        ).makeView(), width: 780, height: 280)
       defer { screen.close() }
       let table = try #require(screen.allViews.compactMap { $0 as? NSTableView }.first)
       for (field, column) in zip(MacUsageSessionsTable.Column.allCases, table.tableColumns) {

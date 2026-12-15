@@ -1,5 +1,6 @@
+import OmnigentPlatform
+
 #if os(iOS)
-  import SwiftUI
   import UIKit
 
   /// A turn’s work in the collection transcript. Only an open fold displays its details.
@@ -161,7 +162,7 @@
         let content = TranscriptTableFoldItemsRoot(
           id: id, items: items, decorations: decorations,
           width: width, environment: style.environment)
-        details.show(content, in: self, width: width) { [weak self] in
+        details.show(content, in: self) { [weak self] in
           guard let self else { return }
           self.placeDetails()
           self.sizeChanged?(self)

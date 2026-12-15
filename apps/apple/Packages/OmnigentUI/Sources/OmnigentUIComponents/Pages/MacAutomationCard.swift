@@ -1,6 +1,5 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
   /// A retained automation face inside the page's scroll view.
   final class MacAutomationCard: NSVisualEffectView, NSMenuDelegate {

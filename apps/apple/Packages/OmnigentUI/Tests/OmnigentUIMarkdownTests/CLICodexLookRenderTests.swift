@@ -1,5 +1,6 @@
 #if os(macOS)
-  import SwiftUI
+  import AppKit
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -144,21 +145,30 @@
       ]
     }
 
-    private func gallery(_ rows: [Row], rendering: OutputRendering) -> some View {
-      VStack(alignment: .leading, spacing: CLIMetrics.blockGap) {
-        ForEach(TranscriptLayout.items(for: rows)) { CLIItemView(item: $0, decorations: [:]) }
-        CLIWorkingLine(isBlocked: false, startedAt: nil)
+    private func gallery(
+      _ rows: [Row], rendering: OutputRendering, in context: NativeViewContext
+    ) -> NSView {
+      var settings = context
+      settings.omnigentTheme = .nord
+      settings.transcriptAppearance = TranscriptAppearance(style: .cli, outputRendering: rendering)
+      settings.applyCLIPalette()
+      let gallery = NativeStack(
+        spacing: CLIMetrics.blockGap,
+        insets: .init(top: CLIMetrics.blockGap, bottom: CLIMetrics.blockGap))
+      for item in TranscriptLayout.items(for: rows) {
+        gallery.append(CLIItemView(item: item, decorations: [:]).makeView(in: settings))
       }
-      .padding(.vertical, CLIMetrics.blockGap)
-      .background { CLICanvas() }
-      .cliPalette()
-      .transcriptAppearance(TranscriptAppearance(style: .cli, outputRendering: rendering))
-      .omnigentTheme(.nord)
+      gallery.append(CLIWorkingLine(isBlocked: false, startedAt: nil).makeView(in: settings))
+      gallery.backdrop = ThemeBackdrop(.canvas, in: settings)
+      return gallery
     }
 
     private func render(_ rows: [Row], rendering: OutputRendering, name: String) throws {
       let rendered = try RenderSupport.render(
-        gallery(rows, rendering: rendering), width: 760, scheme: .dark, layout: .regular)
+        width: 760, scheme: .dark, layout: .regular,
+        content: { context in
+          gallery(rows, rendering: rendering, in: context)
+        })
       #expect(RenderSupport.inkCoverage(rendered) > 0.01, "\(name) rendered blank")
       try RenderSupport.write(rendered, name: "codex-look-\(name)")
     }

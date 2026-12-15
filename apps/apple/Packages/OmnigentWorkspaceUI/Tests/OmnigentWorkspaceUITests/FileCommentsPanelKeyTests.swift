@@ -3,36 +3,27 @@
   import Foundation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentWorkspaceUI
 
   /// Holds the panel's selected comment, as the viewer does.
-  private struct KeyedPanelHost: View {
-    let review: FileReviewContext
-    @State private var selected: String?
-
-    var body: some View {
-      FileCommentsPanel(review: review, selectedID: $selected, close: {})
-    }
-  }
-
-  /// Editing a comment by keyboard: Return and Command-Return save, Escape cancels.
   @MainActor
   @Suite("File comments panel keys", .serialized)
   struct FileCommentsPanelKeyTests {
-    private typealias Screen = OffscreenWindow<KeyedPanelHost>
+    private typealias Screen = OffscreenWindow<NSView>
 
     private func hosted(_ spy: ReviewSpy) -> Screen {
       let review = ReviewFixtures.context(comments: [ReviewFixtures.comment("open-one")], spy: spy)
-      return OffscreenWindow(KeyedPanelHost(review: review), width: 340, height: 520)
+      let panel = FileCommentsPanel(review: review, selectedID: .constant(nil), close: {})
+      return OffscreenWindow(panel.makeView(), width: 340, height: 520)
     }
 
     /// Clicks Edit on the only comment (after Hide) and types into its field.
     private func edit(_ screen: Screen, typing text: String) async throws {
-      try #require(screen.appKitButtons.count == 4, "Hide, Edit, Resolve, Delete")
-      try screen.click(screen.appKitButtons[1])
+      let edit = try #require(screen.appKitButtons.first { $0.title == "Edit" })
+      try screen.click(edit)
       await flush(screen)
       let field = try #require(
         screen.allViews.compactMap { $0 as? NSTextField }.first { $0.isEditable })
@@ -81,7 +72,9 @@
       #expect(isEditing(screen))
       try screen.press(keyCode: 53, characters: "\u{1B}")
       #expect(await settle(screen) { !isEditing(screen) })
-      #expect(await settle(screen) { screen.appKitButtons.count == 4 }, "the actions are back")
+      #expect(
+        await settle(screen) { screen.appKitButtons.contains { $0.title == "Edit" } },
+        "the actions are back")
       #expect(spy.updates.isEmpty)
       #expect(try screen.shows("Check this"))
     }

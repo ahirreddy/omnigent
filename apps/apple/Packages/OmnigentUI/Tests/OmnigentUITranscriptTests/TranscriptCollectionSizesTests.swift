@@ -1,6 +1,6 @@
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   import UIKit
 
@@ -19,15 +19,14 @@
     }
 
     @Test(
-      "Native CLI footers follow the transcript width, font size and renderer",
+      "Native CLI footers follow the transcript width, font size and VoiceOver settings",
       arguments: [LayoutWidth.compact, .regular])
     func cliTurnFooter(layout: LayoutWidth) async throws {
       let conversation = collectionSession(turns: 3)
       conversation.state.rows[1].createdAt = Date(timeIntervalSince1970: 86_400)
       let width: CGFloat = layout == .compact ? 393 : 1024
       let screen = try await collectionScreen(
-        conversation, size: CGSize(width: width, height: 852), layoutWidth: layout,
-        renderer: .textKit)
+        conversation, size: CGSize(width: width, height: 852), layoutWidth: layout)
       defer { screen.window.close() }
       screen.surroundings.appearance.style = .cli
       await screen.settle()
@@ -58,14 +57,14 @@
       let larger = try pointSize(of: label)
       #expect(larger > size)
       #expect(view.idealHeight(at: width) > height)
-      screen.surroundings.typeSize = .accessibility3
+      screen.surroundings.typeSize = .init(.accessibilityExtraLarge)
       await screen.settle()
       let traits = UITraitCollection(preferredContentSizeCategory: .accessibilityExtraLarge)
       let expected = UIFontMetrics(forTextStyle: .body).scaledValue(for: 22, compatibleWith: traits)
       #expect(abs(try pointSize(of: label) - expected) < 1)
-      screen.surroundings.renderer = .swiftUI
+      screen.surroundings.voiceOver = true
       await screen.settle()
-      #expect(controller.cellKind(at: index) == .hosted(.cliFooter))
+      #expect(controller.cellKind(at: index) == .native(.cliFooter))
       screen.surroundings.appearance.style = .chat
       await screen.settle()
       #expect(screen.window.views(UICollectionView.self).contains { $0 === screen.list })
@@ -93,7 +92,7 @@
       conversation.state = paged
       controller.update(
         rows: rows, state: paged, actions: ConversationActions(), isCLI: false,
-        environment: EnvironmentValues())
+        environment: NativeViewContext())
       let index = try #require(controller.model.index(of: id))
       #expect(index > oldIndex)
       await screen.settle()
@@ -131,8 +130,8 @@
         state: state, composer: ComposerViewState(), draft: ComposerDraft(.constant("")),
         showsInspector: .constant(false), mode: .constant(.chat), actions: ConversationActions(),
         composerActions: ComposerActions(send: {})
-      ) { EmptyView() }.environment(\.layoutWidth, .compact)
-      let window = try InProcessWindow(chat, width: 320, height: 740)
+      ) { _ in UIView() }.makeView(in: NativeViewContext().setting(\.layoutWidth, .compact))
+      let window = try InProcessWindow(view: chat, width: 320, height: 740)
       defer { window.close() }
       let list = try #require(
         window.views(UICollectionView.self).first { $0.delegate is TranscriptCollectionController })
@@ -219,7 +218,7 @@
       let controller = screen.controller
       let row = try #require(controller.model.index(of: anchor.id))
       let before = controller.model.height(at: row)
-      screen.surroundings.typeSize = .accessibility2
+      screen.surroundings.typeSize = .init(.accessibilityLarge)
       await screen.settle(.milliseconds(300))
       #expect(controller.model.height(at: row) > before * 1.2)
       #expect(controller.readingAnchor()?.id == anchor.id)
@@ -290,7 +289,7 @@
   }
   extension TranscriptCollectionSizesTests {
     @Test(
-      "Historical CLI messages preserve text selections, links and renderer changes",
+      "Historical CLI messages preserve text selections, links and VoiceOver actions",
       arguments: [LayoutWidth.compact, .regular])
     func cliMessageCells(layout: LayoutWidth) async throws {
       let conversation = collectionSession(turns: 8)
@@ -304,7 +303,7 @@
       actions.replyWithSelection = { replies.append($0) }
       let screen = try await collectionScreen(
         conversation, actions: actions,
-        size: CGSize(width: width, height: 852), layoutWidth: layout, renderer: .textKit)
+        size: CGSize(width: width, height: 852), layoutWidth: layout)
       defer { screen.window.close() }
       screen.surroundings.appearance = TranscriptAppearance(style: .cli, outputRendering: .styled)
       await screen.settle()
@@ -325,7 +324,7 @@
       await screen.settle()
       #expect(controller.cellKind(at: answer) == .hosted(.answer))
       #expect(controller.cellKind(at: prompt) == .cliText(.userMessage))
-      screen.surroundings.renderer = .swiftUI
+      screen.surroundings.voiceOver = true
       await screen.settle()
       #expect(controller.cellKind(at: prompt) == .hosted(.userMessage))
     }
@@ -382,11 +381,9 @@
     func hingedViewport() async throws {
       let surroundings = CollectionSurroundings()
       let host = CollectionHost(
-        conversation: collectionSession(turns: 2), surroundings: surroundings, actions: .init())
-      let window = try InProcessWindow(
-        host.safeAreaInset(edge: .trailing, spacing: 0) { Color.clear.frame(width: 80) }
-          .environment(\.hingePosture, .fullyOpen),
-        width: 760, height: 550)
+        conversation: collectionSession(turns: 2), surroundings: surroundings, actions: .init(),
+        context: NativeViewContext().setting(\.hingePosture, .fullyOpen), trailing: 80)
+      let window = try InProcessWindow(controller: host, width: 760, height: 550)
       defer { window.close() }
       await window.settle(.milliseconds(300))
       let list = try #require(

@@ -1,5 +1,6 @@
+import OmnigentPlatform
+
 #if os(iOS)
-  import SwiftUI
   import UIKit
 
   /// A native transcript row that can highlight a linked message.
@@ -37,7 +38,7 @@
       let view = flashView ?? makeFlashView()
       let isDark = style.environment.values?.colorScheme == .dark
       let warning = style.environment.values.map {
-        UIColor(Color(ThemeColor.warning.resolve(in: $0).resolve(in: $0)))
+        ThemeColor.warning.resolve(in: $0)
       }
       view.backgroundColor = warning?.withAlphaComponent(isDark ? 0.24 : 0.16)
       view.frame = flashFrame

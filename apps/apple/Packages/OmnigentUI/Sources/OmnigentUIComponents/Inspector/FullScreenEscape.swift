@@ -1,26 +1,10 @@
-import SwiftUI
-
 #if os(macOS)
   import AppKit
 
   /// Takes Escape in this window while `isActive` (a file fills the window in full screen), so
   /// it leaves full screen wherever the user clicked last, as the web's file viewer does. An
   /// editable text view keeps its own Escape.
-  struct FullScreenEscapeWatcher: NSViewRepresentable {
-    let isActive: Bool
-    let exit: @MainActor () -> Void
-
-    func makeNSView(context: Context) -> WatcherView { WatcherView() }
-
-    func updateNSView(_ view: WatcherView, context: Context) {
-      view.isActive = isActive
-      view.exit = exit
-    }
-
-    static func dismantleNSView(_ view: WatcherView, coordinator: ()) {
-      view.stop()
-    }
-
+  enum FullScreenEscapeWatcher {
     final class WatcherView: NSView {
       /// The Escape key's virtual key code.
       static let escapeKeyCode: UInt16 = 53
@@ -78,15 +62,3 @@ import SwiftUI
     }
   }
 #endif
-
-extension View {
-  /// On the Mac, Escape runs `exit` while `isActive`, ahead of the focused view; elsewhere this
-  /// does nothing (touch layouts have no workspace full screen).
-  func fullScreenEscape(isActive: Bool, exit: @escaping @MainActor () -> Void) -> some View {
-    #if os(macOS)
-      background { FullScreenEscapeWatcher(isActive: isActive, exit: exit) }
-    #else
-      self
-    #endif
-  }
-}

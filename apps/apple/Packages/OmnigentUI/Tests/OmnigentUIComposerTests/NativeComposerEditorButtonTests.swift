@@ -1,5 +1,5 @@
+import OmnigentPlatform
 import OmnigentViewTesting
-import SwiftUI
 import Testing
 
 @testable import OmnigentUIComponents
@@ -7,6 +7,8 @@ import Testing
 #if os(macOS)
   import AppKit
   @testable import OmnigentUITestSupport
+#else
+  import UIKit
 #endif
 
 @Suite("Native composer editor controls")
@@ -18,7 +20,7 @@ struct NativeComposerEditorButtonTests {
       _ = NSApplication.shared
     #endif
     let button = ComposerEditorButtonView(frame: .zero)
-    var environment = EnvironmentValues()
+    var environment = NativeViewContext()
     var events: [String] = []
     func configure(_ command: ComposerEditorCommand, _ event: String) {
       button.update(
@@ -56,7 +58,7 @@ struct NativeComposerEditorButtonTests {
       stop: nil, send: .init(kind: .submit(.send), title: "Send", help: "Send"),
       caption: nil, perform: { _ in }, interrupt: nil,
       editor: .init(dictate: .init(command: .dictate(listening: false)) {}))
-    var environment = EnvironmentValues()
+    var environment = NativeViewContext()
     func place() {
       view.update(group, environment: environment)
       view.frame.size = view.size(fitting: nil)
@@ -76,7 +78,7 @@ struct NativeComposerEditorButtonTests {
     group.editor?.beforeSend = true
     place()
     #expect(microphone.frame.maxX <= send.frame.minX)
-    environment.layoutDirection = .rightToLeft
+    environment.isRightToLeft = true
     place()
     #expect(send.frame.maxX <= microphone.frame.minX)
     group.editor?.dictateEnabled = false
@@ -86,13 +88,25 @@ struct NativeComposerEditorButtonTests {
   }
 
   #if os(macOS)
+    @Test("The compact editor keeps the expand shortcut without drawing over Send")
+    func shortcutOnlyButton() {
+      let button = ComposerEditorButtonView(frame: .zero)
+      let command = ComposerEditorCommand.expand(expanded: false)
+      button.update(.init(command: command, shortcutOnly: true) {}, environment: .init())
+      #expect(button.intrinsicContentSize == .zero)
+      #expect(button.image == nil)
+      #expect(!button.keyEquivalent.isEmpty)
+      button.update(.init(command: command) {}, environment: .init())
+      #expect(button.image != nil)
+      #expect(button.intrinsicContentSize.width > 0)
+    }
+
     @Test("Expanding by mouse and collapsing by shortcut preserve marked text and focus")
-    func expansionDuringComposition() throws {
+    func expansionDuringComposition() async throws {
       let model = ComposerScreenModel(draft: "draft", state: ComposerViewState())
       let log = ComposerActionLog()
       let screen = OffscreenWindow(
-        ComposerScreen(model: model, actions: log.actions, layout: .touch)
-          .environment(\.usesAppKitComposer, true))
+        ComposerScreen(model: model, actions: log.actions, layout: .touch))
       defer { screen.close() }
       screen.focusEditor()
       let editor = try #require(screen.textView)
@@ -105,10 +119,10 @@ struct NativeComposerEditorButtonTests {
         replacementRange: NSRange(location: NSNotFound, length: 0))
       let caret = editor.selectedRange()
       try screen.click(expand)
-      #expect(MainLoop.settle(until: { expand.accessibilityLabel() == "Collapse Editor" }))
+      #expect(await screen.waitUntil { expand.accessibilityLabel() == "Collapse Editor" })
       #expect(
         try screen.pressShortcut(keyCode: 14, characters: "e", modifiers: [.command, .shift]))
-      #expect(MainLoop.settle(until: { expand.accessibilityLabel() == "Expand Editor" }))
+      #expect(await screen.waitUntil { expand.accessibilityLabel() == "Expand Editor" })
       #expect(screen.window.firstResponder === editor)
       #expect(editor.hasMarkedText())
       #expect(editor.selectedRange() == caret)
@@ -120,12 +134,13 @@ struct NativeComposerEditorButtonTests {
       var presses = 0
       var expanded = false
       let screen = try InProcessWindow(
-        ComposerActionGroup(
+        view: ComposerActionGroup(
           stop: nil, send: nil, caption: nil, perform: { _ in }, interrupt: nil,
           editor: .init(
             dictate: .init(command: .dictate(listening: false)) { presses += 1 },
             expand: .init(command: .expand(expanded: false)) { expanded.toggle() },
-            beforeSend: true)),
+            beforeSend: true)
+        ).makeView(in: .init()),
         width: 820, horizontalSizeClass: .regular)
       defer { screen.close() }
       try await screen.activate("composer-mic")

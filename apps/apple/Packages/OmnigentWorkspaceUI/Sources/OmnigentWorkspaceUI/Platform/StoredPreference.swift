@@ -1,34 +1,67 @@
 public import Foundation
-public import SwiftUI
+import Observation
+import OmnigentPlatform
 
-/// Keeps a view's copy of a stored preference current, and stores what the view sets it to.
-/// `@AppStorage` renders its view for every write to the store when its key has a dot in it,
-/// so it is read here, where a render costs nothing, and the view renders when the value changes.
-public struct StoredPreference<Value: Equatable>: ViewModifier {
-  @Binding private var value: Value
-  @AppStorage private var stored: Value
+/// Follows a single default. Writes to unrelated keys leave observing controls undisturbed.
+@MainActor
+@Observable
+public final class StoredPreference<Value: Equatable> {
+  @ObservationIgnored private var changes: NativeDefaultsObservation?
+  private let read: () -> Value
+  private let write: (Value) -> Void
+  private var stored: Value
 
-  /// Creates the modifier.
-  /// - Parameters:
-  ///   - value: The view's copy, held in its own state.
-  ///   - stored: The preference in the store.
-  public init(_ value: Binding<Value>, stored: AppStorage<Value>) {
-    _value = value
-    _stored = stored
+  /// The current choice. Changes also update the underlying store.
+  public var value: Value {
+    get { stored }
+    set {
+      if stored != newValue { stored = newValue }
+      if read() != newValue { write(newValue) }
+    }
   }
 
-  /// The content, with the copy and the store following each other.
-  public func body(content: Content) -> some View {
-    content
-      .onChange(of: stored, initial: true) { if value != stored { value = stored } }
-      .onChange(of: value) { if stored != value { stored = value } }
+  /// A Boolean preference.
+  public convenience init(_ key: String, default fallback: Bool, store: UserDefaults = .standard)
+  where Value == Bool {
+    self.init(
+      store: store, read: { store.object(forKey: key) == nil ? fallback : store.bool(forKey: key) },
+      write: { store.set($0, forKey: key) })
   }
+
+  /// A text preference. An empty string remains distinct from a missing key.
+  public convenience init(_ key: String, default fallback: String, store: UserDefaults = .standard)
+  where Value == String {
+    self.init(
+      store: store, read: { store.string(forKey: key) ?? fallback },
+      write: { store.set($0, forKey: key) })
+  }
+
+  /// A choice saved as its raw string. Unknown values read as the default.
+  public convenience init(_ key: String, default fallback: Value, store: UserDefaults = .standard)
+  where Value: RawRepresentable, Value.RawValue == String {
+    self.init(
+      store: store, read: { store.choice(key, default: fallback) },
+      write: { store.set($0.rawValue, forKey: key) })
+  }
+
+  private init(store: UserDefaults, read: @escaping () -> Value, write: @escaping (Value) -> Void) {
+    self.read = read
+    self.write = write
+    stored = read()
+    changes = NativeDefaultsObservation(store) { [weak self] in
+      guard let self else { return }
+      let updated = self.read()
+      if self.stored != updated { self.stored = updated }
+    }
+  }
+
 }
 
 extension UserDefaults {
-  /// A stored choice for a view's first render, before ``StoredPreference`` has read its store.
+  /// Reads a saved choice or returns the default if the raw string is absent or unknown.
   public func choice<Value: RawRepresentable>(_ key: String, default fallback: Value) -> Value
   where Value.RawValue == String {
-    string(forKey: key).flatMap(Value.init(rawValue:)) ?? fallback
+    guard let rawValue = string(forKey: key) else { return fallback }
+    return Value(rawValue: rawValue) ?? fallback
   }
 }

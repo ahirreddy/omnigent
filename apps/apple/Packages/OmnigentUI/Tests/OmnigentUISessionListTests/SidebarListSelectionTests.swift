@@ -68,86 +68,19 @@ struct SidebarListSelectionTests {
     #expect(pinned == OpenPinArrival.earlier.map(\.id) + ["open", "loose-2"])
   }
 
-  @Test("A session's group is its section or its folder; a page and a hidden session have none")
-  func groups() {
-    let state = OpenPinArrival.loaded
-    let sections = SidebarSections.sections(state)
-    let groups = SidebarListSelection.groups(sections, projects: state.projects)
-    #expect(groups == ["section:Pinned", "section:Sessions", "project:work"])
-    func group(_ id: String) -> String? {
-      SidebarListSelection.group(of: id, sections: sections, projects: state.projects)
-    }
-    #expect(group("open") == "section:Pinned")
-    #expect(group("loose-1") == "section:Sessions")
-    #expect(group("filed") == "project:work")
-    #expect(group("filtered-out") == nil)
-
-    // Other groupings have no folders, so a filed session is a row of its section.
-    var byStatus = state
-    byStatus.display.groupBy = .status
-    let statusSections = SidebarSections.sections(byStatus)
-    #expect(
-      SidebarListSelection.group(of: "filed", sections: statusSections, projects: state.projects)
-        == "section:Done")
-    #expect(
-      !SidebarListSelection.groups(statusSections, projects: state.projects)
-        .contains("project:work"))
-  }
-
-  @Test("The list is told a session once its group is drawn; pages and rowless sessions pass")
-  func listed() {
-    let open = SidebarDestination.session("open")
-    let drawn: Set<String> = ["section:Sessions"]
-    #expect(SidebarListSelection.listed(open, group: "section:Pinned", drawn: drawn) == nil)
-    #expect(SidebarListSelection.listed(open, group: "section:Sessions", drawn: drawn) == open)
-    #expect(SidebarListSelection.listed(open, group: nil, drawn: drawn) == open)
-    #expect(SidebarListSelection.listed(.inbox, group: nil, drawn: []) == .inbox)
-    #expect(SidebarListSelection.listed(nil, group: nil, drawn: drawn) == nil)
-  }
-
-  @Test("The open session arriving with Pinned is told one update late, and not again after")
-  @MainActor
-  func openPinArrivesWithItsSection() {
-    let open = SidebarDestination.session("open")
-    let drawn = SidebarDrawnGroups()
-    func shown(_ state: SidebarViewState, _ selection: SidebarDestination?) -> SidebarShownGroups {
-      drawn.shown(
-        SidebarSections.sections(state), projects: state.projects, selection: selection)
-    }
-    // The update that draws Pinned for the first time, with the open session its only row.
-    var groups = shown(OpenPinArrival.alone, open)
-    #expect(groups.selected == "section:Pinned")
-    #expect(drawn.listed(open, group: groups.selected) == nil && drawn.isHoldingBack)
-    drawn.settle(groups.all)
-    #expect(drawn.listed(open, group: groups.selected) == open && !drawn.isHoldingBack)
-
-    // The earlier pins arrive above it: Pinned is drawn already, so nothing waits.
-    groups = shown(OpenPinArrival.loaded, open)
-    #expect(drawn.listed(open, group: groups.selected) == open)
-    drawn.settle(groups.all)
-    let loose = SidebarDestination.session("loose-1")
-    #expect(drawn.listed(loose, group: shown(OpenPinArrival.loaded, loose).selected) == loose)
-
-    // A filter that leaves no pin takes Pinned away; it comes back as a new group.
-    groups = shown(OpenPinArrival.state(OpenPinArrival.loose), open)
-    #expect(groups.selected == nil && drawn.listed(open, group: nil) == open)
-    drawn.settle(groups.all)
-    groups = shown(OpenPinArrival.loaded, open)
-    #expect(drawn.listed(open, group: groups.selected) == nil && drawn.isHoldingBack)
-  }
 }
 
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
 
   @Suite("Sidebar rows drawn once", .serialized)
   @MainActor
   struct SidebarRowsDrawnOnceTests {
     /// Pairs of the list's row views that share a slot: a row the outline drew twice.
-    private func rowsSharingASlot(_ screen: OffscreenWindow<SidebarHarness>) throws -> Int {
+    private func rowsSharingASlot(_ screen: OffscreenWindow<NSView>) throws -> Int {
       let list = try #require(screen.list)
       let frames = screen.allViews
         .filter { $0 is NSTableRowView && !$0.isHidden }
@@ -157,6 +90,26 @@ struct SidebarListSelectionTests {
         pairs += frames[(index + 1)...].filter { frame.intersects($0) }.count
       }
       return pairs
+    }
+
+    @Test("Filtering out the open pin preserves its selection when sessions return")
+    func selectionSurvivesMissingRows() throws {
+      let spy = SidebarSpy(OpenPinArrival.loaded)
+      spy.selection = .session("open")
+      let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 900)
+      defer { screen.close() }
+      let list = try #require(screen.list)
+      let openRow = SidebarFixture.pinnedRow + OpenPinArrival.earlier.count
+      #expect(MainLoop.settle(until: { list.selectedRow == openRow }))
+      for subset in [OpenPinArrival.loose, []] {
+        spy.state = OpenPinArrival.state(subset)
+        #expect(MainLoop.settle(until: { list.selectedRow == -1 }))
+        #expect(spy.selection == .session("open"))
+        spy.state = OpenPinArrival.loaded
+        #expect(MainLoop.settle(until: { list.selectedRow == openRow }))
+        #expect(spy.selection == .session("open"))
+        #expect(try rowsSharingASlot(screen) == 0)
+      }
     }
 
     @Test("The open session alone in Pinned, then the pins above it: each row is drawn once")

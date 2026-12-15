@@ -1,8 +1,12 @@
-public import SwiftUI
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// The signed-in account as a compact chip, or as the row at the foot of the sidebar. Its menu
 /// names the account and server and offers Sign Out.
-public struct AccountChip: View {
+public struct AccountChip: AuthContent {
   /// How the account draws.
   public enum Style: Sendable {
     /// A capsule at its own size.
@@ -34,133 +38,57 @@ public struct AccountChip: View {
     self.signOut = signOut
   }
 
-  /// The chip.
-  public var body: some View {
-    #if os(macOS)
-      if style == .sidebarFooter {
-        MacAccountFooter(account: account, signOut: signOut)
-      } else {
-        accountMenu
-      }
-    #else
-      accountMenu
-    #endif
+  /// Presents the menu at its natural width or across the sidebar footer.
+  public func render(in view: AuthView) {
+    let button = add(to: view)
+    if style == .chip { view.preferredWidth = button.chipWidth }
   }
 
-  private var accountMenu: some View {
-    Menu {
-      Section {
-        Text(verbatim: "Signed in as \(account.userLabel)")
-        Text(verbatim: account.server.displayName)
-        if account.server.displayName != account.server.hostLabel {
-          Text(verbatim: account.server.hostLabel)
-        }
-      }
-      if account.canSignOut, let signOut {
-        Divider()
-        Button("Sign Out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
-          signOut()
-        }
-        .accessibilityIdentifier("auth.sign-out")
-      }
-    } label: {
-      switch style {
-      case .chip: AccountChipLabel(account: account)
-      case .sidebarFooter: AccountFooterLabel(account: account)
-      }
-    }
-    // A plain button-style menu draws the custom label; the default macOS style would replace
-    // it with a pop-up button.
-    .menuStyle(.button)
-    .buttonStyle(.plain)
-    .menuIndicator(.hidden)
-    .fixedSize(horizontal: style == .chip, vertical: true)
-    .help("\(account.userLabel) on \(account.server.displayName)")
-    .accessibilityLabel("Account: \(account.userLabel) on \(account.server.displayName)")
-    .accessibilityHint(
-      account.canSignOut && signOut != nil ? "Shows the account menu with Sign Out" : ""
-    )
-    .accessibilityIdentifier("auth.account-chip")
+  @discardableResult
+  func add(to view: AuthView) -> AccountMenu {
+    let button = view.row("account", make: { AccountMenu() }, height: { $0.height(at: $1) })
+    button.show(account, chip: style == .chip, signOut: signOut, host: view)
+    return button
   }
 }
 
-/// The chip's face: an initial avatar, the user, and the server.
-struct AccountChipLabel: View {
-  let account: SignedInAccount
+final class AccountMenu: AuthSurface {
+  #if os(macOS)
+    private let button = MacAccountFooterButton(frame: .zero, pullsDown: true)
+  #else
+    private let button = MobileAccountButton()
+  #endif
+  private var rtl = false
+  var chipWidth: CGFloat { button.chipWidth }
 
-  var body: some View {
-    HStack(spacing: 8) {
-      AccountAvatar(account: account)
-      VStack(alignment: .leading, spacing: 0) {
-        Text(verbatim: account.userLabel)
-          .font(.callout.weight(.medium))
-          .lineLimit(1)
-        Text(verbatim: account.server.displayName)
-          .font(.caption2)
-          .foregroundStyle(.secondary)
-          .lineLimit(1)
-      }
-      Image(systemName: "chevron.up.chevron.down")
-        .font(.caption2)
-        .foregroundStyle(.secondary)
-        .accessibilityHidden(true)
+  func show(_ value: SignedInAccount, chip: Bool, signOut: (@MainActor () -> Void)?, host: AuthView)
+  {
+    if subviews.isEmpty { addSubview(button) }
+    rtl = host.context.rtl
+    button.chip = chip
+    button.show(value, signOut: signOut, environment: host.context)
+    requestLayout()
+  }
+
+  func height(at width: CGFloat) -> CGFloat { button.rowHeight }
+
+  #if os(macOS)
+    override func layout() {
+      super.layout()
+      arrange()
     }
-    .padding(.leading, 4)
-    .padding(.trailing, 8)
-    .padding(.vertical, 4)
-    .background(.background.secondary, in: Capsule())
-    .overlay { Capsule().strokeBorder(.separator, lineWidth: 0.5) }
-    .contentShape(Capsule())
-  }
-}
-
-/// The sidebar footer's face: the avatar, the user over the server, and the menu's chevrons,
-/// across the sidebar's width. A narrow sidebar shortens the names, not the row.
-struct AccountFooterLabel: View {
-  let account: SignedInAccount
-  @State private var isHovered = false
-
-  var body: some View {
-    let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
-    HStack(spacing: 8) {
-      AccountAvatar(account: account)
-      VStack(alignment: .leading, spacing: 0) {
-        Text(verbatim: account.userLabel)
-          .font(.callout.weight(.medium))
-          .lineLimit(1)
-        Text(verbatim: account.server.displayName)
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .lineLimit(1)
-          .truncationMode(.middle)
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      Image(systemName: "chevron.up.chevron.down")
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .accessibilityHidden(true)
+  #else
+    override func layoutSubviews() {
+      super.layoutSubviews()
+      arrange()
     }
-    .padding(.horizontal, 8)
-    .padding(.vertical, 6)
-    .background(.fill.tertiary.opacity(isHovered ? 1 : 0), in: shape)
-    .contentShape(shape)
-    .onHover { isHovered = $0 }
+  #endif
+
+  private func arrange() {
+    let width = button.chip ? min(bounds.width, chipWidth) : bounds.width
+    button.frame = CGRect(
+      x: rtl ? bounds.width - width : 0, y: 0, width: width, height: bounds.height)
   }
-}
-
-/// The account's initial in a tinted circle.
-struct AccountAvatar: View {
-  let account: SignedInAccount
-
-  var body: some View {
-    Text(verbatim: account.avatarInitial)
-      .font(.caption.weight(.semibold))
-      .foregroundStyle(.white)
-      .frame(width: 22, height: 22)
-      .background(Circle().fill(.tint))
-      .accessibilityHidden(true)
-  }
-
 }
 
 extension SignedInAccount {
@@ -171,7 +99,7 @@ extension SignedInAccount {
 }
 
 /// The connected state inside the sign-in flow: confirms who is signed in where.
-public struct SignedInView: View {
+public struct SignedInView: AuthContent {
   private let account: SignedInAccount
   private let actions: AuthActions
 
@@ -184,23 +112,114 @@ public struct SignedInView: View {
     self.actions = actions
   }
 
-  /// The view.
-  public var body: some View {
-    AuthCard(
-      systemImage: "checkmark.circle", title: "Signed in",
-      subtitle: "You\u{2019}re connected to \(account.server.displayName)."
-    ) {
-      HStack {
-        AccountChip(account: account, actions: actions)
-        Spacer(minLength: 0)
-      }
-    } buttons: {
-      if account.canSignOut {
-        AuthButton(title: "Sign Out", kind: .secondary, identifier: "auth.sign-out-button") {
-          actions.signOut()
-        }
-      }
+  /// Shows the connected user and any available sign-out action.
+  public func render(in view: AuthView) {
+    view.heading(
+      "Signed in", icon: "checkmark.circle",
+      subtitle: "You\u{2019}re connected to \(account.server.displayName).",
+      identifier: "auth.signed-in")
+    AccountChip(account: account, actions: actions).add(to: view)
+    if account.canSignOut {
+      view.buttons([
+        AuthButton(title: "Sign Out", identifier: "auth.sign-out-button", action: actions.signOut)
+      ])
     }
-    .accessibilityIdentifier("auth.signed-in")
   }
 }
+
+#if os(iOS)
+  private final class MobileAccountButton: UIButton {
+    var chip = false
+    private var account: SignedInAccount?
+    private var signOut: (@MainActor () -> Void)?
+    private let initial = UILabel()
+    private let name = UILabel()
+    private let server = UILabel()
+    private let symbol = UIImageView(image: UIImage(systemName: "chevron.up.chevron.down"))
+    private var rtl = false
+    private var avatar: CGFloat { max(22, ceil(initial.font.lineHeight) + 2) }
+    var chipWidth: CGFloat {
+      ceil(max(name.intrinsicContentSize.width, server.intrinsicContentSize.width)) + avatar + 54
+    }
+    var rowHeight: CGFloat { max(44, ceil(name.font.lineHeight + server.font.lineHeight) + 12) }
+
+    override init(frame: CGRect) {
+      super.init(frame: frame)
+      showsMenuAsPrimaryAction = true
+      isPointerInteractionEnabled = true
+      initial.clipsToBounds = true
+      initial.textColor = .white
+      initial.textAlignment = .center
+      server.textColor = .secondaryLabel
+      symbol.tintColor = .secondaryLabel
+      symbol.contentMode = .scaleAspectFit
+      for control in [initial, name, server, symbol] as [UIView] {
+        control.isAccessibilityElement = false
+        addSubview(control)
+      }
+      accessibilityIdentifier = "auth.account-chip"
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    func show(_ value: SignedInAccount, signOut: (@MainActor () -> Void)?, environment: AuthLayout)
+    {
+      account = value
+      self.signOut = signOut
+      rtl = environment.rtl
+      isEnabled = environment.isEnabled
+      backgroundColor = chip ? .secondarySystemBackground : .clear
+      initial.font = .preferredFont(forTextStyle: .caption1, compatibleWith: traitCollection)
+      initial.text = value.avatarInitial
+      name.text = value.userLabel
+      name.font = .preferredFont(forTextStyle: .callout, compatibleWith: traitCollection)
+      name.textAlignment = rtl ? .right : .left
+      server.text = value.server.displayName
+      server.font = .preferredFont(forTextStyle: .caption2, compatibleWith: traitCollection)
+      server.textAlignment = name.textAlignment
+      accessibilityLabel = "Account: \(value.userLabel) on \(value.server.displayName)"
+      toolTip = "\(value.userLabel) on \(value.server.displayName)"
+      let canSignOut = value.canSignOut && signOut != nil
+      accessibilityHint = canSignOut ? "Shows the account menu with Sign Out" : nil
+      var titles = ["Signed in as \(value.userLabel)", value.server.displayName]
+      if value.server.hostLabel != value.server.displayName {
+        titles.append(value.server.hostLabel)
+      }
+      let identity = titles.map { UIAction(title: $0, attributes: .disabled) { _ in } }
+      var items: [UIMenuElement] = [UIMenu(options: .displayInline, children: identity)]
+      if canSignOut {
+        let item = UIAction(
+          title: "Sign Out", image: UIImage(systemName: "rectangle.portrait.and.arrow.right"),
+          attributes: .destructive
+        ) { [weak self] _ in
+          guard let self, account == value, isEnabled else { return }
+          self.signOut?()
+        }
+        item.accessibilityIdentifier = "auth.sign-out"
+        items.append(item)
+      }
+      menu = UIMenu(children: items)
+      setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+      super.layoutSubviews()
+      layer.cornerRadius = chip ? bounds.midY : 8
+      layer.borderWidth = chip ? 0.5 : 0
+      layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
+      initial.backgroundColor = tintColor
+      initial.layer.cornerRadius = avatar / 2
+      initial.frame = CGRect(
+        x: rtl ? bounds.width - avatar - 8 : 8, y: bounds.midY - avatar / 2, width: avatar,
+        height: avatar)
+      symbol.frame = CGRect(
+        x: rtl ? 8 : bounds.width - 24, y: bounds.midY - 10, width: 16, height: 20)
+      let left: CGFloat = rtl ? 32 : 16 + avatar
+      let width = max(0, bounds.width - 48 - avatar)
+      name.frame = CGRect(x: left, y: 6, width: width, height: name.font.lineHeight)
+      server.frame = CGRect(
+        x: left, y: name.frame.maxY, width: width, height: server.font.lineHeight)
+    }
+  }
+#endif

@@ -3,7 +3,6 @@
   import OmnigentPlatform
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentBrowser
@@ -14,7 +13,8 @@
       let fixture = try TabFixture()
       let settings = fixture.environment.settings
       let screen = OffscreenWindow(
-        Form { BrowserSettingsView(environment: fixture.environment) }, width: 520, height: 360)
+        BrowserSettingsHost(BrowserSettingsSections.browsing(environment: fixture.environment)),
+        width: 520, height: 360)
       defer { screen.close() }
       await screen.catchUp()
 
@@ -49,7 +49,7 @@
       #expect(editor.selectedRange() == selected)
       try verifySwitches(in: screen, settings: settings)
 
-      try screen.clickDrawnButton(at: 0)
+      try screen.clickButton(at: 0)
       await screen.letSheetSettle()
       #expect(screen.hasSheet)
       #expect(screen.nothingOnScreen)
@@ -59,17 +59,10 @@
     func settingsReveal() async throws {
       let fixture = try TabFixture()
       let request = SettingsRowRequest(anchor: "settings.browser.searchEngine")
-      let screen = OffscreenWindow(
-        Form {
-          Text("Other settings").frame(height: 680)
-          BrowserSettingsView(environment: fixture.environment)
-        }.formStyle(.grouped)
-          .modifier(
-            SettingsRowScroller(
-              request: .constant(request), markStyle: AnyShapeStyle(Color.accentColor))
-          )
-          .environment(\.layoutDirection, .rightToLeft),
-        width: 375, height: 270)
+      let form = BrowserSettingsHost(
+        BrowserSettingsSections.browsing(environment: fixture.environment), rtl: true,
+        spacer: 680, request: request)
+      let screen = OffscreenWindow(NativeScrollPane(content: form), width: 375, height: 270)
       defer { screen.close() }
       await screen.catchUp()
       let popup = try #require(screen.allViews.compactMap { $0 as? NSPopUpButton }.first)
@@ -85,8 +78,8 @@
       await screen.catchUp()
       #expect(screen.window.firstResponder === popup)
     }
-    private func verifySwitches<Content: View>(
-      in screen: OffscreenWindow<Content>, settings: BrowserSettings
+    private func verifySwitches(
+      in screen: OffscreenWindow<NSView>, settings: BrowserSettings
     ) throws {
       for (identifier, preference) in [
         ("bookmarksBar", \.showsBookmarksBar), ("agentDevTools", \.agentDevTools),

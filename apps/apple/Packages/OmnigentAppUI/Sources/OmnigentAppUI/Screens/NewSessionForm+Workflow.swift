@@ -1,7 +1,8 @@
+import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
 
 /// A saved workflow the new-session page runs or plans, and a run's review choice.
 struct NewSessionWorkflow: Hashable {
@@ -99,9 +100,9 @@ extension NewSessionForm {
     clearDraft: @escaping @MainActor () -> Void, openWorkflow: (@MainActor (String) -> Void)?
   ) -> NewSessionWorkflowControls? {
     guard let launch = workflow?.launch else { return nil }
-    let review: Binding<Bool>? =
+    let review: NativeValue<Bool>? =
       if case .run = launch {
-        Binding(
+        NativeValue(
           get: { self.workflow?.reviewPlanFirst == true },
           set: { self.workflow?.reviewPlanFirst = $0 })
       } else {

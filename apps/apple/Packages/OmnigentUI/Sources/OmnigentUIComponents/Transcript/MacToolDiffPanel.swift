@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// A selectable patch and its controls, shared by tool rows and change previews.
   final class MacToolDiffPanel: NSView {
@@ -42,15 +42,15 @@
 
     override var isFlipped: Bool { true }
 
-    func show(_ card: DiffView, environment: EnvironmentValues) {
+    func show(_ card: DiffView, environment: NativeViewContext) {
       model = card
       rightToLeft = environment.layoutDirection == .rightToLeft
       files.stringValue = card.fileNames
       files.toolTip = card.diff.files.joined(separator: "\n")
       files.alignment = rightToLeft ? .right : .left
       files.font =
-        Theme.Typography.section.resolve(in: environment.fontResolutionContext).ctFont as NSFont
-      layer?.backgroundColor = NSColor(Color(Theme.codeBackground.resolve(in: environment))).cgColor
+        Theme.Typography.section
+      layer?.backgroundColor = Theme.codeBackground.resolved(in: environment).cgColor
       layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.6).cgColor
       showCounts(card.diff, environment: environment)
       copyPatch.show(label: String(localized: "Copy diff"), enabled: environment.isEnabled) {
@@ -62,7 +62,7 @@
       let hidden = card.diff.lines.count - card.maxLines
       remaining.isHidden = hidden <= 0 || card.showAll != nil
       expand.isHidden = hidden <= 0 || card.showAll == nil
-      let caption = Font.caption.resolve(in: environment.fontResolutionContext).ctFont as NSFont
+      let caption = environment.font(.caption1)
       if !remaining.isHidden {
         remaining.font = caption
         remaining.alignment = rightToLeft ? .right : .left
@@ -76,16 +76,15 @@
       needsLayout = true
     }
 
-    private func showCounts(_ diff: DiffSummary, environment: EnvironmentValues) {
+    private func showCounts(_ diff: DiffSummary, environment: NativeViewContext) {
       let font =
-        Font.caption.monospacedDigit().weight(.medium).resolve(
-          in: environment.fontResolutionContext
-        ).ctFont as NSFont
+        NSFont.monospacedDigitSystemFont(
+          ofSize: environment.font(.caption1).pointSize, weight: .medium)
       let value = NSMutableAttributedString()
       for (count, sign, tint) in [
         (diff.added, "+", ThemeColor.diffAdded), (diff.removed, "−", ThemeColor.diffRemoved),
       ] where count > 0 {
-        let color = NSColor(Color(tint.resolve(in: environment).resolve(in: environment)))
+        let color = tint.resolve(in: environment)
         let prefix = value.length == 0 ? "" : " "
         value.append(
           NSAttributedString(

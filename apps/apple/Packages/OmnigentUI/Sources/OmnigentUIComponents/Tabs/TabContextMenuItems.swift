@@ -1,49 +1,33 @@
-import SwiftUI
+import Foundation
 
 /// The strip and the touch overview resolve the same menu commands for each tab.
-enum TabMenuEntry {
-  struct Item {
+public enum TabMenuEntry {
+  /// A command and its current availability in the tab menu.
+  public struct Item {
     let title: String
     var symbol: String?
     var identifier: String?
     var help: String?
     var enabled = true
     let run: @MainActor () -> Void
+
+    /// Creates a menu command with an optional symbol and help text.
+    public init(
+      title: String, symbol: String? = nil, identifier: String? = nil, help: String? = nil,
+      enabled: Bool = true, run: @escaping @MainActor () -> Void
+    ) {
+      self.title = title
+      self.symbol = symbol
+      self.identifier = identifier
+      self.help = help
+      self.enabled = enabled
+      self.run = run
+    }
   }
 
   case action(Item)
   case submenu(String, [Self], symbol: String? = nil, identifier: String? = nil)
   case divider
-}
-
-struct TabContextMenuItems: View {
-  let entries: [TabMenuEntry]
-
-  var body: some View {
-    ForEach(entries.indices, id: \.self) { index in
-      switch entries[index] {
-      case .divider: Divider()
-      case .submenu(let title, let children, _, _):
-        Menu(title) { Self(entries: children) }
-      case .action(let item): button(item)
-      }
-    }
-  }
-
-  @ViewBuilder private func button(_ item: TabMenuEntry.Item) -> some View {
-    let button = Button(action: item.run) {
-      if let symbol = item.symbol {
-        Label(item.title, systemImage: symbol)
-      } else {
-        Text(item.title)
-      }
-    }.disabled(!item.enabled)
-    if let identifier = item.identifier {
-      button.accessibilityIdentifier(identifier)
-    } else {
-      button
-    }
-  }
 }
 
 extension TabContextMenu {

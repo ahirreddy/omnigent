@@ -1,7 +1,14 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// The active input stays above the queue when a longer list scrolls.
-struct HarnessInputStatus: View {
+struct HarnessInputStatus: NativeControlConfiguration {
   let rows: HarnessInputRows
   let start: (@MainActor (String) -> Void)?
 
@@ -10,44 +17,20 @@ struct HarnessInputStatus: View {
     start = actions.startHarnessQueue
   }
 
-  var body: some View {
-    if rows.active != nil || !rows.queue.isEmpty {
-      HarnessInputPanel(rows: rows, start: start)
-    }
+  var isEmpty: Bool { rows.active == nil && rows.queue.isEmpty }
+
+  typealias Control = HarnessInputStatusView
+  typealias Coordinator = Void
+
+  func makeControl(context: Context) -> HarnessInputStatusView { .init(frame: .zero) }
+
+  func refresh(_ view: HarnessInputStatusView, context: Context) {
+    view.apply(rows, style: HarnessInputStyle(context.environment), start: start)
+  }
+
+  func measure(_ limit: ControlSizeLimit, control: HarnessInputStatusView, context: Context)
+    -> CGSize?
+  {
+    control.size(at: limit.width ?? 400)
   }
 }
-
-private struct HarnessInputPanel {
-  let rows: HarnessInputRows
-  let start: (@MainActor (String) -> Void)?
-}
-
-#if os(macOS)
-  extension HarnessInputPanel: NSViewRepresentable {
-    func makeNSView(context: Context) -> HarnessInputStatusView {
-      HarnessInputStatusView(frame: .zero)
-    }
-    func updateNSView(_ view: HarnessInputStatusView, context: Context) {
-      view.apply(rows, style: HarnessInputStyle(context.environment), start: start)
-    }
-    func sizeThatFits(
-      _ proposal: ProposedViewSize, nsView: HarnessInputStatusView, context: Context
-    ) -> CGSize? {
-      proposal.width.map { nsView.size(at: $0) }
-    }
-  }
-#else
-  extension HarnessInputPanel: UIViewRepresentable {
-    func makeUIView(context: Context) -> HarnessInputStatusView {
-      HarnessInputStatusView(frame: .zero)
-    }
-    func updateUIView(_ view: HarnessInputStatusView, context: Context) {
-      view.apply(rows, style: HarnessInputStyle(context.environment), start: start)
-    }
-    func sizeThatFits(
-      _ proposal: ProposedViewSize, uiView: HarnessInputStatusView, context: Context
-    ) -> CGSize? {
-      proposal.width.map { uiView.size(at: $0) }
-    }
-  }
-#endif

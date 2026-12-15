@@ -1,6 +1,5 @@
 import Foundation
 import OmnigentPlatform
-import SwiftUI
 import os
 
 /// One folded segment with what its row needs: message decorations and the turn's duration.
@@ -19,9 +18,7 @@ nonisolated struct SegmentEntry: Hashable, Sendable, Identifiable {
   }
 }
 
-/// The transcript's folded layout, computed once per change of the rows and the values the
-/// decorations read, not on every body pass. Between changes the same arrays are returned, so
-/// SwiftUI's comparison of the row lists is an identity check instead of a deep one.
+/// Reuse the folded layout and its row arrays until the contents or decorations change.
 @MainActor
 final class TranscriptLayoutMemo {
   private struct Inputs: Equatable {
@@ -340,12 +337,11 @@ extension ConversationActions: FocusedActions {
       retryFailedTurn != nil, replyWithSelection != nil, askInSideChat != nil,
       forkUnavailableReason != nil, forkToRecover != nil, openSignIn != nil,
       sessionTitle != nil, editSentMessage != nil, typeIntoComposer != nil,
+      pendingSubmission != nil,
     ]
   }
 
-  /// A copy whose actions call `latest`'s.
-  /// - Parameter latest: The newest actions.
-  /// - Returns: The forwarding copy.
+  /// Forwards the available actions to the most recent conversation controls.
   public func forwarding(to latest: @escaping @MainActor () -> Self?) -> Self {
     var copy = Self(
       loadOlder: Self.forward(loadOlder, \.loadOlder, to: latest),
@@ -364,7 +360,7 @@ extension ConversationActions: FocusedActions {
     if openSideChat != nil { copy.openSideChat = { latest()?.openSideChat?($0) } }
     if openChild != nil { copy.openChild = { latest()?.openChild?($0) } }
     if retryFailedTurn != nil { copy.retryFailedTurn = { latest()?.retryFailedTurn?($0) } }
-    forwardQuotes(into: &copy, to: latest)
+    forwardPrompts(into: &copy, to: latest)
     forwardRecovery(into: &copy, to: latest)
     return copy
   }
@@ -380,14 +376,17 @@ extension ConversationActions: FocusedActions {
     if sessionTitle != nil { copy.sessionTitle = { latest()?.sessionTitle?($0) } }
   }
 
-  /// Reply and Ask in side chat, which quote text from the transcript.
-  private func forwardQuotes(into copy: inout Self, to latest: @escaping @MainActor () -> Self?) {
+  /// Composer and queue actions available from a message.
+  private func forwardPrompts(into copy: inout Self, to latest: @escaping @MainActor () -> Self?) {
     if replyWithSelection != nil {
       copy.replyWithSelection = { latest()?.replyWithSelection?($0) }
     }
     if askInSideChat != nil { copy.askInSideChat = { latest()?.askInSideChat?($0) } }
     if editSentMessage != nil { copy.editSentMessage = { latest()?.editSentMessage?($0) } }
     if typeIntoComposer != nil { copy.typeIntoComposer = { latest()?.typeIntoComposer?($0) } }
+    if pendingSubmission != nil {
+      copy.pendingSubmission = { latest()?.pendingSubmission?($0) }
+    }
     copy.viewerID = viewerID
   }
 }

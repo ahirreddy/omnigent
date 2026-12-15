@@ -1,5 +1,5 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
 import Testing
 
 @testable import OmnigentUIComponents
@@ -58,7 +58,7 @@ struct SystemAccentPreferenceTests {
 
 #if os(macOS)
   /// A checkbox and the primary button draw in one accent: the theme's by default, the
-  /// system's under Use system accent, through the window root's ``omnigentAppearance(_:)``.
+  /// system's under Use system accent, through the window context.
   @Suite("Use system accent: controls and the primary button share it", .serialized)
   @MainActor
   struct SystemAccentRenderTests {
@@ -73,10 +73,15 @@ struct SystemAccentPreferenceTests {
     }
 
     /// The mean hue of the strongly colored pixels `view` draws, or `nil` when it draws none.
-    private func hue(_ view: some View, systemAccent: Bool) throws -> Double? {
-      let themed = view.padding(8).omnigentAppearance(try appearance(systemAccent: systemAccent))
+    private func hue(_ build: (NativeViewContext) -> NSView, systemAccent: Bool) throws -> Double? {
+      let preferences = try appearance(systemAccent: systemAccent)
       let rendered = try RenderSupport.render(
-        themed, width: 220, height: 64, scheme: .light, layout: .regular)
+        width: 220, height: 64, scheme: .light, layout: .regular
+      ) {
+        var context = $0
+        context.apply(preferences)
+        return NativeStack(insets: ContentInsets(8), alignment: .center, views: [build(context)])
+      }
       guard let pixels = RenderSupport.Pixels(rendered.image) else { return nil }
       var sine = 0.0
       var cosine = 0.0
@@ -100,13 +105,17 @@ struct SystemAccentPreferenceTests {
       return min(gap, 1 - gap)
     }
 
-    private var checkbox: some View {
+    private func checkbox(in context: NativeViewContext) -> NSView {
       OptionRow(
-        option: FormOption(value: "Mac"), isMultiple: true, isSelected: true, action: {})
+        option: FormOption(value: "Mac"), isMultiple: true, isSelected: true, action: {}
+      ).makeView(in: context)
     }
 
-    private var submit: some View {
-      Button("Submit") {}.primaryActionStyle().controlSize(.large)
+    private func submit(in context: NativeViewContext) -> NSView {
+      ApproveButton(
+        title: "Submit", cardID: "request", isEnabled: true,
+        ownsShortcut: false, identifier: "submit", isProminent: true, action: {}
+      ).makeView(in: context)
     }
 
     /// The system's accent as a hue, as the render draws it.
@@ -135,7 +144,12 @@ struct SystemAccentPreferenceTests {
     /// plain prominent button stands for the system controls the root's tint reaches.
     @Test("a plain prominent button follows the root's tint too")
     func systemControls() throws {
-      let prominent = Button("Done") {}.buttonStyle(.borderedProminent)
+      func prominent(in context: NativeViewContext) -> NSView {
+        let button = NSButton(title: "Done", target: nil, action: nil)
+        button.bezelColor = context.controlAccent
+        button.bezelStyle = .rounded
+        return button
+      }
       for systemAccent in [false, true] {
         let expected = systemAccent ? systemHue : Self.themeHue
         let button = try hue(prominent, systemAccent: systemAccent)

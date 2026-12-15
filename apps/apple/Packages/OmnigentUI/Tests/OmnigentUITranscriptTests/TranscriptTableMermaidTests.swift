@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -33,7 +33,7 @@
       let measured = TranscriptTableTextCell.measuredHeight(
         of: message, style: cell.style, width: shown.width,
         blockHeight: { _, _, _ in
-          Issue.record("A cached diagram requested a hosting view")
+          Issue.record("A cached diagram requested a block view for measurement")
           return 0
         })
       #expect(measured == cell.idealHeight)

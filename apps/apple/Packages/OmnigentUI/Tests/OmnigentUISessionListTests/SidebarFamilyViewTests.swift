@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -14,7 +14,7 @@
     private let home = SessionProject(id: "home", name: "Home", sessionIds: [])
 
     private func sidebar(_ state: SidebarViewState = FamilyFixture.state()) -> (
-      SidebarSpy, OffscreenWindow<SidebarHarness>
+      SidebarSpy, OffscreenWindow<NSView>
     ) {
       let spy = SidebarSpy(state)
       return (spy, OffscreenWindow(SidebarHarness(spy: spy), width: 320, height: 700))
@@ -26,62 +26,60 @@
     }
 
     /// A session row's frame, from its accessibility element.
-    private func rowFrame(_ id: String, _ screen: OffscreenWindow<SidebarHarness>) throws -> CGRect
-    {
+    private func rowFrame(_ id: String, _ screen: OffscreenWindow<NSView>) throws -> CGRect {
       try screen.withAccessibilityTree { try screen.listElementFrame("session-row-\(id)") }
     }
 
     private func center(_ frame: CGRect) -> CGPoint { CGPoint(x: frame.midX, y: frame.midY) }
 
     @Test("Collapsing a family in the grouped AppKit table keeps its head selected")
-    func groupedAppKitFamily() throws {
+    func groupedAppKitFamily() async throws {
       var state = FamilyFixture.state()
       state.display.groupBy = .harness
       let spy = SidebarSpy(state)
       spy.selection = .session("coord")
       let screen = OffscreenWindow(
-        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, true), width: 320, height: 800
+        SidebarHarness(spy: spy), width: 320, height: 800
       )
       defer { screen.close() }
       let table = try #require(screen.list as? MacSidebarListView)
       let expandedCount = table.numberOfRows
       try screen.clickListElement("session-family-toggle-coord")
-      #expect(MainLoop.settle(until: { table.numberOfRows == expandedCount - 2 }))
+      await screen.settleTasks()
+      #expect(table.numberOfRows == expandedCount - 2)
       #expect(spy.selection == .session("coord"))
       try screen.clickListElement("session-family-toggle-coord")
-      #expect(MainLoop.settle(until: { table.numberOfRows == expandedCount }))
+      await screen.settleTasks()
+      #expect(table.numberOfRows == expandedCount)
       #expect(spy.selection == .session("coord"))
     }
 
     @Test(
-      "Clicking a family's chevron hides its members, and clicking again shows them",
-      arguments: [false, true])
-    func chevronCollapsesAndExpands(native: Bool) throws {
+      "Clicking a family's chevron hides its members, and clicking again shows them")
+    func chevronCollapsesAndExpands() async throws {
       let spy = SidebarSpy(FamilyFixture.state())
       let screen = OffscreenWindow(
-        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, native), width: 320,
+        SidebarHarness(spy: spy), width: 320,
         height: 700)
       defer { screen.close() }
       #expect(try screen.shows("Implementation") && screen.shows("Review"))
       try screen.clickListElement("session-family-toggle-coord")
+      await screen.settleTasks()
       #expect(
-        MainLoop.settle(until: {
-          spy.state.collapsedFamilies
-            == [SidebarFamilyScope.section("Sessions").key(family: "coord")]
-        }))
+        spy.state.collapsedFamilies == [SidebarFamilyScope.section("Sessions").key(family: "coord")]
+      )
       #expect(try !screen.shows("Implementation") && !screen.shows("Review"))
       #expect(try screen.shows("Coordinator") && screen.shows("Solo"))
       #expect(spy.selection == nil, "the chevron is not the row")
       try screen.clickListElement("session-family-toggle-coord")
-      #expect(MainLoop.settle(until: { spy.state.collapsedFamilies.isEmpty }))
-      #expect(
-        try MainLoop.settle(until: { try screen.shows("Implementation") && screen.shows("Review") })
-      )
+      await screen.settleTasks()
+      #expect(spy.state.collapsedFamilies.isEmpty)
+      #expect(try screen.shows("Implementation") && screen.shows("Review"))
     }
 
     @Test(
       "The chevron reads as Collapse or Expand session family with its state; only a head has one")
-    func chevronAccessibility() throws {
+    func chevronAccessibility() async throws {
       let (spy, screen) = sidebar()
       defer { screen.close() }
       try screen.withAccessibilityTree {
@@ -96,7 +94,7 @@
         }
       }
       spy.state.collapsedFamilies = [SidebarFamilyScope.section("Sessions").key(family: "coord")]
-      screen.settle(0.2)
+      await screen.settleTasks()
       try screen.withAccessibilityTree {
         let chevron = try screen.listElement("session-family-toggle-coord")
         #expect(attribute("accessibilityLabel", of: chevron) == "Expand session family")
@@ -131,19 +129,19 @@
             projects: [], actions: spy.sessionActions, rename: {}, confirmDelete: {},
             confirmLeave: {}, confirmStop: {})
         )
-        .frame(width: 280, height: 32)
+        .makeView()
       }
-      let middle = CGPoint(x: 140, y: 16)
       let member = OffscreenWindow(row(FamilyFixture.implementation), width: 280, height: 32)
       defer { member.close() }
-      try member.hover(middle)
-      #expect(member.plainButtons.count == 1)
-      try member.click(try #require(member.plainButtons.first))
+      let memberControls = try member.hoverSessionControls()
+      #expect(memberControls.pin.isHidden && !memberControls.archive.isHidden)
+      memberControls.archive.performClick(nil)
       let head = OffscreenWindow(row(FamilyFixture.coordinator), width: 280, height: 32)
       defer { head.close() }
-      try head.hover(middle)
-      #expect(head.plainButtons.count == 2)
-      for button in head.plainButtons { try head.click(button) }
+      let headControls = try head.hoverSessionControls()
+      #expect(!headControls.pin.isHidden && !headControls.archive.isHidden)
+      headControls.pin.performClick(nil)
+      headControls.archive.performClick(nil)
       #expect(spy.calls.first == "archive impl true")
       #expect(Set(spy.calls.dropFirst()) == ["archive coord true", "pin coord true"])
     }
@@ -173,23 +171,23 @@
           selected: selected, state: spy.state, actions: spy.actions,
           exit: { spy.calls.append("exit") }, clear: {}, confirmDelete: { _ in }
         )
-        .frame(width: 320, height: 60)
+        .bar.makeView()
       }
       let partial = OffscreenWindow(bar([FamilyFixture.implementation]), width: 320, height: 60)
       defer { partial.close() }
-      #expect(try #require(partial.popUps.first).isEnabled == false)
+      #expect(try !partial.sidebarBarButton("bulk-move-to-project").isEnabled)
       let whole = OffscreenWindow(
         bar([FamilyFixture.coordinator, FamilyFixture.implementation, FamilyFixture.solo]),
         width: 320, height: 60)
       defer { whole.close() }
-      try whole.choose("Home", in: try whole.openMenu(try #require(whole.popUps.first)))
+      let move = try whole.sidebarBarButton("bulk-move-to-project")
+      try whole.choose("Home", in: try whole.openMenu(move))
       #expect(spy.calls == ["move many coord,impl,solo home", "exit"])
     }
 
     @Test(
-      "An open folder nests its family and collapses it apart from the other sections",
-      arguments: [false, true])
-    func folderNestsItsFamily(native: Bool) throws {
+      "An open folder nests its family and collapses it apart from the other sections")
+    func folderNestsItsFamily() async throws {
       var state = FamilyFixture.state()
       state.projects = [
         SessionProject(id: "work", name: "Work", sessionIds: ["impl", "coord", "review"])
@@ -197,19 +195,15 @@
       let spy = SidebarSpy(state)
       UserDefaults.standard.set("work", forKey: SidebarNavigationOrder.expandedProjectsKey)
       let screen = OffscreenWindow(
-        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, native), width: 320,
+        SidebarHarness(spy: spy), width: 320,
         height: 700)
       defer { screen.close() }
       // Where its rows sit is SidebarNestingLayoutTests'.
       try screen.clickListElement("session-family-toggle-coord")
+      await screen.settleTasks()
       #expect(
-        MainLoop.settle(until: {
-          spy.state.collapsedFamilies == [SidebarFamilyScope.project("work").key(family: "coord")]
-        }))
-      #expect(
-        try MainLoop.settle(until: {
-          try !screen.shows("Implementation") && screen.shows("Coordinator")
-        }))
+        spy.state.collapsedFamilies == [SidebarFamilyScope.project("work").key(family: "coord")])
+      #expect(try !screen.shows("Implementation") && screen.shows("Coordinator"))
       #expect(try screen.shows("Solo"), "the Sessions list keeps its own rows")
     }
 
@@ -237,11 +231,5 @@
       }
     }
 
-    @Test("A row's mark anchor keeps the first mark it meets")
-    func markAnchor() {
-      var value: Anchor<CGRect>?
-      SessionMarkAnchor.reduce(value: &value) { nil }
-      #expect(value == nil)
-    }
   }
 #endif

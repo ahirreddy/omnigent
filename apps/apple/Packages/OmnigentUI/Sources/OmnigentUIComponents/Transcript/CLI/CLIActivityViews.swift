@@ -1,27 +1,17 @@
+import Foundation
 import OmnigentPlatform
-import SwiftUI
 
-/// A non-tool activity row as a terminal line. Side questions and unsupported items keep their
-/// native rows: they carry controls or a visible placeholder.
-struct CLIActivityLine: View, Equatable {
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+struct CLIActivityLine: Equatable {
   let row: Row
-  @RowDisclosure private var disclosure
-  private var disclosureKey: String { "cli-activity-\(row.id)" }
-  private var isExpanded: Bool {
-    get { disclosure.choice(disclosureKey) ?? false }
-    nonmutating set { disclosure.choose(newValue, for: disclosureKey) }
-  }
-  @Environment(\.cliPalette) private var palette
-  @Environment(\.transcriptAppearance) private var appearance
-  @Environment(\.conversationActions) private var conversationActions
-  @Environment(\.taskMarkerLinks) private var taskLinks
-  private(set) var size = CLIFontSize()
-
-  static func == (lhs: Self, rhs: Self) -> Bool { lhs.row == rhs.row }
-
-  /// Retry or Resume for a failed turn, as the chat's error row offers it.
-  private func recovery(_ activity: Activity) -> CLIAction? {
-    guard let recovery = activity.recovery, let retry = conversationActions.retryFailedTurn else {
+  private func recovery(_ activity: Activity, in context: NativeViewContext) -> CLIAction? {
+    guard let recovery = activity.recovery, let retry = context.conversationActions.retryFailedTurn
+    else {
       return nil
     }
     let row = row
@@ -30,37 +20,64 @@ struct CLIActivityLine: View, Equatable {
       identifier: "error-retry-\(row.id)", perform: { retry(row) })
   }
 
-  var body: some View {
-    if let activity = row.activity,
+  func makeView(in context: NativeViewContext) -> NativeView {
+    guard let activity = row.activity,
       ![.sidechat, .unknown, .answeredDecision].contains(activity.kind)
-    {
-      VStack(alignment: .leading, spacing: Theme.Spacing.extraSmall) {
-        // A shell command's output row has no line of its own: it continues the command's.
-        if activity.kind != .terminal || !isOutputOnly(activity) {
-          CLIBulletLine(
-            line: line(activity), marker: activity.isFailure ? palette.failure : nil,
-            isLive: row.isStreaming,
-            glyph: activity.kind == .error ? CLIBullet.error : CLIBullet.glyph,
-            spokenPrefix: activity.kind == .error ? "Error: " : "")
-        }
-        if activity.kind == .terminal { terminalOutput(activity) }
-        if let recovery = recovery(activity) { recoveryButton(recovery, help: activity) }
-        if activity.kind == .error {
-          ErrorRecoveryLinks(row: row, activity: activity).padding(.leading, size.character * 2)
-        }
-        if isExpanded { details(activity) }
-      }
-      .transcriptColumn()
-      .cliActions(actions(activity))
-      .accessibilityElement(children: .contain)
-      .accessibilityIdentifier(identifier(activity))
-    } else {
-      ActivityRowView(row: row).transcriptColumn()
+    else {
+      return ActivityRowView(row: row).makeView(in: context)
     }
+    let expanded = RowDisclosure(context).binding("cli-activity-\(row.id)")
+    if hasDetails {
+      return ObservedContent(
+        reading: { expanded.value },
+        render: { _ in
+          body(activity, expanded: expanded, in: context)
+        })
+    }
+    return body(activity, expanded: .constant(false), in: context)
   }
 
-  /// The line a thought, a notice or a marker shows, which CLI text cells draw too; `nil` for
-  /// any other activity. A settled thought previews its first line, as in chat.
+  private func body(
+    _ activity: Activity, expanded: NativeValue<Bool>, in context: NativeViewContext
+  ) -> NativeView {
+    let palette = context.cliPalette
+    let stack = NativeStack(.vertical, spacing: Theme.Spacing.extraSmall)
+    if activity.kind != .terminal || !isOutputOnly(activity) {
+      stack.append(
+        CLIBulletLine(
+          line: line(activity, palette: palette),
+          marker: activity.isFailure ? palette.failure : nil,
+          isLive: row.isStreaming,
+          glyph: activity.kind == .error ? CLIBullet.error : CLIBullet.glyph,
+          spokenPrefix: activity.kind == .error ? "Error: " : ""
+        ).makeView(in: context))
+    }
+    if activity.kind == .terminal {
+      if let stdout = activity.detail("stdout"), !stdout.isEmpty {
+        stack.append(CLIDetailText(text: stdout).makeView(in: context))
+      }
+      if let stderr = activity.detail("stderr"), !stderr.isEmpty {
+        stack.append(CLIDetailText(text: stderr, color: \.failure).makeView(in: context))
+      }
+    }
+    let inset = ContentInsets(leading: CLIFontSize(context).character * 2)
+    if let retry = recovery(activity, in: context) {
+      let button = ContentAction(
+        retry.title, symbol: retry.systemImage, in: context, action: retry.perform)
+      button.explain(activity.recovery?.help ?? retry.title)
+      stack.append(NativeStack(.horizontal, insets: inset, views: [button.named(retry.identifier)]))
+    }
+    if activity.kind == .error {
+      stack.append(
+        NativeStack(
+          .vertical, insets: inset,
+          views: [ErrorRecoveryLinks(row: row, activity: activity).makeView(in: context)]))
+    }
+    if expanded.value { stack.append(details(activity, in: context)) }
+    return stack.cliActions(actions(activity, expanded: expanded, in: context), in: context).named(
+      identifier(activity))
+  }
+
   nonisolated static func markerLine(
     _ activity: Activity, isStreaming: Bool, palette: CLIPalette
   ) -> CLILineText? {
@@ -89,7 +106,7 @@ struct CLIActivityLine: View, Equatable {
     return line
   }
 
-  private func line(_ activity: Activity) -> CLILineText {
+  private func line(_ activity: Activity, palette: CLIPalette) -> CLILineText {
     if let line = Self.markerLine(activity, isStreaming: row.isStreaming, palette: palette) {
       return line
     }
@@ -117,48 +134,31 @@ struct CLIActivityLine: View, Equatable {
   }
 
   /// Always visible, as in chat: it may be the turn's only way to recover.
-  private func recoveryButton(_ action: CLIAction, help activity: Activity) -> some View {
-    Button(action: action.perform) {
-      Text(verbatim: action.title).cliFont().foregroundStyle(palette.strong.color)
-    }
-    .buttonStyle(.bordered)
-    .help(activity.recovery?.help ?? action.title)
-    .padding(.leading, size.character * 2)
-    .accessibilityIdentifier(action.identifier)
-  }
-
-  /// Whether a shell-mode row carries only what the command printed, not the command.
   private func isOutputOnly(_ activity: Activity) -> Bool {
     let printed = ["stdout", "stderr"].contains { activity.detail($0)?.isEmpty == false }
     return printed && activity.detail("input")?.isEmpty != false
   }
 
   /// What a shell-mode command printed, on the branch under it; its errors in the failure color.
-  @ViewBuilder private func terminalOutput(_ activity: Activity) -> some View {
-    if let stdout = activity.detail("stdout"), !stdout.isEmpty {
-      CLIDetailText(text: stdout)
-    }
-    if let stderr = activity.detail("stderr"), !stderr.isEmpty {
-      CLIDetailText(text: stderr, color: \.failure)
-    }
-  }
 
-  @ViewBuilder private func details(_ activity: Activity) -> some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      switch activity.kind {
-      case .reasoning, .systemNotice:
-        CLIDetailText(text: CLIWork.detailText(of: activity) ?? "")
-      default:
-        if appearance.outputRendering == .rich {
-          DetailSectionsView(sections: activity.details, rowID: row.id)
-        } else {
-          ForEach(activity.details) { section in
-            CLIDetailText(text: "\(section.title)\n\(section.text)")
-          }
-        }
+  private func details(_ activity: Activity, in context: NativeViewContext) -> NativeView {
+    let rich = context.transcriptAppearance.outputRendering == .rich
+    let stack = NativeStack(
+      .vertical, spacing: Theme.Spacing.small,
+      insets: .init(leading: rich ? 0 : CLIFontSize(context).character * 2))
+    switch activity.kind {
+    case .reasoning, .systemNotice:
+      stack.append(
+        CLIDetailText(text: CLIWork.detailText(of: activity) ?? "").makeView(in: context))
+    default:
+      if rich {
+        return DetailSectionsView(sections: activity.details, rowID: row.id).makeView(in: context)
+      }
+      for section in activity.details {
+        stack.append(CLIDetailText(text: "\(section.title)\n\(section.text)").makeView(in: context))
       }
     }
-    .padding(.leading, appearance.outputRendering == .rich ? 0 : size.character * 2)
+    return stack
   }
 
   private var hasDetails: Bool {
@@ -194,17 +194,19 @@ struct CLIActivityLine: View, Equatable {
     }
   }
 
-  private func actions(_ activity: Activity) -> [CLIAction] {
+  private func actions(
+    _ activity: Activity, expanded: NativeValue<Bool>, in context: NativeViewContext
+  ) -> [CLIAction] {
     var actions: [CLIAction] = []
 
     if hasDetails {
       actions.append(
         CLIAction(
-          title: isExpanded ? "Hide details" : "Show details",
-          systemImage: isExpanded ? "chevron.up" : "chevron.down",
-          identifier: toggleIdentifier(activity), perform: { isExpanded.toggle() }))
+          title: expanded.value ? "Hide details" : "Show details",
+          systemImage: expanded.value ? "chevron.up" : "chevron.down",
+          identifier: toggleIdentifier(activity), perform: { expanded.value.toggle() }))
     }
-    let routes = conversationActions
+    let routes = context.conversationActions
     if let session = TranscriptMarker.childSession(activity),
       let open = routes.openChild ?? routes.openSession
     {
@@ -213,7 +215,9 @@ struct CLIActivityLine: View, Equatable {
           title: "Open \(activity.summary)", systemImage: "arrow.up.forward.square",
           identifier: "subagent-marker-open-\(row.id)", perform: { open(session) }))
     }
-    if let tasks = TranscriptMarker.tasksAction(activity, rowID: row.id, links: taskLinks) {
+    if let tasks = TranscriptMarker.tasksAction(
+      activity, rowID: row.id, links: context.taskMarkerLinks)
+    {
       actions.append(tasks)
     }
     let copyText =
@@ -232,44 +236,44 @@ struct CLIActivityLine: View, Equatable {
 
 /// A settled turn's tool work. Its lines show, as a terminal shows them; the hover actions
 /// collapse them into one summary line ("Ran 3 shell commands, read 2 files").
-struct CLIWorkGroup: View, Equatable {
+
+struct CLIWorkGroup: Equatable {
   let id: String
   let items: [TranscriptItem]
   let isLive: Bool
   let decorations: [String: MessageDecoration]
-  @RowDisclosure private var disclosure
-  private var isCollapsed: Bool {
-    get { disclosure.choice("cli-work-\(id)") ?? false }
-    nonmutating set { disclosure.choose(newValue, for: "cli-work-\(id)") }
+
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let folded = RowDisclosure(context).binding("cli-work-\(id)")
+    if isLive { return contents(in: context).named("worked-\(items.first?.id ?? "empty")") }
+    return ObservedContent(
+      reading: { folded.value },
+      render: { collapsed in
+        let body =
+          collapsed
+          ? CLIBulletLine(line: Self.summary(of: items)).makeView(in: context)
+          : contents(in: context)
+        let toggle = CLIAction(
+          title: collapsed ? "Expand work" : "Collapse work",
+          systemImage: collapsed ? "chevron.down" : "chevron.up",
+          identifier: "worked-fold-\(items.first?.id ?? "empty")",
+          perform: { folded.value.toggle() })
+        return body.cliActions([toggle], trailingClearance: Self.lineClusterWidth, in: context)
+      }
+    ).named("worked-\(items.first?.id ?? "empty")")
   }
-  /// A tool line's cluster at its widest: its first line shares this group's top edge, and the
-  /// fold button on top of Copy output would fold the group instead of copying.
+
+  private func contents(in context: NativeViewContext) -> NativeView {
+    NativeStack(
+      .vertical, spacing: CLIMetrics.blockGap,
+      views: items.map {
+        CLIItemView(item: $0, decorations: decorations).makeView(in: context)
+      })
+  }
+
   private static let lineClusterWidth =
     3 * Theme.Control.target + 3 * Theme.Spacing.tiny + 2 * Theme.Spacing.extraSmall
 
-  static func == (lhs: Self, rhs: Self) -> Bool {
-    lhs.id == rhs.id && lhs.items == rhs.items && lhs.isLive == rhs.isLive
-      && lhs.decorations == rhs.decorations
-  }
-
-  var body: some View {
-    Group {
-      if isCollapsed, !isLive {
-        CLIBulletLine(line: summary).transcriptColumn()
-      } else {
-        VStack(alignment: .leading, spacing: CLIMetrics.blockGap) {
-          ForEach(items) { CLIItemView(item: $0, decorations: decorations) }
-        }
-      }
-    }
-    .cliActions(isLive ? [] : [toggle], trailingClearance: Self.lineClusterWidth)
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("worked-\(items.first?.id ?? "empty")")
-  }
-
-  private var summary: CLILineText { Self.summary(of: items) }
-
-  /// "Ran 3 shell commands, read 2 files …": a collapsed group's one line.
   nonisolated static func summary(of items: [TranscriptItem]) -> CLILineText {
     var line = CLILineText()
     let titles = items.flatMap { item -> [String] in
@@ -283,68 +287,54 @@ struct CLIWorkGroup: View, Equatable {
     return line
   }
 
-  private var toggle: CLIAction {
-    CLIAction(
-      title: isCollapsed ? "Expand work" : "Collapse work",
-      systemImage: isCollapsed ? "chevron.down" : "chevron.up",
-      identifier: "worked-fold-\(items.first?.id ?? "empty")",
-      perform: { isCollapsed.toggle() })
-  }
 }
 
-/// One transcript item inside a CLI turn.
-struct CLIItemView: View {
+struct CLIItemView {
   let item: TranscriptItem
   let decorations: [String: MessageDecoration]
 
-  var body: some View {
+  func makeView(in context: NativeViewContext) -> NativeView {
     switch item {
     case .message(let row):
+      let decoration = decorations[row.id] ?? MessageDecoration()
       if row.role == .user {
-        CLIUserBand(row: row, decoration: decorations[row.id] ?? MessageDecoration())
-      } else {
-        CLIAssistantBlock(row: row, decoration: decorations[row.id] ?? MessageDecoration())
+        return CLIUserBand(row: row, decoration: decoration).makeView(in: context)
       }
-    case .toolFragment(let fragment): ToolRunFragmentView(fragment: fragment).transcriptColumn()
-    case .tools(_, let entries): CLIToolLines(entries: entries)
-    case .activity(let row): CLIActivityLine(row: row)
+      return CLIAssistantBlock(row: row, decoration: decoration).makeView(in: context)
+    case .toolFragment(let fragment):
+      return ToolRunFragmentView(fragment: fragment).makeView(in: context)
+    case .tools(_, let entries): return CLIToolLines(entries: entries).makeView(in: context)
+    case .activity(let row): return CLIActivityLine(row: row).makeView(in: context)
     }
   }
 }
 
-/// "Worked for 12s • 21:47", dim, under a settled turn.
-struct CLIFooterLine: View {
+struct CLIFooterLine {
   let text: String
-  @Environment(\.cliPalette) private var palette
 
-  var body: some View {
-    Text(verbatim: text)
-      .foregroundStyle(palette.dim.color)
-      .cliFont()
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .transcriptColumn()
+  func makeView(in context: NativeViewContext) -> NativeView {
+    contentLabel(text, font: context.cliFont(), color: context.cliPalette.dim.color)
   }
 }
 
-/// The live turn's working line, or the blocked state, as the Codex CLI shows it:
-/// "• Working (12s • esc to interrupt)".
-struct CLIWorkingLine: View {
+struct CLIWorkingLine {
   let isBlocked: Bool
-  /// When the turn started; `nil` leaves the time out.
   var startedAt: Date?
-  @Environment(\.cliPalette) private var palette
-  @Environment(\.composerLayoutStyle) private var layout
 
-  var body: some View {
-    ElapsedTimeline(start: isBlocked ? nil : startedAt) { now in
-      CLIBulletLine(
-        line: Self.line(
-          isBlocked: isBlocked, startedAt: startedAt, now: now, layout: layout, palette: palette),
-        marker: isBlocked ? palette.needsYou : palette.marker,
-        isLive: !isBlocked)
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let palette = context.cliPalette
+    let marker = context.cliMarker(
+      CLIBullet.glyph, color: isBlocked ? palette.needsYou : palette.marker, live: !isBlocked)
+    let label = ElapsedTimeline(
+      start: isBlocked ? nil : startedAt, font: context.cliFont(),
+      color: isBlocked ? palette.needsYou.color : palette.body.color
+    ) { now in
+      Self.line(
+        isBlocked: isBlocked, startedAt: startedAt, now: now, layout: context.composerLayoutStyle,
+        palette: palette
+      ).plain
     }
-    .transcriptColumn()
-    .accessibilityIdentifier("transcript-working")
+    return CLIMarkedContent(label, marker: marker, in: context).named("transcript-working")
   }
 
   static func line(

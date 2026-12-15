@@ -1,3 +1,5 @@
+import OmnigentPlatform
+
 #if os(macOS)
   import AppKit
 #elseif os(iOS)
@@ -8,10 +10,15 @@
 
   /// An expanded mixed Worked fold shares the same tool members and disclosures as the chat.
   final class TranscriptWorkedContent: LoopingPlatformView {
-    private enum Step {
+    enum Step {
       case thought(Row)
       case summary(TranscriptTableRow)
       case tool(TranscriptToolMember)
+      #if os(macOS)
+        case disclosure(MacActivityDisclosureKind, Row)
+        case retry(TranscriptTableRow)
+        case marker(TranscriptTableRow)
+      #endif
 
       init?(_ item: TranscriptItem) {
         if case .activity(let row) = item, row.activity?.kind == .reasoning {
@@ -20,6 +27,20 @@
         }
         let row = TranscriptTableRow(
           .segment(.init(segment: .item(item), decorations: [:], duration: nil)))
+        #if os(macOS)
+          if let activity = row.activityRow, let kind = MacActivityDisclosureKind(activity) {
+            self = .disclosure(kind, activity)
+            return
+          }
+          if row.retryActivity != nil {
+            self = .retry(row)
+            return
+          }
+          if item.isActivityMarker {
+            self = .marker(row)
+            return
+          }
+        #endif
         if row.toolGroup != nil {
           self = .summary(row)
         } else if let tool = row.toolMember {
@@ -109,20 +130,31 @@
       return true
     }
 
-    private func render(
+    fileprivate func render(
       _ step: Step, keeping prior: LoopingPlatformView?, version: Int, width: CGFloat,
       rightToLeft: Bool
     ) -> (
       LoopingPlatformView, CGFloat
     ) {
       switch step {
+      #if os(macOS)
+        case .disclosure(let kind, let row):
+          let view = disclosure(kind, row: row, keeping: prior, width: width)
+          return (view, view.height)
+        case .marker(let row):
+          let view =
+            prior as? MacActivityMarkerCell ?? MacActivityMarkerCell(style: style, grouped: true)
+          view.idealSizeChanged = { [weak self] _ in self?.childResized() }
+          view.show(row, version: version, width: width)
+          return (view, view.idealHeight)
+        case .retry(let row):
+          let view = prior as? MacRetryCell ?? MacRetryCell(style: style, grouped: true)
+          view.show(row, version: version, width: width)
+          return (view, view.idealHeight)
+      #endif
       case .thought(let row):
         #if os(macOS)
-          let view =
-            prior as? MacWorkedReasoning
-            ?? MacWorkedReasoning(style: style, disclosures: disclosures)
-          view.changed = { [weak self] in self?.childResized() }
-          view.show(row, width: width)
+          let view = disclosure(.reasoning, row: row, keeping: prior, width: width)
         #else
           let view =
             prior as? MobileReasoningFold
@@ -154,8 +186,72 @@
       }
     }
 
+    #if os(macOS)
+      private func disclosure(
+        _ kind: MacActivityDisclosureKind, row: Row, keeping prior: NSView?, width: CGFloat
+      ) -> any MacActivityDisclosure {
+        let view = kind.make(keeping: prior, style: style, disclosures: disclosures)
+        view.changed = { [weak self] in self?.childResized() }
+        view.show(row, width: width)
+        return view
+      }
+    #endif
+
     private func childResized() {
       if !updating { changed?() }
     }
   }
 #endif
+
+extension TranscriptTableEnvironment {
+  static func styled(_ context: NativeViewContext, disclosures: TranscriptDisclosures)
+    -> TranscriptNativeTextStyle
+  {
+    let environment = TranscriptTableEnvironment()
+    environment.values = context
+    #if os(macOS)
+      let style = TranscriptNativeTextStyle(environment: environment)
+    #else
+      let style = TranscriptNativeTextStyle(environment: environment, disclosures: disclosures)
+    #endif
+    _ = style.refresh()
+    return style
+  }
+}
+
+/// Standalone and mixed groups use the same step controls as a fully native worked fold.
+final class TranscriptInlineStep: NativeSlot {
+  private let renderer: TranscriptWorkedContent
+  private let step: TranscriptWorkedContent.Step
+  private let rtl: Bool
+  private var renderedWidth: CGFloat?
+
+  init(_ step: TranscriptWorkedContent.Step, in context: NativeViewContext) {
+    self.step = step
+    let disclosures = context.transcriptDisclosures ?? TranscriptDisclosures()
+    renderer = TranscriptWorkedContent(
+      style: TranscriptTableEnvironment.styled(context, disclosures: disclosures),
+      disclosures: disclosures)
+    rtl = context.isRightToLeft
+    super.init(frame: .zero)
+    renderer.changed = { [weak self] in self?.invalidateMeasurement() }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    let width = limit.width ?? Theme.transcriptWidth
+    let (view, height) = renderer.render(
+      step, keeping: content, version: 1, width: width, rightToLeft: rtl)
+    if content !== view { content = view }
+    renderedWidth = width
+    return CGSize(width: width, height: height)
+  }
+
+  override func arrange(in rect: CGRect) {
+    // Fixed-size containers can place a step without asking for its preferred size.
+    if renderedWidth != rect.width { _ = preferredSize(in: .init(width: rect.width)) }
+    super.arrange(in: rect)
+  }
+}

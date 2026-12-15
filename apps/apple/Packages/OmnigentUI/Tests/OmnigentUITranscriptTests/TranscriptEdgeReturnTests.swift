@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -70,12 +70,15 @@
     /// leaves it.
     private func open(
       _ pane: TranscriptPane, _ conversation: LiveConversation, list: TranscriptListKind
-    ) async throws -> OffscreenWindow<AnyView> {
+    ) async throws -> OffscreenWindow<NSView> {
       // These start from where the opening leaves the reader; its framing wait runs a tenth as long.
       Theme.Timing.scale = 0.1
       defer { Theme.Timing.scale = 1 }
       let window = transcriptScreen(
-        DockedTranscriptHost(conversation: conversation, pane: pane).messageRenderer(for: list),
+        { context in
+          DockedTranscriptHost(conversation: conversation, pane: pane, list: list).makeView(
+            in: context)
+        },
         width: 1200, height: 800)
       window.settle(0.5)
       try await letOpeningEnd(window)
@@ -117,8 +120,11 @@
       for index in 1..<(2 * Self.steps) {
         let before = HangTrace.tallies()
         var frames: [CommittedFrame] = []
-        let built = RenderTally.recording {
-          frames = recorder.recording { drag(pane, to: min(index, 2 * Self.steps - index)) }
+        let built = await RenderTally.recordingAsync {
+          frames = await recorder.recordingAsync {
+            drag(pane, to: min(index, 2 * Self.steps - index))
+            await window.settleTasks(limit: .milliseconds(100))
+          }
         }
         #expect(built["row", default: 0] <= 2 * Self.rowsOnScreen, "step \(index)")
         let restores = HangTrace.tallies().count("transcript restore", since: before)
@@ -145,7 +151,10 @@
       let pane = TranscriptPane(width: Self.wide, dock: Self.dock)
       let window = try await open(pane, conversation, list: list)
       defer { window.close() }
-      for steps in 1...Self.steps { drag(pane, to: steps) }
+      for steps in 1...Self.steps {
+        drag(pane, to: steps)
+        await window.settleTasks(limit: .milliseconds(100))
+      }
       // Layout forgets the drag's heights, which it would not follow again.
       try await letTasksRun(window, milliseconds: Int(FollowedHeights.memory * 1000) + 500)
       let recorder = try CommittedFrames(window)
@@ -153,7 +162,9 @@
 
       conversation.append(
         TranscriptFixture.answer("late", Self.lateAnswer, responseID: "late"))
-      let frames = recorder.recording { commitFrames(for: 0.5) }
+      let frames = await recorder.recordingAsync {
+        await window.settleTasks(limit: .milliseconds(500))
+      }
       let last = try #require(frames.last)
       let late = try #require(rest(of: Self.lateAnswer, in: last))
       #expect(abs(late - rested) < 1)

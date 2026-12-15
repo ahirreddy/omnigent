@@ -1,11 +1,9 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
-  /// The table transcript's AppKit side: a scroll view over a view-based table with one row per
-  /// transcript row. Cells are reused hosting views; heights are measured once per row, content
-  /// version and width, and estimated until then. A scroll frame moves the clip view and, now
-  /// and then, fills a reused cell with a row coming into view.
+  /// The transcript’s AppKit table reuses cells and caches measured heights by row, version
+  /// and width. Until measured, a row uses its estimated height.
   @MainActor
   final class TranscriptTableController: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     /// Where a shown row lands.
@@ -37,8 +35,7 @@
     /// How long after its last step a wheel scroll counts as ended.
     static let wheelEnd: TimeInterval = 0.2
 
-    /// The views, made when the list first shows: SwiftUI makes a controller with each
-    /// update of the view that holds it, and keeps only the first.
+    /// Build the scroll view and table on first use.
     private(set) lazy var scrollView = makeScrollView()
     private(set) lazy var tableView = TranscriptTableNSView()
     let environment = TranscriptTableEnvironment()
@@ -48,24 +45,20 @@
     var pool = TranscriptTableCellPool<any TranscriptTableCell>()
     /// One cell per kind measures rows away from the viewport, whose cells are not kept.
     var measuringCells: [TranscriptTableCellKind: any TranscriptTableCell] = [:]
-    /// Measures the blocks only SwiftUI draws in messages away from the viewport.
+    /// Reuses one block view to measure Markdown blocks outside the viewport.
     var measuringBlock: TranscriptTableBlockView?
-    /// Measures the parts beside the text that SwiftUI draws, in messages away from the viewport.
+    /// Offscreen message accessories share one measuring view per renderer.
     var measuringAccessories:
       [TranscriptTableAccessoryRenderer: any TranscriptTableAccessorySurface] = [:]
     /// The style settled messages draw in as text cells.
     lazy var textStyle = TranscriptTableTextStyle(environment: environment)
-    /// Each row's text-cell message by content version, `nil` for a row hosted in SwiftUI.
+    /// Each content version records a message or nil when it needs another cell type.
     var textMessages: [String: (version: Int, message: TranscriptTableTextMessage?)] = [:]
     /// Answers handed to the prewarm, by row id and version.
     var prewarmed: [String: Int] = [:]
     var prewarmTop: CGFloat?
     /// The CLI rows drawn as text cells.
     lazy var cli = TranscriptTableCLIState(environment: environment, textStyle: textStyle)
-    /// Which rows beyond settled messages draw in AppKit cells.
-    let cellStyle = TranscriptTableCellStyle.launchValue
-    /// How SwiftUI rows are sized.
-    let hostingStyle = TranscriptTableHostingStyle.launchValue
     /// The Worked folds and long prompts the reader opened or closed, in ``disclosures``.
     lazy var folds = TranscriptTableFolds(disclosures: disclosures)
     var awaitsEnvironment = false
@@ -78,8 +71,7 @@
     var follow = TranscriptFollow() {
       didSet { if follow.pill != oldValue.pill { schedulePill() } }
     }
-    /// Shows the follow rules' pill; the transcript sets it. Called back at the run loop, as
-    /// the rules change inside SwiftUI's updates too.
+    /// Defers pill changes to the run loop so updating rows cannot reenter the transcript.
     var showPill: (TranscriptFollow.Pill) -> Void = { _ in }
     /// The row ids in order and those on screen, when the rows on screen change; called back
     /// at the run loop.
@@ -213,11 +205,10 @@
 
     // MARK: Updates
 
-    /// Takes a SwiftUI update: the rows and the conversation, and the environment the cells
-    /// render in until the environment's own feed hands it over.
+    /// Applies the current rows and conversation, seeding the cell environment on first use.
     func update(
       rows: TranscriptTableRows, state: ConversationViewState, actions: ConversationActions,
-      isCLI: Bool, environment values: EnvironmentValues
+      isCLI: Bool, environment values: NativeViewContext
     ) {
       if environment.values == nil { environment.values = values }
       syncTextStyle()
@@ -311,7 +302,7 @@
         // A row the lookahead missed: measured now, its height given to the table next pass.
         if measure(row, with: cell) { scheduleRemeasure(cell) }
       } else {
-        cell.show(model.rows[row], version: model.version(at: row), width: model.width)
+        showRow(at: row, in: cell)
         // An AppKit cell knows its height without a layout: one that differs from what the
         // row was measured at (in another cell, from sizes) is told to the table next pass.
         if cell.kind?.isHosted == false,

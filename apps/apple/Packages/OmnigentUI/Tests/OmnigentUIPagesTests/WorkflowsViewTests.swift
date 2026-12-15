@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -27,10 +27,11 @@
       return actions
     }
 
-    private func list(_ state: WorkflowsViewState) -> OffscreenWindow<WorkflowsView> {
+    private func list(_ state: WorkflowsViewState) -> OffscreenWindow<NSView> {
       SystemSideEffects.reset()
       return OffscreenWindow(
-        WorkflowsView(state: state, actions: listActions), width: 1_000, height: 800)
+        WorkflowsView(state: state, actions: listActions).makeView(in: .init()), width: 1_000,
+        height: 800)
     }
 
     @Test("rows name a draft and a shared workflow's owner, and their menus offer what each can")
@@ -87,7 +88,8 @@
       let log = log
       actions.retry = { log.record("retry") }
       let screen = OffscreenWindow(
-        WorkflowsView(state: WorkflowsViewState(yours: failed), actions: actions), width: 900,
+        WorkflowsView(state: WorkflowsViewState(yours: failed), actions: actions).makeView(
+          in: .init()), width: 900,
         height: 600)
       defer { screen.close() }
       #expect(try screen.shows("Couldn\u{2019}t load workflows."))
@@ -101,7 +103,7 @@
       var source = LookFixtures.runSource
       source.run = { sent.append($0) }
       let screen = OffscreenWindow(
-        RunWorkflowSheet(source: source, close: {}), width: 560, height: 480)
+        RunWorkflowSheet(source: source, close: {}).makeView(in: .init()), width: 560, height: 480)
       defer { screen.close() }
       #expect(try screen.shows("On-call handoff"), "a shared workflow is offered too")
       #expect(try !screen.shows("Draft release notes"), "a draft can't run")
@@ -116,11 +118,15 @@
 
     @Test("a plan's Tasks tab offers its graph and Save as workflow, disabled once saved")
     func tasksControls() throws {
-      let screen = OffscreenWindow(LookFixtures.workflowTasks, width: 480, height: 560)
+      let screen = OffscreenWindow(LookFixtures.workflowTasks.makeView(), width: 480, height: 560)
       defer { screen.close() }
       _ = try screen.withAccessibilityTree { try screen.accessibilityFrame("tasks-plan-graph") }
-      let menu = try #require(screen.popUps.first)
-      #expect(try screen.titles(inPopUp: menu).contains("Save as workflow\u{2026}"))
+      let menu = try #require(
+        screen.allViews.compactMap { $0 as? NSPopUpButton }.first {
+          $0.accessibilityIdentifier() == "tasks-plan-menu"
+        })
+      let save = try #require(menu.item(withTitle: "Save as workflow\u{2026}"))
+      #expect(save.isEnabled && save.accessibilityIdentifier() == "tasks-save-workflow")
     }
 
     @Test("the delete prompt names the automations that run the workflow")
@@ -162,12 +168,11 @@
       return actions
     }
 
-    private func page(_ state: WorkflowDetailState) -> OffscreenWindow<
-      WorkflowDetailView<EmptyView>
-    > {
+    private func page(_ state: WorkflowDetailState) -> OffscreenWindow<NSView> {
       SystemSideEffects.reset()
       return OffscreenWindow(
-        WorkflowDetailView(state: state, actions: actions, planner: nil), width: 1_000,
+        WorkflowDetailView(state: state, actions: actions, planner: nil).makeView(in: .init()),
+        width: 1_000,
         height: 1_600)
     }
 

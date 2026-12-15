@@ -2,7 +2,7 @@
   import CoreGraphics
   import OmnigentViewTesting
   import QuartzCore
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   import UIKit
 
@@ -28,7 +28,7 @@
       let model = StripState(count: 160)
       let spy = TabSpy()
       let screen = try InProcessWindow(
-        StripUnderTest(model: model, actions: spy.actions), width: CGFloat(width),
+        view: strip(model: model, actions: spy.actions), width: CGFloat(width),
         horizontalSizeClass: .regular)
       defer { screen.close() }
       await screen.settle()
@@ -67,11 +67,40 @@
       #expect(screen.views(MobileTabStripList.self).contains { $0 === scrolling })
     }
 
+    @Test("Pinning and unpinning retain the scrolling collection and its drag scope")
+    func pinnedRail() async throws {
+      let model = StripState(count: 10)
+      let screen = try InProcessWindow(
+        view: strip(model: model, actions: TabActions()), width: 480,
+        horizontalSizeClass: .regular)
+      defer { screen.close() }
+      await screen.settle()
+      let container = try #require(screen.views(MobileTabStripSectionView.self).first)
+      let lists = screen.views(MobileTabStripList.self)
+      let pinned = try #require(lists.first { !$0.isScrollEnabled })
+      let scrolling = try #require(lists.first { $0.isScrollEnabled })
+      let initial = scrolling.frame
+      let scope = try #require(scrolling.group?.scope)
+      #expect(pinned.frame.maxX < initial.minX && pinned.group?.scope == scope)
+      model.tabs.tabs[0].isPinned = false
+      model.tabs.tabs[1].isPinned = false
+      await screen.settle()
+      #expect(screen.views(MobileTabStripList.self).count == 1)
+      #expect(scrolling.superview === container && scrolling.frame.width > initial.width)
+      #expect(scrolling.group?.scope == scope && scrolling.numberOfItems(inSection: 0) == 10)
+      model.tabs.tabs[2].isPinned = true
+      await screen.settle()
+      let restored = try #require(
+        screen.views(MobileTabStripList.self).first { !$0.isScrollEnabled })
+      #expect(restored.group?.scope == scope && restored.frame.width == TabMetrics.pinnedWidth)
+      #expect(scrolling.superview === container && scrolling.numberOfItems(inSection: 0) == 9)
+    }
+
     @Test("Resizing an existing strip recomputes the visible tab widths")
     func resize() async throws {
       let model = StripState(count: 6)
       let screen = try InProcessWindow(
-        StripUnderTest(model: model, actions: TabActions()), width: 1024,
+        view: strip(model: model, actions: TabActions()), width: 1024,
         horizontalSizeClass: .regular)
       defer { screen.close() }
       await screen.settle()
@@ -96,7 +125,7 @@
       model.tabs.tabs[3].isPlayingAudio = true
       let spy = TabSpy()
       let screen = try InProcessWindow(
-        StripUnderTest(model: model, actions: spy.actions), width: 1024,
+        view: strip(model: model, actions: spy.actions), width: 1024,
         horizontalSizeClass: .regular)
       defer { screen.close() }
       await screen.settle()
@@ -163,14 +192,14 @@
       model.tabs.tabs[2].viewMode = .chat
       let spy = TabSpy()
       let screen = try InProcessWindow(
-        StripUnderTest(model: model, actions: spy.actions).environment(
-          \.layoutDirection, .rightToLeft),
+        view: strip(model: model, actions: spy.actions, rtl: true),
         width: 1024, horizontalSizeClass: .regular)
       defer { screen.close() }
       await screen.settle()
       let lists = screen.views(MobileTabStripList.self)
       let pinned = try #require(lists.first { !$0.isScrollEnabled })
       let list = try #require(lists.first { $0.isScrollEnabled })
+      #expect(list.frame.maxX < pinned.frame.minX)
       let icon = try #require(
         (pinned.cellForItem(at: IndexPath(item: 0, section: 0)) as? MobileTabStripCell)?.contentView
           .subviews.compactMap { $0 as? MobileTabIcon }.first)
@@ -231,11 +260,10 @@
       Issue.record("The collection did not recycle one of the original visible tabs")
     }
 
-    private struct StripUnderTest: View {
-      let model: StripState
-      let actions: TabActions
-
-      var body: some View {
+    private func strip(model: StripState, actions: TabActions, rtl: Bool = false) -> UIView {
+      var context = NativeViewContext()
+      context.layoutDirection = rtl ? .rightToLeft : .leftToRight
+      return ObservedTabControl(in: context) {
         TabStrip(state: model.tabs, actions: actions, includesControls: false)
       }
     }

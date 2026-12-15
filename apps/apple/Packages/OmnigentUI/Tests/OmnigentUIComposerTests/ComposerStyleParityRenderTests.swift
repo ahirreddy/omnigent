@@ -1,5 +1,6 @@
 #if os(macOS)
-  import SwiftUI
+  import AppKit
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -35,9 +36,12 @@
         actions: ComposerActions(send: {}, extras: extras), focusRequest: 0,
         hasTextChanged: { _ in }
       )
-      .cliPalette()
-      .transcriptAppearance(TranscriptAppearance(style: style, outputRendering: .styled))
-      return try RenderSupport.render(view, width: width, scheme: .dark, layout: layout)
+      return try RenderSupport.render(width: width, scheme: .dark, layout: layout) { values in
+        var context = values
+        context.transcriptAppearance = TranscriptAppearance(style: style, outputRendering: .styled)
+        context.applyCLIPalette()
+        return view.makeView(in: context)
+      }
     }
 
     private func renderError(_ style: TranscriptStyle, canRetry: Bool) throws
@@ -50,13 +54,14 @@
           isFailure: true, recovery: .continue))
       var actions = ConversationActions()
       if canRetry { actions.retryFailedTurn = { _ in } }
-      let view = Group {
-        if style == .cli { CLIActivityLine(row: row) } else { ActivityRowView(row: row) }
+      return try RenderSupport.render(width: 760, scheme: .dark, layout: .regular) { values in
+        var context = values
+        context.conversationActions = actions
+        context.transcriptAppearance = TranscriptAppearance(style: style, outputRendering: .styled)
+        context.applyCLIPalette()
+        if style == .cli { return CLIActivityLine(row: row).makeView(in: context) }
+        return ActivityRowView(row: row).makeView(in: context)
       }
-      .environment(\.conversationActions, actions)
-      .cliPalette()
-      .transcriptAppearance(TranscriptAppearance(style: style, outputRendering: .styled))
-      return try RenderSupport.render(view, width: 760, scheme: .dark, layout: .regular)
     }
 
     /// The ink drawn, not its share: Retry may add a row and so a taller image.
@@ -94,9 +99,12 @@
         state: state, actions: ComposerActions(send: {}), warnings: [],
         showsWarnings: .constant(false)
       )
-      .cliPalette()
-      .transcriptAppearance(TranscriptAppearance(style: .cli, outputRendering: .styled))
-      return try RenderSupport.render(view, width: width, scheme: .dark, layout: .regular)
+      return try RenderSupport.render(width: width, scheme: .dark, layout: .regular) { values in
+        var context = values
+        context.transcriptAppearance = TranscriptAppearance(style: .cli, outputRendering: .styled)
+        context.applyCLIPalette()
+        return view.makeView(in: context)
+      }
     }
 
     @Test("the CLI status line keeps the folder's name when every indicator shows")

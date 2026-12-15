@@ -1,184 +1,188 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
 
-/// The `/mcp` panel over the composer, where the completions show: the session's MCP servers
-/// with their account and live state, a sign-in or Reconnect button where one helps, and a link
-/// to the harness settings. It reads the servers while it shows.
-struct McpServersPanel: View {
-  @Environment(\.scenePhase) private var scenePhase
-  @State private var refreshCount = 0
-  private struct Read: Equatable {
-    let scope: UUID?
-    let refresh: Int
-    let active: Bool
-  }
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+struct McpServersPanel {
   let state: McpServersPanelState
   let actions: McpServersPanelActions
 
-  /// The rows' tallest height before they scroll.
-  private static let maxHeight: CGFloat = 256
+  func makeView(in context: NativeViewContext) -> NativeView { McpPanelContent(self, in: context) }
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.extraSmall) {
-      HStack {
-        VStack(alignment: .leading, spacing: 0) {
-          Text("MCP servers").font(.callout.weight(.semibold))
-          Text("Enabled for this session").font(.caption).foregroundStyle(.secondary)
-        }
-        Spacer()
-        if state.scopeID != nil, actions.watch != nil {
-          Button("Refresh", systemImage: "arrow.clockwise") { refreshCount += 1 }
-            .labelStyle(.iconOnly).controlSize(.small)
-            .accessibilityLabel("Refresh MCP servers")
-        }
-      }
-      .padding(.horizontal, Theme.Spacing.medium)
-      EditorHeightLayout(minHeight: 0, maxHeight: Self.maxHeight) {
-        ScrollView { rows }.scrollBounceBehavior(.basedOnSize)
-      }
-      Divider().padding(.horizontal, Theme.Spacing.medium)
-      footer.padding(.horizontal, Theme.Spacing.medium)
-    }
-    .padding(.vertical, Theme.Spacing.small)
-    .glassSurface(in: RoundedRectangle(cornerRadius: Theme.Radius.large, style: .continuous))
-    .padding(.horizontal, Theme.Spacing.small)
-    .task(id: Read(scope: state.scopeID, refresh: refreshCount, active: scenePhase == .active)) {
-      guard state.scopeID != nil, scenePhase == .active else { return }
-      await actions.watch?()
-    }
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("mcp-servers-panel")
-  }
-
-  private var rows: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      if state.isLoading {
-        note("Loading MCP servers\u{2026}")
-      } else if state.rows.isEmpty, state.status == nil, state.failure == nil {
-        note("No MCP servers enabled for this session.")
-      }
-      ForEach(state.rows) { row in
-        McpServerRowView(row: row, perform: actions.perform)
-      }
-      if let failure = state.failure {
-        Text(failure).font(.caption).foregroundStyle(.red)
-          .padding(.horizontal, Theme.Spacing.medium)
-      }
-      if let status = state.status { note(status) }
-    }
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .padding(.vertical, Theme.Spacing.extraSmall)
-  }
-
-  private func note(_ text: String) -> some View {
-    Text(text)
-      .font(.callout)
-      .foregroundStyle(.secondary)
-      .fixedSize(horizontal: false, vertical: true)
-      .padding(.horizontal, Theme.Spacing.medium)
-  }
-
-  @ViewBuilder private var footer: some View {
-    if let openSettings = actions.openSettings {
-      HStack(spacing: 4) {
-        Button("Go to Settings", action: openSettings).mcpPanelLinkStyle()
-        Text("to configure MCP servers.").foregroundStyle(.secondary)
-      }
-      .font(.caption)
-    }
+  func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? McpPanelContent)?.refresh(self, in: context)
   }
 }
 
-/// One server: its symbol, name, detail and status lines, and its button.
-private struct McpServerRowView: View {
+private final class McpPanelContent: NativeSlot {
+  private let activity = VisibleActivity()
+  private let rows = NativeSlot(frame: .zero)
+  private let header = NativeSlot(frame: .zero)
+  private let footer = NativeSlot(frame: .zero)
+  private let panel = NativeStack(
+    spacing: Theme.Spacing.small,
+    insets: .init(horizontal: Theme.Spacing.medium, vertical: Theme.Spacing.small))
+  private var model: McpServersPanel
+  private var context: NativeViewContext
+
+  init(_ model: McpServersPanel, in context: NativeViewContext) {
+    self.model = model
+    self.context = context
+    super.init(frame: .zero)
+    panel.backdrop = ThemeBackdrop(.glass(), in: context, radius: Theme.Radius.large)
+    panel.append(header)
+    panel.append(NativeScrollPane(content: rows, maximumHeight: 256))
+    panel.append(contentDivider())
+    panel.append(footer)
+    content = panel
+    identify("mcp-servers-panel")
+    attachmentDidChange = { [weak self] _ in self?.watch() }
+    refresh(model, in: context, initial: true)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  private var canRefresh: Bool { model.state.scopeID != nil && model.actions.watch != nil }
+
+  private func watch(restart: Bool = false) {
+    if restart || !canRefresh { activity.update(nil, attached: false, in: context) }
+    guard canRefresh, let run = model.actions.watch else { return }
+    activity.update({ _ in await run() }, attached: contentIsAttached, in: context)
+  }
+
+  func refresh(_ next: McpServersPanel, in context: NativeViewContext, initial: Bool = false) {
+    let previous = model
+    let hadRefresh = canRefresh
+    let different = previous.state.scopeID != next.state.scopeID
+    self.model = next
+    self.context = context
+    if initial || canRefresh != hadRefresh {
+      let line = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+      line.append(
+        NativeStack(views: [
+          contentLabel("MCP servers", font: context.font(.callout, weight: .semibold)),
+          context.formDetail("Enabled for this session"),
+        ]), share: 1)
+      if canRefresh {
+        line.append(
+          ContentAction(
+            "Refresh MCP servers", symbol: "arrow.clockwise", iconOnly: true, in: context
+          ) { [weak self] in
+            self?.watch(restart: true)
+          })
+      }
+      header.content = line
+    }
+    if initial || (next.actions.openSettings == nil) != (previous.actions.openSettings == nil) {
+      footer.isHidden = next.actions.openSettings == nil
+      if !footer.isHidden {
+        let line = NativeStack(.horizontal, spacing: Theme.Spacing.extraSmall)
+        line.append(
+          ContentAction("Go to Settings", in: context) { [weak self] in
+            self?.model.actions.openSettings?()
+          })
+        line.append(context.formDetail("to configure MCP servers."), share: 1)
+        footer.content = line
+      } else {
+        footer.content = nil
+      }
+    }
+    if initial || next.state != previous.state
+      || (next.actions.perform == nil) != (previous.actions.perform == nil)
+    {
+      rows.content = body(next.state)
+    }
+    watch(restart: different)
+  }
+
+  private func body(_ state: McpServersPanelState) -> NativeView {
+    let all = NativeStack(spacing: Theme.Spacing.small)
+    if state.isLoading {
+      all.append(context.formDetail("Loading MCP servers\u{2026}"))
+    } else if state.rows.isEmpty, state.status == nil, state.failure == nil {
+      all.append(context.formDetail("No MCP servers enabled for this session."))
+    }
+    var perform: (@MainActor (McpServersPanelState.Action) -> Void)?
+    if model.actions.perform != nil {
+      perform = { [weak self] value in self?.model.actions.perform?(value) }
+    }
+    for row in state.rows {
+      all.append(McpServerRowView(row: row, perform: perform).makeView(in: context))
+    }
+    if let message = state.failure { all.append(context.formDetail(message, color: .systemRed)) }
+    if let status = state.status { all.append(context.formDetail(status)) }
+    return all
+  }
+}
+
+private struct McpServerRowView {
   let row: McpServersPanelState.Row
   let perform: (@MainActor (McpServersPanelState.Action) -> Void)?
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: 2) {
-      HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.small) {
-        symbol.frame(width: 16)
-        VStack(alignment: .leading, spacing: 1) {
-          Text(row.name)
-          if let detail = row.detail {
-            Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-          }
-          if let account = row.account {
-            Text(account).font(.caption).foregroundStyle(color(row.accountTone))
-          }
-          if let live = row.live {
-            Text(live).font(.caption).foregroundStyle(color(row.liveTone))
-              .fixedSize(horizontal: false, vertical: true)
-          }
-        }
-        Spacer(minLength: Theme.Spacing.small)
-        if let action = row.action, let perform { button(action, perform: perform) }
-      }
-      if let error = row.error {
-        Text(error).font(.caption).foregroundStyle(.red)
-          .padding(.leading, 16 + Theme.Spacing.small)
-      }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let line = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .start)
+    line.append(symbol, fixed: 16)
+    let details = NativeStack(spacing: 1)
+    details.append(contentLabel(row.name, font: context.font(.body)))
+    if let detail = row.detail {
+      details.append(
+        contentLabel(detail, font: context.font(.caption1), color: .secondaryText, lines: 1))
     }
-    .padding(.horizontal, Theme.Spacing.medium)
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("mcp-server-row-\(row.name)")
+    if let account = row.account {
+      details.append(context.formDetail(account, color: color(row.accountTone)))
+    }
+    if let live = row.live { details.append(context.formDetail(live, color: color(row.liveTone))) }
+    if let error = row.error { details.append(context.formDetail(error, color: .systemRed)) }
+    if let action = row.action, let perform {
+      line.append(
+        ContentPair(details, button(action, in: context) { perform(action) }, minimumLeading: 130),
+        share: 1)
+    } else {
+      line.append(details, share: 1)
+    }
+    return line.named("mcp-server-row-\(row.name)")
   }
 
-  @ViewBuilder private var symbol: some View {
+  private var symbol: NativeView {
     switch row.symbol {
-    case .failed: icon("xmark.circle.fill", .red)
-    case .connecting: ProgressView().controlSize(.mini)
-    case .needsSignIn: icon("exclamationmark.triangle.fill", .orange)
-    case .unavailable: icon("exclamationmark.circle", .secondary)
-    case .connected: icon("powerplug.fill", .green)
-    case .idle: icon("powerplug", .secondary)
+    case .failed: contentIcon("xmark.circle.fill", color: .systemRed)
+    case .connecting: inspectorSpinner(compact: true)
+    case .needsSignIn: contentIcon("exclamationmark.triangle.fill", color: .systemOrange)
+    case .unavailable: contentIcon("exclamationmark.circle", color: .secondaryText)
+    case .connected: contentIcon("powerplug.fill", color: .systemGreen)
+    case .idle: contentIcon("powerplug", color: .secondaryText)
     }
   }
 
-  private func icon(_ name: String, _ style: some ShapeStyle) -> some View {
-    Image(systemName: name).foregroundStyle(style).accessibilityHidden(true)
-  }
-
-  private func color(_ tone: McpServersPanelState.Tone) -> Color {
+  private func color(_ tone: McpServersPanelState.Tone) -> NativeColor {
     switch tone {
-    case .secondary: .secondary
-    case .warning: .orange
-    case .failure: .red
+    case .secondary: .secondaryText
+    case .warning: .systemOrange
+    case .failure: .systemRed
     }
   }
 
-  @ViewBuilder
   private func button(
     _ action: McpServersPanelState.Action,
-    perform: @escaping @MainActor (McpServersPanelState.Action) -> Void
-  ) -> some View {
+    in context: NativeViewContext, perform: @escaping @MainActor () -> Void
+  ) -> NativeView {
     switch action {
-    case .signIn:
-      Button("Sign in") { perform(action) }.buttonStyle(.bordered).controlSize(.small)
+    case .signIn: return ContentAction("Sign in", in: context, action: perform)
     case .signInFromSettings:
-      Button("Sign in from Settings") { perform(action) }.mcpPanelLinkStyle().font(.caption)
-    case .reconnect(_, let isReconnecting, let isEnabled):
-      Button {
-        perform(action)
-      } label: {
-        HStack(spacing: 4) {
-          if isReconnecting { ProgressView().controlSize(.mini) }
-          Text(isReconnecting ? "Reconnecting\u{2026}" : "Reconnect")
-        }
-      }
-      .buttonStyle(.bordered)
-      .controlSize(.small)
-      .disabled(!isEnabled)
+      return ContentAction("Sign in from Settings", in: context, action: perform)
+    case .reconnect(_, let reconnecting, let enabled):
+      let group = NativeStack(.horizontal, spacing: Theme.Spacing.extraSmall)
+      if reconnecting { group.append(inspectorSpinner(compact: true)) }
+      let button = ContentAction(
+        reconnecting ? "Reconnecting\u{2026}" : "Reconnect", in: context, action: perform)
+      button.isEnabled = enabled && context.isEnabled
+      group.append(button)
+      return group
     }
-  }
-}
-
-extension View {
-  /// A link-like button: the system link style on the Mac, a plain tinted one on iOS.
-  @ViewBuilder fileprivate func mcpPanelLinkStyle() -> some View {
-    #if os(macOS)
-      buttonStyle(.link)
-    #else
-      buttonStyle(.borderless)
-    #endif
   }
 }

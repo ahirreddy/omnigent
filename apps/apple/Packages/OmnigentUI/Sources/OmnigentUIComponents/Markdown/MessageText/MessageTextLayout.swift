@@ -109,8 +109,7 @@ nonisolated struct MessageTextLayerCollector {
       unsafe string.attribute(.messageQuotes, at: 0, effectiveRange: nil) as? MessageQuoteMarks
     let origin = fragment.layoutFragmentFrame.origin
     let top = origin.y + first.typographicBounds.minY
-    // A line's spacing under its glyphs is part of its height, as in SwiftUI; TextKit leaves
-    // the last line's out.
+    // Include the spacing TextKit omits after the final line.
     let lineHeight = style.map { $0.minimumLineHeight + $0.lineSpacing } ?? 0
     let lastTop = origin.y + last.typographicBounds.minY
     var bottom = max(

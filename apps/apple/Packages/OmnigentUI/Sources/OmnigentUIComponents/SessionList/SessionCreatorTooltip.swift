@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 /// Reads metadata through the active connection, scoped to this account’s current access.
 public struct SessionCreatorLookup {
@@ -27,37 +27,5 @@ extension SessionCreatorLookup {
   @MainActor func title(afterHover request: Request) async -> String? {
     do { try await Task.sleep(for: .milliseconds(200)) } catch { return nil }
     return await read(request.creator)
-  }
-}
-
-struct SessionCreatorTooltip: ViewModifier {
-  let session: SessionSummary
-  let info: SessionRowInfo
-  let family: String?
-  let now: Date?
-  let lookup: SessionCreatorLookup?
-  let hovered: Bool
-
-  @State private var resolved: (request: SessionCreatorLookup.Request, title: String?)?
-  func body(content: Content) -> some View {
-    if info.creatorSessionID == nil {
-      content.help(SessionRowTooltip.text(session, info: info, now: now ?? Date(), family: family))
-    } else {
-      let request = lookup?.request(
-        for: session.id, creator: info.creatorSessionID, hovered: hovered)
-      let title = resolved?.request == request ? resolved?.title : request.map { _ in "…" }
-      content
-        .help(
-          SessionRowTooltip.text(
-            session, info: info, now: now ?? Date(), family: family, creatorTitle: title)
-        )
-        .task(id: request) {
-          resolved = nil
-          guard let request, let lookup else { return }
-          let title = await lookup.title(afterHover: request)
-          guard !Task.isCancelled else { return }
-          resolved = (request, title)
-        }
-    }
   }
 }

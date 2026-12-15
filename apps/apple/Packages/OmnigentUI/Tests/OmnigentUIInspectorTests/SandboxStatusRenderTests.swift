@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -11,22 +11,22 @@
   @Suite("Sandbox status: renders", .serialized)
   @MainActor
   struct SandboxStatusRenderTests {
-    private func icon(_ mark: SandboxStatusState.Mark) -> some View {
-      Image(systemName: "shippingbox")
-        .font(.title2)
-        .accessibilityHidden(true)
-        .overlay(alignment: .bottomTrailing) { SandboxStatusMark(mark: mark) }
-        .padding(16)
-    }
-
     @Test(
       "A running, a resting, a waiting and a failed sandbox each draw their own mark",
-      arguments: [ColorScheme.light, .dark])
-    func marks(scheme: ColorScheme) throws {
+      arguments: [InterfaceScheme.light, .dark])
+    func marks(scheme: InterfaceScheme) throws {
       var drawn: [Data] = []
       for mark in SandboxStatusState.Mark.allCases where mark != .progress {
         let rendered = try RenderSupport.render(
-          icon(mark), width: 64, height: 64, scheme: scheme, layout: .regular)
+          width: 64, height: 64, scheme: scheme, layout: .regular
+        ) { context in
+          NativeStack(
+            .horizontal, alignment: .center,
+            views: [
+              contentIcon("shippingbox", size: 22),
+              SandboxStatusMark(mark: mark).makeView(in: context),
+            ])
+        }
         try RenderSupport.write(rendered, name: "sandbox-mark-\(mark.rawValue)-\(scheme)")
         drawn.append(try #require(rendered.image.representation(using: .png, properties: [:])))
       }
@@ -55,9 +55,9 @@
       for (name, state) in states {
         let panel = SandboxStatusPanel(
           state: state, actions: SandboxFixture.actions(HostLog()), model: SandboxPanelModel())
-        for scheme in [ColorScheme.light, .dark] {
+        for scheme in [InterfaceScheme.light, .dark] {
           let rendered = try RenderSupport.render(
-            panel, width: 320, scheme: scheme, layout: .regular)
+            width: 320, scheme: scheme, layout: .regular, content: panel.makeView)
           try RenderSupport.write(rendered, name: "sandbox-panel-\(name)-\(scheme)")
           heights[name] = rendered.size.height
         }

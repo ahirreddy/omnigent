@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -29,15 +29,15 @@
     }
 
     /// The addresses opened by a click on the first line of `view`.
-    private func opened(byClicking view: some View, at point: CGPoint) throws -> [String] {
+    private func opened(
+      byClicking view: (NativeViewContext) -> NSView, at point: CGPoint
+    ) throws -> [String] {
       var opened: [String] = []
-      let screen = transcriptScreen(
-        view.environment(
-          \.openURL,
-          OpenURLAction { url in
-            opened.append(url.absoluteString)
-            return .handled
-          }))
+      let screen = transcriptScreen { context in
+        var options = context
+        options.openURL = { opened.append($0.absoluteString) }
+        return view(options)
+      }
       defer { screen.close() }
       screen.settle()
       try screen.click(point)
@@ -76,7 +76,7 @@
     @Test("A click on a link opens it in the chat's rich text")
     func richClick() throws {
       let view = MarkdownView("[\(Self.address)](\(Self.address))")
-      #expect(try opened(byClicking: view, at: CGPoint(x: 60, y: 12)) == [Self.address])
+      #expect(try opened(byClicking: view.makeView, at: CGPoint(x: 60, y: 12)) == [Self.address])
     }
 
     @Test(
@@ -84,16 +84,18 @@
       arguments: [OutputRendering.plain, .styled, .rich])
     func cliClick(rendering: OutputRendering) throws {
       let view = CLIOutputText(text: Self.address, isStreaming: false)
-        .transcriptAppearance(TranscriptAppearance(style: .cli, outputRendering: rendering))
-      #expect(
-        try opened(byClicking: view, at: CGPoint(x: 60, y: rendering == .rich ? 12 : 9))
-          == [Self.address])
+      let appearance = TranscriptAppearance(style: .cli, outputRendering: rendering)
+      let result = try opened(
+        byClicking: { context in
+          view.makeView(in: context.setting(\.transcriptAppearance, appearance))
+        }, at: CGPoint(x: 60, y: rendering == .rich ? 12 : 9))
+      #expect(result == [Self.address])
     }
 
     @Test("A click on an address in a CLI user message opens it")
     func userTextClick() throws {
       let view = CLIUserText(text: Self.address)
-      #expect(try opened(byClicking: view, at: CGPoint(x: 60, y: 9)) == [Self.address])
+      #expect(try opened(byClicking: view.makeView, at: CGPoint(x: 60, y: 9)) == [Self.address])
     }
   }
 #endif

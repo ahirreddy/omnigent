@@ -8,7 +8,7 @@
   /// lays a TextKit 2 text view over it with the run's text, its glyphs clear so the drawing
   /// shows through, for selecting and copying until a tap ends it; a tap on a link opens it from
   /// the raster's link rectangles. A block's controls (``makeChrome``) sit over the drawing, and
-  /// VoiceOver reads the text as SwiftUI's markdown exposes it (``MessageTextAccessibilityItem``).
+  /// VoiceOver reads the same semantic blocks as a live text view.
   final class MessageTextRunView: UIView, UITextViewDelegate, UIGestureRecognizerDelegate {
     let run: MessageTextRun
     private(set) var raster: MessageTextRaster
@@ -244,8 +244,7 @@
       }
     }
 
-    /// The text's elements, as SwiftUI exposes MarkdownView's, each block's controls in their
-    /// place: a code block's after its label, a table's after its cells.
+    /// Code controls follow their labels. Table controls follow their cells.
     private func makeAccessibilityElements() -> [Any] {
       let items = MessageTextAccessibilityItem.items(in: run.text, chrome: chrome)
       let frames = MessageTextRunFrames(run, width: raster.width)

@@ -1,8 +1,8 @@
 import AppKit
+import Observation
 import OmnigentDesktop
 import OmnigentPlatform
 import OmnigentUIComponents
-import SwiftUI
 
 /// An independently restorable workspace opened from File or a routed request.
 @MainActor
@@ -11,72 +11,76 @@ final class PrimaryWorkspaceWindowController: NSWindowController, NSWindowDelega
 {
   static weak var restorationDelegate: OmnigentMacAppDelegate?
   private let binding: WindowBinding
-  private let sidebarVisibility: WindowSidebarVisibility
-  var workspaceCommandValues: FocusedValues? { binding.commands }
+  private let workspace: ServerWindowWorkspace
+  private let edits: UnsavedEditsWindowGuard
+  private var lifetime: Task<Void, Never>?
+  var workspaceCommandValues: NativeViewContext? {
+    (window?.contentViewController?.view as? ServerWorkspaceView)?.commandValues
+  }
   var didClose: (() -> Void)?
 
   init(
     id: ServerWindowID, registry: ServerWindowRegistry, restoring: Bool,
-    sidebarVisibility: WindowSidebarVisibility,
-    root: @escaping (Binding<ServerWindowID>) -> ServerWindowRoot
+    root: (NativeValue<ServerWindowID>) -> ServerWindowRoot
   ) {
     let binding = WindowBinding(id)
     self.binding = binding
-    self.sidebarVisibility = sidebarVisibility
-    let size = ServerWindowMetrics.defaultSize
-    let window = NSWindow(
-      contentRect: NSRect(origin: .zero, size: size),
-      styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-      backing: .buffered, defer: true)
-    window.isReleasedWhenClosed = false
-    window.title = "Omnigent"
-    window.toolbarStyle = .unified
-    window.contentMinSize = ServerWindowMetrics.minimumSize
-    window.identifier = NSUserInterfaceItemIdentifier(id.instance.uuidString)
+    let window = ServerWindowScene.makeWindow(id)
+    #if DEBUG
+      ChaosDriver.observeToolbar(in: window)
+    #endif
     window.restorationClass = Self.self
     window.isRestorable = true
     registry.attach(window, to: id, restoringSharedFrame: !restoring)
-    let host = NSHostingController(rootView: Root(binding: binding, content: root))
-    host.sceneBridgingOptions = [.title, .toolbars]
-    host.sizingOptions = []
+    var content = root(NativeValue.constant(binding).id)
+    content.owner = .appKit
+    let workspace = content.workspace
+    self.workspace = workspace
+    edits = UnsavedEditsWindowGuard { [weak workspace] in workspace?.session }
+    registry.setSettingsPage(for: id.instance, ServerWindowRoot.windowPage(workspace.settings))
+    let host = NSViewController()
+    let view = content.makeView()
+    host.view = view
     window.contentViewController = host
-    window.setContentSize(size)
+    window.setContentSize(ServerWindowMetrics.defaultSize)
     window.center()
     super.init(window: window)
     window.delegate = self
     binding.window = window
-    sidebarVisibility.didChange = { [weak window] in window?.invalidateRestorableState() }
+    workspace.styleDidChange = { [weak window] in window?.invalidateRestorableState() }
+    workspace.sidebarVisibility.didChange = workspace.styleDidChange
+    lifetime = Task { [session = view.session, content] in await content.run(session) }
   }
+
+  deinit { lifetime?.cancel() }
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-  func windowWillClose(_ notification: Notification) { didClose?() }
+  func windowShouldClose(_ sender: NSWindow) -> Bool { edits.windowShouldClose(sender) }
+
+  func windowWillClose(_ notification: Notification) {
+    lifetime?.cancel()
+    lifetime = nil
+    didClose?()
+  }
 
   func window(_ window: NSWindow, willEncodeRestorableState state: NSCoder) {
     if let url = binding.id.serverURL { state.encode(url.absoluteString, forKey: Self.serverKey) }
-    state.encode(sidebarVisibility.isHidden, forKey: Self.sidebarKey)
+    state.encode(workspace.sidebarVisibility.isHidden, forKey: Self.sidebarKey)
+    state.encode(workspace.transcriptStyle, forKey: Self.styleKey)
   }
 
   private static let serverKey = "serverURL"
   private static let sidebarKey = "sidebarHidden"
+  private static let styleKey = "transcriptStyle"
 
   @Observable fileprivate final class WindowBinding {
     var id: ServerWindowID {
       didSet { if oldValue != id { window?.invalidateRestorableState() } }
     }
-    var commands: FocusedValues?
     @ObservationIgnored weak var window: NSWindow?
     init(_ id: ServerWindowID) { self.id = id }
-  }
-
-  private struct Root: View {
-    @Bindable var binding: WindowBinding
-    let content: (Binding<ServerWindowID>) -> ServerWindowRoot
-    var body: some View {
-      content($binding.id)
-        .background { MacWorkspaceCommandReader { binding.commands = $0 } }
-    }
   }
 }
 
@@ -93,9 +97,14 @@ extension PrimaryWorkspaceWindowController: NSWindowRestoration {
     completionHandler(owner.window, nil)
   }
 
-  static func restoreSidebar(_ visibility: WindowSidebarVisibility, from state: NSCoder) {
+  static func restorePreferences(_ workspace: ServerWindowWorkspace, from state: NSCoder) {
     if state.containsValue(forKey: sidebarKey) {
-      visibility.restore(isHidden: state.decodeBool(forKey: sidebarKey))
+      workspace.sidebarVisibility.restore(isHidden: state.decodeBool(forKey: sidebarKey))
+    }
+    if state.containsValue(forKey: styleKey),
+      let style = state.decodePropertyList(forKey: styleKey) as? String
+    {
+      workspace.transcriptStyle = TranscriptStyle(rawValue: style)?.rawValue ?? ""
     }
   }
 

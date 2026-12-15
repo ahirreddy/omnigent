@@ -1,13 +1,14 @@
 import Foundation
+import Observation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
 
 /// An automation's page over ``PagesStore``: its settings and run history, read again every
 /// half minute while shown so a started run appears, with each run's PRs and plan where the
 /// server keeps them. One shared with the caller is read-only.
-struct AutomationDetailAdapter: View {
+struct AutomationDetailAdapter: PageAdapter {
   let pages: PagesStore
   let automation: Automation
   let open: (String) -> Void
@@ -22,29 +23,37 @@ struct AutomationDetailAdapter: View {
   var openWorkflow: (@MainActor (String) -> Void)?
   var readsRunsEvery: Duration = .seconds(30)
   /// The run Run now started, lit up once it lists.
-  @State private var highlighted: String?
-  @Environment(\.openURL) private var openURL
+  var local = Fields()
+  var identity: AnyHashable { automation.id }
 
-  var body: some View {
-    TimelineView(.periodic(from: .now, by: 60)) { context in
-      let state = AutomationDetailMapping.state(
-        automation, pages: pages, now: context.date, calendar: .current,
-        tasks: connection.map(runTasksContext))
+  @Observable final class Fields {
+    var highlighted: String?
+    let time = NativeValue<Date>.local(.now)
+    @ObservationIgnored var openURL = NativeViewContext().openURL
+  }
+
+  func render(in page: PageAdapterContent<Self>) {
+    local.openURL = page.context.openURL
+    let state = AutomationDetailMapping.state(
+      automation, pages: pages, now: local.time.value, calendar: .current,
+      tasks: connection.map(runTasksContext))
+    page.show(
       AutomationDetailView(
-        state: AutomationDetailMapping.highlighting(highlighted, in: state), actions: actions)
+        state: AutomationDetailMapping.highlighting(local.highlighted, in: state),
+        actions: actions))
+    page.minuteClock(local.time)
+    if let pending = pages.startedRuns[automation.id] ?? local.highlighted {
+      page.load("started", key: pending) { await awaitStartedRun() }
     }
-    .task(id: pages.startedRuns[automation.id]) { await awaitStartedRun() }
-    .task(id: automation.id) {
+    page.load("runs", key: automation.id) {
       while !Task.isCancelled {
         await reloadRuns()
-        do {
-          try await Task.sleep(for: readsRunsEvery)
-        } catch {
-          break  // Cancelled: the page closed.
-        }
+        do { try await Task.sleep(for: readsRunsEvery) } catch { return }
       }
     }
   }
+
+  func stop() { local.highlighted = nil }
 
   /// Reads the runs every few seconds until the run Run now started lists, then lights it.
   private func awaitStartedRun() async {
@@ -54,12 +63,13 @@ struct AutomationDetailAdapter: View {
     do {
       while clock.now < deadline {
         await reloadRuns()
+        guard !Task.isCancelled, pages.startedRuns[automation.id] == runID else { return }
         let runs = pages.automationRuns[automation.id]?.value ?? []
         if runs.contains(where: { $0.id == runID }) {
           pages.startedRuns[automation.id] = nil
-          highlighted = runID
+          local.highlighted = runID
           try await Task.sleep(for: AutomationDetailMapping.highlightTime)
-          if highlighted == runID { highlighted = nil }
+          if local.highlighted == runID { local.highlighted = nil }
           return
         }
         try await Task.sleep(for: AutomationDetailMapping.startedRunPoll)
@@ -91,7 +101,7 @@ struct AutomationDetailAdapter: View {
     actions.setPaused = { paused in Task { await pages.setAutomationPaused(id, paused) } }
     actions.share = share
     actions.openSession = { open($0) }
-    actions.openPullRequest = { openURL($0) }
+    actions.openPullRequest = { local.openURL($0) }
     actions.runTasks = runTaskActions()
     actions.retry = { Task { await pages.loadAutomationRuns(id) } }
     actions.dismissError = { pages.dismissAutomationError() }

@@ -1,10 +1,10 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// The expanded table shares the inline grid's cells, link routing and export actions.
   final class MacExpandedMarkdownTable: NSPanel {
-    init(table: MarkdownTable, values: EnvironmentValues, owner: NSWindow) {
+    init(table: MarkdownTable, values: NativeViewContext, owner: NSWindow) {
       let size = owner.contentLayoutRect.size
       super.init(
         contentRect: CGRect(
@@ -18,7 +18,7 @@
       contentMinSize = CGSize(width: 320, height: 240)
       let style = MessageTextStyle(environment: values, code: MessageCodeFont())
       appearance = NSAppearance(named: style.isDark ? .darkAqua : .aqua)
-      backgroundColor = NSColor(Color(style.tableColors.grid))
+      backgroundColor = style.tableColors.grid
       let grid = ExpandedScroll(table: table, style: style, values: values)
       let controls = MessageTableControlsView(environment: nil)
       controls.table = table
@@ -72,15 +72,15 @@
       let cells = MacMarkdownTable.Cells()
       let header = Header()
 
-      init(table: MarkdownTable, style: MessageTextStyle, values: EnvironmentValues) {
+      init(table: MarkdownTable, style: MessageTextStyle, values: NativeViewContext) {
         super.init(frame: .zero)
         hasHorizontalScroller = true
         hasVerticalScroller = true
         autohidesScrollers = true
-        backgroundColor = NSColor(Color(style.tableColors.grid))
+        backgroundColor = style.tableColors.grid
         borderType = .lineBorder
         cells.openURL = TranscriptTableTextCell.openURL(in: values)
-        cells.show(table, style: style)
+        cells.show(table.linking(in: values), style: style)
         header.colors = style.tableColors
         cells.installPinnedHeader(header)
         documentView = cells
@@ -114,11 +114,11 @@
 
       override func draw(_ dirtyRect: NSRect) {
         guard let colors else { return }
-        NSColor(Color(colors.grid)).setFill()
+        colors.grid.setFill()
         dirtyRect.fill()
-        NSColor(Color(colors.header)).setFill()
+        colors.header.setFill()
         dirtyRect.fill()
-        NSColor(Color(colors.border)).setFill()
+        colors.border.setFill()
         let border = NSRect(x: 0, y: bounds.maxY - 1, width: bounds.width, height: 1)
         border.intersection(dirtyRect).fill()
       }

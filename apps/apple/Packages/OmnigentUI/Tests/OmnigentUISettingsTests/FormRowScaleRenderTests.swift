@@ -1,5 +1,6 @@
 #if os(macOS)
-  import SwiftUI
+  import Foundation
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -20,9 +21,10 @@
       return actions
     }
 
-    private func renderNormalWidth(_ view: some View) throws {
+    private func renderNormalWidth(_ view: some SettingsContent) throws {
       let rendered = try RenderSupport.render(
-        view, width: ScreenRenderer.normalWidth, height: 600, scheme: .light, layout: .regular)
+        width: ScreenRenderer.normalWidth, height: 600, scheme: .light, layout: .regular
+      ) { view.makeView(in: $0) }
       #expect(RenderSupport.inkCoverage(rendered) > 0)
     }
 
@@ -64,14 +66,15 @@
           fullName: "acme/\($0)", cloneURL: "\($0)", defaultBranch: "main", isPrivate: false)
       }
       try renderNormalWidth(
-        ScrollView {
+        GroupedFormHost { context in
           SandboxRepositoriesEditor(
             state: SandboxRepositoriesState(
               repos: (0..<300).map { SandboxRepoChoice(url: "\($0)") }, maxRepos: 1,
               githubRepos: github),
             actions: SandboxRepositoriesActions(
               setRepos: { _ in }, urlProblem: { _, _ in nil }, branchProblem: { _, _ in nil },
-              repoName: { $0 }, isSameRepo: { $0 == $1 }))
+              repoName: { $0 }, isSameRepo: { $0 == $1 })
+          ).makeView(in: context)
         })
     }
   }

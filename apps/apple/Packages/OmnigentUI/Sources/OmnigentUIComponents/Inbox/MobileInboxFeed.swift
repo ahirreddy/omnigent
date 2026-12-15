@@ -1,18 +1,21 @@
+import OmnigentPlatform
+
 #if os(iOS)
   import Foundation
-  import SwiftUI
   import UIKit
 
-  extension InboxFeed: UIViewControllerRepresentable {
-    func makeUIViewController(context: Context) -> MobileInboxTable {
+  extension InboxFeed: NativeControlConfiguration {
+    typealias Coordinator = Void
+    typealias Control = MobileInboxTable
+    func makeControl(context: Context) -> MobileInboxTable {
       MobileInboxTable(style: .plain)
     }
 
-    func updateUIViewController(_ controller: MobileInboxTable, context: Context) {
+    func refresh(_ controller: MobileInboxTable, context: Context) {
       controller.show(self, environment: context.environment)
     }
 
-    static func dismantleUIViewController(_ controller: MobileInboxTable, coordinator: ()) {
+    static func releaseControl(_ controller: MobileInboxTable, coordinator: ()) {
       controller.stopClock()
     }
   }
@@ -36,9 +39,9 @@
   }
 
   final class MobileInboxTable: UITableViewController {
-    private var feed: InboxFeed?
-    private var pendingFeed: (InboxFeed, EnvironmentValues)?
-    private var environment = EnvironmentValues()
+    private(set) var feed: InboxFeed?
+    private var pendingFeed: (InboxFeed, NativeViewContext)?
+    private var environment = NativeViewContext()
     private var items: [String: InboxItem] = [:]
     private var summaryStyle: InboxSummaryStyle?
     private var colors: [UIColor] = []
@@ -70,13 +73,14 @@
       tableView.register(MobileInboxCell.self, forCellReuseIdentifier: "summary")
       tableView.register(MobileInboxApprovalCell.self, forCellReuseIdentifier: "approval")
       tableView.register(MobileInboxReplyCell.self, forCellReuseIdentifier: "reply")
-      tableView.register(UITableViewCell.self, forCellReuseIdentifier: "hosted")
+      tableView.register(InboxPagingCell.self, forCellReuseIdentifier: "paging")
+      tableView.register(MobileInboxExpandedCell.self, forCellReuseIdentifier: "detail")
       tableView.rowHeight = UITableView.automaticDimension
       tableView.estimatedRowHeight = 86
       tableView.keyboardDismissMode = .interactive
     }
 
-    func show(_ next: InboxFeed, environment: EnvironmentValues) {
+    func show(_ next: InboxFeed, environment: NativeViewContext) {
       loadViewIfNeeded()
       if pendingFeed != nil {
         pendingFeed = (next, environment)
@@ -90,7 +94,7 @@
         apply(next, environment: environment)
         return
       }
-      // A diff may temporarily detach the first responder. Let SwiftUI finish updating its keyboard layout.
+      // A diff may temporarily detach the first responder. Wait for keyboard layout to finish.
       pendingFeed = (next, environment)
       Task { @MainActor [weak self] in
         guard let self, let (feed, environment) = pendingFeed else { return }
@@ -99,8 +103,9 @@
       }
     }
 
-    private func apply(_ next: InboxFeed, environment: EnvironmentValues) {
+    private func apply(_ next: InboxFeed, environment: NativeViewContext) {
       let previous = feed
+      updateFocus(next.focusRequest)
       feed = next
       self.environment = environment
       let lastItems = items
@@ -125,7 +130,7 @@
       }
       let style = InboxSummaryStyle(environment)
       let colors = [Theme.selection, Theme.warning, Theme.failure, Theme.secondary].map {
-        UIColor($0.resolve(in: environment))
+        $0.resolve(in: environment)
       }
       let styleChanged = summaryStyle != style || self.colors != colors
       summaryStyle = style
@@ -251,6 +256,7 @@
 
     override func viewDidAppear(_ animated: Bool) {
       super.viewDidAppear(animated)
+      if let feed, feed.focusRequest > 0 { becomeFirstResponder() }
       updateClock()
     }
     override func viewDidDisappear(_ animated: Bool) {
@@ -298,8 +304,10 @@
         cell.show(feed.row(item), commandReturnSends: feed.commandReturnSends)
         cell.presentFullReply = { [weak self] button, text in
           guard let self, presentedViewController == nil else { return }
-          let content = FullInboxReply(text: text, itemID: id).environment(\.self, environment)
-          let controller = UIHostingController(rootView: content)
+          let content = FullInboxReply(text: text, itemID: id).makeView(in: environment)
+          let controller = UIViewController()
+          controller.view = content
+          controller.view.backgroundColor = .systemBackground
           controller.modalPresentationStyle = .popover
           controller.preferredContentSize = CGSize(width: 560, height: 480)
           controller.popoverPresentationController?.sourceView = button
@@ -312,15 +320,14 @@
           item, actions: feed.actions, environment: environment, width: tableView.bounds.width)
         cell.review = { [weak self] in self?.reviewDecision(id) }
       case .detail(let id):
-        guard let item = items[id] else { return }
+        guard let item = items[id], let cell = cell as? MobileInboxExpandedCell else { return }
         var row = feed.row(item)
-        row.detailOnly = true
         row.reviewingDecision = reviewed[id] != nil
-        host(row.id(id), in: cell)
+        cell.resize = { [weak self] in self?.resizeReply() }
+        cell.show(row, in: environment, width: tableView.bounds.width)
         cell.accessibilityIdentifier = "inbox-detail-\(id)"
       case .paging:
-        host(VStack(alignment: .leading, spacing: Theme.Spacing.medium) { feed.paging }, in: cell)
-        cell.accessibilityIdentifier = "inbox-paging"
+        (cell as? InboxPagingCell)?.show(feed.paging, environment: environment)
       }
     }
 
@@ -340,15 +347,6 @@
       }
     }
 
-    private func host(_ view: some View, in cell: UITableViewCell) {
-      let environment = environment
-      cell.backgroundColor = .clear
-      cell.selectionStyle = .none
-      cell.contentConfiguration = UIHostingConfiguration {
-        view.environment(\.self, environment)
-      }.margins(.vertical, Theme.Spacing.small)
-    }
-
     func item(_ id: String) -> InboxItem? { items[id] }
     func item(at path: IndexPath) -> InboxItem? {
       guard let id = source.itemIdentifier(for: path)?.itemID else { return nil }
@@ -356,7 +354,7 @@
     }
 
     var actions: InboxActions? { feed?.actions }
-    var accent: UIColor { UIColor(Theme.accent.resolve(in: environment)) }
+    var accent: UIColor { Theme.accent.resolve(in: environment) }
 
     private func configureSummary(_ cell: UITableViewCell, id: String) {
       guard let cell = cell as? MobileInboxCell, let item = items[id], let feed else { return }

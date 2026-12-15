@@ -1,11 +1,11 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
   enum MacNewTabMenu {
     static func makeButton() -> MacDeferredMenuButton {
       let button = MacDeferredMenuButton(frame: .zero, pullsDown: true)
-      button.configureTabMenuFace("plus", size: 13, weight: .medium, id: "tab-new")
+      button.configureTabMenuFace(
+        "plus", size: WorkspaceToolbarIcon.points, weight: .medium, id: "tab-new")
       return button
     }
 

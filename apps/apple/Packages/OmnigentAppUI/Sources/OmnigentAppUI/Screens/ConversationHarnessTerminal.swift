@@ -1,14 +1,21 @@
+import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentTerminalStores
 import OmnigentTerminalUI
 import OmnigentUIComponents
-import SwiftUI
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// The harness TUI when the core reports it ready, else the package's placeholder. Where the
 /// owner split the Terminal view, the shells they split off show beside it, and keep showing
 /// while the agent's terminal is down, as the web's.
-struct ConversationHarnessTerminal: View {
+struct ConversationHarnessTerminal: PageContent {
   let surface: TerminalSurfaceController?
   let harness: String?
   /// Why the surface couldn't start.
@@ -22,121 +29,26 @@ struct ConversationHarnessTerminal: View {
   /// Shows a failure.
   var report: @MainActor (String) -> Void = { _ in }
 
-  /// Shell panes' surfaces, attached as their panes appear.
-  @State private var shells: [String: TerminalSurfaceController] = [:]
-  @State private var focusTask: Task<Void, Never>?
+  var opener: TerminalLinkOpener?
 
-  var body: some View {
-    if let split, surface != nil || split.state != nil {
-      TerminalSplitView(
-        state: split.state, resize: { split.resize(at: $0, to: $1) },
-        pane: { key in pane(key, agent: surface) }
-      )
-      .modifier(TerminalPageFocus(surface: focusedSurface(agent: surface)))
-      .onChange(of: shellIDs, initial: true) { attachShells() }
-      .onChange(of: listedIDs, initial: true) { split.follow(listedTerminalIDs: listedIDs) }
-      .onChange(of: split.state?.focused) { focusPane(agent: surface) }
-      .task(id: split.sessionID) { await pruneGoneShells() }
-      .modifier(CloseShellPanePrompt(split: split, terminals: terminals, report: report))
-    } else if let surface {
-      SessionTerminalView(controller: surface)
-        .modifier(TerminalPageFocus(surface: surface))
-    } else {
-      VStack {
-        TerminalPlaceholderView(harness: harness)
-        if let error {
-          Label(String(describing: error), systemImage: "exclamationmark.triangle")
-            .foregroundStyle(.red)
-        }
-      }
-    }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let host = HarnessTerminalHost(frame: .zero)
+    update(host, in: context)
+    return host
   }
 
-  @ViewBuilder
-  private func pane(_ key: TerminalPaneKey, agent: TerminalSurfaceController?) -> some View {
-    switch key {
-    case .agent:
-      if let agent {
-        SessionTerminalView(controller: agent)
-          .onChange(of: agent.hasKeyboardFocus) { _, has in if has { split?.focus(.agent) } }
-      } else {
-        ContentUnavailableView("Terminal Unavailable", systemImage: "apple.terminal")
-          .accessibilityIdentifier("terminal-split-agent-unavailable")
-      }
-    case .shell(let id):
-      if let shell = shells[id] {
-        SessionTerminalView(controller: shell)
-          .onChange(of: shell.hasKeyboardFocus) { _, has in if has { split?.focus(key) } }
-      } else {
-        ContentUnavailableView("Terminal Unavailable", systemImage: "apple.terminal")
-      }
-    }
+  func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? HarnessTerminalHost)?.apply(self, in: context)
   }
 
-  /// The split's shell panes.
-  private var shellIDs: [String] {
-    split?.state?.layout.keys.compactMap(\.shellID) ?? []
-  }
-
-  /// Every terminal the session's list holds.
-  private var listedIDs: Set<String> {
-    Set(terminals?.terminals.rows.map(\.terminal.id) ?? [])
-  }
-
-  /// The focused pane's surface; with the agent's terminal down, the first shell's.
-  private func focusedSurface(agent: TerminalSurfaceController?) -> TerminalSurfaceController? {
-    guard let id = split?.state?.focused.shellID else {
-      return agent ?? shellIDs.lazy.compactMap { shells[$0] }.first
-    }
-    return shells[id] ?? agent
-  }
-
-  private func attachShells() {
-    for id in shellIDs where shells[id] == nil {
-      if let shell = attachShell(id) { shells[id] = shell }
-    }
-  }
-
-  /// A pane focused by a command or a new split takes the keyboard once it is in the window.
-  private func focusPane(agent: TerminalSurfaceController?) {
-    focusTask?.cancel()
-    guard focusedSurface(agent: agent)?.hasKeyboardFocus == false else { return }
-    focusTask = Task {
-      do {
-        try await Task.sleep(for: .milliseconds(100))
-      } catch {
-        return
-      }
-      // A new split's shell attaches in the same update, so it is looked up after the wait.
-      focusedSurface(agent: agent)?.focus()
-    }
-  }
-
-  /// Drops panes of shells that ended while the session was closed, from a full read.
-  private func pruneGoneShells() async {
-    guard let split, !shellIDs.isEmpty, let store = terminals?.terminals else { return }
-    // A failed read stays in the store's last error, shown in its Terminals panel; the panes
-    // stay until a later list leaves them out.
-    guard case .success(let listed) = await store.list() else { return }
-    split.prune(keeping: Set(listed.map(\.id)))
-  }
-}
-
-/// "Close shell?" before Close Pane ends a running shell, as a shell tab's close asks.
-private struct CloseShellPanePrompt: ViewModifier {
-  let split: TerminalSplitPanes?
-  let terminals: TerminalStore?
-  let report: @MainActor (String) -> Void
-
-  func body(content: Content) -> some View {
-    content.modifier(
-      ShellClosePrompt(
-        pending: Binding(get: { split?.closingShell }, set: { split?.closingShell = $0 }),
-        targets: { id in
-          guard let terminals else { return [nil] }
-          let name = terminals.terminals.rows.first { $0.terminal.id == id }?.terminal.displayLabel
-          return [ShellCloseTarget(store: terminals, terminalID: id, name: name)]
-        }, close: closeShell))
+  fileprivate var closePrompt: ShellClosePrompt {
+    ShellClosePrompt(
+      pending: NativeValue(get: { split?.closingShell }, set: { split?.closingShell = $0 }),
+      targets: { id in
+        guard let terminals else { return [nil] }
+        let name = terminals.terminals.rows.first { $0.terminal.id == id }?.terminal.displayLabel
+        return [ShellCloseTarget(store: terminals, terminalID: id, name: name)]
+      }, close: closeShell)
   }
 
   private func closeShell(_ id: String) {
@@ -149,5 +61,146 @@ private struct CloseShellPanePrompt: ViewModifier {
         report("The shell could not be closed: \(error.message)")
       }
     }
+  }
+}
+
+private final class HarnessTerminalHost: NativeSlot {
+  private let changes = NativeObservation()
+  private let prompt = ConversationRead<String>()
+  private let pruning = ConversationRead<String>()
+  private var splitView: NativeView?
+  private var focusedPane: TerminalPaneKey?
+  private var focusTask: Task<Void, Never>?
+  private var input: ConversationHarnessTerminal?
+  private var context = NativeViewContext()
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    attachmentDidChange = { [weak self] attached in
+      guard let self else { return }
+      if attached, let input {
+        apply(input, in: context)
+      } else {
+        changes.cancel()
+        prompt.stop()
+        pruning.stop()
+        focusTask?.cancel()
+      }
+    }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  func apply(_ input: ConversationHarnessTerminal, in context: NativeViewContext) {
+    self.input = input
+    self.context = context
+    let split = input.split
+    changes.start {
+      (split?.state, input.terminals?.terminals.rows.map(\.terminal.id), split?.closingShell)
+    } deliver: { [weak self] snapshot in
+      guard let self else { return }
+      if let ids = snapshot.1 { split?.follow(listedTerminalIDs: Set(ids)) }
+      if contentIsAttached {
+        prompt.update(snapshot.2) { _ in await input.closePrompt.present(in: context) }
+        let shells = snapshot.0?.layout.keys.compactMap(\.shellID) ?? []
+        pruning.update(shells.isEmpty ? nil : split?.sessionID) { _ in
+          guard let store = input.terminals?.terminals,
+            case .success(let listed) = await store.list(), !Task.isCancelled
+          else { return }
+          split?.prune(keeping: Set(listed.map(\.id)))
+        }
+      }
+      guard input.surface != nil || snapshot.0 != nil else {
+        showPlaceholder(input, in: context)
+        return
+      }
+      let selected = snapshot.0?.focused ?? .agent
+      let layout = TerminalSplitView(
+        state: snapshot.0,
+        resize: { split?.resize(at: $0, to: $1) },
+        updatePane: { view, key, values in
+          (view as? HarnessPane)?.update(key, input: input, selected: selected, in: values)
+        },
+        pane: { key, values in
+          let view = HarnessPane(frame: .zero)
+          view.update(key, input: input, selected: selected, in: values)
+          return view
+        })
+      if let splitView {
+        layout.update(splitView, in: context)
+      } else {
+        splitView = layout.makeView(in: context)
+        content = splitView
+      }
+      if let focusedPane, focusedPane != selected { focus(selected) }
+      focusedPane = selected
+    }
+  }
+
+  private func showPlaceholder(_ input: ConversationHarnessTerminal, in context: NativeViewContext)
+  {
+    splitView = nil
+    focusedPane = nil
+    let body = NativeStack()
+    body.append(TerminalPlaceholderView(harness: input.harness).makeView(in: context), share: 1)
+    if let error = input.error {
+      body.append(
+        contentCaption(
+          String(describing: error), symbol: "exclamationmark.triangle",
+          in: context, color: .systemRed))
+    }
+    content = body
+  }
+
+  private func focus(_ key: TerminalPaneKey) {
+    focusTask?.cancel()
+    focusTask = Task { [weak self] in
+      do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+      guard let self, contentIsAttached, context.isActiveTabPane, !context.isTabContentHidden,
+        let input
+      else { return }
+      let controller = key.shellID.flatMap { input.terminals?.controllers[$0] } ?? input.surface
+      if controller?.hasKeyboardFocus == false { controller?.focus() }
+    }
+  }
+}
+
+private final class HarnessPane: NativeSlot {
+  private let focus = NativeObservation()
+  private weak var controller: TerminalSurfaceController?
+
+  func update(
+    _ key: TerminalPaneKey, input: ConversationHarnessTerminal,
+    selected: TerminalPaneKey, in context: NativeViewContext
+  ) {
+    let next: TerminalSurfaceController?
+    switch key {
+    case .agent: next = input.surface
+    case .shell(let id): next = controller ?? input.attachShell(id)
+    }
+    if next !== controller || content == nil {
+      controller = next
+      focus.cancel()
+      if let next {
+        content = SessionTerminalView(controller: next, opener: input.opener)
+        var initial = true
+        focus.bind {
+          next.hasKeyboardFocus
+        } update: { [weak split = input.split] hasFocus in
+          if !initial, hasFocus { split?.focus(key) }
+          initial = false
+        }
+      } else {
+        let label = contentCaption("Terminal Unavailable", symbol: "apple.terminal", in: context)
+        if key == .agent { label.identify("terminal-split-agent-unavailable") }
+        content = label
+      }
+    }
+    guard let terminal = content as? SessionTerminalView else { return }
+    terminal.openTerminalURL = input.opener
+    terminal.isEnabled = context.isEnabled
+    terminal.updateFocus(
+      isShown: !context.isTabContentHidden, isActive: context.isActiveTabPane && key == selected)
   }
 }

@@ -1,45 +1,10 @@
-public import SwiftUI
-
 #if os(macOS)
   public import AppKit
-#endif
 
-extension View {
-  /// Puts the keyboard in `surface`'s terminal when this view comes on screen in the focused
-  /// pane, or later when the surface becomes ready, so typing reaches it without a click. A
-  /// terminal leaving the screen gives the keyboard up. On iOS the user taps to type, so a tab
-  /// switch never raises the software keyboard.
-  /// - Parameters:
-  ///   - surface: The terminal; `nil` while it is not ready.
-  ///   - isShown: Whether the view is on screen, not a hidden kept tab.
-  ///   - isActive: Whether it is in the window's focused pane.
-  /// - Returns: The view.
-  public func terminalKeyboardFocus(
-    _ surface: TerminalSurfaceController?, isShown: Bool, isActive: Bool
-  ) -> some View {
-    #if os(macOS)
-      keyboardFocusOnShow(surface?.view, isShown: isShown, isActive: isActive)
-    #else
-      self
-    #endif
-  }
-
-  #if os(macOS)
-    /// The same for another page that takes typing, such as a browser page: `view` gets the
-    /// keyboard by a terminal's rules, and gives it up when the page leaves the screen.
-    /// - Parameters:
-    ///   - view: The view that takes typing; `nil` while the page has none.
-    ///   - isShown: Whether the page is on screen, not a hidden kept tab.
-    ///   - isActive: Whether it is in the window's focused pane.
-    /// - Returns: The view.
-    public func keyboardFocusOnShow(_ view: NSView?, isShown: Bool, isActive: Bool) -> some View {
-      modifier(TerminalKeyboardFocus(view: view, isShown: isShown, isActive: isActive))
-    }
-  #endif
-}
-
-#if os(macOS)
   extension TerminalSurfaceController {
+    /// The typing target for a page that stays mounted while its terminal starts.
+    public var keyboardTarget: NSView { view }
+
     /// The terminal receiving keystrokes in the key window, for the View menu.
     public static var focusedSurface: TerminalSurfaceController? {
       (NSApp.keyWindow?.firstResponder as? TerminalSurfaceNSView)?.controller
@@ -80,7 +45,7 @@ extension View {
     /// - Returns: Whether `view` has the keyboard.
     @discardableResult
     func complete(_ view: NSView) -> Bool {
-      guard isPending, let window = unsafe view.window else { return false }
+      guard isPending, let window, unsafe view.window === window else { return false }
       isPending = false
       let current = window.firstResponder
       let movedAway = Self.owner(of: current) !== baseline && current is any NSTextInputClient
@@ -120,64 +85,53 @@ extension View {
     }
   }
 
-  /// Runs a ``TerminalFocusRequest`` each time the page comes on screen in the focused pane.
-  private struct TerminalKeyboardFocus: ViewModifier {
-    /// The terminal's surface view, or another page's view that takes typing.
-    let view: NSView?
-    let isShown: Bool
-    let isActive: Bool
-    @State private var request = TerminalFocusRequest()
+  /// A kept tab owns one request, including while its surface is still starting.
+  public final class PageFocusView: NSView {
+    private let request = TerminalFocusRequest()
+    private weak var target: NSView?
+    private var shown = false
+    private var wantsKeyboard = false
+    private var pending: Task<Void, Never>?
 
-    /// A focus attempt: again when the view becomes ready or the page shows again.
-    private struct Attempt: Equatable {
-      let view: ObjectIdentifier?
-      let wantsKeyboard: Bool
+    public override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    public override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      request.window = unsafe window
+      scheduleFocus()
     }
 
-    func body(content: Content) -> some View {
-      let wantsKeyboard = isShown && isActive
-      let attempt = Attempt(view: view.map(ObjectIdentifier.init), wantsKeyboard: wantsKeyboard)
-      content
-        .background { FocusWindowReader(request: request) }
-        .onChange(of: wantsKeyboard, initial: true) { _, wants in
-          if wants { request.begin(after: NSApp.currentEvent) } else { request.cancel() }
-        }
-        .task(id: attempt) {
-          guard wantsKeyboard, let view else { return }
-          do {
-            try await Task.sleep(for: TerminalFocusRequest.settleDelay)
-          } catch {
-            return
-          }
-          request.complete(view)
-        }
-        .onChange(of: isShown) { _, shown in
-          if !shown, let view { TerminalFocusRequest.release(view) }
-        }
-    }
-  }
-
-  /// Tells a request which window the terminal's page is in, before its surface is ready.
-  private struct FocusWindowReader: NSViewRepresentable {
-    let request: TerminalFocusRequest
-
-    func makeNSView(context: Context) -> ReaderView {
-      let view = ReaderView()
-      view.request = request
-      return view
-    }
-
-    func updateNSView(_ view: ReaderView, context: Context) {}
-
-    final class ReaderView: NSView {
-      weak var request: TerminalFocusRequest?
-
-      override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        request?.window = unsafe window
+    /// Requests focus when this page becomes active and gives it up when hidden.
+    public func update(target: NSView?, isShown: Bool, isActive: Bool) {
+      let wants = isShown && isActive
+      guard shown != isShown || wantsKeyboard != wants || self.target !== target else { return }
+      let leaving = shown && !isShown ? self.target : nil
+      self.target = target
+      shown = isShown
+      if wantsKeyboard != wants {
+        wantsKeyboard = wants
+        if wants { request.begin(after: NSApp.currentEvent) } else { request.cancel() }
       }
+      scheduleFocus()
+      if let leaving, unsafe leaving.window === request.window {
+        TerminalFocusRequest.release(leaving)
+      }
+    }
 
-      override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    private func scheduleFocus() {
+      pending?.cancel()
+      pending = nil
+      guard request.isPending, request.window != nil, let target else { return }
+      pending = Task { [weak self, weak target] in
+        do {
+          try await Task.sleep(for: TerminalFocusRequest.settleDelay)
+        } catch {
+          // Hiding or moving the page cancels its wait.
+          return
+        }
+        guard !Task.isCancelled, let self, let target else { return }
+        request.complete(target)
+      }
     }
   }
 #endif

@@ -1,10 +1,17 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Archived sessions grouped by when they last changed, as the web's Archived section: a
 /// retention that marks old ones expired (with Delete expired), a project filter, per-row
 /// Unarchive (which opens the session) and Delete, and a selection for bulk Unarchive and Delete.
 /// Only the caller's own sessions offer Delete.
-struct ArchivedSessionsPane: View {
+struct ArchivedSessionsPane: SettingsPane {
   let sessions: [SessionSummary]
   let info: [String: ArchivedSessionInfo]
   let projects: [SettingChoice]
@@ -13,98 +20,29 @@ struct ArchivedSessionsPane: View {
   var selectedProject: String?
   var revision = 0
   var projectFailure: String?
-  @State private var retry = 0
-  @AppStorage(ArchivedRetention.key) private var storedRetention: String?
-  @State private var project: String?
-  @State private var selection: Set<String> = []
-  @State private var pendingDelete: DeleteRequest?
 
-  var body: some View {
-    pane
-      .confirmationDialog(
-        pendingDelete.map { "Delete \(count($0.ids.count))?" } ?? "",
-        isPresented: Binding(
-          get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
-        presenting: pendingDelete
-      ) { request in
-        Button("Delete", role: .destructive) {
-          selection.subtract(request.ids)
-          actions.delete?(request.ids)
-        }
-      } message: { _ in
-        Text("Their history is deleted for everyone. This can't be undone.")
-      }
+  static func controls(_ input: NativeValue<Self>, in context: NativeViewContext) -> NativeView {
+    ArchivedSessionsList(source: input, in: context)
   }
+}
 
-  @ViewBuilder private var pane: some View {
-    #if os(macOS)
-      VStack(alignment: .leading, spacing: 0) {
-        VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
-          filterControls
-          if let days = retentionDays, !expired.isEmpty { expiredRow(days) }
-          if !shown.isEmpty { bulkBar }
-        }
-        .padding(Theme.Spacing.medium)
-        .task(id: [revision, retry]) { await actions.discoverArchivedProjects?() }
-        Divider()
-        if shown.isEmpty {
-          emptyMessage.padding(Theme.Spacing.medium)
-          Spacer()
-        } else {
-          MacArchivedSessionsTable(
-            groups: ArchivedGroup.groups(shown, now: .now), selection: selection,
-            allowsUnarchive: actions.unarchive != nil, allowsDelete: actions.delete != nil,
-            protectedIDs: protectedIDs,
-            select: { selected($0).wrappedValue.toggle() },
-            restore: unarchive, remove: { pendingDelete = DeleteRequest(ids: [$0]) })
-        }
-        if hasMore, let loadMore = actions.loadMoreArchived {
-          Divider()
-          Button("Load More", action: loadMore).padding(Theme.Spacing.medium)
-        }
-      }
-    #else
-      touchArchive
-        .task(id: [revision, retry]) { await actions.discoverArchivedProjects?() }
-    #endif
-  }
-
-  #if os(iOS)
-    private var touchArchive: some View {
-      let restore: (@MainActor (SessionSummary) -> Void)? =
-        actions.unarchive == nil ? nil : { @MainActor session in unarchive(session) }
-      let remove: (@MainActor (String) -> Void)? =
-        actions.delete == nil ? nil : { @MainActor id in pendingDelete = DeleteRequest(ids: [id]) }
-      return TouchArchivedSessionsTable(
-        groups: ArchivedGroup.groups(shown, now: .now), selection: selection,
-        protectedIDs: protectedIDs,
-        select: { selected($0).wrappedValue.toggle() },
-        restore: restore, remove: remove, loadMore: hasMore ? actions.loadMoreArchived : nil,
-        header: touchControls)
-    }
-
-    private var touchControls: some View {
-      VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
-        filterControls
-        if let days = retentionDays, !expired.isEmpty { expiredRow(days) }
-        if shown.isEmpty { emptyMessage } else { bulkBar }
-      }
-    }
-  #endif
-
-  private var emptyMessage: some View {
-    Text(hasMore ? "No archived sessions on this page." : "No archived sessions.")
-      .foregroundStyle(.secondary)
-  }
-
-  private var filterControls: some View {
-    Group {
-      filters
-      if let projectFailure {
-        Text(projectFailure).foregroundStyle(.secondary)
-        Button("Retry project list") { retry += 1 }
-      }
-    }
+/// Selections belong to this list even when the server replaces a page of results.
+private struct ArchivePage {
+  let source: NativeValue<ArchivedSessionsPane>
+  let context: NativeViewContext
+  @NativeValue var selection: Set<String>
+  @NativeValue var project: String?
+  @NativeValue var retry: Int
+  private var actions: ServerSettingsActions { source.value.actions }
+  private var sessions: [SessionSummary] { source.value.sessions }
+  private var projects: [SettingChoice] { source.value.projects }
+  private var info: [String: ArchivedSessionInfo] { source.value.info }
+  private var selectedProject: String? { source.value.selectedProject }
+  private var projectFailure: String? { source.value.projectFailure }
+  private var hasMore: Bool { source.value.hasMore }
+  private var storedRetention: String? {
+    get { context.settingsDefaults.string(forKey: ArchivedRetention.key) }
+    nonmutating set { context.settingsDefaults.set(newValue, forKey: ArchivedRetention.key) }
   }
 
   private var retentionDays: Int? { ArchivedRetention.days(storedRetention) }
@@ -115,105 +53,96 @@ struct ArchivedSessionsPane: View {
     return project.flatMap { id in projects.contains { $0.id == id } ? id : nil }
   }
 
-  private var shown: [SessionSummary] {
+  var shown: [SessionSummary] {
     guard actions.selectArchiveProject == nil, let shownProject else { return sessions }
     return sessions.filter { info[$0.id]?.projectID == shownProject }
   }
 
-  private var expired: [String] {
-    ArchivedRetention.expired(shown, info: info, days: retentionDays, now: .now)
-  }
-
-  private var protectedIDs: Set<String> {
+  var protectedIDs: Set<String> {
     Set(info.compactMap { $0.value.canDelete ? nil : $0.key })
   }
 
   private func canDelete(_ id: String) -> Bool { info[id]?.canDelete ?? true }
 
-  @ViewBuilder private var filters: some View {
-    Picker(
-      "Mark as expired after",
-      selection: Binding(
-        get: { retentionDays },
-        set: { days in
-          let text = days.map(String.init)
-          if storedRetention != text { storedRetention = text }
-        })
-    ) {
-      ForEach(ArchivedRetention.choices, id: \.self) { Text(ArchivedRetention.title($0)).tag($0) }
-    }
-    .accessibilityIdentifier("settings.archived.retention")
-    .settingsSearchAnchor("settings.archived.retention")
-    if !projects.isEmpty {
-      Picker(
-        "Project",
-        selection: Binding(
-          get: { shownProject },
-          set: { id in
-            if let select = actions.selectArchiveProject {
-              select(projects.first { $0.id == id })
-            } else {
-              project = id
-            }
-          })
-      ) {
-        Text("All projects").tag(String?.none)
-        ForEach(projects) { Text($0.title).tag(Optional($0.id)) }
-      }
-      .accessibilityIdentifier("settings.archived.project")
-    }
-  }
-
-  private func expiredRow(_ days: Int) -> some View {
-    HStack {
-      Label(
-        "\(count(expired.count)) \(hasMore ? "on loaded pages " : "")past the \(days)-day retention",
-        systemImage: "clock.badge.exclamationmark")
-      Spacer()
-      Button("Delete Expired\u{2026}", role: .destructive) {
-        pendingDelete = DeleteRequest(ids: expired)
-      }
-      .settingsRowButton()
-      .disabled(actions.delete == nil)
-      .accessibilityIdentifier("settings.archived.delete-expired")
-    }
-  }
-
-  private var bulkBar: some View {
-    let ids = shown.map(\.id).filter(selection.contains)
+  func controls(for sessions: [SessionSummary]) -> ArchivedSessionControls {
+    let ids = sessions.compactMap { selection.contains($0.id) ? $0.id : nil }
     let deletable = ids.filter(canDelete)
-    return HStack {
-      SelectionCheck(
-        isOn: allSelected, label: ids.isEmpty ? "Select all" : "\(ids.count) selected")
-      Spacer()
-      Button("Unarchive") {
-        selection = []
-        actions.unarchive?(ids)
-      }
-      .disabled(ids.isEmpty || actions.unarchive == nil)
-      Button("Delete\u{2026}", role: .destructive) {
-        pendingDelete = DeleteRequest(ids: deletable)
-      }
-      .disabled(deletable.isEmpty || actions.delete == nil)
-      .help(deletable.count < ids.count ? "Only your own sessions can be deleted." : "")
+    let expired = ArchivedRetention.expired(sessions, info: info, days: retentionDays, now: .now)
+    let empty = hasMore ? "No archived sessions on this page." : "No archived sessions."
+    let location = hasMore ? "on loaded pages " : ""
+    let expiredTitle = retentionDays.map { days in
+      "\(count(expired.count)) \(location)past the \(days)-day retention"
     }
-    .settingsRowButton()
+    return ArchivedSessionControls(
+      retention: retentionFilter, projects: projects, project: projectFilter,
+      projectFailure: projectFailure, retry: { retry += 1 },
+      emptyMessage: sessions.isEmpty ? empty : nil,
+      expiredTitle: expired.isEmpty ? nil : expiredTitle, deleteExpired: confirmDelete(expired),
+      allSelected: NativeValue(
+        get: { !sessions.isEmpty && ids.count == sessions.count },
+        set: { selection = $0 ? Set(sessions.map(\.id)) : [] }),
+      selectionTitle: ids.isEmpty ? "Select all" : "\(ids.count) selected",
+      unarchive: bulkUnarchive(ids),
+      delete: confirmDelete(deletable),
+      deleteHelp: deletable.count < ids.count ? "Only your own sessions can be deleted." : nil)
+  }
+
+  private func bulkUnarchive(_ ids: [String]) -> (() -> Void)? {
+    guard !ids.isEmpty, let restore = actions.unarchive else { return nil }
+    return {
+      selection = []
+      restore(ids)
+    }
+  }
+
+  func confirmDelete(_ ids: [String]) -> (() -> Void)? {
+    guard !ids.isEmpty, actions.delete != nil else { return nil }
+    return {
+      context.confirm(
+        "Delete \(count(ids.count))?",
+        message: "Their history is deleted for everyone. This can't be undone.",
+        accept: "Delete", destructive: true
+      ) {
+        let current = source.value
+        let allowed = Set(
+          current.sessions.lazy.filter { current.info[$0.id]?.canDelete != false }.map(\.id))
+        let confirmed = ids.filter(allowed.contains)
+        guard !confirmed.isEmpty else { return }
+        selection.subtract(confirmed)
+        current.actions.delete?(confirmed)
+      }
+    }
+  }
+
+  private var retentionFilter: NativeValue<Int?> {
+    NativeValue(
+      get: { retentionDays },
+      set: { days in
+        let text = days.map(String.init)
+        if storedRetention != text { storedRetention = text }
+      })
+  }
+
+  private var projectFilter: NativeValue<String?> {
+    NativeValue(
+      get: { shownProject },
+      set: { id in
+        if let select = actions.selectArchiveProject {
+          select(projects.first { $0.id == id })
+        } else {
+          project = id
+        }
+      })
   }
 
   /// Unarchives `session` and opens it.
-  private func unarchive(_ session: SessionSummary) {
+  func unarchive(_ session: SessionSummary) {
     actions.unarchive?([session.id])
     actions.openSession?(session.id)
   }
 
-  private var allSelected: Binding<Bool> {
-    Binding(
-      get: { !shown.isEmpty && shown.allSatisfy { selection.contains($0.id) } },
-      set: { selection = $0 ? Set(shown.map(\.id)) : [] })
-  }
-
-  private func selected(_ id: String) -> Binding<Bool> {
-    Binding(
+  func selected(_ id: String) -> NativeValue<Bool> {
+    NativeValue(
       get: { selection.contains(id) },
       set: { if $0 { selection.insert(id) } else { selection.remove(id) } })
   }
@@ -223,9 +152,21 @@ struct ArchivedSessionsPane: View {
   }
 }
 
-/// Sessions waiting for the user to confirm their deletion.
-private struct DeleteRequest: Hashable {
-  let ids: [String]
+/// The active filters and actions for the currently visible archived sessions.
+struct ArchivedSessionControls {
+  let retention: NativeValue<Int?>
+  let projects: [SettingChoice]
+  let project: NativeValue<String?>
+  let projectFailure: String?
+  let retry: @MainActor () -> Void
+  let emptyMessage: String?
+  let expiredTitle: String?
+  let deleteExpired: (() -> Void)?
+  let allSelected: NativeValue<Bool>
+  let selectionTitle: String
+  let unarchive: (() -> Void)?
+  let delete: (() -> Void)?
+  let deleteHelp: String?
 }
 
 /// Archived sessions under the web's date labels: Today, Yesterday, Previous 7 days, Previous
@@ -276,23 +217,165 @@ struct ArchivedGroup: Equatable {
   }
 }
 
-/// A selection checkmark for every platform (the checkbox toggle style is macOS only).
-private struct SelectionCheck: View {
-  @Binding var isOn: Bool
-  let label: String?
+/// Keep the table and its visible rows mounted across project scans and selection changes.
+private final class ArchivedSessionsList: NativeSlot {
+  private let page: ArchivePage
+  private let changes = NativeObservation()
+  private let defaults = SettingsDefaultsMonitor()
+  private let discovery = NativeObservation()
+  private var task: Task<Void, Never>?
 
-  var body: some View {
-    Button {
-      isOn.toggle()
-    } label: {
-      HStack(spacing: Theme.Spacing.small) {
-        Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
-          .foregroundStyle(isOn ? Theme.secondary : .secondary)
-          .accessibilityHidden(true)
-        if let label { Text(label) }
+  #if os(macOS)
+    private var table: BoundControl<MacArchivedSessionsTable>?
+    private let header = NativeSlot(frame: .zero)
+    private let body = NativeSlot(frame: .zero)
+    private let more = NativeSlot(frame: .zero)
+  #else
+    private var table: BoundControl<TouchArchivedSessionsTable>?
+  #endif
+
+  init(source: NativeValue<ArchivedSessionsPane>, in context: NativeViewContext) {
+    page = ArchivePage(
+      source: source, context: context,
+      selection: .local([]), project: .local(nil), retry: .local(0))
+    super.init(frame: .zero)
+    #if os(macOS)
+      let stack = NativeStack(spacing: 8)
+      stack.append(header)
+      stack.append(contentDivider(), fixed: 1)
+      stack.append(body, share: 1)
+      stack.append(more)
+      content = stack
+    #endif
+    attachmentDidChange = { [weak self] attached in self?.discover(attached) }
+    defaults.watch(context.settingsDefaults) { [weak self] in self?.refresh() }
+    refresh()
+  }
+
+  deinit { task?.cancel() }
+
+  private func discover(_ attached: Bool) {
+    task?.cancel()
+    discovery.cancel()
+    guard attached else { return }
+    discovery.bind { [page] in
+      [page.source.value.revision, page.retry]
+    } update: { [weak self] _ in
+      guard let self else { return }
+      task?.cancel()
+      guard let scan = page.source.value.actions.discoverArchivedProjects else { return }
+      task = Task {
+        guard !Task.isCancelled else { return }
+        await scan()
       }
     }
-    .buttonStyle(.borderless)
-    .accessibilityAddTraits(isOn ? .isSelected : [])
   }
+
+  private func refresh() {
+    changes.observe { [weak self] in
+      guard let self else { return }
+      let visible = page.shown
+      let controls = page.controls(for: visible)
+      show(ArchivedGroup.groups(visible, now: .now), controls)
+    }
+  }
+
+  #if os(macOS)
+    private func show(_ groups: [ArchivedGroup], _ controls: ArchivedSessionControls) {
+      let source = page.source.value
+      let context = page.context
+      header.content = ArchiveHeader.make(controls, in: context)
+      if let message = controls.emptyMessage {
+        body.content = context.formDetail(message)
+      } else {
+        let model = MacArchivedSessionsTable(
+          groups: groups, selection: page.selection,
+          allowsUnarchive: source.actions.unarchive != nil,
+          allowsDelete: source.actions.delete != nil,
+          protectedIDs: page.protectedIDs,
+          select: { [page] in page.selected($0).value.toggle() }, restore: page.unarchive,
+          remove: { [page] in page.confirmDelete([$0])?() })
+        if let table {
+          table.apply(model, in: context)
+        } else {
+          table = BoundControl(model, in: context)
+        }
+        body.content = table
+      }
+      if source.hasMore, let load = source.actions.loadMoreArchived {
+        more.content = ContentAction("Load More", in: context, action: load)
+      } else {
+        more.content = nil
+      }
+    }
+  #else
+    private func show(_ groups: [ArchivedGroup], _ controls: ArchivedSessionControls) {
+      let source = page.source.value
+      let restore: (@MainActor (SessionSummary) -> Void)? =
+        source.actions.unarchive == nil ? nil : { @MainActor [page] in page.unarchive($0) }
+      let remove: (@MainActor (String) -> Void)? =
+        source.actions.delete == nil ? nil : { @MainActor [page] in page.confirmDelete([$0])?() }
+      let model = TouchArchivedSessionsTable(
+        groups: groups, selection: page.selection,
+        protectedIDs: page.protectedIDs, select: { [page] in page.selected($0).value.toggle() },
+        restore: restore, remove: remove,
+        loadMore: source.hasMore ? source.actions.loadMoreArchived : nil,
+        header: controls)
+      if let table {
+        table.apply(model, in: page.context)
+      } else {
+        table = BoundControl(model, in: page.context)
+        content = table
+      }
+    }
+  #endif
 }
+
+#if os(macOS)
+  private enum ArchiveHeader {
+    static func make(_ header: ArchivedSessionControls, in context: NativeViewContext) -> NativeView
+    {
+      let form = SettingsColumn(in: context)
+      form.stack.spacing = 8
+      form.stack.append(
+        form.choice(
+          "Mark as expired after", identifier: "settings.archived.retention",
+          selection: header.retention, choices: ArchivedRetention.choices,
+          title: ArchivedRetention.title))
+      if !header.projects.isEmpty {
+        let choices = [String?.none] + header.projects.map { Optional($0.id) }
+        form.stack.append(
+          form.choice(
+            "Project", identifier: "settings.archived.project",
+            selection: header.project, choices: choices
+          ) { id in
+            header.projects.first { $0.id == id }?.title ?? "All projects"
+          })
+      }
+      if let failure = header.projectFailure {
+        let retry = ContentAction("Retry project list", in: context, action: header.retry)
+        form.stack.append(ContentPair(context.formDetail(failure), retry))
+      }
+      if let title = header.expiredTitle {
+        let delete = ContentAction("Delete Expired…", in: context) { header.deleteExpired?() }
+        delete.isEnabled = context.isEnabled && header.deleteExpired != nil
+        delete.identify("settings.archived.delete-expired")
+        delete.contentTintColor = .systemRed
+        let caption = contentCaption(title, symbol: "clock.badge.exclamationmark", in: context)
+        form.stack.append(ContentPair(caption, delete))
+      }
+      if header.emptyMessage == nil {
+        let select = ContentToggle(header.selectionTitle, isOn: header.allSelected, in: context)
+        let restore = ContentAction("Unarchive", in: context) { header.unarchive?() }
+        restore.isEnabled = context.isEnabled && header.unarchive != nil
+        let delete = ContentAction("Delete…", in: context) { header.delete?() }
+        delete.contentTintColor = .systemRed
+        delete.isEnabled = context.isEnabled && header.delete != nil
+        delete.toolTip = header.deleteHelp
+        form.stack.append(context.settingsActions([restore, delete], leading: select))
+      }
+      form.apply(context)
+      return form
+    }
+  }
+#endif

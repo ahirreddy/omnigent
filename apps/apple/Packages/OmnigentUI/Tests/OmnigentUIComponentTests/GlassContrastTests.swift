@@ -1,4 +1,4 @@
-import SwiftUI
+import OmnigentPlatform
 import Testing
 
 @testable import OmnigentUIComponents
@@ -39,22 +39,26 @@ struct GlassContrastTests {
 }
 
 #if os(macOS)
-  /// ``GlassSurface`` under Reduce Transparency: the theme's opaque surface, whatever is beneath.
+  /// Glass under Reduce Transparency: the theme's opaque surface, whatever is beneath.
   @Suite("Glass surface")
   struct GlassSurfaceRenderTests {
     @Test("Reduce Transparency draws the opaque theme surface over dark content")
     func reduceTransparencyIsSolid() throws {
-      for scheme in [ColorScheme.light, .dark] {
-        var environment = EnvironmentValues()
+      for scheme in [InterfaceScheme.light, .dark] {
+        var environment = NativeViewContext()
         environment.colorScheme = scheme
-        let surface = ThemeColor.surface.resolve(in: environment).resolve(in: environment)
-        let card = Color.clear.frame(width: 120, height: 60)
-          .glassSurface(in: RoundedRectangle(cornerRadius: 12))
-          .padding(20)
-          .background(Color.black)
-          .environment(\._accessibilityReduceTransparency, true)
+        let surface = ThemeColor.surface.resolve(in: environment).components
         let rendered = try RenderSupport.render(
-          card, width: 160, height: 100, scheme: scheme, layout: .regular)
+          width: 160, height: 100, scheme: scheme, layout: .regular
+        ) { context in
+          let solid = context.setting(\.accessibilityReduceTransparency, true)
+          let card = ThemeBackdrop(.glass(), in: solid, radius: 12)
+          let page = NativeStack(insets: ContentInsets(20))
+          page.wantsLayer = true
+          page.layer?.backgroundColor = NSColor.black.cgColor
+          page.append(card, share: 1)
+          return page
+        }
         try RenderSupport.write(rendered, name: "glass-reduce-transparency-\(scheme)")
         let center = rendered.image.colorAt(
           x: rendered.image.pixelsWide / 2, y: rendered.image.pixelsHigh / 2)?
@@ -78,17 +82,17 @@ struct GlassContrastTests {
     @MainActor
     func outlineTakesNoClicks(outline: Outline) throws {
       var clicks = 0
-      let button = Button {
-        clicks += 1
-      } label: {
-        Color.clear.frame(width: 120, height: 40).contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-      .glassSurface(in: RoundedRectangle(cornerRadius: 8), isInteractive: true)
-      .environment(\.flattensGlass, outline == .flattened)
-      .environment(\._accessibilityReduceTransparency, outline == .reduceTransparency)
-      .environment(\._colorSchemeContrast, outline == .increaseContrast ? .increased : .standard)
-      let screen = OffscreenWindow(button.padding(20), width: 160, height: 80)
+      var context = NativeViewContext()
+      context.flattensGlass = outline == .flattened
+      context.accessibilityReduceTransparency = outline == .reduceTransparency
+      context.colorSchemeContrast = outline == .increaseContrast ? .increased : .standard
+      let button = ContentAction("Select", in: context) { clicks += 1 }
+      let layer = NativeLayoutView(frame: .zero)
+      layer.addSubview(button)
+      layer.addSubview(ThemeBackdrop(.glass(interactive: true), in: context, radius: 8))
+      let page = NativeStack(insets: ContentInsets(20))
+      page.append(layer, share: 1)
+      let screen = OffscreenWindow(page, width: 160, height: 80)
       defer { screen.close() }
       let frame = try #require(screen.controlFrames.first)
       // Points on the outline's stroke, along the top and the leading side.

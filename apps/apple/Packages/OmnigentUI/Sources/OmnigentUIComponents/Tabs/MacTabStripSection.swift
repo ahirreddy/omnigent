@@ -1,24 +1,26 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// The fixed pinned tabs and the scrolling tabs in one pane of the window strip.
-  struct MacTabStripSection: NSViewRepresentable {
+  struct MacTabStripSection: NativeControlConfiguration {
     let section: TabStripSection
     let origin: CGPoint
 
-    func makeNSView(context: Context) -> MacTabStripSectionView {
+    typealias Coordinator = Void
+    typealias Control = MacTabStripSectionView
+    func makeControl(context: Context) -> MacTabStripSectionView {
       MacTabStripSectionView()
     }
 
-    func sizeThatFits(
-      _ proposal: ProposedViewSize, nsView: MacTabStripSectionView, context: Context
+    func measure(
+      _ proposal: ControlSizeLimit, control nsView: MacTabStripSectionView, context: Context
     ) -> CGSize? {
       CGSize(
         width: proposal.width ?? nsView.bounds.width, height: proposal.height ?? TabMetrics.height)
     }
 
-    func updateNSView(_ view: MacTabStripSectionView, context: Context) {
+    func refresh(_ view: MacTabStripSectionView, context: Context) {
       view.update(section, origin: origin, environment: context.environment)
     }
   }
@@ -27,8 +29,7 @@
     private let scrolling = MacTabScrollViewport(pinned: false)
     private var pinned: MacTabScrollViewport?
     private let divider = NSBox()
-    private var pinnedWidth: CGFloat = 0
-    private var rightToLeft = false
+    private var placement: TabStripSectionLayout?
 
     override var isFlipped: Bool { true }
 
@@ -44,7 +45,7 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func update(_ section: TabStripSection, origin: CGPoint, environment: EnvironmentValues) {
+    func update(_ section: TabStripSection, origin: CGPoint, environment: NativeViewContext) {
       func group(_ tabs: [TabItemState], pinned: Bool) -> MacTabStripGroup {
         MacTabStripGroup(
           tabs: tabs, activeID: section.activeID, isFocused: section.isFocused,
@@ -55,8 +56,13 @@
       }
 
       let pinnedTabs = section.tabs.filter(\.isPinned)
-      rightToLeft = environment.layoutDirection == .rightToLeft
-      pinnedWidth = TabMetrics.pinnedGroupWidth(count: pinnedTabs.count)
+      let next = TabStripSectionLayout(
+        pinnedCount: pinnedTabs.count, rightToLeft: environment.layoutDirection == .rightToLeft,
+        dividerWidth: 1)
+      if placement != next {
+        placement = next
+        needsLayout = true
+      }
       if pinnedTabs.isEmpty {
         pinned?.removeFromSuperview()
         pinned = nil
@@ -68,29 +74,21 @@
         }
         viewport.update(group(pinnedTabs, pinned: true), environment: environment)
       }
-      divider.isHidden = pinnedTabs.isEmpty
+      if divider.isHidden != pinnedTabs.isEmpty { divider.isHidden = pinnedTabs.isEmpty }
       scrolling.update(
-        group(section.tabs.filter { !$0.isPinned }, pinned: false), environment: environment)
-      needsLayout = true
+        group(
+          pinnedTabs.isEmpty ? section.tabs : section.tabs.filter { !$0.isPinned }, pinned: false),
+        environment: environment)
     }
 
     override func layout() {
       super.layout()
-      let gap = Theme.Spacing.extraSmall
-      let leading = pinned == nil ? 0 : pinnedWidth + 2 * gap + 1
-      func frame(_ start: CGFloat, _ width: CGFloat, _ height: CGFloat) -> CGRect {
-        CGRect(
-          x: rightToLeft ? bounds.maxX - start - width : bounds.minX + start,
-          y: bounds.midY - height / 2, width: width, height: height)
-      }
+      guard let frames = placement?.frames(in: bounds) else { return }
       if let pinned {
-        let pins = frame(0, pinnedWidth, TabMetrics.height)
-        if pinned.frame != pins { pinned.frame = pins }
-        let separator = frame(pinnedWidth + gap, 1, TabMetrics.height - 12)
-        if divider.frame != separator { divider.frame = separator }
+        if pinned.frame != frames.pinned { pinned.frame = frames.pinned }
+        if divider.frame != frames.divider { divider.frame = frames.divider }
       }
-      let tabs = frame(leading, max(0, bounds.width - leading - gap), bounds.height)
-      if scrolling.frame != tabs { scrolling.frame = tabs }
+      if scrolling.frame != frames.scrolling { scrolling.frame = frames.scrolling }
     }
   }
 #endif

@@ -1,4 +1,10 @@
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Flows inside a session: starting one, answering requests, sub-agents and steering.
 enum ConversationFlowCatalog {
@@ -9,23 +15,23 @@ enum ConversationFlowCatalog {
         summary: "Start a session: pick the agent and model, send, watch it stream, see it finish.",
         systemImage: "plus.bubble", keywords: ["start", "send", "streaming", "finished"],
         script: newSession,
-        live: { context in AnyView(CatalogScenarioPage(.newSession, context: context)) }),
+        live: { context in CatalogScenarioPage(.newSession, context: context).makeView() }),
       .flow(
         .decisions, "approval", "Approval",
         summary:
           "A request arrives, you review it, then approve, reject or tell the agent instead.",
         systemImage: "hand.raised", keywords: ["approve", "reject", "feedback", "dock"],
-        script: approval, live: { _ in AnyView(DecisionPlayground()) }),
+        script: approval, live: { DecisionPlayground().makeView(in: $0.environment) }),
       .flow(
         .transcript, "subagent", "Sub-agent Blocks",
         summary: "A child agent needs approval; you answer from the parent and open the child.",
         systemImage: "arrow.triangle.branch", keywords: ["child", "parent", "blocked"],
-        script: subagent, live: { _ in AnyView(SubagentPlayground()) }),
+        script: subagent, live: { SubagentPlayground().makeView(in: $0.environment) }),
       .flow(
         .composer, "queue-steer-stop", "Queue, Steer and Stop",
         summary: "Typing while the agent works: steer now, queue for later, or stop the turn.",
         systemImage: "list.number", keywords: ["queue", "steer", "stop", "interrupt"],
-        script: steering, live: { _ in AnyView(NavigationStack { ComposerPlayground() }) }),
+        script: steering, live: { ComposerPlayground().makeView(in: $0.environment) }),
     ]
   }
 
@@ -64,7 +70,8 @@ enum ConversationFlowCatalog {
         },
       ],
       render: { model, context in
-        AnyView(CatalogShell(model: model.wrappedValue, screen: context.screen))
+        CatalogShell(model: model.wrappedValue, screen: context.screen).makeView(
+          in: context.environment)
       })
   }
 
@@ -104,7 +111,8 @@ enum ConversationFlowCatalog {
             card, .declineWithFeedback(feedback: DecisionSamples.feedbackDraft.feedback))
         },
       ],
-      render: { model, _ in AnyView(DecisionFlowScreen(model: model)) })
+      render: { model, context in DecisionFlowScreen(model: model).makeView(in: context.environment)
+      })
   }
 
   // MARK: Sub-agent
@@ -129,7 +137,8 @@ enum ConversationFlowCatalog {
           model.open(PreviewData.sessionID)
         },
       ],
-      render: { model, _ in AnyView(SubagentFlowScreen(model: model)) })
+      render: { model, context in SubagentFlowScreen(model: model).makeView(in: context.environment)
+      })
   }
 
   // MARK: Queue, steer and stop
@@ -164,35 +173,8 @@ enum ConversationFlowCatalog {
           if let first = model.composer.queue.first { model.sendNow(first) }
         },
       ],
-      render: { model, _ in AnyView(SteeringFlowScreen(model: model)) })
-  }
-}
-
-enum FlowSamples {
-  static let partialReply = "I'll add a retry budget to the reconnect loop. First, the current"
-  static let fullReply = """
-    Added a retry budget to the SSE reconnect: five attempts with jittered backoff, then the \
-    connection reports failure instead of retrying forever.
-
-    - `client-core/src/sse/reconnect.rs`: the budget and backoff
-    - `tests/reconnect_budget.rs`: three new tests, all passing
-    """
-
-  /// The sample session mid-turn, with no request waiting.
-  static var working: ConversationViewState {
-    var state = PreviewData.shellConversation
-    state.decisions = []
-    state.header.status = .running
-    return state
-  }
-
-  /// Puts `text` in the session's live assistant row.
-  static func stream(_ model: PlaygroundModel, text: String) {
-    guard let index = model.conversation.rows.lastIndex(where: { $0.role == .assistant }) else {
-      return
-    }
-    model.conversation.rows[index].text = text
-    model.conversation.revision += 1
+      render: { model, context in SteeringFlowScreen(model: model).makeView(in: context.environment)
+      })
   }
 }
 
@@ -221,27 +203,44 @@ struct DecisionFlowModel {
 
 /// The conversation as the session page lays it out: transcript, dock and composer, sharing
 /// the flow's drafts.
-private struct DecisionFlowScreen: View {
-  @Binding var model: DecisionFlowModel
-  @State private var surfaces = DecisionSurfaces()
-
-  var body: some View {
-    NavigationStack {
-      TranscriptView(state: model.conversation, actions: actions)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-          VStack(spacing: 0) {
-            DecisionDock(state: model.conversation, actions: actions)
-            ComposerView(
-              draft: .constant(""), state: model.composer, actions: GalleryActions.composer)
-          }
+private struct DecisionFlowScreen {
+  @NativeValue var model: DecisionFlowModel
+  func makeView(in context: NativeViewContext) -> NativeView {
+    var values = context
+    values.decisionDrafts = model.drafts
+    values.decisionSurfaces = DecisionSurfaces()
+    values.decisionDockStartsExpanded = model.isDockExpanded
+    let column = NativeStack()
+    let draft = NativeValue.local("")
+    column.append(
+      CatalogRegion { current in
+        let view = TranscriptView(state: model.conversation, actions: actions)
+        if let current {
+          view.update(current, in: values)
+          return current
         }
-        .themeCanvas()
-        .navigationTitle(model.conversation.header.title)
-    }
-    .catalogNavigationBar(model.conversation.header.title)
-    .environment(model.drafts)
-    .environment(surfaces)
-    .environment(\.decisionDockStartsExpanded, model.isDockExpanded)
+        return view.makeView(in: values)
+      }, share: 1)
+    column.append(
+      CatalogRegion { current in
+        let dock = DecisionDock(state: model.conversation, actions: actions)
+        if let current {
+          dock.update(current, in: values)
+          return current
+        }
+        return dock.makeView(in: values)
+      })
+    column.append(
+      CatalogRegion { current in
+        let composer = ComposerView(
+          draft: draft, state: model.composer, actions: GalleryActions.composer)
+        if let current {
+          composer.update(current, in: values)
+          return current
+        }
+        return composer.makeView(in: values)
+      })
+    return column.catalogNavigationBar(model.conversation.header.title, in: values)
   }
 
   private var actions: ConversationActions {
@@ -289,18 +288,17 @@ struct SubagentFlowModel {
   }
 }
 
-private struct SubagentFlowScreen: View {
-  @Binding var model: SubagentFlowModel
-  @State private var draft = ""
-
-  var body: some View {
-    let state = model.child ?? model.parent
-    NavigationStack {
-      ConversationScreen(
-        state: state, composer: PreviewData.composer(counting: state), draft: $draft,
+private struct SubagentFlowScreen {
+  @NativeValue var model: SubagentFlowModel
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let draft = NativeValue.local("")
+    return ObservedContent {
+      let state = model.child ?? model.parent
+      let screen = ConversationScreen(
+        state: state, composer: PreviewData.composer(counting: state), draft: draft,
         showsInspector: .constant(false), actions: actions, composerActions: composerActions)
+      return screen.makeView(in: context).catalogNavigationBar(state.header.title, in: context)
     }
-    .catalogNavigationBar(state.header.title)
   }
 
   /// The gallery's composer actions, with the count's rows opening a child.
@@ -362,17 +360,22 @@ struct SteeringFlowModel {
   }
 }
 
-private struct SteeringFlowScreen: View {
-  @Binding var model: SteeringFlowModel
+private struct SteeringFlowScreen {
+  @NativeValue var model: SteeringFlowModel
 
-  var body: some View {
-    NavigationStack {
-      ConversationScreen(
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let content = CatalogRegion { current in
+      let screen = ConversationScreen(
         state: model.conversation, composer: model.composer, draft: $model.draft,
         showsInspector: .constant(false), actions: GalleryActions.conversation,
         composerActions: actions)
+      if let current {
+        screen.update(current, in: context)
+        return current
+      }
+      return screen.makeView(in: context)
     }
-    .catalogNavigationBar(model.conversation.header.title)
+    return content.catalogNavigationBar(model.conversation.header.title, in: context)
   }
 
   private var actions: ComposerActions {

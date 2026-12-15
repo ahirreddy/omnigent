@@ -1,14 +1,14 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   final class MacThemeMenu: NSPopUpButton {
     private var choices: [OmnigentTheme] = []
     private var selection = ""
-    private var scheme: ColorScheme = .light
+    private var scheme: InterfaceScheme = .light
     private var rtl = false
     private var needsMenu = true
-    private var choose: Binding<String>?
+    private var choose: NativeValue<String>?
 
     override init(frame buttonFrame: NSRect, pullsDown flag: Bool) {
       super.init(frame: buttonFrame, pullsDown: flag)
@@ -20,7 +20,7 @@
 
     required init?(coder: NSCoder) { nil }
 
-    func apply(_ model: MacThemeColorControls, in environment: EnvironmentValues) {
+    func apply(_ model: MacThemeColorControls, in environment: NativeViewContext) {
       choose = model.$selection
       let newRTL = environment.layoutDirection == .rightToLeft
       guard
@@ -52,8 +52,9 @@
       item.target = self
       item.representedObject = theme.id
       let palette = theme.palette(for: scheme)
-      let colors = [palette.accent, palette.brandAccent, palette.canvas ?? Color(white: 0.5)].map(
-        NSColor.init)
+      let colors = [
+        palette.accent, palette.brandAccent, palette.canvas ?? NativeColor(white: 0.5, alpha: 1),
+      ]
       let swatches = rtl ? Array(colors.reversed()) : colors
       item.image = NSImage(size: NSSize(width: 31, height: 9), flipped: false) { _ in
         for (index, color) in swatches.enumerated() {

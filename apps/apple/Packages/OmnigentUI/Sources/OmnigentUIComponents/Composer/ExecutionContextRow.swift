@@ -1,9 +1,13 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
 
-/// The execution-context line in the composer tray: `Codex · Mac Studio · omnigent / auth-refresh`
-/// with the host's status, and a warning when nothing can run there. Click for the server, host,
-/// sandbox and directory, and, as the web's host badge, Reconnect Host and Switch Host.
-struct ExecutionContextRow: View {
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+struct ExecutionContextRow {
   enum LabelStyle {
     case summary
     case host(showsName: Bool)
@@ -12,46 +16,54 @@ struct ExecutionContextRow: View {
   let labelStyle: LabelStyle
   let context: ExecutionContext
   /// The session's reconnect and host moves; the offline host's sheets show from its notice.
-  var liveness = SessionLivenessActions()
+  private let fallback: SessionLivenessActions
+  private let bindings: ComposerMenuBindings?
+  private var liveness: SessionLivenessActions { bindings?.current.extras.liveness ?? fallback }
 
-  @State private var isPresented: Bool
-  @State private var isSwitching = false
+  private let isPresented: Bool
 
   /// Creates the row.
   /// - Parameters:
   ///   - context: What to show.
   ///   - liveness: The session's reconnect and host moves.
+  ///   - bindings: Current host actions for menus that stay open during updates.
   ///   - labelStyle: The context summary or just the host in a CLI status line.
   ///   - isPresented: Start with the details open (playground captures).
   init(
     context: ExecutionContext, liveness: SessionLivenessActions = SessionLivenessActions(),
-    labelStyle: LabelStyle = .summary, isPresented: Bool = false
+    bindings: ComposerMenuBindings? = nil, labelStyle: LabelStyle = .summary,
+    isPresented: Bool = false
   ) {
     self.labelStyle = labelStyle
     self.context = context
-    self.liveness = liveness
-    _isPresented = State(initialValue: isPresented)
+    fallback = liveness
+    self.bindings = bindings
+    self.isPresented = isPresented
   }
 
-  /// Reconnect Host while the host is offline, and Switch Host where the session can move.
-  private var hostActions: ExecutionHostActions {
+  private func hostActions(_ popover: PullRequestPopover, in values: NativeViewContext)
+    -> ExecutionHostActions
+  {
     var actions = ExecutionHostActions()
     if context.isHostOnline == false, let sheets = liveness.sheets {
       // The offline notice under the composer holds the reconnect and move sheets.
-      actions.reconnect = {
-        isPresented = false
+      actions.reconnect = { [weak popover] in
+        popover?.close()
         sheets.shown = .reconnect
       }
       if liveness.switchHost != nil {
-        actions.switchHost = {
-          isPresented = false
+        actions.switchHost = { [weak popover] in
+          popover?.close()
           sheets.shown = .switchHost
         }
       }
     } else if liveness.switchHost != nil {
-      actions.switchHost = {
-        isPresented = false
-        Task { isSwitching = true }
+      actions.switchHost = { [weak popover] in
+        popover?.close()
+        guard let route = liveness.switchHost else { return }
+        Task { @MainActor in
+          HostMoveSheet.present(route.kind, actions: route.actions, in: values)
+        }
       }
     }
     return actions
@@ -66,55 +78,54 @@ struct ExecutionContextRow: View {
     }
   }
 
-  var body: some View {
-    Button {
-      isPresented.toggle()
-    } label: {
-      HStack(spacing: Theme.Spacing.extraSmall) {
-        if context.unavailableReason != nil {
-          Image(systemName: "exclamationmark.triangle.fill")
-            .foregroundStyle(Theme.warning)
-            .accessibilityHidden(true)
-        } else {
-          Image(systemName: context.hostKind == .cloud ? "cloud" : "desktopcomputer")
-            .foregroundStyle(.secondary)
-            .accessibilityHidden(true)
-        }
-        if let labelText {
-          Text(labelText)
-            .lineLimit(1)
-            .truncationMode(.middle)
-        }
-        if context.unavailableReason == nil, let online = context.isHostOnline {
-          StatusDot(isOnline: online)
+  func makeView(in values: NativeViewContext) -> NativeView {
+    let line = NativeStack(.horizontal, spacing: Theme.Spacing.extraSmall, alignment: .center)
+    let warning = context.unavailableReason != nil
+    let color: NativeColor = warning ? Theme.warning.resolve(in: values) : .secondaryText
+    let hostSymbol = context.hostKind == .cloud ? "cloud" : "desktopcomputer"
+    line.append(
+      contentIcon(warning ? "exclamationmark.triangle.fill" : hostSymbol, size: 14, color: color))
+    if let labelText {
+      line.append(
+        contentLabel(labelText, font: values.font(.caption1), color: color, lines: 1), share: 1)
+    }
+    if !warning, let online = context.isHostOnline {
+      line.append(
+        contentIcon(
+          online ? "circle.fill" : "circle", size: 6,
+          color: online ? Theme.success.resolve(in: values) : .secondaryText))
+    }
+    let popover = PullRequestPopover()
+    let badge = PressableContent(line, label: "Runs on \(summary)", in: values) { [weak line] in
+      guard let line else { return }
+      if popover.isShown {
+        popover.close()
+        return
+      }
+      let body = ExecutionContextDetails(
+        context: context, hostActions: hostActions(popover, in: values)
+      )
+      .makeView(in: values)
+      let height = min(520, body.contentSizeThatFits(width: 340).height)
+      popover.present(
+        NativeScrollPane(content: body, maximumHeight: height),
+        size: .init(width: 340, height: height), from: line, compact: true, in: values)
+    }
+    badge.button.identify("composer-context")
+    badge.button.explain(context.unavailableReason ?? "Where this runs: \(summary)")
+    if isPresented {
+      badge.attachmentDidChange = { [weak badge] attached in
+        guard attached else { return }
+        Task { @MainActor [weak badge] in
+          guard let badge, badge.contentIsAttached, !popover.isShown else { return }
+          badge.button.invoke()
         }
       }
-      .contentShape(Rectangle())
     }
-    .buttonStyle(.borderless)
-    .foregroundStyle(
-      context.unavailableReason == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(Theme.warning)
-    )
-    .help(context.unavailableReason ?? "Where this runs: \(summary)")
-    .accessibilityLabel("Runs on \(summary)")
-    .accessibilityValue(
-      context.unavailableReason ?? (context.isHostOnline == false ? "Host offline" : "")
-    )
-    .accessibilityHint("Shows the server, host, sandbox and directory")
-    .accessibilityIdentifier("composer-context")
-    .popover(isPresented: $isPresented, arrowEdge: .bottom) {
-      ExecutionContextDetails(context: context, hostActions: hostActions)
-        .presentationCompactAdaptation(.popover)
-    }
-    .sheet(isPresented: $isSwitching) {
-      if let route = liveness.switchHost {
-        HostMoveSheet(kind: route.kind, actions: route.actions) { isSwitching = false }
-      }
-    }
+    return badge
   }
 }
 
-/// What the context details offer for the session's host.
 struct ExecutionHostActions {
   /// Opens the reconnect sheet.
   var reconnect: (@MainActor () -> Void)?
@@ -123,65 +134,57 @@ struct ExecutionHostActions {
 }
 
 /// A host status dot: filled when online, hollow when not.
-private struct StatusDot: View {
-  let isOnline: Bool
 
-  var body: some View {
-    Circle()
-      .fill(isOnline ? AnyShapeStyle(Theme.success) : AnyShapeStyle(.clear))
-      .overlay { Circle().strokeBorder(.secondary, lineWidth: isOnline ? 0 : 1) }
-      .frame(width: 6, height: 6)
-      .accessibilityHidden(true)
-  }
-}
-
-/// The context row's popover: every part of where the session runs, labelled.
-struct ExecutionContextDetails: View {
+struct ExecutionContextDetails {
   let context: ExecutionContext
   var hostActions = ExecutionHostActions()
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
-      if let reason = context.unavailableReason {
-        Label {
-          Text(reason).fixedSize(horizontal: false, vertical: true)
-        } icon: {
-          Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning)
-        }
-        .font(.callout)
-        .accessibilityIdentifier("composer-context-unavailable")
-      }
-      Grid(
-        alignment: .leadingFirstTextBaseline, horizontalSpacing: Theme.Spacing.medium,
-        verticalSpacing: Theme.Spacing.small
-      ) {
-        row("Agent", context.agent)
-        row("Server", context.server)
-        row("Host", hostLine)
-        row("Sandbox", context.sandbox)
-        row("Directory", context.directory, monospaced: true)
-        row("Branch", context.branch, monospaced: true)
-      }
-      if hostActions.reconnect != nil || hostActions.switchHost != nil {
-        Divider()
-        HStack(spacing: Theme.Spacing.small) {
-          if let reconnect = hostActions.reconnect {
-            Button("Reconnect Host", systemImage: "arrow.clockwise", action: reconnect)
-              .accessibilityIdentifier("composer-context-reconnect")
-          }
-          if let switchHost = hostActions.switchHost {
-            Button("Switch Host\u{2026}", systemImage: "arrow.left.arrow.right", action: switchHost)
-              .accessibilityIdentifier("composer-context-switch-host")
-          }
-        }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
-      }
+  func makeView(in values: NativeViewContext) -> NativeView {
+    let column = NativeStack(spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.large))
+    if let reason = context.unavailableReason {
+      column.append(
+        contentCaption(
+          reason, symbol: "exclamationmark.triangle.fill", in: values,
+          color: Theme.warning.resolve(in: values)
+        ).named("composer-context-unavailable"))
     }
-    .padding(Theme.Spacing.large)
-    .frame(minWidth: 260, idealWidth: 320, maxWidth: 420, alignment: .leading)
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("composer-context-details")
+    let font = values.font(.callout)
+    let code = NativeFont.monospacedSystemFont(ofSize: font.pointSize, weight: .regular)
+    let lines = [
+      ("Agent", context.agent), ("Server", context.server), ("Host", hostLine),
+      ("Sandbox", context.sandbox), ("Directory", context.directory), ("Branch", context.branch),
+    ]
+    let width = lines.map { contentLabel($0.0, font: font).contentSizeThatFits().width }.max() ?? 0
+    for (name, text) in lines {
+      let row = NativeStack(.horizontal, spacing: Theme.Spacing.medium, alignment: .start)
+      row.append(contentLabel(name, font: font, color: .secondaryText), fixed: width)
+      let monospaced = name == "Directory" || name == "Branch"
+      row.append(
+        contentLabel(
+          text ?? "Not reported", font: monospaced && text != nil ? code : font,
+          color: text == nil ? .secondaryText : .primaryText, lines: 3, selectable: true), share: 1)
+      column.append(row)
+    }
+    if hostActions.reconnect != nil || hostActions.switchHost != nil {
+      column.append(contentDivider())
+      let actions = FlowLayout(spacing: Theme.Spacing.small, views: [])
+      if let reconnect = hostActions.reconnect {
+        actions.addSubview(
+          ContentAction(
+            "Reconnect Host", symbol: "arrow.clockwise", in: values,
+            action: reconnect
+          ).named("composer-context-reconnect"))
+      }
+      if let switchHost = hostActions.switchHost {
+        actions.addSubview(
+          ContentAction(
+            "Switch Host…", symbol: "arrow.left.arrow.right", in: values,
+            action: switchHost
+          ).named("composer-context-switch-host"))
+      }
+      column.append(actions)
+    }
+    return column.named("composer-context-details")
   }
 
   private var hostLine: String? {
@@ -190,22 +193,6 @@ struct ExecutionContextDetails: View {
     case true?: return "\(host) \u{00B7} online"
     case false?: return "\(host) \u{00B7} offline"
     case nil: return host
-    }
-  }
-
-  @ViewBuilder
-  private func row(_ title: String, _ value: String?, monospaced: Bool = false) -> some View {
-    GridRow {
-      Text(title)
-        .font(.callout)
-        .foregroundStyle(.secondary)
-        .gridColumnAlignment(.trailing)
-      Text(value ?? "Not reported")
-        .font(monospaced && value != nil ? .callout.monospaced() : .callout)
-        .foregroundStyle(value == nil ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.primary))
-        .textSelection(.enabled)
-        .lineLimit(3)
-        .truncationMode(.middle)
     }
   }
 }

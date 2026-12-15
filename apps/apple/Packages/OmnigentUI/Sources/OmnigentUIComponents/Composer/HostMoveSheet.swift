@@ -1,33 +1,36 @@
-import SwiftUI
+import Foundation
+import Observation
+import OmnigentPlatform
 
-/// Switch Host (move a session whose host is gone to another online machine, or into a new
-/// sandbox) and Resume on a Machine (start a session bound to no host), as the web's
-/// `SwitchHostDialog` and `ResumeWithDirectoryDialog`: a host and a directory on it (or a
-/// sandbox and the repository it clones), and for Resume an optional worktree.
-struct HostMoveSheet: View {
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+@Observable final class HostMoveSheet {
   let kind: HostMoveKind
   let actions: HostMoveActions
   let close: @MainActor () -> Void
 
   /// Empty until the hosts load.
-  @State private var hosts: [HostMoveTarget] = []
-  @State private var hostsLoaded = false
-  @State private var loadError: String?
-  @State private var hostID: String?
-  @State private var workspace = ""
-  @State private var home: String?
-  @State private var edited = false
-  @State private var branch = ""
-  @State private var baseBranch = ""
-  @State private var isBrowsing = false
-  @State private var isSubmitting = false
-  @State private var error: String?
+  private var hosts: [HostMoveTarget] = []
+  private var hostsLoaded = false
+  private var loadError: String?
+  private var hostID: String?
+  private var workspace = ""
+  private var home: String?
+  private var edited = false
+  private var branch = ""
+  private var baseBranch = ""
+  private var isSubmitting = false
+  private var error: String?
   /// A switch released the old host and did not start on the new one.
-  @State private var stranded = false
+  private var stranded = false
   /// The sandbox request after the release failed, so the move isn't confirmed.
-  @State private var unconfirmed = false
-  @State private var repository = ""
-  @State private var sandboxBranch = ""
+  private var unconfirmed = false
+  private var repository = ""
+  private var sandboxBranch = ""
 
   private var isSwitch: Bool {
     if case .switchHost = kind { return true }
@@ -49,160 +52,176 @@ struct HostMoveSheet: View {
     actions.sandboxProblem(repository, sandboxBranch)
   }
 
-  var body: some View {
-    NavigationStack {
-      Form {
-        Section {
-          Text(
-            HostMoveRules.description(
-              kind, offersSandbox: targets.contains { $0.sandboxProvider != nil })
-          )
-          .fixedSize(horizontal: false, vertical: true)
+  init(kind: HostMoveKind, actions: HostMoveActions, close: @escaping @MainActor () -> Void) {
+    self.kind = kind
+    self.actions = actions
+    self.close = close
+  }
+
+  private static func title(_ kind: HostMoveKind) -> String {
+    if case .switchHost = kind { return "Switch Host" }
+    return "Resume on a Machine"
+  }
+
+  static func present(_ kind: HostMoveKind, actions: HostMoveActions, in context: NativeViewContext)
+  {
+    context.presentSheet(
+      title(kind), size: .init(width: 540, height: 540), showsDone: false,
+      content: { sheet in
+        HostMoveSheet(kind: kind, actions: actions, close: sheet.dismiss).makeView(in: sheet)
+      })
+  }
+
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let page = PageSheet(
+      Self.title(kind), action: isSwitch ? "Switch Host" : "Start Session",
+      identifier: isSwitch ? "switch-host-button" : "resume-dir-bind-button", in: context,
+      cancel: close
+    ) {
+      Task { await self.submit() }
+    }
+    page.fields.append(
+      ContentLoad(LoadingCaptionView(title: "Loading your machines…")) { [self] present in
+        if !hostsLoaded { await loadHosts() }
+        guard !Task.isCancelled else { return }
+        if let loadError {
+          present(
+            contentCaption(
+              loadError, symbol: "exclamationmark.triangle.fill", in: context,
+              color: Theme.failure.resolve(in: context)))
+          return
         }
-        content
-      }
-      .formStyle(.grouped)
-      .disabled(isSubmitting)
-      .navigationTitle(isSwitch ? "Switch Host" : "Resume on a Machine")
-      #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-      #endif
-      .toolbar { toolbar }
+        present(
+          ObservedContent(
+            reading: { self.isSubmitting },
+            render: { busy in
+              self.fields(in: context.setting(\.isEnabled, !busy))
+            }))
+      })
+    page.validate { [self] in
+      .init(
+        enabled: hostID != nil && !targets.isEmpty
+          && (sandboxProvider == nil ? resolved != nil : sandboxProblem == nil), busy: isSubmitting)
     }
-    #if os(macOS)
-      .frame(minWidth: 480, minHeight: 360)
-    #endif
-    .task { await loadHosts() }
-    .onChange(of: hostID) { previous, _ in hostChanged(from: previous) }
-    .accessibilityIdentifier(isSwitch ? "switch-host-sheet" : "resume-dir-sheet")
+    return page.named(isSwitch ? "switch-host-sheet" : "resume-dir-sheet")
   }
 
-  @ViewBuilder private var content: some View {
-    if let loadError {
-      Label(loadError, systemImage: "exclamationmark.triangle.fill")
-        .foregroundStyle(Theme.failure)
-    } else if !hostsLoaded {
-      HStack {
-        ProgressView().controlSize(.small)
-        Text("Loading your machines\u{2026}").foregroundStyle(.secondary)
-      }
-    } else if targets.isEmpty {
-      Text(HostMoveRules.noTargets(kind)).foregroundStyle(.secondary)
-        .accessibilityIdentifier(isSwitch ? "switch-host-no-targets" : "resume-dir-no-hosts")
-    } else {
-      hostPicker
-      if sandboxProvider != nil {
-        HostMoveSandboxSection(
-          repository: $repository, branch: $sandboxBranch, problem: sandboxProblem)
-      } else {
-        directorySection
-      }
-      if !isSwitch { HostMoveWorktreeSection(branch: $branch, baseBranch: $baseBranch) }
-      if let error {
-        HostMoveErrorSection(error: error, stranded: stranded, unconfirmed: unconfirmed)
-      }
+  private func fields(in context: NativeViewContext) -> NativeView {
+    let stack = NativeStack(spacing: Theme.Spacing.large)
+    stack.append(
+      context.formDetail(
+        HostMoveRules.description(
+          kind, offersSandbox: targets.contains { $0.sandboxProvider != nil })))
+    if targets.isEmpty {
+      stack.append(
+        context.formDetail(HostMoveRules.noTargets(kind))
+          .named(isSwitch ? "switch-host-no-targets" : "resume-dir-no-hosts"))
+      return stack
     }
-  }
-
-  /// New sandboxes first, then the hosts, as the web's list.
-  private var hostPicker: some View {
-    Picker("Host", selection: $hostID) {
-      let sandboxes = targets.filter { $0.sandboxProvider != nil }
-      if !sandboxes.isEmpty {
-        Section {
-          ForEach(sandboxes) { sandbox in
-            Label(sandbox.name, systemImage: "cloud").tag(Optional(sandbox.id))
+    let selection = NativeValue(get: { self.hostID }, set: { self.selectHost($0) })
+    let ordered =
+      targets.filter { $0.sandboxProvider != nil } + targets.filter { $0.sandboxProvider == nil }
+    stack.append(
+      context.formChoice(
+        "Host", selection: selection,
+        options: ordered.map { (Optional($0.id), $0.name) },
+        identifier: isSwitch ? "switch-host-select" : "resume-dir-host-select"))
+    stack.append(
+      ObservedContent(
+        reading: { self.sandboxProvider != nil },
+        render: { sandbox in
+          if sandbox {
+            return HostMoveSandboxSection(
+              repository: self.binding(\.repository),
+              branch: self.binding(\.sandboxBranch), problem: { self.sandboxProblem }
+            ).makeView(in: context)
           }
-        }
-      }
-      Section {
-        ForEach(targets.filter { $0.sandboxProvider == nil }) { host in
-          Text(host.name).tag(Optional(host.id))
-        }
-      }
+          return self.directory(in: context)
+        }))
+    if !isSwitch {
+      stack.append(
+        HostMoveWorktreeSection(branch: binding(\.branch), baseBranch: binding(\.baseBranch))
+          .makeView(in: context))
     }
-    .accessibilityIdentifier(isSwitch ? "switch-host-select" : "resume-dir-host-select")
+    stack.append(
+      ObservedContent { [self] in
+        guard let error else { return nil }
+        return HostMoveErrorSection(error: error, stranded: stranded, unconfirmed: unconfirmed)
+          .makeView(in: context)
+      })
+    return stack
   }
 
-  private var directorySection: some View {
-    Section {
-      HStack {
-        TextField(
-          "Working directory",
-          text: Binding(
-            get: { workspace },
-            set: {
-              // Focusing the field writes its text back unchanged, which isn't an edit.
-              guard $0 != workspace else { return }
-              edited = true
-              workspace = $0
-            }),
-          prompt: Text("/path/on/the/host")
-        )
-        .font(Theme.codeFont)
-        .autocorrectionDisabled()
-        // The section header names the field.
-        .labelsHidden()
-        .accessibilityIdentifier("host-move-directory")
-        Button("Browse Folders\u{2026}", systemImage: "folder") { isBrowsing = true }
-          .labelStyle(.iconOnly)
-          .help("Browse the host's folders")
-          .disabled(hostID == nil)
-          .accessibilityIdentifier("host-move-browse")
-      }
-      .sheet(isPresented: $isBrowsing) { folderBrowser }
-    } header: {
-      Text("Working directory")
-    } footer: {
-      if isSwitch {
-        Label(
-          "Files don\u{2019}t move across hosts. Anything uncommitted stays on the old machine, "
+  private func binding(_ path: ReferenceWritableKeyPath<HostMoveSheet, String>) -> NativeValue<
+    String
+  > {
+    NativeValue(get: { self[keyPath: path] }, set: { self[keyPath: path] = $0 })
+  }
+
+  private func directory(in context: NativeViewContext) -> NativeView {
+    let row = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
+    let text = NativeValue(
+      get: { self.workspace },
+      set: { value in
+        guard value != self.workspace else { return }
+        self.edited = true
+        self.workspace = value
+      })
+    row.append(
+      hostMoveField("/path/on/the/host", text: text, in: context)
+        .named("host-move-directory"), share: 1)
+    row.append(
+      ObservedContent(
+        reading: { self.hostID },
+        render: { id in
+          ContentAction(
+            "Browse Folders…", symbol: "folder", iconOnly: true,
+            in: context.setting(\.isEnabled, context.isEnabled && id != nil)
+          ) {
+            guard let id else { return }
+            context.presentSheet(
+              "Browse Folders", size: .init(width: 520, height: 520), showsDone: false
+            ) { sheet in
+              FolderBrowserView(
+                initialPath: self.resolved,
+                load: { path in await self.actions.browse(id, path) },
+                choose: { path in
+                  self.edited = true
+                  self.workspace = path
+                  sheet.dismiss()
+                }, cancel: sheet.dismiss
+              ).makeView(in: sheet)
+            }
+          }.named("host-move-browse")
+        }))
+    let section = context.formSection("Working directory", views: [row])
+    if isSwitch {
+      section.append(
+        contentCaption(
+          "Files don’t move across hosts. Anything uncommitted stays on the old machine, "
             + "and the agent picks up in this directory instead.",
-          systemImage: "exclamationmark.triangle"
-        )
-        .foregroundStyle(Theme.warning)
-        .accessibilityIdentifier("switch-host-warning")
-      }
+          symbol: "exclamationmark.triangle",
+          in: context, color: Theme.warning.resolve(in: context)
+        ).named("switch-host-warning"))
     }
+    return section
   }
 
-  @ViewBuilder private var folderBrowser: some View {
-    if let hostID {
-      FolderBrowserView(
-        initialPath: resolved,
-        load: { path in await actions.browse(hostID, path) },
-        choose: { path in
-          edited = true
-          workspace = path
-          isBrowsing = false
-        },
-        cancel: { isBrowsing = false })
-    }
-  }
+}
 
-  @ToolbarContentBuilder private var toolbar: some ToolbarContent {
-    ToolbarItem(placement: .cancellationAction) {
-      // A move can't be called back once sent, and the spinner slides this under the pointer.
-      Button("Cancel", action: close).disabled(isSubmitting)
-    }
-    ToolbarItemGroup(placement: .confirmationAction) {
-      if isSubmitting { ProgressView().controlSize(.small) }
-      confirmButton
-    }
-  }
-
-  private var confirmButton: some View {
-    Button(isSwitch ? "Switch Host" : "Start Session") { Task { await submit() } }
-      .primaryActionStyle()
-      .disabled(
-        hostID == nil || isSubmitting || targets.isEmpty
-          || (sandboxProvider == nil ? resolved == nil : sandboxProblem != nil)
-      )
-      .accessibilityIdentifier(isSwitch ? "switch-host-button" : "resume-dir-bind-button")
+extension HostMoveSheet {
+  private func selectHost(_ next: String?) {
+    guard hostID != next else { return }
+    let previous = hostID
+    hostID = next
+    hostChanged(from: previous)
   }
 
   private func loadHosts() async {
-    switch await actions.loadHosts() {
+    let result = await actions.loadHosts()
+    guard !Task.isCancelled else { return }
+    loadError = nil
+    switch result {
     case .success(let loaded):
       hosts = loaded
       hostsLoaded = true
@@ -210,7 +229,7 @@ struct HostMoveSheet: View {
         workspace = prefill
         edited = true
       }
-      hostID = HostMoveRules.defaultHost(targets, kind: kind)
+      selectHost(HostMoveRules.defaultHost(targets, kind: kind))
     case .failure(let failure):
       loadError = failure.message
     }
@@ -235,7 +254,9 @@ struct HostMoveSheet: View {
   }
 
   private func submit() async {
-    guard let hostID else { return }
+    guard !isSubmitting, let hostID, targets.contains(where: { $0.id == hostID }),
+      sandboxProvider == nil || sandboxProblem == nil
+    else { return }
     var choice: HostMoveChoice
     if let sandboxProvider {
       choice = HostMoveChoice(hostID: hostID, workspace: "")

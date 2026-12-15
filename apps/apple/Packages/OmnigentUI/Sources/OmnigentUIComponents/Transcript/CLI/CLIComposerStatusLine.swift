@@ -1,251 +1,171 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
 
-/// The line under the CLI composer: `model effort · host · ~/dir · branch · mode`, then on the right
-/// what the chat composer's row shows beside its controls (plan mode, background tasks,
-/// sub-agents, goal, pull request, context use) and the warning count. Menus draw as text.
-struct CLIStatusLine: View {
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+struct CLIStatusLine {
   let state: ComposerViewState
   let actions: ComposerActions
   let warnings: [String]
-  @Binding var showsWarnings: Bool
-  @Environment(\.cliPalette) private var palette
-  @Environment(\.composerLayoutStyle) private var layout
-  @Environment(\.layoutWidth) private var layoutWidth
-  @Environment(\.showsModelInSessionToolbar) private var toolbarModel
-  @Environment(\.showsApprovalsInSessionToolbar) private var toolbarApprovals
+  @NativeValue var showsWarnings: Bool
 
-  var body: some View {
-    // A phone puts the indicators on their own line rather than truncating the status away.
-    VStack(alignment: .leading, spacing: Theme.Spacing.extraSmall) {
-      if let goal = state.tray?.indicators.goal {
-        ComposerGoalButton(goal: goal, open: actions.extras.indicators.openGoal).buttonStyle(.plain)
-      }
-      statusRow
-      if layoutWidth == .compact {
-        CLIStatusIndicators(state: state, actions: actions)
-      }
-    }
-    .cliFont()
-    .lineLimit(1)
-    .foregroundStyle(palette.dim.color)
+  func makeView(in context: NativeViewContext) -> ComposerStatus {
+    let controls = ComposerStatus(.cli)
+    update(controls, in: context)
+    return controls
   }
 
-  private var statusRow: some View {
-    HStack(alignment: .firstTextBaseline, spacing: 0) {
-      // One row whose texts truncate (the branch first, the folder down to its name, the model
-      // never). No ViewThatFits: measuring several copies of the menus keeps UIKit relaying out
-      // on iPhone.
-      leading
-      Spacer(minLength: Theme.Spacing.medium)
-      if layoutWidth != .compact {
-        CLIStatusIndicators(state: state, actions: actions).layoutPriority(4)
-      }
-      if !warnings.isEmpty {
-        Button {
-          showsWarnings.toggle()
-        } label: {
-          Text(verbatim: "\u{26A0} \(warnings.count) warning\(warnings.count == 1 ? "" : "s")")
-            .foregroundStyle(palette.heading.color)
-        }
-        .buttonStyle(.plain)
-        .popover(isPresented: $showsWarnings) {
-          VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-            ForEach(warnings, id: \.self) { Text($0).fixedSize(horizontal: false, vertical: true) }
-          }
-          .padding()
-          .frame(maxWidth: 360)
-        }
-        .accessibilityIdentifier("composer-warnings")
-      }
+  func update(_ controls: ComposerStatus, in context: NativeViewContext) {
+    controls.apply(
+      state, actions: actions, in: context, isEditable: state.availability.reason == nil,
+      warnings: warnings
+    ) {
+      row(controls, in: context)
     }
   }
 
-  private var leading: some View {
-    let configuration = toolbarModel ? nil : state.configuration
-    let hasContext =
-      configuration != nil || state.hosts?.isLocked == false || state.context?.host != nil
-    let directory =
-      layoutWidth == .regular ? state.tray?.directory ?? state.context?.directory : nil
-    let branch = state.tray?.branch ?? state.context?.branch
-    return HStack(alignment: .firstTextBaseline, spacing: 0) {
-      if let configuration {
-        CLIModelMenu(configuration: configuration, actions: actions)
-          .disabled(state.isReadOnly || state.availability.reason != nil)
-          .layoutPriority(3)
+  private func row(_ controls: ComposerStatus, in context: NativeViewContext) -> NativeView {
+    let status = NativeStack(spacing: Theme.Spacing.extraSmall)
+    if state.tray?.indicators.goal != nil { status.append(controls.goal) }
+    let line = NativeStack(.horizontal, spacing: Theme.Spacing.medium)
+    line.append(leading(controls, in: context), share: 1)
+    let counters = indicators(controls, in: context)
+    if context.layoutWidth != .compact, let counters { line.append(counters) }
+    if !warnings.isEmpty { line.append(warningsButton(in: context)) }
+    status.append(line)
+    if context.layoutWidth == .compact, let counters { status.append(counters) }
+    return status
+  }
+
+  private func warningsButton(in context: NativeViewContext) -> NativeView {
+    let label = "⚠ \(warnings.count) warning\(warnings.count == 1 ? "" : "s")"
+    let text = contentLabel(
+      label, font: context.cliFont(), color: context.cliPalette.heading.color, lines: 1)
+    let popup = PullRequestPopover()
+    let show = { [weak text] in
+      guard let text, text.contentIsAttached, !popup.isShown else { return }
+      let stack = NativeStack(spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.large))
+      for warning in warnings { stack.append(contentLabel(warning, font: context.font(.body))) }
+      stack.attachmentDidChange = { if !$0 { showsWarnings = false } }
+      let size = CGSize(width: 360, height: min(440, stack.contentSizeThatFits(width: 360).height))
+      popup.present(
+        NativeScrollPane(content: stack, maximumHeight: size.height), size: size, from: text,
+        in: context)
+    }
+    let trigger = PressableContent(text, label: label, in: context) {
+      if popup.isShown {
+        popup.close()
+      } else {
+        showsWarnings = true
+        show()
       }
-      if let hosts = state.hosts, !hosts.isLocked {
-        if configuration != nil { separator }
-        HostChip(hosts: hosts, actions: actions.extras, showsName: layoutWidth != .compact)
-          .disabled(state.isReadOnly)
-      } else if let context = state.context, context.host != nil {
-        if configuration != nil { separator }
+    }
+    trigger.button.identify("composer-warnings")
+    trigger.attachmentDidChange = { attached in
+      if attached && showsWarnings { Task { @MainActor in show() } }
+    }
+    return trigger
+  }
+
+  private func leading(_ controls: ComposerStatus, in context: NativeViewContext) -> NativeView {
+    let actions = controls.menus.forwarded
+    let palette = context.cliPalette
+    let compact = context.layoutWidth == .compact
+    let row = NativeStack(.horizontal)
+    let font = context.cliFont()
+    func append(_ view: NativeView, share: CGFloat = 0) {
+      if !row.subviews.isEmpty {
+        row.append(contentLabel(" · ", font: font, color: palette.dim.color, lines: 1))
+      }
+      row.append(view, share: share)
+    }
+    if !context.showsModelInSessionToolbar, state.configuration != nil { append(controls.model) }
+    if let hosts = state.hosts, !hosts.isLocked {
+      append(
+        HostChip(hosts: hosts, actions: actions.extras, showsName: !compact)
+          .makeView(in: context.setting(\.isEnabled, !state.isReadOnly)))
+    } else if let info = state.context, info.host != nil {
+      append(
         ExecutionContextRow(
-          context: context,
-          liveness: state.isReadOnly ? SessionLivenessActions() : actions.extras.liveness,
-          labelStyle: .host(showsName: layoutWidth != .compact))
-      }
-      if let directory {
-        if hasContext { separator }
-        CLIDirectoryText(directory: directory).foregroundStyle(palette.code.color)
-      }
-      if let branch {
-        if hasContext || directory != nil { separator }
-        Text(verbatim: branch).foregroundStyle(palette.link.color).layoutPriority(1)
-      }
-      if !toolbarApprovals, let modes = state.approvalModes, let mode = modes.selected {
-        if hasContext || directory != nil || branch != nil { separator }
-        CLIApprovalModeMenu(modes: modes, mode: mode, select: actions.extras.selectApprovalMode)
-          .layoutPriority(2)
-      }
-      if state.isRunning, layout == .card {
-        separator
-        Text(verbatim: "esc to interrupt")
-      }
+          context: info,
+          bindings: state.isReadOnly ? nil : controls.menus,
+          labelStyle: .host(showsName: !compact)
+        ).makeView(in: context))
     }
+    if !compact, let directory = state.tray?.directory ?? state.context?.directory {
+      let path = contentLabel(directory, font: font, color: palette.code.color, lines: 1)
+      path.lineBreakMode = .byTruncatingHead
+      path.explain(directory)
+      append(path, share: 2)
+    }
+    if let branch = state.tray?.branch ?? state.context?.branch {
+      append(contentLabel(branch, font: font, color: palette.link.color, lines: 1), share: 1)
+    }
+    if !context.showsApprovalsInSessionToolbar, state.approvalModes?.selected != nil {
+      append(controls.approvals)
+    }
+    if state.isRunning && context.composerLayoutStyle == .card {
+      append(contentLabel("esc to interrupt", font: font, color: palette.dim.color, lines: 1))
+    }
+    return row
   }
 
-  private var separator: some View {
-    Text(verbatim: " \u{00B7} ").fixedSize().accessibilityHidden(true)
+  #if os(iOS)
+    static func model(_ menu: ConfigurationMenu, in context: NativeViewContext) -> NativeView {
+      let configuration = menu.configuration
+      let values = context.setting(\.isEnabled, context.isEnabled && !configuration.isApplying)
+      let title = [configuration.modelTitle, configuration.effortTitle?.lowercased()]
+        .compactMap { $0 }.joined(separator: " ")
+      let text = contentLabel(
+        title, font: values.cliFont(), color: values.cliPalette.strong.color, lines: 1)
+      let button = contentMenu(
+        "Agent, model and effort, \(configuration.title)", symbol: nil,
+        in: values
+      ) { menu.menuContent }
+      return ComposerMenuFace(text, trigger: button.named("composer-configuration"))
+    }
+  #endif
+
+  private func indicators(_ controls: ComposerStatus, in context: NativeViewContext) -> NativeView?
+  {
+    var tray = state.tray ?? ComposerTray()
+    tray.indicators.goal = nil
+    let palette = context.cliPalette
+    let items = FlowLayout(spacing: Theme.Spacing.medium)
+    if actions.extras.isPlanOn && state.purpose == .session {
+      let badge = contentLabel(
+        "plan mode", font: context.cliFont(), color: palette.heading.color, lines: 1)
+      badge.explain("The agent plans and asks before making changes")
+      items.addSubview(badge.named("composer-plan-mode"))
+    }
+    if !tray.indicators.isEmpty { items.addSubview(controls.indicators) }
+    if tray.pullRequest != nil { items.addSubview(controls.requests) }
+    if tray.contextFraction != nil { items.addSubview(controls.usage) }
+    return items.subviews.isEmpty ? nil : items
+  }
+
+  static func contextUsage(_ fraction: Double, in context: NativeViewContext) -> NativeView {
+    let palette = context.cliPalette
+    let percent = Int((fraction * 100).rounded())
+    let usage = contentLabel(
+      "\(percent)% context", font: context.cliFont(),
+      color: fraction > 0.85 ? palette.needsYou.color : palette.dim.color, lines: 1)
+    usage.explain("Context used: \(percent)% of the context window")
+    usage.describeContent("Context used, \(percent) percent")
+    return usage.named("composer-context-usage")
   }
 }
 
-/// The working directory, truncated at its head but never narrower than its last component, as
-/// the web's folder chip shows the folder's name: the branch and the goal give way first.
-struct CLIDirectoryText: View {
-  let directory: String
-
-  /// The shortest form shown: "…/name", the name capped at 24 characters.
+enum CLIDirectoryText {
   static func minimumText(_ directory: String) -> String {
     let name =
       directory.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last
       .map(String.init) ?? directory
     let shown = name.count > 24 ? "\u{2026}" + name.suffix(23) : name
     return shown == directory ? shown : "\u{2026}/" + shown
-  }
-
-  var body: some View {
-    // The hidden copy sets the minimum width; the visible text fills whatever it is given.
-    ZStack(alignment: .leading) {
-      Text(verbatim: Self.minimumText(directory)).fixedSize().hidden()
-      Text(verbatim: directory).truncationMode(.head)
-    }
-  }
-}
-
-/// The chat composer's task indicators, pull request and context use, as status-line items.
-private struct CLIStatusIndicators: View {
-  let state: ComposerViewState
-  let actions: ComposerActions
-  @Environment(\.cliPalette) private var palette
-
-  private var showsPlan: Bool { actions.extras.isPlanOn && state.purpose == .session }
-
-  var body: some View {
-    let tray = statusTray
-    if showsPlan || !tray.indicators.isEmpty || tray.pullRequest != nil
-      || tray.contextFraction != nil
-    {
-      items(tray)
-    }
-  }
-
-  private var statusTray: ComposerTray {
-    var tray = state.tray ?? ComposerTray()
-    tray.indicators.goal = nil
-    return tray
-  }
-
-  private func items(_ tray: ComposerTray) -> some View {
-    HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.medium) {
-      if showsPlan {
-        Text(verbatim: "plan mode").foregroundStyle(palette.heading.color)
-          .help("The agent plans and asks before making changes")
-          .accessibilityIdentifier("composer-plan-mode")
-      }
-      if !tray.indicators.isEmpty {
-        ComposerIndicatorsView(indicators: tray.indicators, actions: actions.extras.indicators)
-          .buttonStyle(.plain)
-          .menuStyle(.button)
-      }
-      if let pullRequest = tray.pullRequest {
-        ComposerPullRequestChip(
-          label: pullRequest, status: tray.pullRequestStatus, preview: tray.pullRequestPreview,
-          open: actions.extras.indicators.openPullRequests,
-          openOne: actions.extras.indicators.openPullRequest
-        )
-        .buttonStyle(.plain)
-      }
-      if let fraction = tray.contextFraction {
-        let percent = Int((fraction * 100).rounded())
-        Text(verbatim: "\(percent)% context")
-          .foregroundStyle(fraction > 0.85 ? palette.needsYou.color : palette.dim.color)
-          .help("Context used: \(percent)% of the context window")
-          .accessibilityLabel("Context used")
-          .accessibilityValue("\(percent) percent")
-          .accessibilityIdentifier("composer-context-usage")
-      }
-    }
-    .fixedSize()
-    .padding(.trailing, Theme.Spacing.medium)
-  }
-}
-
-/// The model and effort as status-line text that opens the shared agent configuration menu.
-private struct CLIModelMenu: View {
-  let configuration: ComposerConfiguration
-  let actions: ComposerActions
-  @Environment(\.cliPalette) private var palette
-
-  #if os(macOS)
-    private let size = CLIFontSize()
-  #endif
-
-  var body: some View {
-    #if os(macOS)
-      MacConfigurationMenu(
-        menu: ConfigurationMenu(configuration: configuration, actions: actions),
-        style: .statusLine(points: size.points)
-      ).fixedSize()
-        .disabled(configuration.isApplying)
-    #else
-      Menu {
-        ConfigurationMenu(configuration: configuration, actions: actions).menuContent
-      } label: {
-        Text(
-          verbatim: [configuration.modelTitle, configuration.effortTitle?.lowercased()]
-            .compactMap(\.self).joined(separator: " ")
-        )
-        .foregroundStyle(palette.strong.color)
-      }
-      .menuStyle(.button)
-      .buttonStyle(.plain)
-      .menuIndicator(.hidden)
-      .fixedSize()
-      .disabled(configuration.isApplying)
-      .help("Agent, model and effort: \(configuration.title)")
-      .accessibilityLabel("Agent, model and effort, \(configuration.title)")
-      .accessibilityIdentifier("composer-configuration")
-    #endif
-  }
-
-}
-
-/// The approval mode as status-line text that opens the mode picker (touch has no ⇧Tab).
-private struct CLIApprovalModeMenu: View {
-  let modes: ApprovalModes
-  let mode: ApprovalModeOption
-  let select: (@MainActor (ApprovalModeOption) -> Void)?
-  @Environment(\.cliPalette) private var palette
-  private var fontSize = CLIFontSize()
-
-  var body: some View {
-    if let select {
-      NativeApprovalMenu(modes: modes, style: .statusLine(points: fontSize.points), select: select)
-        .fixedSize()
-    } else {
-      Text(verbatim: mode.label)
-        .foregroundStyle(mode.risk == .fullAccess ? palette.needsYou.color : palette.dim.color)
-        .fixedSize()
-    }
   }
 }

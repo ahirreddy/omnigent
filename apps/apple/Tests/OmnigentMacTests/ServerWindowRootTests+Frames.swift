@@ -1,6 +1,5 @@
 import AppKit
 import OmnigentViewTesting
-import SwiftUI
 import Testing
 
 @testable import OmnigentDesktop
@@ -19,10 +18,10 @@ extension ServerWindowRootTests {
     defer { NSWindow.removeFrame(usingName: name) }
     let registry = scratch.desktop.registry
     registry.frameAutosaveName = name
-    func workspace() -> OffscreenWindow<AnyView> {
+    func workspace() -> OffscreenWindow<NSView> {
       let id = WindowBinding(ServerWindowID(serverURL: nil))
       return OffscreenWindow(
-        AnyView(Host(binding: id, services: scratch.services)), styleMask: [.titled, .resizable])
+        id.view(services: scratch.services), styleMask: [.titled, .resizable])
     }
     let first = workspace()
     let second = workspace()
@@ -38,7 +37,7 @@ extension ServerWindowRootTests {
     let otherFrame = firstFrame.offsetBy(dx: 28, dy: 32)
     second.window.setFrame(otherFrame, display: false)
     let before = second.window.frame
-    first.host.rootView = AnyView(Color.clear)
+    first.host.subviews = []
     await first.settleTasks()
     first.window.close()
     try #require(try await waitFor { registry.frameOwner?.window === second.window })

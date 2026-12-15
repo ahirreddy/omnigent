@@ -1,4 +1,10 @@
-public import SwiftUI
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// A harness's startup command on a host, as the details show it.
 public struct HarnessStartupState: Equatable, Sendable {
@@ -161,11 +167,9 @@ public struct HarnessDetailActions {
 
 /// A harness's details on the selected host: its status, the warning with its fix, the
 /// credential with Switch Account or Reconfigure, and the read-only startup command.
-public struct HarnessDetailView: View {
+public struct HarnessDetailView: SettingsContent {
   private let state: HarnessDetailState
   private let actions: HarnessDetailActions
-  @State private var tab: HarnessCatalogState.Tab?
-  @State private var openPluginID: String?
 
   /// Creates the details.
   public init(state: HarnessDetailState, actions: HarnessDetailActions) {
@@ -173,160 +177,167 @@ public struct HarnessDetailView: View {
     self.actions = actions
   }
 
-  /// The details, as grouped form sections: with the MCP servers, Skills, Plugins and Settings
-  /// tabs where the harness lists them, as the web's harness page.
-  public var body: some View {
+  /// Builds a harness detail page with its available configuration actions.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    ContentFormHost(self) { input in
+      let route = Route()
+      let body = ObservedContent { input.value.page(route, in: context) }
+      return NativeScrollPane(content: NativeStack(insets: ContentInsets(16), views: [body]))
+    }
+  }
+
+  /// Refreshes harness details while preserving the current setup route.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? ContentFormHost<Self>)?.input.value = self
+  }
+
+  private struct Route {
+    let tab = NativeValue<HarnessCatalogState.Tab?>.local(nil)
+    let plugin = NativeValue<String?>.local(nil)
+    let servers = NativeValue.local(false)
+    let expanded = NativeValue.local(Set<String>())
+  }
+
+  private func page(_ route: Route, in context: NativeViewContext) -> NativeView {
     if let page = state.skillPage, let close = actions.closeSkill {
-      HarnessSkillPage(page: page, back: close)
-    } else if let catalog = state.catalog {
-      if let plugin = catalog.plugins.first(where: { $0.id == openPluginID }) {
-        HarnessPluginPage(
-          plugin: plugin, back: { openPluginID = nil }, openSkill: actions.openSkill)
-      } else {
-        let shown = tab ?? catalog.firstTab
-        header
-        HarnessCatalogTabs(catalog: catalog, tab: Binding(get: { shown }, set: { tab = $0 }))
-        if shown == .settings {
-          credential
-          startupSection
-        } else {
-          HarnessCatalogList(
+      return HarnessSkillPage(page: page, back: close).makeView(in: context)
+    }
+    if let plugin = state.catalog?.plugins.first(where: { $0.id == route.plugin.value }) {
+      return HarnessPluginPage(
+        plugin: plugin, back: { route.plugin.value = nil },
+        openSkill: actions.openSkill, showsServers: route.servers
+      ).makeView(in: context)
+    }
+    let column = NativeStack(spacing: 16)
+    column.append(header(in: context))
+    guard let catalog = state.catalog else {
+      column.append(settings(in: context))
+      return column
+    }
+    let tab = NativeValue(
+      get: { route.tab.value ?? catalog.firstTab }, set: { route.tab.value = $0 })
+    column.append(HarnessCatalogTabs(catalog: catalog, tab: tab).makeView(in: context))
+    column.append(
+      ObservedContent(
+        reading: { tab.value },
+        render: { shown in
+          if shown == .settings { return settings(in: context) }
+          return HarnessCatalogList(
             catalog: catalog, tab: shown, openSkill: actions.openSkill,
-            openPlugin: { openPluginID = $0.id }, probeServer: actions.probeServer,
-            setServerEnabled: actions.setServerEnabled)
-        }
-      }
-    } else {
-      header
-      credential
-      startupSection
-    }
+            openPlugin: {
+              route.servers.value = false
+              route.plugin.value = $0.id
+            },
+            probeServer: actions.probeServer, setServerEnabled: actions.setServerEnabled,
+            expanded: route.expanded
+          ).makeView(in: context)
+        }))
+    return column
   }
 
-  private var header: some View {
-    Section {
-      HStack(spacing: Theme.Spacing.medium) {
-        HarnessGlyph(harness: state.harness, size: 28)
-        VStack(alignment: .leading, spacing: 2) {
-          Text(state.name).font(.title3.weight(.semibold))
-          if let status = state.status {
-            Text(status)
-              .font(.caption)
-              .foregroundStyle(state.isReady ? Theme.success : Theme.warning)
-          }
-        }
-      }
-      LabeledContent("Machine", value: state.hostName)
-      if let notice = state.notice {
-        Label(notice, systemImage: "checkmark.circle.fill")
-          .foregroundStyle(Theme.success)
-          .accessibilityIdentifier("harness-detail-notice")
-      }
-      if let warning = state.warning {
-        HStack {
-          Label(warning.message, systemImage: "exclamationmark.triangle.fill")
-            .foregroundStyle(Theme.warning)
-          Spacer()
-          if let action = warning.action {
-            Button(action, action: actions.fixWarning)
-              .accessibilityIdentifier("harness-detail-fix")
-          }
-        }
-      }
-    } header: {
-      Button("Harnesses", systemImage: "chevron.left", action: actions.back)
-        .buttonStyle(.borderless)
-        .accessibilityIdentifier("harness-detail-back")
+  private func header(in context: NativeViewContext) -> NativeView {
+    let back = ContentAction(
+      "Harnesses", symbol: "chevron.backward", in: context, action: actions.back)
+    back.identify("harness-detail-back")
+    let title = NativeStack(spacing: 2, views: [context.formHeading(state.name)])
+    if let status = state.status {
+      title.append(context.formDetail(status, color: state.isReady ? .systemGreen : .systemOrange))
     }
+    let name = NativeStack(.horizontal, spacing: 10)
+    name.append(HarnessGlyph(harness: state.harness, size: 28).makeView(in: context))
+    name.append(title, share: 1)
+    let machine = ContentPair(
+      context.settingsCaption("Machine"), context.settingsCaption(state.hostName))
+    var rows: [NativeView] = [name, machine]
+    if let notice = state.notice {
+      let success = contentCaption(
+        notice, symbol: "checkmark.circle.fill", in: context, color: .systemGreen)
+      success.identify("harness-detail-notice")
+      rows.append(success)
+    }
+    if let warning = state.warning {
+      let label = contentCaption(
+        warning.message, symbol: "exclamationmark.triangle.fill", in: context,
+        color: .systemOrange)
+      if let action = warning.action {
+        let fix = ContentAction(action, in: context, action: actions.fixWarning)
+        fix.identify("harness-detail-fix")
+        rows.append(ContentPair(label, fix))
+      } else {
+        rows.append(label)
+      }
+    }
+    return NativeStack(spacing: 10, views: [back, settingsGroup(in: context, rows: rows)])
   }
 
-  private var credential: some View {
-    Section("Credential") {
-      HStack(spacing: Theme.Spacing.medium) {
-        Image(systemName: state.credentialWarning ? "exclamationmark.triangle" : "key")
-          .foregroundStyle(state.credentialWarning ? Theme.warning : .secondary)
-          .accessibilityHidden(true)
-        VStack(alignment: .leading, spacing: 2) {
-          Text(state.credentialLabel)
-          Text(state.credentialDescription).font(.caption).foregroundStyle(.secondary)
-        }
-        Spacer()
-        if let action = state.credentialAction {
-          Button(action, action: actions.fixCredential)
-            .accessibilityIdentifier("harness-detail-credential-action")
-        } else if state.isReady {
-          Text("Configured").font(.caption).foregroundStyle(Theme.success)
-        }
-      }
-      .accessibilityElement(children: .contain)
-      .accessibilityIdentifier("harness-detail-credential")
+  private func settings(in context: NativeViewContext) -> NativeView {
+    let line = NativeStack(.horizontal, spacing: 10)
+    line.append(
+      contentIcon(
+        state.credentialWarning ? "exclamationmark.triangle" : "key",
+        color: state.credentialWarning ? .systemOrange : .secondaryText))
+    line.append(
+      context.settingsCaption(state.credentialLabel, detail: state.credentialDescription), share: 1)
+    if let action = state.credentialAction {
+      let fix = ContentAction(action, in: context, action: actions.fixCredential)
+      fix.identify("harness-detail-credential-action")
+      line.append(fix)
+    } else if state.isReady {
+      line.append(context.formDetail("Configured", color: .systemGreen))
     }
-  }
-
-  @ViewBuilder private var startupSection: some View {
+    line.identify("harness-detail-credential")
+    let list = NativeStack(
+      spacing: 16, views: [settingsGroup("Credential", in: context, rows: [line])])
     switch state.startup {
-    case .hidden:
-      EmptyView()
+    case .hidden: break
     case .loading:
-      Section("Startup Configuration") { ProgressView() }
+      list.append(
+        settingsGroup(
+          "Startup Configuration", in: context, rows: [LoadingCaptionView(title: "Loading…")]))
     case .unavailable(let reason):
-      Section("Startup Configuration") { Text(reason).foregroundStyle(.secondary) }
+      list.append(
+        settingsGroup("Startup Configuration", in: context, rows: [context.formDetail(reason)]))
     case .loaded(let startup):
-      HarnessStartupSections(startup: startup)
+      list.append(HarnessStartupSections(startup: startup).makeView(in: context))
     }
+    return list
   }
 }
 
-/// The read-only startup command, environment and arguments.
-struct HarnessStartupSections: View {
+/// The host's read-only startup command, environment and arguments.
+struct HarnessStartupSections: SettingsContent {
   let startup: HarnessStartupState
 
-  var body: some View {
-    Section {
-      Text(startup.command)
-        .font(Theme.codeFont)
-        .textSelection(.enabled)
-      if !startup.found {
-        Text("Executable not found.").font(.caption).foregroundStyle(Theme.warning)
-      }
-    } header: {
-      Text("Startup Configuration")
-    } footer: {
-      Text(
-        "\(startup.source) Read-only host defaults, not a running session\u{2019}s full command or environment. Sessions and workspaces may override these."
-      )
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let column = NativeStack(spacing: 16)
+    let footer =
+      "\(startup.source) Read-only host defaults, not a running session’s full command or environment. "
+      + "Sessions and workspaces may override these."
+    var command: [NativeView] = [
+      contentLabel(startup.command, font: Theme.codeFont, selectable: true)
+    ]
+    if !startup.found {
+      command.append(context.formDetail("Executable not found.", color: .systemOrange))
     }
-    Section {
-      if !startup.environment.isEmpty {
-        ForEach(startup.environment) { variable in
-          LabeledContent {
-            Text(variable.value.isEmpty ? "\"\"" : variable.value)
-              .font(Theme.codeFont)
-              .textSelection(.enabled)
-          } label: {
-            Text(variable.name).font(Theme.codeFont)
-          }
-        }
-      } else if startup.listsEnvironment {
-        Text("None configured").foregroundStyle(.secondary)
-      }
-    } header: {
-      Text("Environment")
-    } footer: {
-      Text(startup.environmentNote)
+    column.append(
+      settingsGroup("Startup Configuration", footer: footer, in: context, rows: command))
+    var environment: [NativeView] = startup.environment.map { variable in
+      ContentPair(contentLabel(variable.name, font: Theme.codeFont), value(variable.value))
     }
-    Section("Arguments") {
-      if !startup.arguments.isEmpty {
-        ForEach(Array(startup.arguments.enumerated()), id: \.offset) { index, argument in
-          LabeledContent("\(index + 1)") {
-            Text(argument.isEmpty ? "\"\"" : argument)
-              .font(Theme.codeFont)
-              .textSelection(.enabled)
-          }
-        }
-      } else {
-        Text(startup.argumentsNote).foregroundStyle(.secondary)
-      }
+    if environment.isEmpty && startup.listsEnvironment {
+      environment.append(context.formDetail("None configured"))
     }
+    column.append(
+      settingsGroup("Environment", footer: startup.environmentNote, in: context, rows: environment))
+    var arguments: [NativeView] = startup.arguments.enumerated().map { index, argument in
+      ContentPair(context.settingsCaption("\(index + 1)"), value(argument))
+    }
+    if arguments.isEmpty { arguments.append(context.formDetail(startup.argumentsNote)) }
+    column.append(settingsGroup("Arguments", in: context, rows: arguments))
+    return column
+  }
+
+  private func value(_ text: String) -> NativeView {
+    contentLabel(text.isEmpty ? "\"\"" : text, font: Theme.codeFont, selectable: true)
   }
 }

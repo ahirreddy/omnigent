@@ -110,7 +110,7 @@
       defer { UIPasteboard.general.items = clipboard }
       #expect(
         UIApplication.shared.sendAction(
-          #selector(UIResponderStandardEditActions.copy(_:)), to: nil, from: nil, for: nil))
+          #selector(UIResponder.copy(_:)), to: nil, from: nil, for: nil))
       #expect(UIPasteboard.general.string == "🐈")
       buttons.wrapButton.sendActions(for: .primaryActionTriggered)
       await screen.settle()
@@ -280,8 +280,9 @@
       session.state.rows[1] = result
       session.state.revision += 1
       await screen.settle()
-      #expect(screen.window.views(MobileToolDetails.self).isEmpty)
-      #expect(row.subviews.contains { $0 is any UIContentView })
+      #expect(screen.window.views(MobileToolDetails.self).count == 1)
+      #expect(!row.subviews.contains { $0 is any UIContentView })
+      #expect(screen.window.shows("attachment-photo"))
       result.attachments = []
       session.state.rows[1] = result
       session.state.revision += 1

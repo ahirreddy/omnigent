@@ -1,9 +1,8 @@
-public import SwiftUI
+public import OmnigentPlatform
 
 /// Menu actions the key window supports. A `nil` action disables its menu item.
 ///
-/// The app builds this per window from its stores and passes it to
-/// `View.serverWindow(_:desktop:...)`, which publishes it as a focused scene value.
+/// The app supplies the actions of the focused pane to the window’s menu bar.
 public struct ServerWindowActions {
   /// Find actions; `nil` falls back to the first responder's text finder.
   public struct Find {
@@ -102,7 +101,14 @@ public struct FocusedServerWindow {
   public var actions: ServerWindowActions
 }
 
-extension FocusedValues {
-  /// The key server window, published by `View.serverWindow(_:desktop:...)`.
-  @Entry public var serverWindow: FocusedServerWindow?
+extension NativeViewContext {
+  /// The server and actions of the key window.
+  public var serverWindow: FocusedServerWindow? {
+    get { self[FocusedServerKey.self] }
+    set { self[FocusedServerKey.self] = newValue }
+  }
+
+  private enum FocusedServerKey: NativeContextKey {
+    static let defaultValue: FocusedServerWindow? = nil
+  }
 }

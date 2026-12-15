@@ -1,7 +1,7 @@
 #if os(macOS)
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import AppKit
   import Testing
 
   @testable import OmnigentUIComponents
@@ -24,15 +24,10 @@
     }
 
     private func page(_ state: CanvasViewState, _ actions: CanvasActions = CanvasActions())
-      -> OffscreenWindow<AnyView>
+      -> OffscreenWindow<NSView>
     {
-      transcriptScreen(CanvasView(state: state, actions: actions), width: 900, height: 700)
-    }
-
-    /// Zoom in, Zoom out and Fit view close the key loop below the cards (without reset or
-    /// new session actions); the cards drawn, each in the loop, come before them.
-    private func zoomControl(_ position: Int, on screen: OffscreenWindow<AnyView>) -> Int {
-      screen.controlFrames.count - 3 + position
+      OffscreenWindow(
+        CanvasView(state: state, actions: actions).makeView(), width: 900, height: 700)
     }
 
     @Test("Counts its sessions, singular and plural, and draws each card's facts")
@@ -73,8 +68,8 @@
       let screen = page(
         CanvasViewState(boards: boards, activeBoard: "main", cards: [card("a")]), actions)
       defer { screen.close() }
-      try screen.clickControl(at: 1)
-      try screen.clickControl(at: 0)
+      try screen.clickElement("canvas-board-p")
+      try screen.clickElement("canvas-board-main")
       #expect(selected == ["p", "main"])
     }
 
@@ -90,9 +85,8 @@
       let bare = page(state)
       defer { bare.close() }
       #expect(screen.controlFrames.count == bare.controlFrames.count + 2)
-      let count = screen.controlFrames.count
-      try screen.clickControl(at: count - 2)
-      try screen.clickControl(at: count - 1)
+      try screen.clickElement("canvas-reset-layout")
+      try screen.clickElement("canvas-new-session")
       #expect(Set(log.entries) == ["new", "reset"])
     }
 
@@ -135,7 +129,7 @@
     }
 
     /// How wide the board is drawn, which follows the zoom once it is wider than the page.
-    private func boardWidth(_ screen: OffscreenWindow<AnyView>) throws -> CGFloat {
+    private func boardWidth(_ screen: OffscreenWindow<NSView>) throws -> CGFloat {
       let scrollViews = screen.allViews.compactMap { $0 as? NSScrollView }
       let board = try #require(scrollViews.max { $0.frame.height < $1.frame.height })
       return try #require(board.documentView).frame.width
@@ -148,16 +142,16 @@
       let screen = page(state)
       defer { screen.close() }
       let fitted = try boardWidth(screen)
-      try screen.clickControl(at: zoomControl(0, on: screen))
+      try screen.clickElement("canvas-zoom-in")
       let zoomedIn = try boardWidth(screen)
       #expect(zoomedIn > fitted)
-      try screen.clickControl(at: zoomControl(0, on: screen))
+      try screen.clickElement("canvas-zoom-in")
       let zoomedInTwice = try boardWidth(screen)
       #expect(zoomedInTwice > zoomedIn + 1)
-      try screen.clickControl(at: zoomControl(1, on: screen))
+      try screen.clickElement("canvas-zoom-out")
       let zoomedOut = try boardWidth(screen)
       #expect(abs(zoomedOut - zoomedIn) < 1, "Zoom out undoes one Zoom in")
-      try screen.clickControl(at: zoomControl(2, on: screen))
+      try screen.clickElement("canvas-fit-view")
       let refitted = try boardWidth(screen)
       #expect(abs(refitted - fitted) < 1, "Fit view goes back to the fit")
       #expect(try screen.shows("Title b"))
@@ -165,50 +159,24 @@
 
     @Test("Switching boards follows the fit again")
     func boardSwitchRefits() throws {
-      struct Host: View {
-        let boards: [CanvasBoard]
-        let cards: [CanvasCard]
-        @State private var active = "main"
-
-        var body: some View {
-          var actions = CanvasActions()
-          actions.selectBoard = { active = $0 }
-          return CanvasView(
-            state: CanvasViewState(boards: boards, activeBoard: active, cards: cards),
-            actions: actions)
-        }
-      }
-      let screen = transcriptScreen(
-        Host(boards: boards, cards: [card("a")]), width: 900, height: 700)
+      let screen = OffscreenWindow(
+        canvasWithTabs(boards) { _ in [card("a")] }, width: 900, height: 700)
       defer { screen.close() }
-      try screen.clickControl(at: 1)
+      try screen.clickElement("canvas-board-p")
       #expect(try screen.shows("Title a"))
     }
 
     @Test("A board zoomed by hand comes back as it was left; one left fitted fits again")
     func boardViewports() throws {
-      struct Host: View {
-        let boards: [CanvasBoard]
-        let cards: [CanvasCard]
-        @State private var active = "main"
-
-        var body: some View {
-          var actions = CanvasActions()
-          actions.selectBoard = { active = $0 }
-          return CanvasView(
-            state: CanvasViewState(boards: boards, activeBoard: active, cards: cards),
-            actions: actions)
-        }
-      }
       let cards = [card("a"), card("b", left: 6_400)]
-      let screen = transcriptScreen(Host(boards: boards, cards: cards), width: 900, height: 700)
+      let screen = OffscreenWindow(canvasWithTabs(boards) { _ in cards }, width: 900, height: 700)
       defer { screen.close() }
       let fitted = try boardWidth(screen)
-      try screen.clickControl(at: zoomControl(0, on: screen))
+      try screen.clickElement("canvas-zoom-in")
       let zoomed = try boardWidth(screen)
       #expect(zoomed > fitted)
-      try screen.clickControl(at: 1)
-      try screen.clickControl(at: 0)
+      try screen.clickElement("canvas-board-p")
+      try screen.clickElement("canvas-board-main")
       screen.settle()
       #expect(abs(try boardWidth(screen) - zoomed) < 1, "Main keeps its zoom")
     }

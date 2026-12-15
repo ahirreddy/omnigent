@@ -1,20 +1,23 @@
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Review actions bound to one rendered pull request.
-struct PendingReviewMenu: View {
+struct PendingReviewMenu {
   let panel: SessionPanelStore
   let canEdit: Bool
-  @State private var presented = false
-  @State private var discard: PendingReviewSummary?
-  @State private var discarding = false
-  @Environment(\.reviewTabID) private var tabID
+  private let discarding = NativeValue.local(false)
 
-  private var busy: Bool { panel.pendingEdit != nil || panel.hasUnconfirmedPullRequestWrite }
+  var busy: Bool { panel.pendingEdit != nil || panel.hasUnconfirmedPullRequestWrite }
   private var title: String {
-    if discarding { return "Discarding review…" }
+    if discarding.value { return "Discarding review…" }
     if panel.hasUnconfirmedPullRequestWrite { return "Review unconfirmed" }
     if let review = panel.pendingReview.value?.review {
       return "Finish review · \(review.commentCount)"
@@ -22,259 +25,357 @@ struct PendingReviewMenu: View {
     return "Review"
   }
 
-  var body: some View {
-    Button(title) { presented = true }
-      .accessibilityIdentifier("pr-pending-review")
-      .sheet(isPresented: $presented) {
-        PendingReviewSheet(
-          panel: panel, canEdit: canEdit,
-          discard: {
-            presented = false
-            discard = $0
-          })
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let button = ContentAction(title, in: context) {}
+    button.identify("pr-pending-review")
+    var environment = context
+    environment.presentationAnchor = button
+    button.invoke = {
+      environment.presentSheet("Review changes", size: .init(width: 460, height: 560)) {
+        PendingReviewSheet(menu: self, context: $0)
       }
-      .alert(
-        "Discard your pending review?",
-        isPresented: Binding(
-          get: { discard != nil }, set: { if !$0 { discard = nil } }), presenting: discard
-      ) { review in
-        Button("Cancel", role: .cancel) {}
-        Button("Discard Review", role: .destructive) {
-          discarding = true
-          Task {
-            if await panel.discardPendingReview(review) { presented = false }
-            discarding = false
-          }
-        }
-      } message: { review in
-        Text("This will delete the pending review and its \(review.commentCount) draft comments.")
-      }
-      .preference(key: ReviewMenuPreference.self, value: actions)
-  }
-
-  private var actions: [String: ReviewMenuCommand] {
-    guard let tabID, let review = panel.pendingReview.value?.review, canEdit, !busy else {
-      return [:]
     }
-    return [
-      tabID: ReviewMenuCommand(
+    let command: ReviewMenuCommand?
+    if let review = panel.pendingReview.value?.review, canEdit, !busy {
+      var source = environment
+      source.reviewMenuSources = nil
+      let prompt = source
+      command = ReviewMenuCommand(
         owner: ObjectIdentifier(panel), reviewID: review.id, count: review.commentCount,
         canFinish: panel.servesPullRequestMethod("SubmitPendingReview"),
         canDiscard: panel.servesPullRequestMethod("DiscardPendingReview"),
-        show: { presented = true },
-        discard: { discard = review })
-    ]
-  }
-}
-
-private struct PendingReviewSheet: View {
-  let panel: SessionPanelStore
-  let canEdit: Bool
-  let discard: (PendingReviewSummary) -> Void
-  @Environment(\.dismiss) private var dismiss
-  @State private var event = PendingReviewEvent.comment
-  @State private var summary = ""
-  @State private var selection: TextSelection?
-  @State private var seeded: String?
-  @State private var reviewedHead: String?
-  @State private var reviewedURL: String?
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      HStack {
-        Text("Review changes").font(.headline)
-        Spacer()
-        Button("Done") { dismiss() }
-      }
-      if !panel.offersPendingReview {
-        immediateForm
-      } else {
-        switch panel.pendingReview {
-        case .loading, .idle: ProgressView("Checking pending review…")
-        case .failed(let error):
-          Text(error.message)
-          Button("Check again") { Task { await panel.refreshPendingReview() } }
-        case .loaded(let page):
-          if let review = page.review {
-            reviewContent(page, review)
-          } else {
-            if canEdit && panel.servesPullRequestMethod("StartPendingReview") {
-              Button("Start a review") { Task { await panel.startPendingReview() } }.disabled(busy)
-            }
-            immediateForm
-          }
-        }
-      }
-      if let body = panel.recoveredDraftBody {
-        Divider()
-        if panel.hasUnconfirmedPullRequestWrite {
-          Text("Check the provider to see whether it received this comment.")
-        } else if panel.recoveredDraftReviewIsCurrent {
-          Text("Your review was started, but this comment wasn’t added.")
-        } else {
-          Text("A comment from an earlier review is saved on this device.")
-        }
-        Text(body).lineLimit(3).textSelection(.enabled)
-        Button(
-          panel.recoveredDraftReviewIsCurrent
-            ? "Restore comment in Changes" : "Use for a new comment"
-        ) {
-          if panel.restorePendingDraft() { dismiss() }
-        }
-      }
-      if let error = panel.editError { Text(error.message).foregroundStyle(.secondary) }
-    }
-    .padding().frame(minWidth: 320, idealWidth: 460)
-  }
-
-  @ViewBuilder private var immediateForm: some View {
-    if canEdit, !panel.immediateReviewEvents.isEmpty,
-      let pullRequest = panel.detail.value?.pullRequest, let head = pullRequest.headSha
-    {
-      let choices = panel.immediateReviewEvents
-      let selected = choices.contains(event) ? event : choices[0]
-      Picker("Review decision", selection: Binding(get: { selected }, set: { event = $0 })) {
-        ForEach(choices, id: \.self) { choice in
-          Text(
-            choice == .approve
-              ? "Approve" : choice == .requestChanges ? "Request changes" : "Comment"
-          ).tag(choice)
-        }
-      }
-      TextField("Review summary", text: $summary, selection: $selection, axis: .vertical)
-        .pullRequestCompletions(text: $summary, selection: $selection)
-        .onAppear {
-          if reviewedHead == nil {
-            reviewedHead = head
-            reviewedURL = pullRequest.url
-          }
-        }
-      if !summary.isEmpty, let issue = reviewCommentProblem(body: summary) { Text(issue) }
-      if let reviewedHead, reviewedHead != head || reviewedURL != pullRequest.url {
-        Button("Review current revision") {
-          self.reviewedHead = head
-          reviewedURL = pullRequest.url
-        }
-      }
-      Button("Submit review") {
-        Task {
-          if await panel.submitImmediateReview(
-            selected, on: pullRequest.url, head: head, body: summary)
-          {
-            dismiss()
-          }
-        }
-      }
-      .disabled(
-        busy || reviewedHead != head || reviewedURL != pullRequest.url
-          || (!summary.isEmpty && reviewCommentProblem(body: summary) != nil)
-          || (selected != .approve
-            && summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-      )
+        show: { [weak button] in
+          guard !busy, panel.pendingReview.value?.review == review,
+            button?.contentIsAttached == true
+          else { return }
+          button?.invoke()
+        },
+        discard: {
+          guard !busy, panel.pendingReview.value?.review == review else { return }
+          discard(review, in: prompt)
+        })
     } else {
-      Text("No pending review.")
+      command = nil
     }
+    return ReviewMenuAnchor(button, review: command, in: environment)
   }
 
-  private var busy: Bool { panel.pendingEdit != nil || panel.hasUnconfirmedPullRequestWrite }
-
-  @ViewBuilder private func reviewContent(_ page: PendingReviewPage, _ review: PendingReviewSummary)
-    -> some View
-  {
-    Text(
-      page.complete
-        ? "\(review.commentCount) pending comments"
-        : "Showing \(review.readCount) of \(review.commentCount) pending comments")
-    if !page.drafts.isEmpty {
-      ScrollView {
-        LazyVStack(alignment: .leading, spacing: 8) {
-          ForEach(page.drafts, id: \.id) { draft in
-            PendingDraftRow(panel: panel, draft: draft, review: review.id, canEdit: canEdit)
-            Divider()
-          }
-        }
-      }.frame(maxHeight: 230)
-    }
-    if canEdit, panel.servesPullRequestMethod("SubmitPendingReview") {
-      Picker("Review decision", selection: $event) {
-        Text("Comment").tag(PendingReviewEvent.comment)
-        Text("Approve").tag(PendingReviewEvent.approve)
-        Text("Request changes").tag(PendingReviewEvent.requestChanges)
+  func discard(_ review: PendingReviewSummary, in context: NativeViewContext, close: Bool = false) {
+    context.confirm(
+      "Discard your pending review?",
+      message: "This will delete the pending review and its \(review.commentCount) draft comments.",
+      accept: "Discard Review", destructive: true
+    ) {
+      discarding.value = true
+      Task {
+        if await panel.discardPendingReview(review), close { context.dismiss() }
+        discarding.value = false
       }
-      TextField("Review summary", text: $summary, selection: $selection, axis: .vertical)
-        .pullRequestCompletions(text: $summary, selection: $selection)
-        .lineLimit(2...6).textFieldStyle(.roundedBorder)
-        .onChange(of: review.id, initial: true) {
-          if seeded != review.id {
-            seeded = review.id
-            summary = review.body
-          }
-        }
-      if review.commitOid != page.headSha {
-        Text("The pull request changed since this review started.").foregroundStyle(.secondary)
-      }
-      Button("Submit review") {
-        Task {
-          if await panel.submitPendingReview(review, event: event, body: summary) { dismiss() }
-        }
-      }.disabled(busy || !panel.canSubmitReview(review, event: event, body: summary))
-    }
-    if canEdit, panel.servesPullRequestMethod("DiscardPendingReview") {
-      Button("Discard Review…", role: .destructive) { discard(review) }.disabled(busy)
     }
   }
 }
 
-private struct PendingDraftRow: View {
-  let panel: SessionPanelStore
-  let draft: PendingReviewDraft
-  let review: String
-  let canEdit: Bool
-  @State private var editing = false
-  @State private var replacement = ""
-  @State private var selection: TextSelection?
-  @State private var delete = false
+final class PendingReviewSheet: NativeSlot {
+  private let menuModel: PendingReviewMenu
+  private var panel: SessionPanelStore { menuModel.panel }
+  private let context: NativeViewContext
+  private let observation = NativeObservation()
+  private let column = NativeStack(spacing: 12, insets: .init(horizontal: 16, vertical: 16))
+  private let summary = NativeValue.local("")
+  private let event = NativeValue.local(PendingReviewEvent.comment)
+  private let field: PullRequestMarkdownField
+  private let drafts = NativeStack(spacing: 8)
+  private lazy var draftList = NativeScrollPane(content: drafts, maximumHeight: 230)
+  private var currentDrafts: [PendingReviewDraft] = []
+  private var rows: [String: PendingDraftRow] = [:]
+  private var seeded: String?
+  private var reviewedHead: String?
+  private var reviewedURL: String?
+  private var choices: [PendingReviewEvent] = []
+  private var decision: ContentSegments?
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: 4) {
-      if let path = draft.path {
-        Text(path + (draft.line.map { ":\($0)" } ?? "")).font(.caption).foregroundStyle(.secondary)
-      }
-      if editing {
-        TextField("Draft comment", text: $replacement, selection: $selection, axis: .vertical)
-          .pullRequestCompletions(text: $replacement, selection: $selection)
-          .textFieldStyle(.roundedBorder)
-        HStack {
-          Button("Cancel") { editing = false }
-          Button("Save") {
-            Task {
-              if await panel.editPendingDraft(draft, review: review, body: replacement) {
-                editing = false
-              }
+  init(menu: PendingReviewMenu, context: NativeViewContext) {
+    menuModel = menu
+    self.context = context
+    field = PullRequestMarkdownField("Review summary", text: summary, lines: 2...6, in: context)
+    super.init(frame: .zero)
+    content = NativeScrollPane(content: column)
+    observation.observe { [weak self] in self?.refresh() }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  private func refresh() {
+    var children: [NativeView] = []
+    if panel.offersPendingReview {
+      switch panel.pendingReview {
+      case .loading, .idle:
+        children.append(contentCaption("Checking pending review…", symbol: "clock", in: context))
+      case .failed(let error):
+        children.append(label(error.message))
+        children.append(
+          ContentAction("Check again", in: context) { [panel] in
+            Task { await panel.refreshPendingReview() }
+          })
+      case .loaded(let page):
+        if let review = page.review {
+          children.append(contentsOf: reviewContent(page, review))
+        } else {
+          if menuModel.canEdit && panel.servesPullRequestMethod("StartPendingReview") {
+            let start = ContentAction("Start a review", in: context) { [panel] in
+              Task { await panel.startPendingReview() }
             }
-          }.disabled(replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            start.isEnabled = !menuModel.busy
+            children.append(start)
+          }
+          children.append(contentsOf: immediateForm())
         }
-      } else {
-        Text(draft.body).textSelection(.enabled)
-        HStack {
-          if canEdit, draft.canUpdate, panel.servesPullRequestMethod("UpdatePendingReviewComment") {
-            Button("Edit") {
-              replacement = draft.body
-              editing = true
-            }
-          }
-          if canEdit, draft.canDelete, panel.servesPullRequestMethod("DeletePendingReviewComment") {
-            Button("Delete…", role: .destructive) { delete = true }
-          }
+      }
+    } else {
+      children.append(contentsOf: immediateForm())
+    }
+    if let body = panel.recoveredDraftBody { children.append(contentsOf: recovery(body)) }
+    if let error = panel.editError {
+      children.append(contentLabel(error.message, font: context.font(.body), color: .secondaryText))
+    }
+    column.setViews(children)
+  }
+
+  private func label(_ text: String) -> NativeView {
+    contentLabel(text, font: context.font(.body))
+  }
+
+  private func immediateForm() -> [NativeView] {
+    guard menuModel.canEdit, !panel.immediateReviewEvents.isEmpty,
+      let request = panel.detail.value?.pullRequest, let head = request.headSha
+    else { return [label("No pending review.")] }
+    if reviewedHead == nil {
+      reviewedHead = head
+      reviewedURL = request.url
+    }
+    let events = panel.immediateReviewEvents
+    var children: [NativeView] = [picker(events), field]
+    let body = summary.value
+    let issue = body.isEmpty ? nil : reviewCommentProblem(body: body)
+    if let issue { children.append(label(issue)) }
+    let changed = reviewedHead != head || reviewedURL != request.url
+    if changed {
+      children.append(
+        ContentAction("Review current revision", in: context) { [weak self] in
+          self?.reviewedHead = head
+          self?.reviewedURL = request.url
+          self?.refresh()
+        })
+    }
+    let selected = events.contains(event.value) ? event.value : events[0]
+    let submit = ContentAction("Submit review", in: context) { [panel, context] in
+      Task {
+        if await panel.submitImmediateReview(selected, on: request.url, head: head, body: body) {
+          context.dismiss()
         }
       }
     }
-    .disabled(panel.pendingEdit != nil || panel.hasUnconfirmedPullRequestWrite)
-    .alert("Delete this draft comment?", isPresented: $delete) {
-      Button("Cancel", role: .cancel) {}
-      Button("Delete", role: .destructive) {
-        Task { await panel.deletePendingDraft(draft, review: review) }
+    submit.isEnabled =
+      !menuModel.busy && !changed && issue == nil
+      && (selected == .approve || !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    children.append(submit)
+    return children
+  }
+
+  private func picker(_ events: [PendingReviewEvent]) -> ContentSegments {
+    if choices == events, let decision { return decision }
+    let labels = events.map { choice in
+      choice == .approve ? "Approve" : choice == .requestChanges ? "Request changes" : "Comment"
+    }
+    let value = NativeValue<Int>(
+      get: { [event] in events.firstIndex(of: event.value) ?? 0 },
+      set: { [event] index in
+        if events.indices.contains(index) { event.value = events[index] }
+      })
+    let control = ContentSegments("Review decision", labels: labels, selection: value, in: context)
+    decision = control
+    choices = events
+    return control
+  }
+
+  private func reviewContent(_ page: PendingReviewPage, _ review: PendingReviewSummary)
+    -> [NativeView]
+  {
+    var children: [NativeView] = [
+      label(
+        page.complete
+          ? "\(review.commentCount) pending comments"
+          : "Showing \(review.readCount) of \(review.commentCount) pending comments")
+    ]
+    if seeded != review.id {
+      seeded = review.id
+      rows.removeAll()
+      currentDrafts = []
+      drafts.reset()
+      if menuModel.canEdit, panel.servesPullRequestMethod("SubmitPendingReview") {
+        summary.value = review.body
+        field.update(text: summary, in: context)
       }
+    }
+    updateRows(page.drafts, review: review.id)
+    if !page.drafts.isEmpty {
+      children.append(draftList)
+    }
+    if menuModel.canEdit, panel.servesPullRequestMethod("SubmitPendingReview") {
+      children.append(picker([.comment, .approve, .requestChanges]))
+      children.append(field)
+      if review.commitOid != page.headSha {
+        children.append(
+          contentLabel(
+            "The pull request changed since this review started.",
+            font: context.font(.body), color: .secondaryText))
+      }
+      let submit = ContentAction("Submit review", in: context) { [panel, event, summary, context] in
+        let choice = event.value
+        let body = summary.value
+        Task {
+          if await panel.submitPendingReview(review, event: choice, body: body) {
+            context.dismiss()
+          }
+        }
+      }
+      submit.isEnabled =
+        !menuModel.busy && panel.canSubmitReview(review, event: event.value, body: summary.value)
+      children.append(submit)
+    }
+    if menuModel.canEdit, panel.servesPullRequestMethod("DiscardPendingReview") {
+      let discard = ContentAction("Discard Review…", in: context) { [menuModel, context] in
+        menuModel.discard(review, in: context, close: true)
+      }
+      discard.isEnabled = !menuModel.busy
+      children.append(discard)
+    }
+    return children
+  }
+
+  private func updateRows(_ comments: [PendingReviewDraft], review: String) {
+    guard currentDrafts != comments else { return }
+    currentDrafts = comments
+    var next: [String: PendingDraftRow] = [:]
+    for comment in comments {
+      if let row = rows[comment.id], row.draft == comment {
+        next[comment.id] = row
+      } else {
+        next[comment.id] = PendingDraftRow(
+          menu: menuModel, draft: comment, review: review, in: context)
+      }
+    }
+    rows = next
+    drafts.setViews(comments.compactMap { rows[$0.id] })
+  }
+
+  private func recovery(_ text: String) -> [NativeView] {
+    let message: String
+    if panel.hasUnconfirmedPullRequestWrite {
+      message = "Check the provider to see whether it received this comment."
+    } else if panel.recoveredDraftReviewIsCurrent {
+      message = "Your review was started, but this comment wasn’t added."
+    } else {
+      message = "A comment from an earlier review is saved on this device."
+    }
+    let button = ContentAction(
+      panel.recoveredDraftReviewIsCurrent ? "Restore comment in Changes" : "Use for a new comment",
+      in: context
+    ) { [panel, context] in
+      if panel.restorePendingDraft() { context.dismiss() }
+    }
+    return [contentDivider(), label(message), reviewText(text, font: context.font(.body)), button]
+  }
+}
+
+private final class PendingDraftRow: NativeSlot {
+  let draft: PendingReviewDraft
+  private let menuModel: PendingReviewMenu
+  private let review: String
+  private let context: NativeViewContext
+  private var panel: SessionPanelStore { menuModel.panel }
+  private let column = NativeStack(spacing: 4)
+  private let observation = NativeObservation()
+  private let replacement = NativeValue.local("")
+  private let editing = NativeValue.local(false)
+  private lazy var field = PullRequestMarkdownField("Draft comment", text: replacement, in: context)
+
+  init(
+    menu: PendingReviewMenu, draft: PendingReviewDraft, review: String,
+    in context: NativeViewContext
+  ) {
+    self.draft = draft
+    self.review = review
+    menuModel = menu
+    self.context = context
+    super.init(frame: .zero)
+    content = column
+    observation.observe { [weak self] in self?.refresh() }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  private func refresh() {
+    var children: [NativeView] = []
+    if let path = draft.path {
+      let name = path + (draft.line.map { ":\($0)" } ?? "")
+      children.append(contentLabel(name, font: context.font(.caption1), color: .secondaryText))
+    }
+    var environment = context
+    environment.isEnabled = !menuModel.busy
+    let bar = NativeStack(.horizontal, spacing: 8)
+    if editing.value {
+      field.editor.setEditable(environment.isEnabled)
+      children.append(field)
+      bar.append(ContentAction("Cancel", in: environment) { [editing] in editing.value = false })
+      let save = ContentAction("Save", in: environment) { [weak self] in self?.save() }
+      save.isEnabled =
+        environment.isEnabled
+        && !replacement.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      bar.append(save)
+    } else {
+      children.append(reviewText(draft.body, font: context.font(.body)))
+      addDraftActions(to: bar, in: environment)
+    }
+    if !bar.subviews.isEmpty { children.append(bar) }
+    children.append(contentDivider())
+    column.setViews(children)
+  }
+
+  private func save() {
+    let body = replacement.value
+    Task { [draft, panel, review, editing] in
+      if await panel.editPendingDraft(draft, review: review, body: body) {
+        editing.value = false
+      }
+    }
+  }
+
+  private func addDraftActions(to bar: NativeStack, in environment: NativeViewContext) {
+    if menuModel.canEdit, draft.canUpdate,
+      panel.servesPullRequestMethod("UpdatePendingReviewComment")
+    {
+      bar.append(
+        ContentAction("Edit", in: environment) { [weak self] in
+          guard let self else { return }
+          self.replacement.value = self.draft.body
+          self.field.update(text: self.replacement, in: self.context)
+          self.editing.value = true
+        })
+    }
+    if menuModel.canEdit, draft.canDelete,
+      panel.servesPullRequestMethod("DeletePendingReviewComment")
+    {
+      bar.append(
+        ContentAction("Delete…", in: environment) { [context, panel, draft, review] in
+          context.confirm(
+            "Delete this draft comment?", message: "", accept: "Delete", destructive: true
+          ) {
+            Task { await panel.deletePendingDraft(draft, review: review) }
+          }
+        })
     }
   }
 }

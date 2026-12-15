@@ -7,7 +7,7 @@ import Testing
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
 #endif
 
 /// Moving a session into another nest, or out of its own, from its row's Move session menu (the
@@ -111,7 +111,7 @@ struct SidebarNestMoveTests {
   #endif
 
   #if os(macOS)
-    private func sidebar(canJoin: Bool = true) -> (SidebarSpy, OffscreenWindow<SidebarHarness>) {
+    private func sidebar(canJoin: Bool = true) -> (SidebarSpy, OffscreenWindow<NSView>) {
       let state = FamilyFixture.state([
         FamilyFixture.coordinator, FamilyFixture.implementation, Self.lead, Self.helper,
         FamilyFixture.solo,
@@ -130,7 +130,7 @@ struct SidebarNestMoveTests {
 
     /// The first row's Nests submenu that `matches`.
     private func nests(
-      in screen: OffscreenWindow<SidebarHarness>, where matches: (NSMenu) -> Bool
+      in screen: OffscreenWindow<NSView>, where matches: (NSMenu) -> Bool
     ) throws -> NSMenu {
       let list = try #require(screen.list)
       for row in 0..<list.numberOfRows {

@@ -14,9 +14,6 @@ extension OmnigentMacAppDelegate {
   static var appKitGuards: [AppKitGuard] {
     var guards = [
       AppKitGuard(
-        install: { ToolbarSwapGuard.install() },
-        missing: "AppKit lacks the toolbar methods to guard; toolbar swaps are unguarded."),
-      AppKitGuard(
         install: { MenuTitleGuard.install() },
         missing: "AppKit lacks the menu item title setter; nil titles are unguarded."),
       AppKitGuard(

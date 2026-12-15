@@ -1,14 +1,15 @@
 import AppKit
+import Observation
 import OmnigentAppBrowser
 import OmnigentAppUI
 import OmnigentAuthUI
 import OmnigentBrowser
 import OmnigentCoreFFI
 import OmnigentDesktop
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
 import OmnigentViewTesting
-import SwiftUI
 import Testing
 
 #if OMNIGENT_CHROMIUM
@@ -22,19 +23,13 @@ import Testing
 @Suite(.enabled(if: HostedOffscreen.isAllowed), .serialized)
 struct ServerWindowRootTests {
   /// Holds the window's binding, so a test sees the window rebind.
-  @Observable
+  @MainActor @Observable
   final class WindowBinding {
     var id: ServerWindowID
     init(_ id: ServerWindowID) { self.id = id }
-  }
 
-  struct Host: View {
-    let binding: WindowBinding
-    let services: AppServices
-
-    var body: some View {
-      ServerWindowRoot(
-        id: Binding(get: { binding.id }, set: { binding.id = $0 }), services: services)
+    func view(services: AppServices) -> ServerWorkspaceView {
+      ServerWindowRoot(id: NativeValue.constant(self).id, services: services).makeView()
     }
   }
 
@@ -51,11 +46,11 @@ struct ServerWindowRootTests {
   }
 
   private func open(on url: URL?, scratch: TestScratch) -> (
-    OffscreenWindow<Host>, WindowBinding
+    OffscreenWindow<NSView>, WindowBinding
   ) {
     let binding = WindowBinding(ServerWindowID(serverURL: url))
     let screen = OffscreenWindow(
-      Host(binding: binding, services: scratch.services), width: 1200, height: 800)
+      binding.view(services: scratch.services), width: 1200, height: 800)
     return (screen, binding)
   }
 
@@ -205,18 +200,14 @@ struct ServerWindowRootTests {
 /// A window's actions and sign-in callbacks, called directly with the session they act on.
 @MainActor
 struct ServerWindowActionsTests {
-  @Observable
-  final class WindowBinding {
-    var id: ServerWindowID
-    init(_ id: ServerWindowID) { self.id = id }
-  }
+  private typealias WindowBinding = ServerWindowRootTests.WindowBinding
 
   private let demoURL = URL(string: ServerSession.demoServerURL)
   private let otherURL = URL(string: "https://other.example.com")
 
   private func root(_ binding: WindowBinding, _ scratch: TestScratch) -> ServerWindowRoot {
     ServerWindowRoot(
-      id: Binding(get: { binding.id }, set: { binding.id = $0 }), services: scratch.services)
+      id: NativeValue.constant(binding).id, services: scratch.services)
   }
 
   @Test func anUnboundWindowHasNoServerActions() throws {

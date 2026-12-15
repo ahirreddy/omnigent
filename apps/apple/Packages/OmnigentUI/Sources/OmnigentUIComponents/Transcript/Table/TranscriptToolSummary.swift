@@ -1,5 +1,5 @@
 #if os(macOS) || os(iOS)
-  import SwiftUI
+  import Foundation
 
   /// A regular group omits elapsed time. The older portion of a watched run keeps its
   /// duration even after only one execution is left in the summary.

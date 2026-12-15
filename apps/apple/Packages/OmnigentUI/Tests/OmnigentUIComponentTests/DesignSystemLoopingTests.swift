@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -10,7 +10,7 @@
   @MainActor
   struct DesignSystemLoopingTests {
     private func colors(for shape: LoopingShape) -> LoopingColors {
-      LoopingColors(.secondary, for: shape, in: EnvironmentValues())
+      LoopingColors(.secondary, for: shape, in: NativeViewContext())
     }
     private let fade = LoopingMotion.fade(low: 0.25, duration: 0.5, stagger: 0.15)
 
@@ -90,7 +90,7 @@
     func reconfigure() throws {
       let host = host(.dot(diameter: 8))
       let part = try #require(try parts(host).first as? CAShapeLayer)
-      let changed = LoopingColors(.accent, for: .dot(diameter: 8), in: EnvironmentValues())
+      let changed = LoopingColors(.accent, for: .dot(diameter: 8), in: NativeViewContext())
       host.configure(shape: .dot(diameter: 8), motion: fade, colors: changed, isAnimating: false)
       #expect(try parts(host).first === part)
       #expect(part.fillColor == changed.tint)
@@ -144,7 +144,7 @@
 
     @Test("a window's visibility changing is followed")
     func occlusion() throws {
-      let screen = OffscreenWindow(OttoView(isWorking: true).frame(width: 40, height: 40))
+      let screen = OffscreenWindow(OttoView(isWorking: true).makeView(), width: 40, height: 40)
       defer { screen.close() }
       let host = try #require(screen.allViews.lazy.compactMap { $0 as? LoopingLayerHost }.first)
       #expect(try parts(host).count == OttoArt.parts.count)
@@ -157,7 +157,8 @@
     @Test("the working marks use the shapes they promise", arguments: [(false, 1), (true, 3)])
     func marks(typing: Bool, count: Int) throws {
       let screen = OffscreenWindow(
-        Group { if typing { TypingIndicator() } else { LiveIndicator() } }.frame(width: 40))
+        typing ? TypingIndicator.makeView(in: .init()) : LiveIndicator.makeView(in: .init()),
+        width: 40, height: 40)
       defer { screen.close() }
       let host = try #require(screen.allViews.lazy.compactMap { $0 as? LoopingLayerHost }.first)
       #expect(try parts(host).count == count)

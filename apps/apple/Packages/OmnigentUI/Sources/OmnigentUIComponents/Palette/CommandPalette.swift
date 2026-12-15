@@ -1,31 +1,44 @@
-public import SwiftUI
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// A native floating search sheet shared by Mac and hardware-keyboard iPad.
-public struct CommandPalette: View {
+public final class CommandPalette: NativeLayoutView {
   private let state: PaletteViewState
   private let commands: [PaletteEntry]
   private let perform: (PaletteTarget) -> Void
   private let search: (@MainActor (String, Int) async -> PaletteSearchResults)?
   private let sessionActions: (@MainActor (String) -> [PaletteEntry])?
-  @State private var page = PaletteSessionPage.root
-  @State private var parents: [PaletteReturnPoint] = []
+  private var page = PaletteSessionPage.root
+  private var parents: [PaletteReturnPoint] = []
   private let recent: (@MainActor (Int) async -> PaletteSearchResults?)?
-  @State private var query = ""
+  private var query = ""
   /// Server matches for the current query, beyond the loaded sessions.
-  @State private var found = PaletteSearchResults()
-  @State private var recentSessions: PaletteSearchResults?
+  private var found = PaletteSearchResults()
+  private var recentSessions: PaletteSearchResults?
   /// How many server matches of each kind to ask for; Show more raises it.
-  @State private var searchIndex = QuickPickIndex()
-  @State private var searchLimit = PaletteResults.searchPageSize
+  private var searchIndex = QuickPickIndex()
+  private var searchLimit = PaletteResults.searchPageSize
   /// Bumped by Retry, to search again.
-  @State private var searchAttempt = 0
-  @State private var isSearching = false
-  @State private var scope: PaletteScope
-  @State private var cursor = PaletteCursor()
-  @State private var searchFocused = true
-  @Environment(\.paletteRecentSessions) private var recentSwitch
-  @Environment(\.locale) private var locale
-  @Environment(\.dismiss) private var dismiss
+  private var searchAttempt = 0
+  private var isSearching = false
+  private var scope: PaletteScope
+  private var cursor = PaletteCursor()
+  private var searchFocused = true
+  private let context: NativeViewContext
+  private var locale: Locale { context.locale }
+  private var pane: BoundControl<PaletteSurface>?
+  private var visibleSections: [PaletteSection] = []
+  private var results: [PaletteEntry] = []
+  private var searchTask: Task<Void, Never>?
+  private var recentTask: Task<Void, Never>?
+  private var searchRequest: PaletteSearchRequest?
+  private var requestedRecent: Int?
+  private var attached = false
 
   /// Creates the palette with resolved, window-local actions.
   /// - Parameters:
@@ -36,6 +49,7 @@ public struct CommandPalette: View {
   ///   - search: Server-side session search, debounced as the query changes.
   ///   - recent: Server-side archive-inclusive recent sessions.
   ///   - sessionActions: Actions for the highlighted session.
+  ///   - context: Presentation and locale for the originating scene.
   ///   - perform: Executes a destination.
   public init(
     state: PaletteViewState, commands: [PaletteEntry], findsSessions: Bool = false,
@@ -43,7 +57,7 @@ public struct CommandPalette: View {
     search: (@MainActor (String, Int) async -> PaletteSearchResults)? = nil,
     recent: (@MainActor (Int) async -> PaletteSearchResults?)? = nil,
     sessionActions: (@MainActor (String) -> [PaletteEntry])? = nil,
-    perform: @escaping (PaletteTarget) -> Void
+    context: NativeViewContext = .init(), perform: @escaping (PaletteTarget) -> Void
   ) {
     self.state = state
     self.commands = commands
@@ -51,8 +65,36 @@ public struct CommandPalette: View {
     self.recent = recent
     self.sessionActions = sessionActions
     self.perform = perform
-    _query = State(initialValue: initialQuery)
-    _scope = State(initialValue: findsSessions ? .sessions : .all)
+    self.context = context
+    query = initialQuery
+    scope = findsSessions ? .sessions : .all
+    super.init(frame: .zero)
+    attachmentDidChange = { [weak self] in self?.setAttached($0) }
+    reload(reset: true)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  deinit {
+    searchTask?.cancel()
+    recentTask?.cancel()
+  }
+
+  public override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    CGSize(width: min(limit.width ?? 620, 720), height: limit.height ?? 480)
+  }
+
+  private func setAttached(_ mounted: Bool) {
+    attached = mounted
+    if mounted {
+      reload()
+    } else {
+      searchTask?.cancel()
+      recentTask?.cancel()
+      searchRequest = nil
+      requestedRecent = nil
+    }
   }
 
   private var sections: [PaletteSection] {
@@ -83,8 +125,6 @@ public struct CommandPalette: View {
     }
   }
 
-  private var results: [PaletteEntry] { sections.flatMap(\.entries) }
-
   private var placeholder: String {
     if case .actions = page { return "Search session actions" }
     if case .picker = page { return "Find a session" }
@@ -95,114 +135,90 @@ public struct CommandPalette: View {
     }
   }
 
-  /// Search, scoped results and keyboard help.
-  public var body: some View {
-    // One search per update: the list, the empty state and the selection share it.
-    let sections = self.sections
-    let results = sections.flatMap(\.entries)
-    let searchContext = (query, scope, page)
-    func keyboardResults() -> [PaletteEntry] {
-      let current = searchContext == (query, scope, page) ? results : self.results
-      cursor.selectAfterEditing(query, in: current)
-      return current
-    }
-    let field = SearchField(
-      placeholder,
-      text: Binding(
-        get: { query },
-        set: {
-          guard query != $0 else { return }
-          query = $0
-          cursor.editedQuery = $0
-          searchLimit = PaletteResults.searchPageSize
-        }), identifier: "palette-search", isFocused: $searchFocused,
-      submit: {
-        if let entry = keyboardResults().first(where: { $0.id == cursor.id }) { activate(entry) }
-      },
-      escape: {
-        if parents.isEmpty { dismiss() } else { back() }
-        return true
-      })
-    let status = searchStatus
-    let empty = emptyState(hasResults: !results.isEmpty)
-    let unavailable = unavailableAction(in: results)
-    let displayedScope: PaletteScope? = page == .root ? scope : nil
-    let backAction: (() -> Void)? = parents.isEmpty ? nil : { back() }
-    let closePalette: () -> Void = { dismiss() }
-    let changeScope: (PaletteScope) -> Void = { scope = $0 }
-    func surface(_ selection: String?) -> PaletteSurface {
-      let list = PaletteResultList(
-        sections: sections, query: query,
-        quickPick: state.quickPickAvailable && state.usesFuzzySearch,
-        selection: selection, status: status,
-        highlighted: {
-          PaletteResults.highlighted($0, query: query, state: state, index: searchIndex)
-        }, activate: activate)
-      return PaletteSurface(
-        searchField: field, list: list, scope: displayedScope,
-        contextTitle: state.scope, unavailableAction: unavailable, empty: empty,
-        back: backAction, dismiss: closePalette, changeScope: changeScope,
-        showActions: actions(in: results, selection: selection), locale: locale)
-    }
-    return PaletteHighlight(cursor: cursor, content: surface)
-      .onKeyPress(keys: ["[", "]"]) { key in
-        guard state.quickPickAvailable, state.usesFuzzySearch, recentSwitch != nil,
-          key.modifiers == .control
-        else { return .ignored }
-        perform(.recentSessions(holdingDirection: key.key == "]" ? 1 : -1))
-        return .handled
-      }
-      .onKeyPress(keys: [.return], phases: .down) { key in
-        guard key.modifiers == .command || key.modifiers == .control,
-          let action = actions(in: keyboardResults(), selection: cursor.id)
-        else { return .ignored }
-        action()
-        return .handled
-      }
-      .frame(idealWidth: 620, maxWidth: 720, minHeight: 360, idealHeight: 480)
-      .themeCanvas()
-      .presentationDetents([.large])
-      .onAppear {
-        cursor.id = results.first(where: \.isEnabled)?.id
-      }
-      .onChange(of: results) {
-        if case .actions(_, _, let verb?) = page, query.isEmpty, cursor.id == nil,
-          !results.contains(where: verb.matches)
-        {
-          return
-        }
-        if !results.contains(where: { $0.id == cursor.id && ($0.isEnabled || showsActions) }) {
-          resetSelection(results)
-        }
-      }
-
-      .task(id: PaletteSearchRequest(query: query, limit: searchLimit, attempt: searchAttempt)) {
-        await searchServer()
-      }
-      .task(id: recentLimit) {
-        guard let limit = recentLimit, let recent else { return }
-        let rows = await recent(limit)
-        guard !Task.isCancelled else { return }
-        recentSessions = rows
-      }
-      .onChange(of: query) { cursor.selectAfterEditing(query, in: results) }
-      .onChange(of: scope) { resetSelection(results) }
-      .onKeyPress(.downArrow) {
-        cursor.move(forward: true, in: keyboardResults())
-        return .handled
-      }
-      .onKeyPress(.upArrow) {
-        cursor.move(forward: false, in: keyboardResults())
-        return .handled
-      }
-      .onKeyPress(.escape) {
-        if parents.isEmpty { dismiss() } else { back() }
-        return .handled
-      }
-      .accessibilityElement(children: .contain)
-      .accessibilityIdentifier("command-palette")
+  private func edit(_ value: String) {
+    guard query != value else { return }
+    query = value
+    cursor.editedQuery = value
+    searchLimit = PaletteResults.searchPageSize
+    reload()
   }
 
+  private func submit() {
+    if let entry = results.first(where: { $0.id == cursor.id }) { activate(entry) }
+  }
+
+  private func escape() {
+    if parents.isEmpty { context.dismiss() } else { back() }
+  }
+
+  private func reload(reset: Bool = false) {
+    if attached { updateSearch() }
+    visibleSections = sections
+    results = visibleSections.flatMap(\.entries)
+    cursor.selectAfterEditing(query, in: results)
+    if reset || !results.contains(where: { $0.id == cursor.id && ($0.isEnabled || showsActions) }) {
+      if unavailableAction(in: results) == nil { resetSelection(results) }
+    }
+    render()
+  }
+
+  private func searchField() -> SearchField {
+    var field = SearchField(
+      placeholder,
+      text: NativeValue(
+        get: { [weak self] in self?.query ?? "" }, set: { [weak self] in self?.edit($0) }),
+      identifier: "palette-search",
+      isFocused: NativeValue(
+        get: { [weak self] in self?.searchFocused == true },
+        set: { [weak self] in self?.searchFocused = $0 }),
+      submit: { [weak self] in self?.submit() },
+      escape: { [weak self] in
+        self?.escape()
+        return true
+      })
+    field.moveSelection = { [weak self] in self?.move(forward: $0) }
+    return field
+  }
+
+  /// A repeated arrow key changes only the highlight and scroll position, without re-ranking.
+  private func render() {
+    let field = searchField()
+    let list = PaletteResultList(
+      sections: visibleSections, query: query,
+      quickPick: state.quickPickAvailable && state.usesFuzzySearch,
+      selection: cursor.id, status: searchStatus,
+      highlighted: { [query, state, searchIndex] entry in
+        PaletteResults.highlighted(entry, query: query, state: state, index: searchIndex)
+      }, activate: { [weak self] in self?.activate($0) })
+    let backAction: (() -> Void)? = parents.isEmpty ? nil : { [weak self] in self?.back() }
+    let source = PaletteSurface(
+      searchField: field, list: list, scope: page == .root ? scope : nil,
+      contextTitle: state.scope, unavailableAction: unavailableAction(in: results),
+      empty: emptyState(hasResults: !results.isEmpty), back: backAction,
+      dismiss: context.dismiss,
+      changeScope: { [weak self] next in
+        self?.scope = next
+        self?.reload(reset: true)
+      }, showActions: actions(in: results, selection: cursor.id), locale: locale,
+      switchRecent: switchRecent)
+    if let pane {
+      pane.apply(source, in: context)
+    } else {
+      let view = source.makeView(in: context)
+      pane = view
+      addSubview(view)
+    }
+  }
+  private func move(forward: Bool) {
+    cursor.move(forward: forward, in: results)
+    render()
+  }
+
+  private var switchRecent: ((Int) -> Void)? {
+    guard state.quickPickAvailable, state.usesFuzzySearch, context.paletteRecentSessions != nil
+    else { return nil }
+    return { [weak self] in self?.perform(.recentSessions(holdingDirection: $0)) }
+  }
 }
 
 extension CommandPalette {
@@ -210,7 +226,7 @@ extension CommandPalette {
     guard page == .root, sessionActions != nil,
       let entry = results.first(where: { $0.id == selection }), case .session = entry.target
     else { return nil }
-    return { openActions(entry) }
+    return { [weak self] in self?.openActions(entry) }
   }
 
   private func unavailableAction(in results: [PaletteEntry]) -> String? {
@@ -247,16 +263,37 @@ extension CommandPalette {
     else { return nil }
     if isSearching { return PaletteSearchStatus(content: .searching) }
     if let failure = found.failure {
-      return PaletteSearchStatus(content: .failure(failure)) { searchAttempt += 1 }
+      return PaletteSearchStatus(content: .failure(failure)) { [weak self] in
+        self?.searchAttempt += 1
+        self?.reload()
+      }
     }
     guard found.hasMore else { return nil }
-    return PaletteSearchStatus(content: .more) { searchLimit += PaletteResults.searchPageSize }
+    return PaletteSearchStatus(content: .more) { [weak self] in
+      self?.searchLimit += PaletteResults.searchPageSize
+      self?.reload()
+    }
   }
 
   private var isTyping: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
-  /// Asks the server once typing pauses; a newer query cancels the wait.
-  private func searchServer() async {
+  private func updateSearch() {
+    if requestedRecent != recentLimit {
+      requestedRecent = recentLimit
+      recentTask?.cancel()
+      if let limit = recentLimit, let recent {
+        recentTask = Task { [weak self] in
+          let rows = await recent(limit)
+          guard !Task.isCancelled else { return }
+          self?.recentSessions = rows
+          self?.reload()
+        }
+      }
+    }
+    let request = PaletteSearchRequest(query: query, limit: searchLimit, attempt: searchAttempt)
+    guard request != searchRequest else { return }
+    searchRequest = request
+    searchTask?.cancel()
     let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !showsActions, !pullRequestLookup, let search, !text.isEmpty else {
       found = PaletteSearchResults()
@@ -264,16 +301,19 @@ extension CommandPalette {
       return
     }
     isSearching = true
-    do {
-      try await Task.sleep(for: Theme.Timing.pause(.milliseconds(250)))
-    } catch {
-      // A newer query replaced this one.
-      return
+    searchTask = Task { [weak self] in
+      do {
+        try await Task.sleep(for: Theme.Timing.pause(.milliseconds(250)))
+      } catch {
+        // A newer query replaced this one.
+        return
+      }
+      let results = await search(text, request.limit)
+      guard !Task.isCancelled else { return }
+      self?.found = results
+      self?.isSearching = false
+      self?.reload()
     }
-    let results = await search(text, searchLimit)
-    guard !Task.isCancelled else { return }
-    found = results
-    isSearching = false
   }
 
   private func resetSelection(_ results: [PaletteEntry]) {
@@ -290,9 +330,11 @@ extension CommandPalette {
     case .findSession:
       scope = .sessions
       query = ""
+      reload(reset: true)
     case .switchServer:
       scope = .servers
       query = ""
+      reload(reset: true)
     default: perform(entry.target)
     }
   }
@@ -320,6 +362,7 @@ extension CommandPalette {
     } else {
       cursor.id = choices.first(where: \.isEnabled)?.id
     }
+    render()
   }
 
   private func enter(_ destination: PaletteSessionPage) {
@@ -331,8 +374,10 @@ extension CommandPalette {
     query = ""
     found = PaletteSearchResults()
     searchLimit = PaletteResults.searchPageSize
-    cursor.id = results.first(where: \.isEnabled)?.id
+    cursor.id = nil
     searchFocused = true
+    searchRequest = nil
+    reload(reset: true)
   }
 
   private func back() {
@@ -344,5 +389,7 @@ extension CommandPalette {
     searchLimit = previous.limit
     cursor.id = previous.selection
     searchFocused = true
+    searchRequest = nil
+    reload()
   }
 }

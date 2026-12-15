@@ -1,12 +1,13 @@
 #if os(macOS)
-  import SwiftUI
+  import AppKit
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
   /// Renders every gallery surface in light and dark, at Mac and compact widths, through a real
-  /// hosting view. Each render must produce a correctly sized, non-blank image, and dark must
+  /// AppKit window. Each render must produce a correctly sized, non-blank image, and dark must
   /// differ from light. With `OMNIGENT_UI_RENDER_DIR` set, the images are written as
   /// `ui-<surface>-<width>-<scheme>.png` for review.
   @Suite("Gallery rendering", .serialized)
@@ -15,129 +16,138 @@
       let name: String
       let regular: CGSize
       let compactHeight: CGFloat?
-      let make: @MainActor @Sendable () -> AnyView
+      let make: @MainActor @Sendable (NativeViewContext) -> NSView
 
       var testDescription: String { name }
     }
 
     nonisolated static let surfaces: [Surface] = [
       Surface(name: "app", regular: CGSize(width: 1_280, height: 860), compactHeight: 844) {
-        AnyView(GalleryAppLayout(inlineInspector: true))
+        GalleryAppLayout(inlineInspector: true).makeView(in: $0)
       },
       Surface(name: "transcript", regular: CGSize(width: 820, height: 0), compactHeight: nil) {
-        AnyView(GalleryTranscript().padding(20))
+        NativeStack(insets: .init(20), views: [GalleryTranscript().makeView(in: $0)])
       },
       Surface(name: "decisions", regular: CGSize(width: 760, height: 0), compactHeight: nil) {
-        AnyView(GalleryDecisions().padding(20))
+        NativeStack(insets: .init(20), views: [GalleryDecisions().makeView(in: $0)])
       },
       Surface(name: "composer", regular: CGSize(width: 760, height: 0), compactHeight: nil) {
-        AnyView(GalleryComposer().padding(20))
+        NativeStack(insets: .init(20), views: [GalleryComposer().makeView(in: $0)])
       },
-      Surface(name: "reading-column", regular: CGSize(width: 834, height: 0), compactHeight: nil) {
-        AnyView(
-          VStack(spacing: Theme.Spacing.row) {
-            VStack(alignment: .leading, spacing: Theme.Spacing.row) {
-              MessageRowView(
-                row: Row(id: "short", role: .user, text: "Looks good."),
-                decoration: MessageDecoration())
-              MessageRowView(
-                row: Row(id: "answer", role: .assistant, text: PreviewData.assistantMarkdown),
-                decoration: MessageDecoration(showsActions: true))
-            }
-            .readingColumn()
-            ComposerView(
-              draft: .constant(""), state: PreviewData.idleSessionComposer,
-              actions: ComposerActions(send: {}))
-          }.padding(.vertical, Theme.Spacing.extraLarge).omnigentTheme(.omni).themeCanvas())
+      Surface(
+        name: "reading-column", regular: CGSize(width: 834, height: 0), compactHeight: nil
+      ) { input in
+        var context = input
+        context.omnigentTheme = .omni
+        let sample = NativeStack(
+          spacing: Theme.Spacing.row,
+          insets: .init(horizontal: 0, vertical: Theme.Spacing.extraLarge))
+        let messages = NativeStack(
+          spacing: Theme.Spacing.row,
+          views: [
+            MessageRowView(
+              row: Row(id: "short", role: .user, text: "Looks good."),
+              decoration: MessageDecoration()
+            ).makeView(in: context),
+            MessageRowView(
+              row: Row(id: "answer", role: .assistant, text: PreviewData.assistantMarkdown),
+              decoration: MessageDecoration(showsActions: true)
+            ).makeView(in: context),
+          ])
+        sample.append(ContentColumn(messages, maximum: Theme.transcriptWidth))
+        sample.append(
+          ComposerView(
+            draft: .constant(""), state: PreviewData.idleSessionComposer,
+            actions: ComposerActions(send: {})
+          ).makeView(in: context))
+        sample.backdrop = ThemeBackdrop(.canvas, in: context)
+        return sample
       },
       Surface(name: "sessions", regular: CGSize(width: 300, height: 860), compactHeight: 844) {
-        AnyView(GallerySessionList())
+        GallerySessionList().makeView(in: $0)
       },
       Surface(name: "new-session", regular: CGSize(width: 560, height: 760), compactHeight: 844) {
-        AnyView(GalleryNewSession())
+        GalleryNewSession().makeView(in: $0)
       },
       Surface(name: "landing", regular: CGSize(width: 1_024, height: 768), compactHeight: 600) {
-        AnyView(
-          NewSessionPage(
-            draft: .constant(""), composer: PreviewData.startComposer,
-            actions: ComposerActions(send: {})))
+        NewSessionPage(
+          draft: .constant(""), composer: PreviewData.startComposer,
+          actions: ComposerActions(send: {})
+        ).makeView(in: $0)
       },
       Surface(name: "inspector", regular: CGSize(width: 340, height: 1_560), compactHeight: nil) {
-        AnyView(GalleryPageContent(page: .inspector))
+        GalleryPageContent(page: .inspector).makeView(in: $0)
       },
       Surface(
         name: "inspector-open-files", regular: CGSize(width: 340, height: 600), compactHeight: nil
       ) {
-        AnyView(
-          WorkspaceInspector(
-            state: PreviewData.shellConversation, actions: ConversationActions(),
-            slots: WorkspaceSlots(
-              documents: InspectorDocuments(
-                tabs: [
-                  InspectorDocumentTab(
-                    id: "file:README.md", title: "README.md", detail: "README.md",
-                    systemImage: "doc.text"),
-                  InspectorDocumentTab(
-                    id: "diff:src/main.rs", title: "main.rs", detail: "src/main.rs",
-                    systemImage: "plus.forwardslash.minus"),
-                ],
-                selected: "diff:src/main.rs", select: { _ in }, close: { _ in }, showPanel: {},
-                content: AnyView(Text("fn main() {}").monospaced())),
-              openNew: {
-                [
-                  InspectorMenuSection(
-                    id: "new",
-                    items: [
-                      InspectorMenuItem(id: "shell", title: "Shell", systemImage: "terminal") {}
-                    ])
-                ]
-              }),
-            tab: .constant(.files), maximized: .constant(false)))
+        WorkspaceInspector(
+          state: PreviewData.shellConversation, actions: ConversationActions(),
+          slots: WorkspaceSlots(
+            documents: InspectorDocuments(
+              tabs: [
+                InspectorDocumentTab(
+                  id: "file:README.md", title: "README.md", detail: "README.md",
+                  systemImage: "doc.text"),
+                InspectorDocumentTab(
+                  id: "diff:src/main.rs", title: "main.rs", detail: "src/main.rs",
+                  systemImage: "plus.forwardslash.minus"),
+              ],
+              selected: "diff:src/main.rs", select: { _ in }, close: { _ in }, showPanel: {},
+              content: contentLabel(
+                "fn main() {}", font: .monospacedSystemFont(ofSize: 12, weight: .regular))),
+            openNew: {
+              [
+                InspectorMenuSection(
+                  id: "new",
+                  items: [
+                    InspectorMenuItem(id: "shell", title: "Shell", systemImage: "terminal") {}
+                  ])
+              ]
+            }),
+          tab: .constant(.files), maximized: .constant(false)
+        ).makeView(in: $0)
       },
       Surface(
         name: "inspector-pull-requests", regular: CGSize(width: 340, height: 600),
         compactHeight: nil
       ) {
-        AnyView(
-          WorkspaceInspector(
-            state: PreviewData.shellConversation, actions: ConversationActions(),
-            slots: WorkspaceSlots(
-              pullRequests: .loaded(PreviewData.pullRequests, synced: true)),
-            tab: .constant(.pullRequests)))
+        WorkspaceInspector(
+          state: PreviewData.shellConversation, actions: ConversationActions(),
+          slots: WorkspaceSlots(
+            pullRequests: .loaded(PreviewData.pullRequests, synced: true)),
+          tab: .constant(.pullRequests)
+        ).makeView(in: $0)
       },
       Surface(name: "markdown", regular: CGSize(width: 760, height: 0), compactHeight: nil) {
-        AnyView(GalleryPageContent(page: .markdown).padding(20))
+        NativeStack(
+          insets: .init(20), views: [GalleryPageContent(page: .markdown).makeView(in: $0)])
       },
       Surface(name: "inbox", regular: CGSize(width: 760, height: 700), compactHeight: 844) {
-        AnyView(NavigationStack { InboxView(state: PreviewData.inbox, actions: InboxActions()) })
+        InboxView(state: PreviewData.inbox, actions: InboxActions()).makeView(in: $0)
       },
       Surface(name: "themes", regular: CGSize(width: 1_000, height: 0), compactHeight: nil) {
-        AnyView(ThemeGalleryView().frame(height: 1_100))
+        SizedContent(ThemeGalleryView().makeView(in: $0), height: 1_100)
       },
       Surface(name: "server-settings", regular: CGSize(width: 900, height: 560), compactHeight: 844)
       {
-        AnyView(
-          ServerSettingsView(
-            state: PreviewData.serverSettings, selectedServer: .constant("dbx"),
-            actions: ServerSettingsActions()))
+        ServerSettingsView(
+          state: PreviewData.serverSettings, selectedServer: .constant("dbx"),
+          actions: ServerSettingsActions()
+        ).makeView(in: $0)
       },
     ]
 
     @Test("long permission labels wrap within a compact column")
     func wrappingLabels() throws {
-      var measured = CGSize.zero
-      let content = FlowLayout {
-        Text("Approve and allow all directories in this workspace for the rest of this session")
-          .font(.title)
-          .fixedSize(horizontal: false, vertical: true)
-          .onGeometryChange(for: CGSize.self) {
-            $0.size
-          } action: {
-            measured = $0
-          }
-        Text("Reject")
-      }
+      let label = contentLabel(
+        "Approve and allow all directories in this workspace for the rest of this session",
+        font: .systemFont(ofSize: 24))
+      let content = FlowLayout(views: [
+        label, contentLabel("Reject", font: .systemFont(ofSize: 14)),
+      ])
       _ = try RenderSupport.render(content, width: 280, scheme: .light, layout: .compact)
+      let measured = label.frame.size
       #expect(measured.width <= 280)
       #expect(measured.height > 40)
     }
@@ -145,23 +155,31 @@
     @Test("conversation surfaces support every theme and accessibility sizing")
     func accessibleThemes() throws {
       for theme in OmnigentTheme.builtIn + [CustomTheme.default.theme()] {
-        for scheme in [ColorScheme.light, .dark] {
-          let content = VStack(spacing: Theme.Spacing.extraLarge) {
-            MarkdownView(
-              "A readable reply.\n\n```swift\nlet message = \"A longer code line that wraps inside a compact conversation\"\n```"
-            )
-            .padding(.horizontal, Theme.Spacing.compactGutter)
-            DecisionCardView(card: PreviewData.codexCommand, respond: { _ in })
-              .padding(.horizontal, Theme.Spacing.compactGutter)
-            ComposerView(
-              draft: .constant("A draft with\nseveral lines"), state: PreviewData.sessionComposer,
-              actions: ComposerActions(send: {}))
-          }
-          .omnigentTheme(theme)
-          .environment(\.dynamicTypeSize, .accessibility3)
-          .themeCanvas()
+        for scheme in [InterfaceScheme.light, .dark] {
           let rendered = try RenderSupport.render(
-            content, width: 390, scheme: scheme, layout: .compact, increasedContrast: true)
+            width: 390, scheme: scheme, layout: .compact, increasedContrast: true
+          ) { input in
+            var context = input
+            context.omnigentTheme = theme
+            context.dynamicTypeSize = CatalogTextSize.accessibility3.native
+            let gutter = ContentInsets(horizontal: Theme.Spacing.compactGutter, vertical: 0)
+            let stack = NativeStack(spacing: Theme.Spacing.extraLarge)
+            let markdown = MarkdownView(
+              "A readable reply.\n\n```swift\nlet message = \"A longer code line that wraps inside a compact conversation\"\n```"
+            ).makeView(in: context)
+            stack.append(NativeStack(insets: gutter, views: [markdown]))
+            let decision = DecisionCardView(
+              card: PreviewData.codexCommand, respond: { _ in }
+            ).makeView(in: context)
+            stack.append(NativeStack(insets: gutter, views: [decision]))
+            stack.append(
+              ComposerView(
+                draft: .constant("A draft with\nseveral lines"), state: PreviewData.sessionComposer,
+                actions: ComposerActions(send: {})
+              ).makeView(in: context))
+            stack.backdrop = ThemeBackdrop(.canvas, in: context)
+            return stack
+          }
           #expect(RenderSupport.inkCoverage(rendered) > 0.01)
           try RenderSupport.write(rendered, name: "ui-accessible-\(theme.id)-\(scheme)")
         }
@@ -176,11 +194,11 @@
         let width = layout == .regular ? surface.regular.width : 390
         let fixedHeight = layout == .regular ? surface.regular.height : (surface.compactHeight ?? 0)
         let height: CGFloat? = fixedHeight > 0 ? fixedHeight : nil
-        var coverage: [ColorScheme: Double] = [:]
-        var averages: [ColorScheme: Double] = [:]
-        for scheme in [ColorScheme.light, .dark] {
+        var coverage: [InterfaceScheme: Double] = [:]
+        var averages: [InterfaceScheme: Double] = [:]
+        for scheme in [InterfaceScheme.light, .dark] {
           let rendered = try RenderSupport.render(
-            surface.make(), width: width, height: height, scheme: scheme, layout: layout)
+            width: width, height: height, scheme: scheme, layout: layout, content: surface.make)
           #expect(rendered.size.width >= width, "\(surface.name) rendered narrower than requested")
           if let height { #expect(rendered.size.height >= height) }
           coverage[scheme] = RenderSupport.inkCoverage(rendered)
@@ -189,7 +207,7 @@
           let schemeName = scheme == .light ? "light" : "dark"
           try RenderSupport.write(rendered, name: "ui-\(surface.name)-\(widthName)-\(schemeName)")
         }
-        for scheme in [ColorScheme.light, .dark] {
+        for scheme in [InterfaceScheme.light, .dark] {
           #expect(
             (coverage[scheme] ?? 0) > 0.01,
             "\(surface.name) \(layout) \(scheme) looks blank")

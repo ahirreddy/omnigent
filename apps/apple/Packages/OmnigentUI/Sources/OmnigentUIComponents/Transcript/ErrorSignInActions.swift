@@ -1,4 +1,11 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// What asking the session's host for its live sign-in found.
 nonisolated public enum SignInOutcome: Hashable, Sendable {
@@ -13,55 +20,15 @@ nonisolated public enum SignInOutcome: Hashable, Sendable {
 /// A pending sign-in's actions on its error card (the web's `error-remediation-actions`): open
 /// the link the terminal shows now, fetched at click time because a saved one goes stale, then
 /// copy its one-time code.
-struct ErrorSignInActions: View {
+struct ErrorSignInActions {
   let rowID: String
   let openSignIn: @MainActor () async -> SignInOutcome
-  @State private var isFetching = false
-  @State private var code: String?
-  @State private var note: String?
-
-  /// Failure codes whose card offers the live sign-in link.
   static let pendingCodes: Set<String> = ["databricks_sign_in_pending"]
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      HStack(spacing: Theme.Spacing.small) {
-        Button {
-          Task { await fetch() }
-        } label: {
-          Label(
-            isFetching ? "Fetching Link\u{2026}" : "Open Sign-In Link",
-            systemImage: "arrow.up.forward.square")
-        }
-        .buttonStyle(.bordered)
-        .disabled(isFetching)
-        .accessibilityIdentifier("error-sign-in-\(rowID)")
-        if let code {
-          CopyButton(
-            text: code, label: "Copy Code \(code)", identifier: "error-sign-in-code-\(rowID)",
-            showsLabel: true)
-        }
-      }
-      if let note {
-        Text(note)
-          .font(.callout)
-          .foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
-          .accessibilityIdentifier("error-sign-in-note-\(rowID)")
-      }
-    }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    SignInPanel(model: self, context: context)
   }
 
-  private func fetch() async {
-    guard !isFetching else { return }
-    isFetching = true
-    note = nil
-    let outcome = await openSignIn()
-    isFetching = false
-    (code, note) = Self.display(outcome, previousCode: code)
-  }
-
-  /// The code to offer and the note to show for `outcome`.
   static func display(_ outcome: SignInOutcome, previousCode: String?) -> (String?, String?) {
     switch outcome {
     case .opened(let code):
@@ -77,23 +44,81 @@ struct ErrorSignInActions: View {
 
 /// The error card's sign-in link and fork, for the CLI transcript's error line, which shows
 /// Retry on its own.
-struct ErrorRecoveryLinks: View {
+private final class SignInPanel: NativeSlot {
+  private let model: ErrorSignInActions
+  private let context: NativeViewContext
+  private var request: Task<Void, Never>?
+  private var code: String?
+  private var note: String?
+
+  init(model: ErrorSignInActions, context: NativeViewContext) {
+    self.model = model
+    self.context = context
+    super.init(frame: .zero)
+    refresh()
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+  isolated deinit { request?.cancel() }
+
+  private func refresh() {
+    let box = NativeStack(.vertical, spacing: Theme.Spacing.small)
+    let line = FlowLayout(spacing: Theme.Spacing.small)
+    let button = ContentAction(
+      request == nil ? "Open Sign-In Link" : "Fetching Link…", symbol: "arrow.up.forward.square",
+      in: context
+    ) { [weak self] in
+      self?.fetch()
+    }
+    button.isEnabled = request == nil && context.isEnabled
+    line.addSubview(button.named("error-sign-in-\(model.rowID)"))
+    if let code {
+      line.addSubview(
+        contentCopy(code, label: "Copy Code \(code)", showsLabel: true, in: context).named(
+          "error-sign-in-code-\(model.rowID)"))
+    }
+    box.append(line)
+    if let note {
+      box.append(
+        contentLabel(note, font: context.font(.callout), color: .secondaryText).named(
+          "error-sign-in-note-\(model.rowID)"))
+    }
+    content = box
+  }
+
+  private func fetch() {
+    guard request == nil else { return }
+    note = nil
+    request = Task { [weak self, model] in
+      let outcome = await model.openSignIn()
+      guard let self, !Task.isCancelled else { return }
+      self.request = nil
+      (self.code, self.note) = ErrorSignInActions.display(outcome, previousCode: self.code)
+      self.refresh()
+    }
+    refresh()
+  }
+}
+
+struct ErrorRecoveryLinks {
   let row: Row
   let activity: Activity
-  @Environment(\.conversationActions) private var actions
 
-  var body: some View {
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let actions = context.conversationActions
     let code = activity.detail("code")
-    if let openSignIn = actions.openSignIn, ErrorSignInActions.pendingCodes.contains(code ?? "") {
-      ErrorSignInActions(rowID: row.id, openSignIn: openSignIn)
+    let stack = FlowLayout(spacing: Theme.Spacing.small)
+    if let open = actions.openSignIn, ErrorSignInActions.pendingCodes.contains(code ?? "") {
+      stack.addSubview(ErrorSignInActions(rowID: row.id, openSignIn: open).makeView(in: context))
     }
     if let label = ErrorRowView.forkLabel(code: code), let fork = actions.forkToRecover {
       let elsewhere = ErrorRowView.isWorkspaceMissing(activity)
-      Button(label, systemImage: elsewhere ? "folder" : "arrow.triangle.branch") {
-        fork(elsewhere)
-      }
-      .buttonStyle(.bordered)
-      .accessibilityIdentifier("error-fork-\(row.id)")
+      stack.addSubview(
+        ContentAction(label, symbol: elsewhere ? "folder" : "arrow.triangle.branch", in: context) {
+          fork(elsewhere)
+        }.named("error-fork-\(row.id)"))
     }
+    return stack
   }
 }

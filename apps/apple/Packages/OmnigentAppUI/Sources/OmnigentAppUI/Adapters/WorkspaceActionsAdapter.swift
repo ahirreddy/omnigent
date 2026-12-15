@@ -1,7 +1,7 @@
 import Foundation
+import OmnigentPlatform
 import OmnigentUIComponents
 import OmnigentWorkspaceUI
-import SwiftUI
 
 #if os(macOS)
   import AppKit
@@ -77,6 +77,6 @@ enum WorkspaceActionsAdapter {
   /// The file viewer's Markdown preview, in the transcript's Markdown style.
   static let markdownRenderer = WorkspaceMarkdownRenderer(
     id: "transcript", preparePreview: WorkspaceMarkdownPreviews.cachedPreview,
-    renderMatches: { AnyView(MarkdownView($0, highlighting: $1)) },
-    render: { AnyView(MarkdownView($0)) })
+    renderMatches: { MarkdownView($0, highlighting: $1).makeView(in: $2) },
+    render: { MarkdownView($0).makeView(in: $1) })
 }

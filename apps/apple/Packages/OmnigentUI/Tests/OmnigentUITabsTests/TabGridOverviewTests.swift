@@ -1,30 +1,25 @@
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   import UIKit
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
-  @MainActor
-  private final class Dismissals {
-    var times = 0
-  }
-
   /// The overview in a window, with its tab operations and dismissals recorded.
   @MainActor
   private struct Overview {
     let spy = TabSpy()
-    let dismissals = Dismissals()
+    let dismissals = NativeValue.local(0)
     let screen: InProcessWindow
 
     init(_ state: TabsState, tablet: Bool = false) async throws {
       let dismissals = dismissals
       let controller = MobileTabOverviewController()
       controller.show(
-        .init(state: state, actions: spy.actions, dismiss: { dismissals.times += 1 }),
-        environment: EnvironmentValues())
+        .init(state: state, actions: spy.actions, dismiss: { dismissals.value += 1 }),
+        environment: NativeViewContext())
       screen = try InProcessWindow(
         controller: controller, width: tablet ? 1024 : 393, height: tablet ? 768 : 852,
         horizontalSizeClass: tablet ? .regular : .compact)
@@ -38,10 +33,10 @@
     }
 
     func dismissed() async -> Bool {
-      for _ in 0..<40 where dismissals.times < 1 {
+      for _ in 0..<40 where dismissals.value < 1 {
         await screen.settle(.milliseconds(50))
       }
-      return dismissals.times == 1
+      return dismissals.value == 1
     }
 
     /// Hostless windows don't dispatch keyboard input. Deliver the edit to the field's registered target.
@@ -83,7 +78,7 @@
       grid.update(
         MobileTabGrid(
           state: state, matches: tabs, actions: TabActions(), open: { _ in },
-          move: { _, _ in false }), environment: EnvironmentValues())
+          move: { _, _ in false }), environment: NativeViewContext())
       parent.addChild(grid)
       let list = try #require(grid.collectionView)
       list.frame = parent.view.bounds
@@ -117,7 +112,7 @@
       }
       #expect(overview.screen.labels.contains("2 Tabs"))
       #expect(overview.spy.calls.isEmpty)
-      #expect(overview.dismissals.times < 1)
+      #expect(overview.dismissals.value < 1)
 
       let tablet = try await Overview(tabs(5), tablet: true)
       defer { tablet.screen.close() }
@@ -173,7 +168,7 @@
       #expect(later.actionHandler?(later) == true)
       second.closeButton.sendActions(for: .primaryActionTriggered)
       #expect(overview.spy.calls == ["move one 1", "close two"])
-      #expect(overview.dismissals.times == 0)
+      #expect(overview.dismissals.value == 0)
       #expect(
         first.bounds.width
           == MobileTabGridLayout.width(in: grid.collectionView))
@@ -255,7 +250,7 @@
       defer { overview.screen.close() }
       #expect(overview.screen.labels.contains("0 Tabs"))
       try await overview.screen.activate("tab-overview-done")
-      #expect(overview.dismissals.times == 1)
+      #expect(overview.dismissals.value == 1)
       #expect(overview.spy.calls.isEmpty)
     }
 
@@ -265,7 +260,7 @@
         TabsState(tabs: [TabFixture.tab("one")], selectedID: "closed-elsewhere"))
       defer { overview.screen.close() }
       try await overview.screen.activate("tab-overview-done")
-      #expect(overview.dismissals.times == 1)
+      #expect(overview.dismissals.value == 1)
       #expect(overview.spy.calls.isEmpty)
     }
 
@@ -276,7 +271,7 @@
       #expect(overview.screen.labels.contains("1 Tab"))
       try await overview.screen.activate("tab-overview-new")
       #expect(overview.spy.calls == ["new tab"])
-      #expect(overview.dismissals.times == 1)
+      #expect(overview.dismissals.value == 1)
 
       var state = TabFixture.pair
       state.recentlyClosed = [TabFixture.tab("gone")]
@@ -284,7 +279,7 @@
       defer { again.screen.close() }
       try await again.screen.activate("tab-overview-new")
       #expect(again.spy.calls == ["new tab"])
-      #expect(again.dismissals.times == 1)
+      #expect(again.dismissals.value == 1)
     }
   }
 
@@ -316,8 +311,8 @@
       let next = TabSpy()
       state.tabs[1].title = "Absent earlier"
       controller.show(
-        TabGridOverview(state: state, actions: next.actions) { overview.dismissals.times += 1 },
-        environment: EnvironmentValues())
+        TabGridOverview(state: state, actions: next.actions) { overview.dismissals.value += 1 },
+        environment: NativeViewContext())
       await overview.screen.settle()
       #expect(
         overview.screen.views(UISearchTextField.self).first === field && field.isFirstResponder)
@@ -334,7 +329,7 @@
       #expect(fieldFrame.maxY <= frame.minY && frame.maxY <= buttonFrame.minY + 1)
       button.sendAction(reopen)
       #expect(
-        next.calls == ["reopen"] && overview.spy.calls.isEmpty && overview.dismissals.times == 1)
+        next.calls == ["reopen"] && overview.spy.calls.isEmpty && overview.dismissals.value == 1)
     }
 
     @Test("The strip overview switches panes and uses the latest actions when reopened")
@@ -347,9 +342,12 @@
       func menu(_ actions: TabActions, _ spy: TabSpy) -> TabOverviewMenu {
         TabOverviewMenu(state: state, actions: actions) { spy.calls.append("overview") }
       }
-      let host = UIHostingController(rootView: menu(original.actions, original))
+      let host = menu(original.actions, original).makeView()
+      let stack = NativeStack(.vertical, alignment: .center)
+      stack.append(host)
+      stack.appendSpace()
       let window = try InProcessWindow(
-        controller: host, width: 1024, height: 780, horizontalSizeClass: .regular)
+        view: stack, width: 1024, height: 780, horizontalSizeClass: .regular)
       defer { window.close() }
       let button = try #require(window.views(MobileTabOverviewMenu.Button.self).first)
       #expect(button.accessibilityIdentifier == "tab-overview")
@@ -371,7 +369,7 @@
       let latest = TabSpy()
       state.selectedID = "left"
       state.tabs.append(TabFixture.tab("third"))
-      host.rootView = menu(latest.actions, latest)
+      host.apply(menu(latest.actions, latest), in: .init())
       await window.settle()
       #expect(window.views(MobileTabOverviewMenu.Button.self).first === button)
       #expect(button.accessibilityLabel == "Tab overview, 3 tabs")
@@ -381,7 +379,7 @@
       #expect(original.calls.isEmpty)
       #expect(latest.calls == ["select left", "overview", "reopen", "reopen closed-7"])
 
-      host.rootView = menu(latest.basicActions, latest)
+      host.apply(menu(latest.basicActions, latest), in: .init())
       await window.settle()
       try verifyRestricted(button.sections())
       button.sendAction(recent)

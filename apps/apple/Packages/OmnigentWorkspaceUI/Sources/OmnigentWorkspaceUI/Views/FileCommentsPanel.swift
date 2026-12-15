@@ -1,318 +1,211 @@
-import SwiftUI
+import OmnigentPlatform
 
-/// The file's comments beside (or, when narrow, below) the text, as the web's `CommentsPanel`:
-/// Open and Sent tabs, "Address All" sends the open ones to the agent, and each comment can be
-/// edited, deleted, resolved or reopened. Selecting one marks its line.
-struct FileCommentsPanel: View {
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+/// Open and sent comments. Selection can also arrive from a review link or a mark in the document.
+struct FileCommentsPanel: WorkspaceScreen {
   let review: FileReviewContext
-  @Binding var selectedID: String?
+  let selectedID: NativeValue<String?>
   let close: () -> Void
-  @State private var tab = Tab.open
-  @State private var isSending = false
-  @State private var failure: String?
 
-  enum Tab: Hashable { case open, sent }
-
-  var body: some View {
-    VStack(spacing: 0) {
-      header
-      Divider()
-      Picker("Comments", selection: $tab) {
-        Text(title("Open", review.openComments.count)).tag(Tab.open)
-        Text(title("Sent", sent.count)).tag(Tab.sent)
-      }
-      .pickerStyle(.segmented)
-      .labelsHidden()
-      .padding(8)
-      .accessibilityIdentifier("workspace.comments.tabs")
-      if !review.canComment {
-        Text("You have read-only access to this session.")
-          .font(.callout)
-          .foregroundStyle(.secondary)
-          .padding(.horizontal, 12)
-          .padding(.bottom, 6)
-      }
-      if let failure = failure ?? review.linkedCommentNotice {
-        Label(failure, systemImage: "exclamationmark.triangle")
-          .font(.caption)
-          .foregroundStyle(.red)
-          .padding(.horizontal, 12)
-          .padding(.bottom, 6)
-          .accessibilityIdentifier("workspace.comments.failure")
-      }
-      list
-    }
-    .onChange(of: selectedTab, initial: true) { _, selected in
-      if let selected, tab != selected { tab = selected }
-    }
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("workspace.comments")
+  func makeView() -> NativeView {
+    let pane = FileCommentsPane(frame: .zero)
+    update(pane)
+    return pane
   }
 
-  private var selectedTab: Tab? {
-    review.comments.first { $0.id == selectedID }.map { $0.isOpen ? .open : .sent }
+  func update(_ view: NativeView, context: NativeViewContext?) {
+    guard let pane = view as? FileCommentsPane else { return }
+    pane.bind(context) { [weak pane] in pane?.show(self) }
+  }
+}
+
+private final class FileCommentsPane: WorkspaceSurface {
+  private let heading = WorkspaceLabel("Comments", style: .heading, lines: 1)
+  private let close = WorkspaceButton(
+    "Hide Comments", symbol: "xmark",
+    id: "workspace.comments.close", iconOnly: true)
+  private let address = WorkspaceButton(
+    "Address All", symbol: "wand.and.sparkles",
+    id: "workspace.comments.addressAll")
+  private let commands = WorkspaceControlRow(frame: .zero)
+  private let tabs = WorkspaceSegments(label: "Comments", id: "workspace.comments.tabs")
+  private let access = WorkspaceLabel(
+    "You have read-only access to this session.", style: .small,
+    secondary: true)
+  private let error = WorkspaceLabel(style: .caption)
+  private let empty = WorkspaceLabel(style: .small, secondary: true)
+  private let cards = PreviewSections(frame: .zero)
+  private var model: FileCommentsPanel?
+  private var open = true
+  private var sending = false
+  private var failure: String?
+  private var selected: String?
+  private enum Tab { case open, sent }
+  private var selectedTab: Tab?
+  private var displayed: [FileCommentLine] = []
+  private var states: [String: CommentState] = [:]
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    identify("workspace.comments")
+    empty.align(.center)
+    error.identify("workspace.comments.failure")
+    error.textColor = .systemRed
+    #if os(macOS)
+      address.controlSize = .small
+      address.toolTip = "Send the open comments to the agent"
+    #else
+      address.accessibilityHint = "Send the open comments to the agent"
+    #endif
+    address.invoke = { [weak self] in self?.sendAll() }
+    tabs.choose = { [weak self] index in
+      self?.open = index == 0
+      self?.render()
+    }
+    for child in [heading, commands, tabs] as [NativeView] { addSubview(child) }
   }
 
-  private var sent: [FileCommentLine] { review.comments.filter { !$0.isOpen } }
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-  private var header: some View {
-    HStack(spacing: 8) {
-      Text("Comments")
-        .font(.subheadline.weight(.semibold))
-      Spacer(minLength: 4)
-      if tab == .open {
-        Button("Address All", systemImage: "wand.and.sparkles") { sendAll() }
-          .buttonStyle(.bordered)
-          .buttonBorderShape(.capsule)
-          .controlSize(.small)
-          .disabled(review.sendAll == nil || review.openComments.isEmpty || isSending)
-          .help("Send the open comments to the agent")
-          .accessibilityIdentifier("workspace.comments.addressAll")
-      }
-      Button("Hide Comments", systemImage: "xmark", action: close)
-        .labelStyle(.iconOnly)
-        .buttonStyle(.borderless)
-        .accessibilityIdentifier("workspace.comments.close")
-    }
-    .padding(.horizontal, 12)
-    .frame(height: 40)
-  }
-
-  @ViewBuilder private var list: some View {
-    let comments = tab == .open ? review.openComments : sent
-    let visibleSelection = comments.contains { $0.id == selectedID } ? selectedID : nil
-    if comments.isEmpty {
-      Text(tab == .open ? "No open comments." : "No sent comments.")
-        .font(.callout)
-        .foregroundStyle(.secondary)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    } else {
-      ScrollViewReader { proxy in
-        ScrollView {
-          LazyVStack(spacing: 8) {
-            ForEach(comments) { comment in
-              CommentCard(
-                comment: comment, isSelected: selectedID == comment.id, review: review,
-                report: { failure = $0 },
-                select: {
-                  selectedID = comment.id
-                  if let line = comment.line { review.reveal(line) }
-                }
-              )
-              .id(comment.id)
-            }
-          }
-          .padding(10)
-        }
-        .onChange(of: visibleSelection, initial: true) { _, id in
-          guard let id else { return }
-          withAnimation(WorkspaceTheme.motion(.default)) { proxy.scrollTo(id, anchor: .center) }
-        }
-      }
-    }
+  func show(_ model: FileCommentsPanel) {
+    self.model = model
+    let selected = model.selectedID.value
+    let tab = model.review.comments.first { $0.id == selected }.map { $0.isOpen ? Tab.open : .sent }
+    if self.selected != selected || selectedTab != tab, let tab { open = tab == .open }
+    selectedTab = tab
+    let ids = Set(model.review.comments.map(\.id))
+    states = states.filter { ids.contains($0.key) }
+    render()
   }
 
   private func title(_ name: String, _ count: Int) -> String {
     count > 0 ? "\(name) \(count)" : name
   }
 
+  private func render() {
+    guard let model else { return }
+    let review = model.review
+    let count = review.openComments.count
+    close.invoke = model.close
+    address.isEnabled = context.isEnabled && review.sendAll != nil && count > 0 && !sending
+    commands.use(context)
+    commands.show(open ? [address, close] : [close])
+    tabs.isEnabled = context.isEnabled
+    tabs.show(
+      [title("Open", count), title("Sent", review.comments.count - count)],
+      selected: open ? 0 : 1)
+    error.value = failure ?? review.linkedCommentNotice ?? ""
+    display(access, when: !review.canComment)
+    display(error, when: !error.value.isEmpty)
+    updateCards(review.comments.filter { $0.isOpen == open })
+    requestLayout()
+  }
+
+  private func updateCards(_ visible: [FileCommentLine]) {
+    let next = model?.selectedID.value
+    let changed = displayed.map(\.id) != visible.map(\.id)
+    let focus = changed || next != selected
+    selected = next
+    displayed = visible
+    display(cards, when: !visible.isEmpty)
+    display(empty, when: visible.isEmpty)
+    empty.value = open ? "No open comments." : "No sent comments."
+    if changed {
+      cards.show(
+        count: visible.count, spacing: 8, padding: 10, estimate: 128,
+        context: context
+      ) { [weak self] index in
+        guard let self, displayed.indices.contains(index) else { return NativeView(frame: .zero) }
+        let id = displayed[index].id
+        let state = states[id] ?? CommentState()
+        states[id] = state
+        let card = CommentCard(state: state)
+        configure(card, at: index)
+        return card
+      }
+    } else {
+      for (index, view) in cards.visibleItems {
+        if let card = view as? CommentCard { configure(card, at: index) }
+      }
+    }
+    if focus, let next, let index = visible.firstIndex(where: { $0.id == next }) {
+      DispatchQueue.main.async { [weak self] in
+        guard let self, selected == next, displayed.indices.contains(index),
+          displayed[index].id == next
+        else { return }
+        cards.reveal(index, center: true)
+      }
+    }
+  }
+
+  private func configure(_ card: CommentCard, at index: Int) {
+    guard let model, displayed.indices.contains(index) else { return }
+    let comment = displayed[index]
+    card.select = { [weak self] in
+      model.selectedID.value = comment.id
+      if let line = comment.line { model.review.reveal(line) }
+      self?.refresh()
+    }
+    card.report = { [weak self] message in
+      self?.failure = message
+      self?.render()
+    }
+    card.show(comment, review: model.review, selected: comment.id == selected, context: context)
+  }
+
   private func sendAll() {
-    guard let send = review.sendAll else { return }
-    isSending = true
+    guard !sending, let send = model?.review.sendAll else { return }
+    sending = true
     failure = nil
-    Task {
+    render()
+    Task { [weak self] in
       do throws(WorkspaceFailure) {
         try await send()
       } catch {
-        failure = error.message
+        self?.failure = error.message
       }
-      isSending = false
+      self?.sending = false
+      self?.render()
     }
+  }
+
+  override func placeContents() {
+    let width = bounds.width
+    let titleWidth = min(heading.intrinsicContentSize.width, max(0, width - 24))
+    let commandWidth = min(commands.preferredWidth, max(0, width - 24))
+    let stacked = commandWidth + titleWidth + 28 > width
+    let actionsHeight = commands.height(for: commandWidth)
+    let height = max(40, actionsHeight + 8)
+    let extra = stacked ? heading.intrinsicContentSize.height + 4 : 0
+    position(
+      heading, leading: 12,
+      top: stacked ? 4 : floor((height - heading.intrinsicContentSize.height) / 2),
+      width: titleWidth, height: heading.intrinsicContentSize.height)
+    position(
+      commands, leading: width - commandWidth - 12,
+      top: extra + floor((height - actionsHeight) / 2),
+      width: commandWidth, height: actionsHeight)
+    let pickerHeight = max(24, tabs.intrinsicContentSize.height)
+    tabs.place(x: 8, y: height + extra + 8, width: width - 16, height: pickerHeight)
+    var top = height + extra + pickerHeight + 16
+    for label in [access, error] where subviews.contains(label) {
+      let required = label.height(for: max(1, width - 24))
+      label.place(x: 12, y: top, width: width - 24, height: required)
+      top += required + 6
+    }
+    cards.place(x: 0, y: top, width: width, height: bounds.height - top)
+    let note = empty.height(for: width)
+    empty.place(
+      x: 12, y: top + max(0, (bounds.height - top - note) / 2), width: width - 24, height: note)
   }
 }
 
-/// One comment: the commented text, the comment (four lines until "Show more"), who left it
-/// and when, and its actions. Edit replaces the text with a field.
-private struct CommentCard: View {
-  let comment: FileCommentLine
-  let isSelected: Bool
-  let review: FileReviewContext
-  let report: (String?) -> Void
-  let select: () -> Void
-  @State private var editing = false
-  @State private var draft = ""
-  @State private var expanded = false
-  @State private var isBusy = false
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      if let anchor = comment.anchor {
-        Text(anchor.trimmingCharacters(in: .whitespacesAndNewlines))
-          .font(WorkspaceTheme.code)
-          .foregroundStyle(.secondary)
-          .lineLimit(1)
-          .truncationMode(.tail)
-      }
-      if editing { editor } else { bodyText }
-      if !editing { footer }
-    }
-    .padding(10)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .background(
-      isSelected
-        ? AnyShapeStyle(TintShapeStyle.tint.opacity(0.10))
-        : AnyShapeStyle(Color.secondary.opacity(0.06)),
-      in: .rect(cornerRadius: 8)
-    )
-    .overlay {
-      RoundedRectangle(cornerRadius: 8)
-        .strokeBorder(
-          isSelected
-            ? AnyShapeStyle(TintShapeStyle.tint) : AnyShapeStyle(Color.secondary.opacity(0.2)))
-    }
-    .contentShape(.rect)
-    .onTapGesture { if !editing { select() } }
-    .accessibilityAddTraits(.isButton)
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("workspace.comment.\(comment.id)")
-  }
-
-  @ViewBuilder private var bodyText: some View {
-    let long = comment.body.count > 240 || comment.body.count { $0 == "\n" } >= 4
-    VStack(alignment: .leading, spacing: 2) {
-      Text(comment.body)
-        .font(.callout)
-        .lineLimit(expanded ? nil : 4)
-        .textSelection(.enabled)
-        .frame(maxWidth: .infinity, alignment: .leading)
-      if long {
-        Button(expanded ? "Show less" : "Show more") { expanded.toggle() }
-          .buttonStyle(.borderless)
-          .foregroundStyle(.tint)
-          .font(.caption)
-      }
-    }
-  }
-
-  private var editor: some View {
-    VStack(alignment: .leading, spacing: 6) {
-      TextField("Comment", text: $draft, axis: .vertical)
-        .lineLimit(2...8)
-        .textFieldStyle(.roundedBorder)
-        .onSubmit(save)
-        .accessibilityIdentifier("workspace.comment.editText")
-      HStack(spacing: 6) {
-        Button("Save", action: save)
-          .buttonStyle(.borderedProminent)
-          .keyboardShortcut(.return, modifiers: .command)
-          .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isBusy)
-          .accessibilityIdentifier("workspace.comment.save")
-        Button("Cancel") { editing = false }
-          .keyboardShortcut(.cancelAction)
-      }
-      .controlSize(.small)
-    }
-  }
-
-  private var footer: some View {
-    HStack(alignment: .bottom, spacing: 8) {
-      VStack(alignment: .leading, spacing: 2) {
-        HStack(spacing: 6) {
-          let name = comment.author ?? "You"
-          Text(String(name.prefix(1)).uppercased())
-            .font(.system(size: 8, weight: .semibold))
-            .foregroundStyle(.white)
-            .frame(width: 16, height: 16)
-            .background(Self.avatarColor(name), in: .circle)
-            .accessibilityHidden(true)
-          Text(name)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-        }
-        Text(FileCommentTime.label(comment.createdAt))
-          .font(.caption2)
-          .foregroundStyle(.tertiary)
-        if !comment.isOpen {
-          Text("Sent")
-            .font(.caption2)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 1)
-            .background(.quaternary, in: .rect(cornerRadius: 4))
-        }
-      }
-      Spacer(minLength: 4)
-      actions
-    }
-  }
-
-  @ViewBuilder private var actions: some View {
-    HStack(spacing: 10) {
-      if let url = review.commentLink?(comment.id) {
-        Button("Copy Link", systemImage: "link") { WorkspacePlatform.copy(url.absoluteString) }
-          .labelStyle(.iconOnly)
-          .help("Copy link to this comment")
-          .accessibilityIdentifier("workspace.comment.copyLink")
-      }
-      if let update = review.update, review.canComment {
-        if comment.isOpen, comment.canModify {
-          Button("Edit") {
-            draft = comment.body
-            editing = true
-          }
-          .accessibilityIdentifier("workspace.comment.edit")
-        }
-        Button(comment.isOpen ? "Resolve" : "Reopen") {
-          let open = !comment.isOpen
-          run { () async throws(WorkspaceFailure) in try await update(comment, nil, open) }
-        }
-        .help(comment.isOpen ? "Mark as addressed without sending it" : "Move back to Open")
-        .accessibilityIdentifier(
-          comment.isOpen ? "workspace.comment.resolve" : "workspace.comment.reopen")
-      }
-      if let delete = review.delete, review.canComment, comment.canModify {
-        Button("Delete", role: .destructive) {
-          run { () async throws(WorkspaceFailure) in try await delete(comment) }
-        }
-        .accessibilityIdentifier("workspace.comment.delete")
-      }
-    }
-    .buttonStyle(.borderless)
-    .font(.caption)
-    .disabled(isBusy)
-  }
-
-  private func save() {
-    let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !text.isEmpty, let update = review.update else { return }
-    run { () async throws(WorkspaceFailure) in
-      try await update(comment, text, nil)
-      editing = false
-    }
-  }
-
-  private func run(_ body: @escaping () async throws(WorkspaceFailure) -> Void) {
-    isBusy = true
-    report(nil)
-    Task {
-      do throws(WorkspaceFailure) {
-        try await body()
-      } catch {
-        report(error.message)
-      }
-      isBusy = false
-    }
-  }
-
-  /// A steady color per name, as the web's avatar.
-  static func avatarColor(_ name: String) -> Color {
-    let hash = name.unicodeScalars.reduce(UInt32(0)) { ($0 &* 31) &+ $1.value }
-    return Color(hue: Double(hash % 360) / 360, saturation: 0.6, brightness: 0.75)
-  }
-}
-
-/// When a comment was left, as the web shows it: "3:04 PM Today", "3:04 PM Yesterday", or
-/// "Nov 3 3:04 PM".
 enum FileCommentTime {
   static func label(_ date: Date, now: Date = .now, calendar: Calendar = .current) -> String {
     let time = date.formatted(date: .omitted, time: .shortened)

@@ -1,4 +1,11 @@
-import SwiftUI
+import CoreGraphics
+import OmnigentPlatform
+
+#if os(macOS)
+  private typealias TaskStrip = MacTaskProgressStrip
+#else
+  private typealias TaskStrip = MobileTaskProgressStrip
+#endif
 
 struct TaskProgressSegment: Identifiable, Equatable {
   let id: String
@@ -33,18 +40,20 @@ struct TaskProgressSegment: Identifiable, Equatable {
   }
 }
 
-struct TaskProgressStrip: View {
+struct TaskProgressStrip {
   let segments: [TaskProgressSegment]
   let prefix: String
   let open: (String) -> Void
   var perform: ((String, TaskMenuAction) -> Void)?
 
-  var body: some View {
-    #if os(macOS)
-      if !segments.isEmpty { MacTaskProgressStrip(source: self).frame(height: 14) }
-    #else
-      if !segments.isEmpty { MobileTaskProgressStrip(source: self).frame(height: 14) }
-    #endif
+  func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let strip = TaskStrip(source: self).makeView(in: context)
+    return SizedContent(strip, height: 14)
+  }
+
+  func update(_ view: NativeView, in context: NativeViewContext) {
+    let strip = (view as? SizedContent)?.content as? BoundControl<TaskStrip>
+    strip?.apply(TaskStrip(source: self), in: context)
   }
 
   var gap: CGFloat { segments.count > 16 ? 1 : 3 }

@@ -32,7 +32,7 @@ struct SidebarArrangementTests {
   import Observation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
 
   /// Rows and counts a host keeps beside the sidebar's state, as the app's session list does.
   @MainActor
@@ -79,21 +79,23 @@ struct SidebarArrangementTests {
       return state
     }
 
-    private func sidebar(_ spy: SidebarSpy, _ source: SidebarLiveSource?) -> OffscreenWindow<
-      AnyView
-    > {
+    private func sidebar(_ spy: SidebarSpy, _ source: SidebarLiveSource?) -> OffscreenWindow<NSView>
+    {
       var actions = spy.actions
       actions.live = source?.live
       return OffscreenWindow(
-        AnyView(SidebarHarness(spy: spy, actions: actions)), width: 340, height: 800)
+        SidebarHarness(spy: spy, actions: actions), width: 340, height: 800)
     }
 
-    private func needsYouLabels(_ screen: OffscreenWindow<AnyView>) throws -> Int {
-      try screen.shownText().filter { $0 == "Needs you" }.count
+    private func needsYouMarkers(_ screen: OffscreenWindow<NSView>) -> [MacSidebarSessionActivity] {
+      screen.allViews.compactMap { $0 as? MacSidebarSessionActivity }.filter {
+        if case .needsYou = $0.marker { return !$0.isHidden }
+        return false
+      }
     }
 
     @Test("Sidebar goals follow the reporting session and disappear on an explicit clear")
-    func goalBySession() throws {
+    func goalBySession() async throws {
       let spy = SidebarSpy(Self.state)
       let source = SidebarLiveSource()
       let beta = try #require(Self.state.list.sessions.first)
@@ -103,22 +105,22 @@ struct SidebarArrangementTests {
       let objective = "Rebuild the index"
       let active = ComposerGoal(objective: objective, status: "active")
       source.rows[beta.id]?.info.goal = active
-      screen.settle()
+      await screen.settleTasks()
       #expect(try screen.shownText().contains("Active · Rebuild the index"))
       let info = try #require(source.rows[beta.id]?.info)
       #expect(SessionRowTooltip.text(beta, info: info, now: .now).contains(active.detail))
 
       source.rows[beta.id]?.info.goal?.status = "complete"
-      screen.settle()
+      await screen.settleTasks()
       #expect(try screen.shownText().contains("Complete · Rebuild the index"))
       source.rows[beta.id]?.info.goal = nil
-      screen.settle()
+      await screen.settleTasks()
       #expect(try !screen.shownText().contains { $0.contains(objective) })
       #expect(try screen.shownText().contains("Gamma"))
     }
 
     @Test("A row draws its session as it is now, and the state's where the host has none")
-    func rowDrawsTheLiveSession() throws {
+    func rowDrawsTheLiveSession() async throws {
       let spy = SidebarSpy(Self.state)
       let source = SidebarLiveSource()
       source.rows["beta"] = SidebarRowContent(
@@ -129,14 +131,14 @@ struct SidebarArrangementTests {
       #expect(shown.contains("Renamed") && !shown.contains("Beta"))
       #expect(shown.contains("2h") && !shown.contains("3m"))
       #expect(shown.contains("Gamma") && shown.contains("5m"), "the state's row")
-      let labels = try needsYouLabels(screen)
+      let labels = needsYouMarkers(screen).count
 
       source.rows["beta"]?.session.title = "Renamed again"
       source.rows["beta"]?.session.attention = .needsYou
-      screen.settle()
+      await screen.settleTasks()
       shown = try screen.shownText()
       #expect(shown.contains("Renamed again") && !shown.contains("Renamed"))
-      #expect(try needsYouLabels(screen) == labels + 1, "the row's, beside the filter's title")
+      #expect(needsYouMarkers(screen).count == labels + 1, "the row's, beside the filter's title")
       #expect(spy.state == Self.state, "the list's state did not change")
     }
 
@@ -167,7 +169,7 @@ struct SidebarArrangementTests {
     }
 
     @Test("The quick filters count what the host counts now", arguments: [false, true])
-    func countsAreLive(individual: Bool) throws {
+    func countsAreLive(individual: Bool) async throws {
       var state = Self.state
       state.list.filterCounts = [.running: 21]
       let spy = SidebarSpy(state)
@@ -185,40 +187,34 @@ struct SidebarArrangementTests {
       #expect(shown.contains("34"), "the Inbox badge: \(shown)")
       let reads = source.countReads
       source.counts.filters[.running] = 144
-      screen.settle()
+      await screen.settleTasks()
       shown = try screen.shownText()
       #expect(shown.contains("144") && !shown.contains("55"))
       #expect(source.countReads == (individual ? 0 : reads + 3))
     }
 
     @Test("A collapsed section's header marks a hidden session that needs the user now")
-    func collapsedSectionMarker() throws {
+    func collapsedSectionMarker() async throws {
       let spy = SidebarSpy(SidebarFixture.state)
       let source = SidebarLiveSource()
       let screen = sidebar(spy, source)
       defer { screen.close() }
-      screen.sectionToggles[2].performClick(nil)
-      // The rows leave when the collapse has finished, however long this machine takes over it.
-      var waits = 0
-      while try screen.shows("Gamma"), waits < 50 {
-        screen.settle(0.1)
-        waits += 1
-      }
-      #expect(try !screen.shows("Gamma"), "the Sessions rows are hidden")
-      let labels = try needsYouLabels(screen)
+      try screen.clickListElement("sidebar-disclosure-Sessions")
+      #expect(try await screen.waitUntil { try !screen.shows("Gamma") })
+      let labels = needsYouMarkers(screen).count
 
       var gamma = SidebarFixture.gamma
       gamma.attention = .needsYou
       source.rows["gamma"] = SidebarRowContent(session: gamma, requests: 3)
-      screen.settle()
-      #expect(try needsYouLabels(screen) == labels + 1, "the header's, beside the filter's title")
-      #expect(try screen.shownText().contains("3"), "its requests")
+      await screen.settleTasks()
+      #expect(
+        needsYouMarkers(screen).count == labels + 1, "the header's, beside the filter's title")
+      #expect(needsYouMarkers(screen).contains { $0.marker == .needsYou(requests: 3) })
     }
 
     @Test(
-      "A collapsed folder's header marks a session inside it that needs the user now",
-      arguments: [false, true])
-    func collapsedFolderMarker(native: Bool) async throws {
+      "A collapsed folder's header marks a session inside it that needs the user now")
+    func collapsedFolderMarker() async throws {
       var state = SidebarFixture.state
       state.projects = [SessionProject(id: "p", name: "Work", sessionIds: ["beta"])]
       let spy = SidebarSpy(state)
@@ -226,28 +222,24 @@ struct SidebarArrangementTests {
       var actions = spy.actions
       actions.live = source.live
       let screen = OffscreenWindow(
-        AnyView(
-          SidebarHarness(spy: spy, actions: actions).environment(\.usesAppKitSidebarRows, native)),
+        SidebarHarness(spy: spy, actions: actions),
         width: 340, height: 800)
       defer { screen.close() }
       let projectCell = screen.allViews.compactMap { $0 as? MacSidebarProjectCell }.first
-      if native {
+      do {
         let cell = try #require(projectCell)
         #expect(cell.accessibilityLabel() == "Work")
         #expect(
           !screen.allViews.compactMap { $0 as? MacSidebarSessionCell }.contains {
             $0.face.accessibilityIdentifier() == "session-row-beta"
           })
-      } else {
-        #expect(try screen.shows("Work") && !screen.shows("Beta"), "the folder is collapsed")
       }
-      let labels = try needsYouLabels(screen)
 
       var beta = SidebarFixture.beta
       beta.attention = .needsYou
       source.rows["beta"] = SidebarRowContent(session: beta)
       screen.settle()
-      if native {
+      do {
         let cell = try #require(projectCell)
         #expect(
           await screen.waitUntil {
@@ -256,13 +248,11 @@ struct SidebarArrangementTests {
         #expect(cell.accessibilityValue() as? String == "Needs you")
         source.rows["beta"] = SidebarRowContent(session: SidebarFixture.beta)
         #expect(await screen.waitUntil { cell.accessibilityValue() as? String != "Needs you" })
-      } else {
-        #expect(try needsYouLabels(screen) == labels + 1, "the folder's, beside the filter's title")
       }
     }
 
     @Test("Delete archives the open session only if it can be archived now")
-    func deleteReadsTheLiveSession() throws {
+    func deleteReadsTheLiveSession() async throws {
       let spy = SidebarSpy(SidebarFixture.state)
       let source = SidebarLiveSource()
       var beta = SidebarFixture.beta
@@ -270,19 +260,16 @@ struct SidebarArrangementTests {
       source.rows["beta"] = SidebarRowContent(session: beta)
       let screen = sidebar(spy, source)
       defer { screen.close() }
-      let delete = #selector(NSText.delete(_:))
-      let list = try #require(screen.list)
-      screen.window.makeFirstResponder(list)
+      let list = try #require(screen.list as? MacSidebarListView)
       spy.selection = .session("beta")
-      screen.settle(0.05)
-      _ = list.tryToPerform(delete, with: nil)
-      screen.settle(0.05)
+      #expect(await screen.waitUntil { list.selectedRow == SidebarFixture.betaRow })
+      #expect(screen.window.makeFirstResponder(list))
+      try screen.press(keyCode: 51, characters: "\u{7F}")
       #expect(spy.calls.isEmpty)
 
       source.rows["beta"]?.session.canArchive = true
-      screen.settle(0.05)
-      _ = list.tryToPerform(delete, with: nil)
-      screen.settle(0.05)
+      await screen.settleTasks()
+      try screen.press(keyCode: 51, characters: "\u{7F}")
       #expect(spy.calls == ["archive beta true"])
     }
 
@@ -317,13 +304,13 @@ struct SidebarArrangementTests {
         exit: { spy.calls.append("exit") }, clear: { spy.calls.append("clear") },
         confirmDelete: { spy.calls.append("confirm \($0.map(\.id).joined(separator: ","))") }
       )
-      .frame(width: 320, height: 60)
+      .bar.makeView()
       let screen = OffscreenWindow(bar, width: 320, height: 60)
       defer { screen.close() }
       // Exit, Mark as read, Archive, Delete 1.
-      try screen.clickControl(at: 1)
+      try screen.clickSidebarBarButton("bulk-mark-read")
       #expect(spy.calls == ["unread one false", "exit"])
-      try screen.clickControl(at: 3)
+      try screen.clickSidebarBarButton("bulk-delete")
       #expect(spy.calls.last == "confirm one")
     }
   }
@@ -335,18 +322,14 @@ struct SidebarArrangementTests {
       let source = SidebarLiveSource()
       let beta = try #require(spy.state.list.sessions.first)
       source.rows[beta.id] = SidebarRowContent(session: beta)
-      var actions = spy.actions
-      actions.live = source.live
-      let screen = OffscreenWindow(
-        SidebarHarness(spy: spy, actions: actions).environment(\.usesAppKitSidebarRows, true),
-        width: 340, height: 800)
+      let screen = sidebar(spy, source)
       defer { screen.close() }
       let cell = try #require(
         screen.allViews.compactMap { $0 as? MacSidebarSessionCell }.first {
           $0.face.accessibilityIdentifier() == "session-row-beta"
         })
       let labels = cell.face.labels
-      #expect(cell.hosted == nil && labels.drawnText == "Beta")
+      #expect(cell.subviews.first === cell.face && labels.drawnText == "Beta")
       let initialHeight = cell.face.intrinsicContentSize.height
       #expect(
         cell.dragWriter()?.string(forType: .string) == SidebarDragItem.session(beta.id).payload)
@@ -358,7 +341,8 @@ struct SidebarArrangementTests {
         objective: "Finish the index", status: "active")
       await screen.settleTasks()
       #expect(labels.drawnText.contains("Active · Finish the index"))
-      #expect(cell.hosted == nil && cell.face.intrinsicContentSize.height >= initialHeight)
+      #expect(
+        cell.subviews.first === cell.face && cell.face.intrinsicContentSize.height >= initialHeight)
       #expect(cell.face.accessibilityLabel()?.contains("Finish the index") == true)
       try await checkActivities(cell, source: source, sessionID: beta.id) {
         await screen.settleTasks()
@@ -366,20 +350,23 @@ struct SidebarArrangementTests {
       source.rows[beta.id]?.session.attention = .idle
       source.rows[beta.id]?.info.goal = nil
       await screen.settleTasks()
-      #expect(cell.hosted == nil && cell.face.labels === labels && labels.drawnText == "Beta")
+      #expect(
+        cell.subviews.first === cell.face && cell.face.labels === labels
+          && labels.drawnText == "Beta")
 
       spy.selection = .session(beta.id)
       await screen.settleTasks()
-      #expect(cell.hosted == nil && cell.face.labels === labels)
+      #expect(cell.subviews.first === cell.face && cell.face.labels === labels)
       #expect(cell.face.isAccessibilitySelected())
       cell.mouseEntered(with: NSEvent())
       let controls = try #require(cell.face.controls)
-      #expect(cell.hosted == nil && !controls.isHidden && cell.face.labels === labels)
+      #expect(
+        cell.subviews.first === cell.face && !controls.isHidden && cell.face.labels === labels)
       cell.mouseExited(with: NSEvent())
       #expect(controls.isHidden && cell.face.isAccessibilitySelected())
       spy.selection = .session("gamma")
       await screen.settleTasks()
-      #expect(cell.hosted == nil && cell.face.labels === labels)
+      #expect(cell.subviews.first === cell.face && cell.face.labels === labels)
     }
 
   }

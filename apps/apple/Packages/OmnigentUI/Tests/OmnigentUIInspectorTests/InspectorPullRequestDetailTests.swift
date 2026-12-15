@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -12,14 +12,14 @@
   func pullRequestDetail(
     _ content: PullRequestDetailContent, spy: PullRequestSpy, listCount: Int = 2,
     edit: (inout PullRequestPanelExtras) -> Void = { _ in }
-  ) -> OffscreenWindow<AnyView> {
+  ) -> OffscreenWindow<NSView> {
     SystemSideEffects.reset()
     var extras = spy.extras
     extras.detail = content
     edit(&extras)
     let view = PullRequestDetailView(
       content: content, extras: extras, listCount: listCount, open: spy.open)
-    return OffscreenWindow(AnyView(view), width: 700, height: 600)
+    return OffscreenWindow(view.makeView(in: .init()), width: 700, height: 600)
   }
 
   @Suite("Inspector: an open pull request", .serialized)
@@ -35,7 +35,7 @@
       static let picker = 5
     }
 
-    private func pick(_ segment: Int, _ screen: OffscreenWindow<AnyView>) throws {
+    private func pick(_ segment: Int, _ screen: OffscreenWindow<NSView>) throws {
       let frame = screen.controlFrames[Control.picker]
       let width = frame.width / 3
       try screen.click(
@@ -48,10 +48,10 @@
       var extras = spy.extras
       extras.detail = .ready(PullRequestFixture.detail)
       let screen = OffscreenWindow(
-        AnyView(
-          PullRequestsPanel(
-            state: .loaded(PullRequestFixture.two, synced: true), extras: extras,
-            open: spy.open, refresh: nil)),
+        PullRequestsPanel(
+          state: .loaded(PullRequestFixture.two, synced: true), extras: extras,
+          open: spy.open, refresh: nil
+        ).makeView(in: .init()),
         width: 700, height: 500)
       defer { screen.close() }
       #expect(try screen.shows("All pull requests (2)"))
@@ -175,7 +175,7 @@
     func changesSlot() throws {
       let spy = PullRequestSpy()
       let screen = pullRequestDetail(.ready(PullRequestFixture.detail), spy: spy) {
-        $0.changes = AnyView(Text("the stacked diff"))
+        $0.changes = { _, _ in NSTextField(labelWithString: "the stacked diff") }
       }
       defer { screen.close() }
       try pick(2, screen)
@@ -206,13 +206,13 @@
     private func comments(
       _ edit: (inout PullRequestDetailViewState) -> Void = { _ in }, spy: PullRequestSpy,
       isBusy: Bool = false
-    ) -> OffscreenWindow<AnyView> {
+    ) -> OffscreenWindow<NSView> {
       var state = PullRequestFixture.detail
       edit(&state)
       var extras = spy.extras
       extras.isBusy = isBusy
       let view = PullRequestCommentsView(state: state, extras: extras, open: spy.open)
-      return OffscreenWindow(AnyView(view), width: 600, height: 400)
+      return OffscreenWindow(view.makeView(in: .init()), width: 600, height: 400)
     }
 
     @Test("No comments says so; a partial read says some are missing")

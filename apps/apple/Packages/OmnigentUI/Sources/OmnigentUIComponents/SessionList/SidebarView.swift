@@ -1,48 +1,34 @@
-public import SwiftUI
+public import OmnigentPlatform
+import OmnigentWorkspaceUI
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// The sidebar's navigation, filters, projects and sessions, with native selection, keyboard,
 /// context menu, pin, swipe and archive actions.
-public struct SidebarView: View {
+public struct SidebarView {
   let state: SidebarViewState
   private let pinLimitReached: Bool
-  @Binding var selection: SidebarDestination?
-  @Binding var searchText: String
+  @NativeValue var selection: SidebarDestination?
+  @NativeValue var searchText: String
   let actions: SidebarActions
   #if os(iOS)
-    var phoneSection: Binding<PhoneSidebarSection>?
+    var phoneSection: NativeValue<PhoneSidebarSection>?
     var closePhoneSidebar: (() -> Void)?
   #endif
-  #if os(macOS)
-    @Environment(\.usesAppKitSidebarRows) var usesAppKitSidebarRows
-    @Environment(\.openGadgets) var openGadgets
-    @Environment(\.openCommandPalette) var openCommandPalette
-  #endif
+  var memory: SidebarMemory
+  var openCommandPalette: OpenCommandPaletteAction?
+  var openGadgets: OpenGadgetsAction?
 
-  @State private var renaming: SessionSummary?
-  @State private var renameText = ""
-  @State private var confirmingDelete: SessionSummary?
-  @State private var confirmingBulkDelete: [SessionSummary] = []
-  @State private var confirmingLeave: SessionSummary?
-  @State private var confirmingStop: SessionSummary?
-  @State private var bulk = SidebarBulkSelection()
-  var isBulkSelecting: Bool { bulk.isActive }
-  @State private var inlineEdit = SidebarInlineEdit()
-  /// Expanded project folders (they start collapsed), newline-separated, kept across launches.
-  @AppStorage private var expandedProjectIDs: String
-  /// Rows each folder's Show more has revealed, by folder id.
-  @State private var shownInProject: [String: Int] = [:]
-  /// Pages the Load more row read by itself as it scrolled into view.
-  @State private var autoLoads = SidebarAutoLoads()
-  @State private var projectPrompt: ProjectPrompt?
-  @State private var projectName = ""
-  @State private var confirmingProjectDelete: SessionProject?
-  /// Collapsed section titles, newline-separated, kept across launches.
-  @AppStorage private var collapsedSections: String
-  @AppStorage(InterfacePreferences.harnessIconKey) private var harnessIcon = HarnessIconStyle
-    .default
-  @AppStorage(InterfacePreferences.projectBoardKey) private var boardsEnabled = true
-  @State private var behavior = SidebarBehavior()
-  @State private var drawnGroups = SidebarDrawnGroups()
+  var gadgets: SidebarGadgets? {
+    openGadgets.map { SidebarGadgets($0, snapshot: memory.pins) }
+  }
+
+  var isBulkSelecting: Bool { memory.bulk.isActive }
+
   /// Creates the sidebar.
   /// - Parameters:
   ///   - state: Sessions, projects, counts and servers.
@@ -50,139 +36,89 @@ public struct SidebarView: View {
   ///   - searchText: Search text; the host re-queries the core.
   ///   - actions: Host actions.
   public init(
-    state: SidebarViewState, selection: Binding<SidebarDestination?>,
-    searchText: Binding<String>, actions: SidebarActions
+    state: SidebarViewState, selection: NativeValue<SidebarDestination?>,
+    searchText: NativeValue<String>, actions: SidebarActions
   ) {
     self.state = state
-    _expandedProjectIDs = AppStorage(
-      wrappedValue: "",
-      SidebarNavigationOrder.scoped(
-        SidebarNavigationOrder.expandedProjectsKey, account: state.disclosureAccount))
-    _collapsedSections = AppStorage(
-      wrappedValue: "",
-      SidebarNavigationOrder.scoped(
-        SidebarNavigationOrder.collapsedSectionsKey, account: state.disclosureAccount))
+    self.memory = SidebarMemory(account: state.disclosureAccount)
     pinLimitReached = state.pinnedCount >= state.pinLimit
     _selection = selection
     _searchText = searchText
     self.actions = actions
   }
 
-  /// The sidebar.
-  public var body: some View {
-    sidebarList
-      .onHover { behavior.pointer(inside: $0, sessions: state.list.sessions) }
-      .onChange(of: searchText.isEmpty) { _, isEmpty in
-        if !isEmpty { behavior.searchCollapsed = [] }
-      }
-      .listStyle(.sidebar)
-      .font(.callout)
-      .environment(\.defaultMinListRowHeight, Theme.Control.sidebarRow)
-      // On the list itself: further out it would also land on the header's wordmark and server
-      // switcher, overriding their own identifiers.
-      .accessibilityIdentifier("sidebar")
-      .scrollContentBackground(.hidden)
-      .themeSidebar()
-      .modifier(SidebarSearchField(text: $searchText))
-      .safeAreaInset(edge: .top, spacing: 0) { listHeader }
-      .safeAreaInset(edge: .bottom, spacing: 0) {
-        SidebarBottomBars(
-          state: state, actions: actions, bulk: $bulk, confirmDelete: { confirmingBulkDelete = $0 })
-      }
-      .sidebarAccountFooter(state.account, signOut: actions.signOut)
-      #if os(macOS)
-        .contextMenu(forSelectionType: SidebarDestination.self) { _ in
-          EmptyView()
-        } primaryAction: { destinations in
-          renameOnDoubleClick(destinations)
-        }
-        .onDeleteCommand(perform: deleteSelection)
-        .onExitCommand(perform: cancelSelection)
-      #endif
-      .pagePaletteActions { paletteControls.sidebarCommands }
-      .onChange(of: state.display.show) { bulk.end() }
-      .onChange(of: state.disclosureAccount) { shownInProject = [:] }
-      .onChange(of: expandedProjectIDs, initial: true) {
-        actions.setOpenProjects?(expandedProjects)
-      }
-      .modifier(
-        SessionDialogs(
-          renaming: $renaming, renameText: $renameText, confirmingDelete: $confirmingDelete,
-          confirmingBulkDelete: $confirmingBulkDelete, confirmingLeave: $confirmingLeave,
-          confirmingStop: $confirmingStop, rowInfo: state.rowInfo, actions: actions.sessions,
-          deletedMany: { bulk.clear() })
-      )
-      .modifier(
-        ProjectDialogs(
-          prompt: $projectPrompt, name: $projectName, confirmingDelete: $confirmingProjectDelete,
-          actions: actions, runChoices: state.projectRunChoices)
-      )
+  /// Builds the native list and its controls.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let pane = SidebarPane(frame: .zero)
+    update(pane, in: context)
+    return pane
+  }
+
+  /// Applies a new snapshot without replacing the table or search field.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? SidebarPane)?.apply(self, in: context)
+  }
+
+  var bottomBars: SidebarBottomBars {
+    SidebarBottomBars(
+      state: state, actions: actions, bulk: memory.value(\.bulk),
+      confirmDelete: { memory.dialogs.confirmingBulkDelete = $0 })
+  }
+
+  func presentDialogs(in context: NativeViewContext, presenter: ProjectFormPresenter) {
+    memory.dialogs.show(
+      in: context, presenter: presenter, rowInfo: state.rowInfo,
+      sessions: actions.sessions, projects: actions, choices: state.projectRunChoices,
+      deletedMany: { memory.bulk.clear() })
   }
 
   func pagingControls(_ sections: [SidebarSections.Section]) -> SidebarPagingControls {
     SidebarPagingControls(
-      state: state, searchText: searchText, autoLoads: autoLoads,
+      state: state, searchText: searchText, autoLoads: memory.autoLoads,
       hasOpenSection: sections.contains { !$0.isProjects && !collapsedTitles.contains($0.title) },
       load: actions.loadMoreSessions)
   }
 
   func cancelSelection() {
-    if bulk.isActive { bulk.end() }
+    if memory.bulk.isActive { memory.bulk.end() }
   }
 
-  @ViewBuilder private var sidebarList: some View {
-    #if os(macOS)
-      if usesAppKitSidebarRows {
-        sidebarTable(
-          behavior: behavior,
-          selection: Binding(get: { bulk.isActive ? nil : selection }, set: select),
-          gridsExpanded: expansion(of: "Grids"),
-          sessionInputs: .init(
-            state: state, selection: selection,
-            actions: .init(actions),
-            bulk: bulk, editingID: inlineEdit.session?.id, harness: harnessIcon, search: searchText)
-        )
-        .onChange(of: livePins, expandNewPins)
-      } else {
-        groupedList
-      }
-    #elseif os(iOS)
-      mobileList
-    #else
-      groupedList
-    #endif
-  }
+  #if os(macOS)
+    var table: MacSidebarTable {
+      var value = sidebarTable(
+        behavior: memory.behavior,
+        selection: NativeValue(get: { memory.bulk.isActive ? nil : selection }, set: select),
+        gridsExpanded: expansion(of: "Grids"),
+        sessionInputs: .init(
+          state: state, selection: selection, actions: .init(actions),
+          bulk: memory.bulk, editingID: memory.inlineEdit.session?.id,
+          harness: memory.harnessIcon.value, search: searchText))
+      value.quickActions = memory.quickActions.value
+      return value
+    }
+  #else
+    var mobileSessionList: MobileAllSessions {
+      // UIKit resolves these inputs only when a cell becomes visible.
+      _ = (
+        selection, memory.bulk, memory.harnessIcon.value, memory.boardsEnabled.value,
+        memory.shownInProject, memory.inlineEdit.session
+      )
+      return MobileAllSessions(
+        sidebar: self, behavior: memory.behavior, layouts: memory.mobileLayouts)
+    }
+  #endif
 
-  var groupedList: some View {
-    let sections = SidebarSections.sections(behavior.holding(state))
-    let groups = drawnGroups.shown(sections, projects: state.projects, selection: selection)
-    let listed = Binding<SidebarDestination?>(
-      get: {
-        #if os(iOS)
-          if phoneSection != nil { return nil }
-        #endif
-        return bulk.isActive ? nil : drawnGroups.listed(selection, group: groups.selected)
-      },
-      set: { destination in
-        if bulk.isActive || destination != nil || !drawnGroups.isHoldingBack { select(destination) }
-      })
-    return standardList(sections, listed: listed)
-      .onChange(of: livePins, expandNewPins)
-      // After the update that drew them, so a selection that waited on a new group is told late.
-      .task(id: groups.all) { drawnGroups.settle(groups.all) }
-  }
-
-  private struct PinSnapshot: Equatable {
+  struct PinSnapshot: Equatable {
     var account: String?
     var sessions: [SessionSummary]
   }
 
-  private var livePins: PinSnapshot {
+  var livePins: PinSnapshot {
     let live = state.list.phase == .loaded && state.savedListNotice == nil
     return PinSnapshot(account: state.disclosureAccount, sessions: live ? state.list.sessions : [])
   }
 
-  private func expandNewPins(from previous: PinSnapshot, to current: PinSnapshot) {
+  func expandNewPins(from previous: PinSnapshot, to current: PinSnapshot) {
     let pinned = expansion(of: "Pinned")
     guard !pinned.wrappedValue, previous.account == current.account,
       SidebarBehavior.addsPin(previous.sessions, current.sessions)
@@ -195,14 +131,14 @@ public struct SidebarView: View {
       // Changing directory pages may deselect the old list's rows. Keep its chat open.
       if phoneSection != nil, destination == nil { return }
     #endif
-    guard bulk.isActive else {
+    guard memory.bulk.isActive else {
       selection = destination
       return
     }
     if let id = destination?.sessionID {
-      bulk.toggle(id, extending: SidebarBulkSelection.isExtending, order: visibleSessionIDs)
+      memory.bulk.toggle(id, extending: SidebarBulkSelection.isExtending, order: visibleSessionIDs)
     } else if let destination {
-      bulk.end()
+      memory.bulk.end()
       selection = destination
     }
   }
@@ -210,103 +146,79 @@ public struct SidebarView: View {
   /// The rows on screen for a Shift-click range.
   private var visibleSessionIDs: [String] {
     SidebarNavigationOrder.sessionIDs(
-      behavior.holding(state), collapsed: collapsedTitles,
-      expandedProjects: expandedProjects, shownInProject: shownInProject)
+      memory.behavior.holding(state), collapsed: collapsedTitles,
+      expandedProjects: expandedProjects, shownInProject: memory.shownInProject)
   }
 
-  func sectionHeader(_ section: SidebarSections.Section) -> some View {
-    HStack {
-      Text(section.title)
-        .font(Theme.Typography.section)
-        .foregroundStyle(Theme.mutedText)
-        .textCase(nil)
-      if collapsedTitles.contains(section.title) { sectionMarker(section) }
-      if section.isPinned, !bulk.isActive, let setSort = actions.setGroupSort {
-        PinnedSortMenu(sort: state.sort(of: .pinned)) { setSort(.pinned, $0) }
-      }
-      if section.isProjects, !bulk.isActive {
-        projectsHeaderButtons
-      }
-      if section.showsDisplayMenu {
-        if !bulk.isActive {
-          SessionsHeaderButtons(
-            newSession: actions.sessions.newSession, select: beginSessionSelection)
-        }
-        if let setDisplay = actions.setDisplay {
-          DisplayMenu(state: state, actions: actions, set: setDisplay)
-        }
-      }
-      // After the controls: the list's disclosure arrow takes the trailing edge on hover.
-      Spacer()
-    }
-    .sidebarHeaderControls()
-    .sidebarDropTarget { item in drop(item, on: dropHandler.sectionTarget(section)) }
-  }
-
-  func beginSessionSelection() { bulk.begin() }
+  func beginSessionSelection() { memory.bulk.begin() }
 
   var paletteControls: SidebarPaletteControls {
     SidebarPaletteControls(
-      state: state, actions: actions, selection: selection, bulk: $bulk,
-      projectName: $projectName, projectPrompt: $projectPrompt,
-      confirmingProjectDelete: $confirmingProjectDelete, visibleSessionIDs: { visibleSessionIDs },
+      state: state, actions: actions, selection: selection, bulk: memory.value(\.bulk),
+      projectName: memory.dialogs.value(\.projectName),
+      projectPrompt: memory.dialogs.value(\.projectPrompt),
+      confirmingProjectDelete: memory.dialogs.value(\.confirmingProjectDelete),
+      visibleSessionIDs: { visibleSessionIDs },
       expandedProjects: expandedProjects, setExpandedProjects: setExpandedProjects)
   }
 
   /// Collapsed sections: the saved ones, or while searching those collapsed during the search.
   private var collapsedTitles: Set<String> {
     searchText.isEmpty
-      ? SidebarNavigationOrder.lines(collapsedSections) : behavior.searchCollapsed
+      ? SidebarNavigationOrder.lines(memory.collapsedSections.value)
+      : memory.behavior.searchCollapsed
   }
 
   /// Whether a section is expanded; collapsing one is remembered (outside a search).
-  func expansion(of title: String) -> Binding<Bool> {
-    Binding(
+  func expansion(of title: String) -> NativeValue<Bool> {
+    NativeValue(
       get: { !collapsedTitles.contains(title) },
       set: { expanded in
         guard searchText.isEmpty else {
           if expanded {
-            behavior.searchCollapsed.remove(title)
+            memory.behavior.searchCollapsed.remove(title)
           } else {
-            behavior.searchCollapsed.insert(title)
+            memory.behavior.searchCollapsed.insert(title)
           }
           return
         }
-        var titles = collapsedSections.split(separator: "\n").map(String.init)
+        var titles = memory.collapsedSections.value.split(separator: "\n").map(String.init)
         titles.removeAll { $0 == title }
         if !expanded { titles.append(title) }
-        collapsedSections = titles.joined(separator: "\n")
+        memory.collapsedSections.value = titles.joined(separator: "\n")
       })
   }
 }
 
 extension SidebarView {
   var expandedProjects: Set<String> {
-    Set(expandedProjectIDs.split(separator: "\n").map(String.init))
+    Set(memory.expandedProjectIDs.value.split(separator: "\n").map(String.init))
   }
 
   private func setExpandedProjects(_ ids: Set<String>) {
     let text = ids.sorted().joined(separator: "\n")
-    if text != expandedProjectIDs { expandedProjectIDs = text }
+    if text != memory.expandedProjectIDs.value { memory.expandedProjectIDs.value = text }
   }
 
-  var allowsProjectBoards: Bool { state.projectBoards && boardsEnabled }
+  var allowsProjectBoards: Bool { state.projectBoards && memory.boardsEnabled.value }
 
-  func projectExpansion(_ id: String) -> Binding<Bool> {
-    Binding(
+  func projectExpansion(_ id: String) -> NativeValue<Bool> {
+    NativeValue(
       get: { expandedProjects.contains(id) },
       set: { expanded in
         var ids = expandedProjects
         if expanded { ids.insert(id) } else { ids.remove(id) }
         setExpandedProjects(ids)
         // Each expansion starts at one page.
-        if !expanded { shownInProject[id] = nil }
+        if !expanded { memory.shownInProject[id] = nil }
       })
   }
 
-  func projectGroup(_ project: SessionProject, index: SidebarFamilies.Index) -> ProjectFolder<
-    some View
-  > {
+  func projectGroup(_ project: SessionProject, index: SidebarFamilies.Index) -> ProjectFolder {
+    #if DEBUG
+      FrameMonitor.count("project folder model")
+      RenderTally.count("project folder model")
+    #endif
     let expanded = expandedProjects.contains(project.id)
     let sessions = SidebarSections.sessions(of: project, in: state, index: index, ordered: expanded)
     let marker = { (rows: ArraySlice<SessionSummary>) in
@@ -314,29 +226,25 @@ extension SidebarView {
     }
     let pages = ProjectFolderPages(
       project: project, sessions: sessions, paging: state.paging,
-      shown: shownInProject[project.id], selection: selection, account: state.disclosureAccount,
-      load: actions.loadProjectPage, setShown: { shownInProject[project.id] = $0 })
+      shown: memory.shownInProject[project.id], selection: selection,
+      account: state.disclosureAccount,
+      load: actions.loadProjectPage, setShown: { memory.shownInProject[project.id] = $0 })
     let layout = familyLayout(
       expanded ? sessions : [], listedCount: pages.visibleCount, scope: .project(project.id))
     return ProjectFolder(
       project: project, sessions: sessions,
-      isExpanded: projectExpansion(project.id),
+      expansion: projectExpansion(project.id),
       pages: pages,
       menu: paletteControls.projectMenu(project),
       drop: { item in drop(item, on: .project(project)) },
-      row: { session, box in
-        let place = rowPlace(session, in: project, layout: layout)
-        row(session, place: place, box: box)
-      },
       folderMarker: expanded ? nil : marker(sessions[...]),
       moreMarker: expanded && pages.visibleCount < sessions.count
         ? marker(sessions.dropFirst(pages.visibleCount)) : nil, layout: layout,
       isComposing: composing(in: project), boardsEnabled: opensBoard(project)
     )
-    .countsRenders("project folder model")
   }
   func rowIsSelected(_ session: SessionSummary) -> Bool {
-    if bulk.isActive { return bulk.ids.contains(session.id) }
+    if memory.bulk.isActive { return memory.bulk.ids.contains(session.id) }
     return selection == state.destination(of: session) || state.gridSessions.contains(session.id)
   }
 
@@ -344,6 +252,10 @@ extension SidebarView {
   func sessionRow(
     _ row: SidebarRowContent, place: SidebarRowPlace
   ) -> SessionRow {
+    #if DEBUG
+      FrameMonitor.count("session row")
+      RenderTally.count("session row")
+    #endif
     let session = row.session
     var sessionActions = state.rowActions(session, actions.sessions)
     if let move = sessionActions.moveToProject {
@@ -358,18 +270,18 @@ extension SidebarView {
       pinLimitReached: pinLimitReached,
       projects: state.filingProjects, actions: sessionActions,
       rename: {
-        renameText = session.title
-        renaming = session
+        memory.dialogs.renameText = session.title
+        memory.dialogs.renaming = session
       },
-      confirmDelete: { confirmingDelete = session },
-      confirmLeave: { confirmingLeave = session },
-      confirmStop: { confirmingStop = session },
+      confirmDelete: { memory.dialogs.confirmingDelete = session },
+      confirmLeave: { memory.dialogs.confirmingLeave = session },
+      confirmStop: { memory.dialogs.confirmingStop = session },
       project: place.enclosingProject
         ?? state.projects.first { $0.sessionIds.contains(session.id) },
       newProject: actions.createProject.map { _ in
         {
-          projectName = ""
-          projectPrompt = .create(moving: session)
+          memory.dialogs.projectName = ""
+          memory.dialogs.projectPrompt = .create(moving: session)
         }
       }, shareUnavailableReason: sessionActions.shareUnavailableReason,
       move: { dropHandler.move(in: place.target?.group) },
@@ -378,13 +290,15 @@ extension SidebarView {
       session: session, info: row.info, isUnread: row.isUnread, attention: row.requests ?? 0,
       details: state.display.details,
       project: place.projectLabel(for: row.info, in: state),
-      harnessIcon: harnessIcon,
+      harnessIcon: memory.harnessIcon.value,
       now: state.list.now, menu: menu, creatorLookup: actions.creatorLookup,
-      isSelecting: bulk.isActive, isChecked: bulk.ids.contains(session.id),
-      inlineRename: inlineEdit.session?.id == session.id
-        ? SidebarInlineEdit.field($inlineEdit, rename: actions.sessions.rename) : nil,
+      isSelecting: memory.bulk.isActive, isChecked: memory.bulk.ids.contains(session.id),
+      inlineRename: memory.inlineEdit.session?.id == session.id
+        ? SidebarInlineEdit.field(memory.value(\.inlineEdit), rename: actions.sessions.rename)
+        : nil,
       beginInlineRename: canRenameInline(session, info: row.info)
-        ? { inlineEdit.begin(session) } : nil, family: place.family, familyDetail: place.detail
+        ? { memory.inlineEdit.begin(session) } : nil, family: place.family,
+      familyDetail: place.detail
     )
   }
 
@@ -394,6 +308,6 @@ extension SidebarView {
       let session = current(id),
       canRenameInline(session, info: state.rowInfo[id] ?? SessionRowInfo())
     else { return }
-    inlineEdit.begin(session)
+    memory.inlineEdit.begin(session)
   }
 }

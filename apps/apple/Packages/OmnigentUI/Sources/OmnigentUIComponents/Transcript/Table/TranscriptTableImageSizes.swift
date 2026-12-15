@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// Image measurements belong to one transcript and reader. The reader keeps the file bytes.
   @MainActor
@@ -24,7 +24,7 @@
     private var failureSizer: TranscriptTableBlockView?
     private(set) var generation = 0
 
-    func refreshScope(_ values: EnvironmentValues) -> Bool {
+    func refreshScope(_ values: NativeViewContext) -> Bool {
       let reader = values.workspaceImageLinks
       let scope = reader?.scope
       guard self.reader !== reader || viewer !== values.workspaceFileLinks || self.scope != scope

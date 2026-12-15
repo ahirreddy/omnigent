@@ -1,5 +1,6 @@
+import OmnigentPlatform
+
 #if os(iOS)
-  import SwiftUI
   import UIKit
 
   final class MobileDecisionRequestCell: UITableViewCell {
@@ -21,7 +22,7 @@
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     func show(
-      _ row: DecisionSummaryRow, sheet: Bool, font: MessageCodeFont, environment: EnvironmentValues,
+      _ row: DecisionSummaryRow, sheet: Bool, font: MessageCodeFont, environment: NativeViewContext,
       requesterAction: @escaping () -> Void
     ) {
       self.sheet = sheet
@@ -42,7 +43,7 @@
       }
       lead.isAccessibilityElement = !sheet
       let traits = UITraitCollection(
-        preferredContentSizeCategory: UIContentSizeCategory(environment.dynamicTypeSize))
+        preferredContentSizeCategory: environment.dynamicTypeSize.category)
       let caption = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traits)
       let nextStatus = sheet ? nil : statusView(for: row.phase, font: caption)
       replace(status, with: nextStatus)
@@ -56,7 +57,7 @@
     }
 
     private func requesterView(
-      for row: DecisionSummaryRow, environment: EnvironmentValues, caption: UIFont,
+      for row: DecisionSummaryRow, environment: NativeViewContext, caption: UIFont,
       requesterAction: @escaping () -> Void
     ) -> UIView? {
       let actions = environment.conversationActions

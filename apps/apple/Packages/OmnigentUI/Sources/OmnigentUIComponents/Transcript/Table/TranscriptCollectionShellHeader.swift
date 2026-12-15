@@ -1,5 +1,5 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
   /// One disclosure button. Its command stays on the first line when accessibility text needs
@@ -63,8 +63,8 @@
       _ presentation: TranscriptShellPresentation, style: TranscriptCollectionTextStyle,
       expanded: Bool
     ) {
-      let values = style.environment.values ?? EnvironmentValues()
-      let category = UIContentSizeCategory(values.dynamicTypeSize)
+      let values = style.environment.values ?? NativeViewContext()
+      let category = values.dynamicTypeSize.category
       let traits = UITraitCollection(preferredContentSizeCategory: category)
       let fontSize = UIFontMetrics(forTextStyle: .callout).scaledValue(
         for: 12, compatibleWith: traits)
@@ -88,7 +88,7 @@
       removed.text = presentation.failureCount ?? presentation.removed
       removed.isHidden = removed.text?.isEmpty != false
       func color(_ color: ThemeColor) -> UIColor {
-        UIColor(Color(color.resolve(in: values).resolve(in: values)))
+        color.resolve(in: values)
       }
       added.textColor = color(.diffAdded)
       removed.textColor = color(presentation.failureCount == nil ? .diffRemoved : Theme.failure)

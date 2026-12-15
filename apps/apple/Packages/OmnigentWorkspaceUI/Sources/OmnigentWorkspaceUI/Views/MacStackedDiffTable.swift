@@ -1,29 +1,13 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
-
-  /// All files share a single scroll position. Only visible code and review rows own views.
-  struct MacStackedDiffTable: NSViewRepresentable {
-    let layout: StackedDiffLayout
-    let content: StackedDiffContent
-    let actions: StackedDiffActions
-    let split: Bool
-    let width: CGFloat
-    let height: CGFloat
-
-    func makeNSView(context: Context) -> MacStackedDiffScroll { MacStackedDiffScroll() }
-
-    func updateNSView(_ scroll: MacStackedDiffScroll, context: Context) {
-      scroll.show(self, environment: context.environment)
-    }
-  }
+  import OmnigentPlatform
 
   final class MacStackedDiffScroll: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
     private let table = StackedPatchTable()
     private let column = NSTableColumn(identifier: .init("patch"))
-    private let extent = MacStackedDiffWidth()
-    private var model: MacStackedDiffTable?
-    private var environment = EnvironmentValues()
+    private let extent = StackedDiffWidth()
+    private var model: StackedDiffPage?
+    private var environment = NativeViewContext()
     private var reportedPath: String?
     private var reportPending = false
     private var pendingJump: StackedDiffScroll?
@@ -58,7 +42,7 @@
       fatalError("init(coder:) is unavailable")
     }
 
-    func show(_ next: MacStackedDiffTable, environment: EnvironmentValues) {
+    func show(_ next: StackedDiffPage, environment: NativeViewContext) {
       let previous = model
       self.environment = environment
       let lineHeight = WorkspaceTheme.lineHeight

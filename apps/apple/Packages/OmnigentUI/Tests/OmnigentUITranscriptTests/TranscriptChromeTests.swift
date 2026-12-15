@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -25,9 +25,12 @@
       for (relation, label) in relations {
         var opened: [String] = []
         let bar = transcriptScreen(
-          SessionOriginBar(
-            relation: relation, origin: CreatingSession(id: "o", title: "Parent"),
-            open: { opened.append($0) }))
+          { context in
+            SessionOriginBar(
+              relation: relation, origin: CreatingSession(id: "o", title: "Parent"),
+              open: { opened.append($0) }
+            ).makeView(in: context)
+          })
         defer { bar.close() }
         #expect(try bar.shows(label))
         #expect(try bar.shows("Parent"))
@@ -36,68 +39,56 @@
         #expect(opened == ["o"])
       }
       let untitled = transcriptScreen(
-        SessionOriginBar(
-          relation: .createdBy, origin: CreatingSession(id: "o", title: nil), open: { _ in }))
+        { context in
+          SessionOriginBar(
+            relation: .createdBy, origin: CreatingSession(id: "o", title: nil), open: { _ in }
+          ).makeView(in: context)
+        })
       defer { untitled.close() }
       #expect(try untitled.shows("another session"))
     }
 
-    private struct Dialogs: View {
-      let actions: SessionListActions
-      var branch: String?
-      let session: SessionSummary
-      @State private var renaming: SessionSummary?
-      @State private var renameText = ""
-      @State private var confirmingDelete: SessionSummary?
-      @State private var confirmingLeave: SessionSummary?
-      @State private var confirmingStop: SessionSummary?
-
-      init(actions: SessionListActions, branch: String? = nil, session: SessionSummary) {
-        self.actions = actions
-        self.branch = branch
-        self.session = session
-      }
-
-      var body: some View {
-        VStack {
-          Button("Rename") {
-            renameText = "  New title  "
-            renaming = session
-          }
-          Button("Blank") {
-            renameText = "   "
-            renaming = session
-          }
-          Button("Delete") { confirmingDelete = session }
-          Button("Leave") { confirmingLeave = session }
-          Button("Stop") { confirmingStop = session }
+    private func dialogs(_ actions: SessionListActions, branch: String? = nil) -> OffscreenWindow<
+      NSView
+    > {
+      transcriptScreen { context in
+        let buttons = NativeStack(.vertical)
+        for title in ["Rename", "Delete", "Leave", "Stop"] {
+          buttons.append(
+            ContentAction(title, in: context) {
+              SessionMenuDialogs(
+                renaming: .local(title == "Rename" ? session : nil),
+                renameText: .local("  New title  "),
+                confirmingDelete: .local(title == "Delete" ? session : nil),
+                confirmingLeave: .local(title == "Leave" ? session : nil),
+                confirmingStop: .local(title == "Stop" ? session : nil),
+                actions: actions, branch: branch
+              ).present(in: context)
+            })
         }
-        .modifier(
-          SessionMenuDialogs(
-            renaming: $renaming, renameText: $renameText, confirmingDelete: $confirmingDelete,
-            confirmingLeave: $confirmingLeave, confirmingStop: $confirmingStop, actions: actions,
-            branch: branch))
+        return buttons
       }
     }
 
     @Test("Delete and Leave ask first, and do it on confirmation")
     func confirmations() throws {
+      SystemSideEffects.answer(alert: .alertSecondButtonReturn)
       let log = HostLog()
       var actions = SessionListActions()
       actions.delete = { log.add("delete \($0.id)") }
       actions.leave = { log.add("leave \($0.id)") }
       actions.stop = { log.add("stop \($0.id)") }
-      let screen = transcriptScreen(Dialogs(actions: actions, session: session))
+      let screen = dialogs(actions)
       defer { screen.close() }
-      try screen.clickControl(at: 2)
+      try screen.clickControl(at: 1)
       #expect(
         SystemSideEffects.record.alertMessages.contains { $0.contains("Delete this session?") })
       #expect(log.entries == ["delete s"])
-      try screen.clickControl(at: 3)
+      try screen.clickControl(at: 2)
       #expect(
         SystemSideEffects.record.alertMessages.contains { $0.contains("Leave this session?") })
       #expect(log.entries == ["delete s", "leave s"])
-      try screen.clickControl(at: 4)
+      try screen.clickControl(at: 3)
       #expect(log.entries == ["delete s", "leave s", "stop s"])
     }
 
@@ -106,10 +97,9 @@
       var deleted: [Bool] = []
       var actions = SessionListActions()
       actions.deleteWithBranch = { _, withBranch in deleted.append(withBranch) }
-      let screen = transcriptScreen(
-        Dialogs(actions: actions, branch: "feature/x", session: session))
+      let screen = dialogs(actions, branch: "feature/x")
       defer { screen.close() }
-      try screen.clickControl(at: 2)
+      try screen.clickControl(at: 1)
       #expect(screen.window.attachedSheet != nil)
       #expect(try screen.shows("feature/x"))
       // A click doesn't reach a default button's AppKit view here; Return is its other way in.
@@ -123,7 +113,7 @@
       var renamed: [String] = []
       var actions = SessionListActions()
       actions.rename = { _, title in renamed.append(title) }
-      let screen = transcriptScreen(Dialogs(actions: actions, session: session))
+      let screen = dialogs(actions)
       defer { screen.close() }
       try screen.clickControl(at: 0)
       #expect(renamed == ["New title"])
@@ -135,50 +125,45 @@
       #expect(SessionViewMode.terminal.title == "Terminal")
       #expect(SessionViewMode.chat.systemImage != SessionViewMode.terminal.systemImage)
 
-      struct Host: View {
-        let changed: (SessionViewMode) -> Void
-        @State private var mode = SessionViewMode.chat
-
-        init(changed: @escaping (SessionViewMode) -> Void) {
-          self.changed = changed
-        }
-
-        var body: some View {
-          VStack {
-            ViewModePicker(mode: $mode, status: .ready)
-            CompactViewModeItems(mode: $mode)
-          }
-          .onChange(of: mode) { changed(mode) }
-        }
-      }
       var changes: [SessionViewMode] = []
-      let screen = transcriptScreen(Host(changed: { changes.append($0) }))
+      let mode = NativeValue<SessionViewMode>(
+        get: { changes.last ?? .chat }, set: { changes.append($0) })
+      let screen = transcriptScreen { context in
+        ViewModePicker(mode: mode, status: .ready).makeView(in: context)
+      }
       defer { screen.close() }
-      let picker = try #require(screen.controlFrames.first)
-      try screen.click(CGPoint(x: picker.maxX - 8, y: picker.midY))
+      try screen.click(
+        #require(screen.visibleTranscriptButton(TabViewModeSwitch.identifier(.terminal))))
       #expect(changes == [.terminal])
+      let menu = NSMenu()
+      MacTabMenu.append(CompactViewModeItems(mode: mode).entries, to: menu)
+      #expect(menu.items.map(\.title) == ["Chat", "Terminal"])
+      try screen.choose("Chat", in: menu)
+      #expect(changes == [.terminal, .chat])
     }
 
     @Test("The compact panel menu lists each tab, opening the panel on it")
     func compactPanelItems() throws {
       var shown: [InspectorTab] = []
       let labels = InspectorTabLabels(state: PreviewData.conversation, slots: WorkspaceSlots())
-      let screen = transcriptScreen(
-        VStack { CompactPanelItems(labels: labels) { shown.append($0) } })
+      let screen = transcriptScreen { context in
+        contentMenu("Panel", in: context) {
+          CompactPanelItems(labels: labels) { shown.append($0) }.entries
+        }
+      }
       defer { screen.close() }
-      #expect(try screen.shows(labels.label(for: try #require(labels.tabs.first))))
-      try screen.clickControl(at: 0)
+      let menu = try screen.openMenu(CGPoint(x: 30, y: 25))
+      #expect(menu.items.map(\.title) == labels.tabs.map { labels.label(for: $0) })
+      try screen.choose(labels.label(for: try #require(labels.tabs.first)), in: menu)
       #expect(shown == [try #require(labels.tabs.first)])
     }
 
     @Test("The session menu button opens its actions")
     func sessionMenuButton() throws {
       var ran = 0
-      let screen = transcriptScreen(
-        VStack {
-          SessionActionsButton { Button("Pin") { ran += 1 } }
-          BarHitShield().frame(height: 10)
-        })
+      let screen = transcriptScreen { context in
+        SessionActionsButton { [.action(.init(title: "Pin") { ran += 1 })] }.makeView(in: context)
+      }
       defer { screen.close() }
       let frame = try #require(screen.controlFrames.first)
       let menu = try screen.openMenu(CGPoint(x: frame.midX, y: frame.midY))
@@ -189,17 +174,13 @@
     private func replyHost(
       reply: @escaping @MainActor (String) -> Void, ask: (@MainActor (String) -> Void)?
     )
-      -> OffscreenWindow<AnyView>
+      -> OffscreenWindow<NSView>
     {
-      transcriptScreen(
-        ScrollView {
-          VStack(alignment: .leading) {
-            Text("Spacer").frame(height: 60)
-            Text("Selectable words here").textSelection(.enabled).padding(.leading, 20)
-          }
-          .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .transcriptSelectionPopup(reply: reply, ask: ask))
+      transcriptScreen { context in
+        selectionHost(
+          insets: .init(top: 65, leading: 20, trailing: 20), reply: reply, ask: ask, in: context,
+          text: contentLabel("Selectable words here", font: context.font(.body), selectable: true))
+      }
     }
 
     @Test("Selecting text offers Reply and Ask, each acting on the selection and clearing it")
@@ -260,14 +241,14 @@
       """
 
     /// A message `top` points down a scrolling transcript, and its selectable text's frame.
-    private func longMessageHost(top: CGFloat) throws -> (OffscreenWindow<AnyView>, CGRect) {
+    private func longMessageHost(top: CGFloat) throws -> (OffscreenWindow<NSView>, CGRect) {
       let screen = transcriptScreen(
-        ScrollView {
-          MarkdownView(Self.longMessage)
-            .padding(.top, top).padding(.horizontal, 60)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .transcriptSelectionPopup(reply: { _ in }, ask: { _ in }),
+        { context in
+          selectionHost(
+            insets: .init(top: top, leading: 60, trailing: 60), reply: { _ in }, ask: { _ in },
+            in: context,
+            text: contentLabel(Self.longMessage, font: context.font(.body), selectable: true))
+        },
         width: 460, height: 420)
       restKeyboard(screen)
       let selectable = screen.allViews.compactMap { $0 as? NSTextField }.first(
@@ -277,7 +258,7 @@
     }
 
     /// The popup's frame: the host has no other controls.
-    private func popupFrame(in screen: OffscreenWindow<AnyView>) throws -> CGRect {
+    private func popupFrame(in screen: OffscreenWindow<NSView>) throws -> CGRect {
       let union = screen.controlFrames.reduce(CGRect?.none) { popup, frame in
         popup?.union(frame) ?? frame
       }
@@ -285,7 +266,7 @@
     }
 
     /// Double-clicks the word at `point`; returns the popup's frame and the selected range.
-    private func select(_ point: CGPoint, in screen: OffscreenWindow<AnyView>) async throws
+    private func select(_ point: CGPoint, in screen: OffscreenWindow<NSView>) async throws
       -> (popup: CGRect, range: NSRange)
     {
       try screen.click(point, clickCount: 2)

@@ -92,8 +92,7 @@ nonisolated extension NSParagraphStyle {
 }
 
 #if os(macOS)
-  /// A code block or table drawn again over its own hidden text, in a view that scrolls sideways
-  /// as SwiftUI's horizontal scroll view does. A vertical scroll goes on to the transcript.
+  /// Scrolls wide code or tables sideways and passes vertical scrolling to the transcript.
   final class MessageTextOverflowView: InnerScrollView {
     let textView: MessageTextKitView
     /// How wide the text is past its leading edge.

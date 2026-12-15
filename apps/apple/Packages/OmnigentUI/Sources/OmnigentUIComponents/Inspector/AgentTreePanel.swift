@@ -1,13 +1,19 @@
-public import SwiftUI
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+  private typealias AgentList = MacAgentTreeList
+#else
+  public import UIKit
+  private typealias AgentList = MobileAgentTreeList
+#endif
 
 /// The Agents tab over the whole spawn tree (web `SubagentsPanel`): the top-level session, then
 /// each sub-agent indented under the agent that started it, as a list or a graph. Choosing an
 /// agent opens its chat; the one this chat shows is highlighted.
-public struct AgentTreePanel: View {
-  private let state: AgentTreeState
-  private let actions: AgentTreeActions
-  @State private var showsGraph = false
-  @State private var collapsed: Set<String> = []
+public struct AgentTreePanel {
+  fileprivate let state: AgentTreeState
+  fileprivate let actions: AgentTreeActions
 
   /// Creates the panel.
   /// - Parameters:
@@ -18,106 +24,160 @@ public struct AgentTreePanel: View {
     self.actions = actions
   }
 
-  /// The panel.
-  public var body: some View {
-    VStack(spacing: 0) {
-      header
-      Divider()
-      content
-    }
+  /// Creates the agent tree with its list and graph controls.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    AgentPanelContent(self, in: context)
   }
 
-  private var header: some View {
-    // The panel's heading already names the tab; this row holds its controls.
-    HStack(spacing: Theme.Spacing.small) {
-      Spacer(minLength: 0)
-      if let refresh = actions.refresh {
-        Button(action: refresh) {
-          Image(systemName: "arrow.clockwise").accessibilityLabel("Refresh agents")
-        }
-        .buttonStyle(.borderless)
-        .help("Refresh")
-      }
-      Picker("View", selection: $showsGraph) {
-        Image(systemName: "list.bullet").accessibilityLabel("List view").tag(false)
-        Image(systemName: "point.3.connected.trianglepath.dotted")
-          .accessibilityLabel("Graph view").tag(true)
-      }
-      .pickerStyle(.segmented)
-      .labelsHidden()
-      .fixedSize()
-      .help(showsGraph ? "Graph view" : "List view")
-      .accessibilityIdentifier("agents.view-mode")
-    }
-    .padding(.horizontal, Theme.Spacing.medium)
-    .padding(.bottom, Theme.Spacing.small)
+  /// Refreshes the tree while retaining the current presentation and collapsed branches.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? AgentPanelContent)?.show(self, in: context)
+  }
+}
+
+private final class AgentPanelContent: NativeLayoutView {
+  private var source: AgentTreePanel
+  private var context: NativeViewContext
+  private var collapsed: Set<String> = []
+  private var showsGraph = false
+  private let refresh: ContentAction
+  private let pane = NativeSlot(frame: .zero)
+  #if os(macOS)
+    private let picker = NSSegmentedControl()
+  #else
+    private let picker = UISegmentedControl()
+  #endif
+
+  init(_ source: AgentTreePanel, in context: NativeViewContext) {
+    self.source = source
+    self.context = context
+    refresh = ContentAction(
+      "Refresh agents", symbol: "arrow.clockwise", iconOnly: true, in: context
+    ) {}
+    super.init(frame: .zero)
+    configurePicker()
+    let header = NativeStack(
+      .horizontal, spacing: Theme.Spacing.small,
+      insets: .init(
+        leading: Theme.Spacing.medium, bottom: Theme.Spacing.small, trailing: Theme.Spacing.medium))
+    header.appendSpace()
+    header.append(refresh)
+    header.append(picker)
+    let stack = NativeStack(views: [header, contentDivider()])
+    stack.append(pane, share: 1)
+    addSubview(stack)
+    show(source, in: context)
   }
 
-  @ViewBuilder private var content: some View {
+  private func configurePicker() {
+    let modes = [
+      ("list.bullet", "List view"), ("point.3.connected.trianglepath.dotted", "Graph view"),
+    ]
+    #if os(macOS)
+      picker.segmentCount = modes.count
+      for (index, mode) in modes.enumerated() {
+        picker.setImage(
+          NSImage(systemSymbolName: mode.0, accessibilityDescription: mode.1), forSegment: index)
+        picker.setToolTip(mode.1, forSegment: index)
+      }
+      picker.selectedSegment = 0
+      picker.target = self
+      picker.action = #selector(changeAgentDisplay)
+    #else
+      for (index, mode) in modes.enumerated() {
+        let icon = UIImage(systemName: mode.0)
+        icon?.accessibilityLabel = mode.1
+        picker.insertSegment(with: icon, at: index, animated: false)
+      }
+      picker.selectedSegmentIndex = 0
+      picker.addTarget(self, action: #selector(changeAgentDisplay), for: .valueChanged)
+    #endif
+    picker.describeContent("View")
+    picker.identify("agents.view-mode")
+  }
+
+  @objc private func changeAgentDisplay() {
+    #if os(macOS)
+      showsGraph = picker.selectedSegment == 1
+    #else
+      showsGraph = picker.selectedSegmentIndex == 1
+    #endif
+    updatePane()
+  }
+
+  func show(_ next: AgentTreePanel, in context: NativeViewContext) {
+    source = next
+    self.context = context
+    refresh.isHidden = source.actions.refresh == nil
+    refresh.isEnabled = context.isEnabled
+    refresh.invoke = { [weak self] in self?.source.actions.refresh?() }
+    refresh.explain("Refresh")
+    picker.isEnabled = context.isEnabled
+    updatePane()
+    invalidateMeasurement()
+  }
+
+  private func updatePane() {
+    picker.explain(showsGraph ? "Graph view" : "List view")
+    let state = source.state
     if state.nodes.isEmpty {
-      VStack(spacing: Theme.Spacing.small) {
-        if let error = state.errorMessage {
-          Text("Couldn't load the agents: \(error)").foregroundStyle(Theme.failure)
-        } else {
-          ProgressView().controlSize(.small)
-        }
-      }
-      .font(.caption)
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .padding()
-    } else if showsGraph {
-      AgentTreeGraph(state: state, open: actions.open)
-    } else {
-      #if os(macOS)
-        MacAgentTreeList(state: state, collapsed: collapsed, open: actions.open, toggle: toggle)
-      #else
-        MobileAgentTreeList(state: state, collapsed: collapsed, open: actions.open, toggle: toggle)
-      #endif
-    }
-  }
-
-  private func toggle(_ id: String) {
-    if collapsed.contains(id) { collapsed.remove(id) } else { collapsed.insert(id) }
-  }
-}
-
-/// The coding harness for a known session, or the agent's functional role.
-struct AgentTreeIdentityIcon: View {
-  let node: AgentTreeNode
-
-  var body: some View {
-    Group {
-      if node.knownHarness != nil {
-        HarnessIcon(harness: node.harness)
+      if let error = state.errorMessage {
+        pane.content = inspectorCentered(
+          contentLabel(
+            "Couldn't load the agents: \(error)",
+            font: context.font(.caption1), color: Theme.failure.resolve(in: context)))
       } else {
-        Image(systemName: node.role.systemImage).foregroundStyle(.secondary)
+        pane.content = inspectorCentered(inspectorSpinner())
+      }
+    } else if showsGraph {
+      let graph = AgentTreeGraph(state: state, open: source.actions.open)
+      if let view = graphView {
+        graph.update(view, in: context)
+      } else {
+        pane.content = graph.makeView(in: context)
+        graphView = pane.content
+      }
+    } else {
+      let list = AgentList(
+        state: state, collapsed: collapsed, open: source.actions.open
+      ) { [weak self] id in
+        guard let self else { return }
+        if !self.collapsed.insert(id).inserted { self.collapsed.remove(id) }
+        self.updatePane()
+      }
+      if let view = pane.content as? BoundControl<AgentList> {
+        view.apply(list, in: context)
+      } else {
+        pane.content = list.makeView(in: context)
       }
     }
-    .frame(width: 16)
-    .accessibilityHidden(true)
   }
+
+  private weak var graphView: NativeView?
 }
 
-/// A sub-agent's status as a small tinted tile (web `StatusAvatar`).
-struct AgentStatusTile: View {
+struct AgentStatusTile {
   let activity: AgentTreeActivity
 
-  var body: some View {
-    ZStack {
-      RoundedRectangle(cornerRadius: 6, style: .continuous).fill(activity.tileTint.opacity(0.15))
-      switch activity {
-      case .launching, .working:
-        ProgressView().controlSize(.mini)
-      default:
-        Image(systemName: activity.tileSymbol)
-          .font(.caption2.weight(.bold))
-          .foregroundStyle(activity.tileTint)
-      }
+  func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let tint = activity.tileTint.resolve(in: context)
+    let icon: NativeView
+    switch activity {
+    case .working, .launching: icon = inspectorSpinner(compact: true)
+    default: icon = contentIcon(activity.tileSymbol, size: 14, color: tint)
     }
-    .frame(width: 22, height: 22)
-    .accessibilityHidden(true)
+    let tile = NativeStack(insets: .init(4), views: [icon])
+    #if os(macOS)
+      tile.wantsLayer = true
+      tile.layer?.backgroundColor = tint.withAlphaComponent(0.15).cgColor
+      tile.layer?.cornerRadius = 6
+    #else
+      tile.backgroundColor = tint.withAlphaComponent(0.15)
+      tile.layer.cornerRadius = 6
+      tile.accessibilityElementsHidden = true
+    #endif
+    return SizedContent(tile, width: 22, height: 22)
   }
-
 }
 
 extension AgentTreeActivity {

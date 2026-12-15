@@ -2,7 +2,6 @@
   import AppKit
   import Foundation
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
 
   @testable import OmnigentWorkspaceUI
@@ -23,19 +22,20 @@
       path: "poems/haiku.txt",
       byteCount: 9, preview: .text(TextPreview(text: "old pond\n", lineCount: 1)))
 
-    private func viewer(width: CGFloat) -> OffscreenWindow<FileViewerView> {
+    private func viewer(width: CGFloat) -> OffscreenWindow<NSView> {
       var actions = WorkspaceActions()
       actions.canEdit = true
       let editor = ReviewFixtures.editor()
       return OffscreenWindow(
         FileViewerView(
           file: Self.reviewedFile, source: SampleWorkspaceDataSource(), actions: actions,
-          editor: editor, review: ReviewFixtures.context()),
+          editor: editor, review: ReviewFixtures.context()
+        ).makeView(),
         width: width, height: 320)
     }
 
     /// The header's controls: Comments, the mode picker and the actions menu.
-    private func headerControls(_ screen: OffscreenWindow<FileViewerView>) -> [CGRect] {
+    private func headerControls(_ screen: OffscreenWindow<NSView>) -> [CGRect] {
       Array(screen.controls.prefix(3))
     }
 

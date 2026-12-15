@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
 
   @testable import OmnigentUIComponents
 
@@ -11,7 +11,7 @@
     static let ramp = TypeRamp(body: TypeRamp.defaultBody)
 
     static var style: MessageTextStyle {
-      MessageTextStyle(environment: EnvironmentValues(), code: MessageCodeFont())
+      MessageTextStyle(environment: NativeViewContext(), code: MessageCodeFont())
     }
 
     /// The document for all of `markdown`, as one text run.
@@ -64,7 +64,7 @@
     }
 
     /// The text views a screen shows, top to bottom.
-    static func contentViews(in screen: OffscreenWindow<AnyView>) -> [MessageTextContentView] {
+    static func contentViews(in screen: OffscreenWindow<NSView>) -> [MessageTextContentView] {
       screen.allViews.compactMap { $0 as? MessageTextContentView }
         .sorted { $0.convert($0.bounds, to: nil).maxY > $1.convert($1.bounds, to: nil).maxY }
     }

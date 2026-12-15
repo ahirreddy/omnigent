@@ -1,5 +1,5 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
   /// A card and its zoom read only the last permitted capture in this window.
@@ -29,12 +29,12 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    static func capture(_ tab: TabItemState, in environment: EnvironmentValues) -> CGImage? {
+    static func capture(_ tab: TabItemState, in environment: NativeViewContext) -> CGImage? {
       guard tab.kind.allowsOverviewPicture, tab.viewMode != .terminal else { return nil }
       return environment.tabPreviewCapture?.image(for: tab.id)
     }
 
-    func show(_ tab: TabItemState, capture: CGImage?, environment: EnvironmentValues) {
+    func show(_ tab: TabItemState, capture: CGImage?, environment: NativeViewContext) {
       if cached !== capture {
         image.image = capture.map { UIImage(cgImage: $0) }
       }
@@ -47,7 +47,7 @@
       title.text = tab.displayTitle
       icon.isHidden = capture != nil
       title.isHidden = capture != nil
-      backgroundColor = UIColor(ThemeColor.surface.resolve(in: environment))
+      backgroundColor = ThemeColor.surface.resolve(in: environment)
       setNeedsLayout()
     }
 
@@ -93,7 +93,7 @@
 
     func run(
       _ tab: TabItemState, cell: MobileTabGridCell,
-      environment: EnvironmentValues, opening: Bool, completion: @escaping () -> Void
+      environment: NativeViewContext, opening: Bool, completion: @escaping () -> Void
     ) {
       guard let window = cell.window else {
         completion()

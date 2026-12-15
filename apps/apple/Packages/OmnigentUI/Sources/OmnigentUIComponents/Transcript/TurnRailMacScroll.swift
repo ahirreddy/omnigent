@@ -1,16 +1,5 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
-
-  struct TurnRailNativeViewport: NSViewRepresentable {
-    let content: TurnRailContent
-
-    func makeNSView(context: Context) -> TurnRailMacScroll { TurnRailMacScroll() }
-
-    func updateNSView(_ scroll: TurnRailMacScroll, context: Context) {
-      scroll.show(content, enabled: context.environment.isEnabled)
-    }
-  }
 
   final class TurnRailMacScroll: NSScrollView {
     private final class Page: NSView {

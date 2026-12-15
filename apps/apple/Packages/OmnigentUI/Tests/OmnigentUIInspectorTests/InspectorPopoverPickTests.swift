@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -12,7 +12,9 @@
     /// The check boxes in the open popover, top to bottom.
     fileprivate func popoverCheckBoxes() throws -> [NSView] {
       let views = popoverViews
-      let boxes = views.filter { $0 is NSButton && $0.enclosingScrollView != nil }
+      let boxes = views.filter {
+        $0 is NSButton && $0.accessibilityIdentifier().hasPrefix("pr-choice-")
+      }
       guard !boxes.isEmpty else {
         let names = Set(views.map { String(describing: Swift.type(of: $0)) }).sorted()
         throw OffscreenWindowError.notFound("a check box among \(names)")
@@ -48,7 +50,7 @@
       extras.reviewerChoices = .loaded([kim, sam])
       let section = PullRequestReviewersSection(
         reviewers: [sam], requested: ["sam"], editable: true, extras: extras)
-      let screen = OffscreenWindow(AnyView(section), width: 400, height: 300)
+      let screen = OffscreenWindow(section.makeView(in: .init()), width: 400, height: 300)
       defer { screen.close() }
       try screen.clickControl(at: 0)
       #expect(MainLoop.settle(until: { (try? screen.popoverCheckBoxes())?.count == 2 }))
@@ -68,7 +70,7 @@
       var extras = spy.extras
       extras.labelChoices = .loaded([bug, PullRequestChip(id: "docs", title: "docs")])
       let section = PullRequestLabelsSection(labels: [bug], editable: true, extras: extras)
-      let screen = OffscreenWindow(AnyView(section), width: 400, height: 300)
+      let screen = OffscreenWindow(section.makeView(in: .init()), width: 400, height: 300)
       defer { screen.close() }
       try screen.clickControl(at: 0)
       #expect(MainLoop.settle(until: { (try? screen.popoverCheckBoxes())?.count == 2 }))
@@ -81,7 +83,7 @@
     }
 
     @Test("Choosing a profile for a fork's new sandbox selects it and closes the list")
-    func forkProfile() throws {
+    func forkProfile() async throws {
       let log = SheetLog()
       var options = ForkOptions(
         hosts: [ForkHostOption(id: "h", name: "Box")], offersSandbox: true)
@@ -92,20 +94,21 @@
         ])
       var actions = forkActions(log)
       actions.profiles = SandboxProfilesActions(select: { log.calls.append("profile \($0.id)") })
-      // The form as the window's root, so the popover it opens belongs to the window.
       let screen = OffscreenWindow(
-        AnyView(ForkSheet(state: forkState(options: options), actions: actions)), width: 700,
+        ForkSheet(state: forkState(options: options), actions: actions).makeView(in: .init()),
+        width: 700,
         height: 800)
       defer { screen.close() }
-      try screen.pick("New sandbox", in: screen.pickers[1])
+      try screen.pick("New sandbox", in: screen.tabButton("fork-host"))
+      await screen.settleTasks()
       #expect(try screen.shows("Choose profile"))
-      // The profile chip is the form's only borderless button.
-      try #require(screen.plainButtons.count == 1)
-      try screen.click(screen.plainButtons[0])
-      try #require(MainLoop.settle(until: { screen.popoverWindow != nil }))
-      try screen.clickInPopover(at: try screen.popoverRowCenter(1))
+      try screen.clickElement("sandbox-profile")
+      try #require(screen.window.attachedSheet != nil)
+      let large = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first { $0.accessibilityLabel() == "Large" })
+      try screen.click(large)
       #expect(log.calls.last == "profile large")
-      #expect(MainLoop.settle(until: { screen.popoverWindow == nil }))
+      #expect(screen.window.attachedSheet == nil)
     }
   }
 #endif

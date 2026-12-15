@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -12,8 +12,10 @@
     @Test("A message's text with the keyboard scrolls the table for its keys, past its own row")
     func textPassesScrollingKeys() async throws {
       let window = transcriptScreen(
-        TableTranscriptHost(conversation: session(turns: 12), actions: ConversationActions())
-          .environment(\.messageTextRenderer, .textKit),
+        { context in
+          TableTranscriptHost(conversation: session(turns: 12), actions: ConversationActions())
+            .makeView(in: context)
+        },
         width: Self.width, height: Self.height)
       defer { window.close() }
       try await letOpeningEnd(window)

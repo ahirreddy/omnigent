@@ -1,7 +1,6 @@
 import OmnigentCoreFFI
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
 
 /// The sidebar's edits of a session: a drop, a rename, a move, a pin, an archive, a delete. Each
 /// shows at the click; one the server refuses is taken back and shows in the list's alert.

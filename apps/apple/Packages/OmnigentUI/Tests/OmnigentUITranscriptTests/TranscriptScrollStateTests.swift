@@ -1,8 +1,9 @@
 import CoreGraphics
-import SwiftUI
+import Foundation
 import Testing
 
 @testable import OmnigentUIComponents
+@testable import OmnigentUITestSupport
 
 @Suite("Transcript scroll state")
 struct TranscriptScrollStateTests {

@@ -117,3 +117,36 @@ nonisolated public struct HarnessQueuedPrompt: Hashable, Sendable, Identifiable 
     self.isQueued = isQueued
   }
 }
+
+/// Starts an existing pending prompt without sending its text a second time.
+@MainActor
+public struct PendingSubmission {
+  private let startsAll: Bool
+  /// Whether the harness can accept this request now.
+  public let isEnabled: Bool
+  /// Why a confirmed receipt cannot be started yet.
+  public let unavailableReason: String?
+  /// Revalidates the receipt and asks the harness to start it.
+  public let submit: @MainActor () -> Void
+
+  /// Creates an action for one prompt or a harness that starts the whole queue.
+  public init(
+    startsAll: Bool = false, isEnabled: Bool = true, unavailableReason: String? = nil,
+    submit: @escaping @MainActor () -> Void
+  ) {
+    self.startsAll = startsAll
+    self.unavailableReason = unavailableReason
+    self.isEnabled = isEnabled && unavailableReason == nil
+    self.submit = submit
+  }
+
+  func title(locale: Locale) -> String {
+    Self.title(startsAll: startsAll, locale: locale)
+  }
+
+  static func title(startsAll: Bool, locale: Locale) -> String {
+    startsAll
+      ? String(localized: "Submit all now", locale: locale)
+      : String(localized: "Submit now", locale: locale)
+  }
+}

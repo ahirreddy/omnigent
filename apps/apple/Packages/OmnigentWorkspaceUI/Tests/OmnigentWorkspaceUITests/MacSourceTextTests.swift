@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
+  import OmnigentPlatform
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
   @testable import OmnigentWorkspaceUI
 
@@ -30,7 +30,8 @@
       let view = CodeTextView(
         preview: file, markedLine: nil, path: "Sources/Model.swift",
         review: ReviewFixtures.context(spy: spy))
-      let screen = OffscreenWindow(view, width: 430, height: 190)
+      let root = view.makeView()
+      let screen = OffscreenWindow(root, width: 430, height: 190)
       defer { screen.close() }
       await flush(screen)
       let text = try #require(screen.allViews.compactMap { $0 as? NSTextView }.first)
@@ -48,8 +49,9 @@
       #expect(spy.attached.first?.path == "Sources/Model.swift")
       let range = NSRange(location: 4, length: 14)
       text.setSelectedRange(range)
-      screen.host.rootView = CodeTextView(
-        preview: file, markedLine: 2, path: view.path, review: view.review)
+      CodeTextView(
+        preview: file, markedLine: 2, path: view.path, review: view.review
+      ).update(root)
       await flush(screen)
       #expect(text.selectedRange() == range)
       #expect(text.isSelectable && !text.isEditable)
@@ -70,7 +72,8 @@
       let view = CodeTextView(
         preview: file, markedLine: nil, path: "Samples/Source.swift", review: review,
         comment: { requested = $0 }, showComment: { chosen = $0 })
-      let screen = OffscreenWindow(view, width: 300, height: 180)
+      let root = view.makeView()
+      let screen = OffscreenWindow(root, width: 300, height: 180)
       defer { screen.close() }
       await flush(screen)
       let text = try #require(screen.allViews.compactMap { $0 as? NSTextView }.first)
@@ -94,8 +97,9 @@
       review.canComment = false
       review.attach = nil
       review.ask = nil
-      screen.host.rootView = CodeTextView(
-        preview: file, markedLine: nil, path: view.path, review: review)
+      CodeTextView(
+        preview: file, markedLine: nil, path: view.path, review: review
+      ).update(root)
       await flush(screen)
       let blank = try sourceMenu(2, in: text, screen: screen)
       #expect(blank.items.map(\.title) == ["Copy Line"])
@@ -103,7 +107,7 @@
       #expect(SystemSideEffects.pasteboard.string(forType: .string)?.isEmpty == true)
     }
 
-    private func sourceMenu(_ line: Int, in text: NSTextView, screen: OffscreenWindow<CodeTextView>)
+    private func sourceMenu(_ line: Int, in text: NSTextView, screen: OffscreenWindow<NSView>)
       throws -> NSMenu
     {
       let element = try #require(
@@ -122,7 +126,8 @@
       func view(_ line: UInt64?) -> CodeTextView {
         CodeTextView(preview: TextPreview(text: text, lineCount: 500), markedLine: line)
       }
-      let screen = OffscreenWindow(view(nil), width: 500, height: 300)
+      let root = view(nil).makeView()
+      let screen = OffscreenWindow(root, width: 500, height: 300)
       defer { screen.close() }
       let scroll = try #require(screen.allViews.compactMap { $0 as? MacSourceScrollView }.first)
       let source = try #require(scroll.documentView as? NSTextView)
@@ -138,7 +143,7 @@
       scroll.contentView.scroll(to: CGPoint(x: 90, y: 0))
       scroll.reflectScrolledClipView(scroll.contentView)
       #expect(scroll.documentVisibleRect.minX > 0)
-      screen.host.rootView = view(400)
+      view(400).update(root)
       await flush(screen)
       let rect = layout.boundingRect(forGlyphRange: glyphs, in: container)
       #expect(
@@ -149,7 +154,7 @@
       // VoiceOver may ask for children before the replacement document's layout pass.
       let next = CodeTextView(preview: TextPreview(text: "short", lineCount: 1), markedLine: 1)
       scroll.show(
-        MacSourceText(
+        SourcePresentation(
           viewer: next, font: CodeTypography.shared.nativeFont(size: 12),
           gutterFont: CodeTypography.shared.nativeFont(size: 11),
           lineHeight: WorkspaceTheme.lineHeight), scheme: .dark)

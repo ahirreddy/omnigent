@@ -1,5 +1,11 @@
 public import Foundation
-public import SwiftUI
+public import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// The authorized reader for one user's open pull request.
 public struct PullRequestImageReader {
@@ -37,8 +43,15 @@ public struct PullRequestImageReader {
 
 }
 
-extension EnvironmentValues {
-  @Entry var pullRequestImageReader: PullRequestImageReader?
+extension NativeViewContext {
+  var pullRequestImageReader: PullRequestImageReader? {
+    get { self[PullRequestImageReaderOption.self] }
+    set { self[PullRequestImageReaderOption.self] = newValue }
+  }
+
+  private enum PullRequestImageReaderOption: NativeContextKey {
+    static let defaultValue: PullRequestImageReader? = nil
+  }
 }
 
 /// Only the provider's attachment route can request bytes from a private PR.
@@ -99,43 +112,53 @@ nonisolated enum PullRequestAttachmentTag {
   }
 }
 
-struct PullRequestMarkdownImage: View {
+struct PullRequestMarkdownImage {
   let attachment: PullRequestMarkdownAttachment
   let alt: String
-  @Environment(\.pullRequestImageReader) private var reader
 
-  #if !os(macOS)
-    @State private var attempt = 0
-  #endif
-
-  var body: some View {
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let reader = context.pullRequestImageReader
     #if os(macOS)
-      MacPullRequestImage(attachment: attachment, alt: alt, reader: reader)
+      return MacPullRequestImage(attachment: attachment, alt: alt, reader: reader).makeView(
+        in: context)
     #else
-      if let reader {
-        let address = attachment.url.absoluteString
-        LoadedImageView(
-          id: address, alt: alt, load: { try await reader.read(address) },
-          unavailable: { reason in
-            HStack {
-              link.help(reason)
-              if reader.readsThroughHost {
-                Button("Try Again") {
-                  reader.forget?(address)
-                  attempt += 1
-                }.buttonStyle(.borderless)
-              }
-            }
-          }
-        )
-        .id(reader.scope + [reader.generation?.uuidString ?? "", address, String(attempt)])
-      } else {
-        link
-      }
+      let slot = NativeSlot(frame: .zero)
+      slot.content = image(in: slot, context: context, reader: reader)
+      return slot
     #endif
   }
 
-  private var link: some View {
-    Link(alt.isEmpty ? "View attachment" : alt, destination: attachment.url)
-  }
+  #if os(iOS)
+    private func image(
+      in slot: NativeSlot, context: NativeViewContext, reader: PullRequestImageReader?
+    )
+      -> NativeView
+    {
+      func link() -> NativeView {
+        ContentAction(alt.isEmpty ? "View attachment" : alt, in: context) {
+          context.openURL(attachment.url)
+        }
+      }
+      guard let reader else { return link() }
+      let address = attachment.url.absoluteString
+      return LoadedImageView(
+        id: address, alt: alt, load: { try await reader.read(address) },
+        unavailable: { [weak slot] reason in
+          let row = NativeStack(.horizontal, spacing: 8)
+          let button = link()
+          button.accessibilityHint = reason
+          row.append(button, share: 1)
+          if reader.readsThroughHost {
+            row.append(
+              ContentAction("Try Again", in: context) { [weak slot] in
+                guard let slot else { return }
+                reader.forget?(address)
+                slot.content = image(in: slot, context: context, reader: reader)
+              })
+          }
+          return row
+        }
+      ).makeView(in: context)
+    }
+  #endif
 }

@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   struct MacSearchResultsTable {
     let result: ContentSearchResult
@@ -20,7 +20,7 @@
       private var rows: [Row] = []
       private var indices: [String: Int] = [:]
       private var browser: MacSearchResultsTable?
-      private var scheme: ColorScheme = .light
+      private var scheme: InterfaceScheme = .light
       private var fonts = SearchResultFonts()
       private var updating = false
 
@@ -50,7 +50,7 @@
         return scroll
       }()
 
-      func update(_ browser: MacSearchResultsTable, environment: EnvironmentValues) {
+      func update(_ browser: MacSearchResultsTable, environment: NativeViewContext) {
         updating = true
         defer { updating = false }
         self.browser = browser

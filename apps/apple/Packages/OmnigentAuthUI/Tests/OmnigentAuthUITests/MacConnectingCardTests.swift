@@ -2,7 +2,6 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
   @testable import OmnigentAuthUI
 
@@ -31,12 +30,13 @@
       #expect(button.accessibilityLabel() == "Cancel")
       #expect(button.accessibilityIdentifier() == "auth.cancel")
       #expect(screen.window.makeFirstResponder(button))
-      screen.host.rootView = flow(
-        .discovering(serverUrl: "https://second.example.com"), spy: second)
+      try screen.show(
+        flow(
+          .discovering(serverUrl: "https://second.example.com"), spy: second))
       screen.settle()
       #expect(screen.window.firstResponder === button)
       #expect(try screen.allText().contains("second.example.com"))
-      screen.host.rootView = flow(.connecting(baseUrl: address), spy: second)
+      try screen.show(flow(.connecting(baseUrl: address), spy: second))
       screen.settle()
       #expect(screen.window.firstResponder === button)
       #expect(spinner.accessibilityLabel() == "Confirming your account\u{2026}")
@@ -54,9 +54,9 @@
     func narrowLayout() throws {
       let spy = AuthSpy()
       let screen = OffscreenWindow(
-        ConnectingView(title: "Confirming your account", serverUrl: address, actions: spy.actions())
-          .environment(\.horizontalSizeClass, .regular)
-          .environment(\.layoutDirection, .rightToLeft), width: 260, height: 260)
+        ConnectingView(
+          title: "Confirming your account", serverUrl: address, actions: spy.actions()),
+        options: .rightToLeft(compact: false), width: 260, height: 260)
       defer { screen.close() }
       let card = try #require(screen.allViews.compactMap { $0 as? MacConnectingCard.Card }.first)
       let button = try #require(card.subviews.compactMap { $0 as? NSButton }.first)
@@ -64,11 +64,10 @@
       #expect(
         button.frame.minX == 0 && indicator.frame.width > 0
           && indicator.frame.maxX == card.bounds.width)
-      screen.host.rootView = ConnectingView(
-        title: "Confirming your account", serverUrl: address, actions: spy.actions()
-      )
-      .environment(\.horizontalSizeClass, .compact)
-      .environment(\.layoutDirection, .rightToLeft)
+      try screen.show(
+        ConnectingView(
+          title: "Confirming your account", serverUrl: address, actions: spy.actions()
+        ), options: .rightToLeft(compact: true))
       screen.settle()
       #expect(
         button.frame.width == card.bounds.width && button.frame.maxY <= card.bounds.height + 1)
@@ -86,7 +85,7 @@
       try screen.pressReturn()
       #expect(spy.log.isEmpty)
       let failure = SignInError(category: .transport, message: "Connection interrupted.")
-      screen.host.rootView = flow(.failed(serverUrl: address, error: failure), spy: spy)
+      try screen.show(flow(.failed(serverUrl: address, error: failure), spy: spy))
       screen.settle()
       #expect(!screen.allViews.contains { $0 is MacConnectingCard.Card })
       #expect(try screen.allText().contains("Connection interrupted."))

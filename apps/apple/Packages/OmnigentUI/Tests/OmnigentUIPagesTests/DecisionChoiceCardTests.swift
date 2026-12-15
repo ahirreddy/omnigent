@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -16,8 +16,9 @@
 
     private func open(
       _ card: DecisionCard, model: DecisionCardModel = DecisionCardModel()
-    ) -> OffscreenWindow<DecisionCardScreen> {
-      let screen = OffscreenWindow(DecisionCardScreen(card: card, model: model, log: log))
+    ) -> OffscreenWindow<NSView> {
+      let screen = OffscreenWindow(
+        DecisionCardScreen(card: card, model: model, log: log).makeView())
       screen.settle()
       return screen
     }
@@ -149,7 +150,7 @@
       var card = plan()
       card.acceptsFeedback = true
       let content = DecisionCardView(card: card, respond: log.respond)
-      let screen = OffscreenWindow(content.frame(width: 680), width: 700, height: 600)
+      let screen = OffscreenWindow(content.makeView(in: .init()), width: 680, height: 600)
       defer { screen.close() }
       screen.settle()
       func button(_ id: String) throws -> MacDecisionButton {
@@ -165,7 +166,7 @@
         button.convert(button.bounds, to: root).midY
       }
       #expect(abs(middle(approve) - middle(feedback)) < 2)
-      screen.host.rootView = content.frame(width: 200)
+      screen.window.setContentSize(CGSize(width: 200, height: 600))
       screen.settle()
       #expect(try button("decision-plan-approve-card") === approve)
       #expect(middle(feedback) > middle(approve))
@@ -177,15 +178,15 @@
 
     private func shortcutScreen(
       _ owner: String?, isLive: Bool = true, card: DecisionCard = .sample(detail: "Do it")
-    ) -> OffscreenWindow<some View> {
-      let root = DecisionCardScreen(card: card, model: DecisionCardModel(), log: log)
-        .decisionApproveShortcut(owner, isLive: isLive)
+    ) -> OffscreenWindow<NSView> {
+      let root = DecisionCardScreen(card: card, model: DecisionCardModel(), log: log).makeView(
+        in: NativeViewContext().decisionApproveShortcut(owner, isLive: isLive))
       let screen = OffscreenWindow(root)
       screen.settle()
       return screen
     }
 
-    private func pressCommandReturn(_ screen: OffscreenWindow<some View>) throws -> Bool {
+    private func pressCommandReturn(_ screen: OffscreenWindow<NSView>) throws -> Bool {
       try screen.pressShortcut(
         keyCode: ComposerKey.returnKey, characters: "\r", modifiers: .command)
     }
@@ -252,7 +253,7 @@
     @Test("Native options retain the same buttons across updates and act on the current answers")
     func optionReuse() throws {
       let view = DecisionOptionsView(frame: CGRect(x: 0, y: 0, width: 240, height: 180))
-      var environment = EnvironmentValues()
+      var environment = NativeViewContext()
       var earlier: [DecisionResponse] = []
       var latest: [DecisionResponse] = []
       view.update(
@@ -292,7 +293,7 @@
         view.update(
           DecisionOptions(options: [title], cardID: "card", expanded: true, enabled: true) {
             log.responses.append($0)
-          }, environment: EnvironmentValues())
+          }, environment: NativeViewContext())
       }
       show("First")
       view.layoutSubtreeIfNeeded()

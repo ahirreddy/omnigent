@@ -1,7 +1,7 @@
 import AppKit
 
 /// File > New Window (⇧⌘N), which opens a server window on the default server through
-/// SwiftUI's `openWindow` even when no window is open to provide one.
+/// the window opener even when no window is open to provide one.
 enum NewWindowMenuItem {
   /// Chooses the item. Returns whether the menu has one.
   @discardableResult
@@ -17,7 +17,7 @@ enum NewWindowMenuItem {
     return false
   }
 
-  /// SwiftUI records ⇧⌘N as "n" with Shift or as "N" without it.
+  /// AppKit menus store ⇧⌘N as "n" with Shift or as "N" without it.
   static func isNewWindow(_ item: NSMenuItem) -> Bool {
     let modifiers = item.keyEquivalentModifierMask.intersection(.deviceIndependentFlagsMask)
     switch item.keyEquivalent {

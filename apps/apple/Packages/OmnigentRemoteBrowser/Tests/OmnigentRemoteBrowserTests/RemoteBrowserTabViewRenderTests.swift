@@ -2,7 +2,6 @@
   import AppKit
   import Foundation
   import OmnigentCoreFFI
-  import SwiftUI
   import Testing
 
   @testable import OmnigentRemoteBrowser
@@ -37,7 +36,7 @@
       let hosted = HostedStore(lastURL: "https://example.com/")
       defer { hosted.finish() }
       await hosted.hostSends(HostedStore.snapshot(connection: connection))
-      let page = OffscreenPage { RemoteBrowserTabView(store: hosted.store) { _ in } }
+      let page = OffscreenPage { RemoteBrowserPage(store: hosted.store, reopen: { _ in }) }
       defer { page.close() }
       #expect(await page.draw() > 0)
       #expect(hosted.store.renderer != nil)
@@ -54,7 +53,7 @@
       let page = OffscreenPage { RemoteBrowserToolbar(store: hosted.store) }
       defer { page.close() }
       await page.draw()
-      let buttons = page.buttons
+      let buttons = page.navigationButtons
       try #require(buttons.count == 3)
       #expect(buttons.allSatisfy { $0.isEnabled })
       for button in buttons { button.performClick(nil) }
@@ -74,7 +73,7 @@
       let page = OffscreenPage { RemoteBrowserToolbar(store: hosted.store) }
       defer { page.close() }
       await page.draw()
-      let buttons = page.buttons
+      let buttons = page.navigationButtons
       try #require(buttons.count == 3)
       #expect(!buttons[0].isEnabled)
       #expect(!buttons[1].isEnabled)
@@ -94,8 +93,8 @@
       let page = OffscreenPage { RemoteBrowserToolbar(store: hosted.store) }
       defer { page.close() }
       await page.draw()
-      #expect(page.buttons.count == 3)
-      #expect(page.buttons.allSatisfy { !$0.isEnabled })
+      #expect(page.navigationButtons.count == 3)
+      #expect(page.navigationButtons.allSatisfy { !$0.isEnabled })
       #expect(page.textFields.isEmpty || page.textFields.allSatisfy { !$0.isEnabled })
     }
 
@@ -131,7 +130,7 @@
         notice: RemoteBrowserNotice(message: text, userFacing: true))
       await letTasksRun()
       let page = OffscreenPage(width: 300, height: 200) {
-        RemoteBrowserTabView(store: hosted.store)
+        RemoteBrowserPage(store: hosted.store)
       }
       defer { page.close() }
       #expect(await page.draw() > 0)
@@ -148,7 +147,7 @@
       snapshot.nav?.loading = true
       snapshot.nav?.progress = progress
       await hosted.hostSends(snapshot)
-      let page = OffscreenPage { RemoteBrowserTabView(store: hosted.store) }
+      let page = OffscreenPage { RemoteBrowserPage(store: hosted.store) }
       defer { page.close() }
       #expect(await page.draw() > 0)
     }
@@ -164,7 +163,7 @@
       defer { hosted.finish() }
       await hosted.hostSends(HostedStore.snapshot())
       let page = OffscreenPage(width: size.width, height: size.height) {
-        RemoteBrowserTabView(store: hosted.store)
+        RemoteBrowserPage(store: hosted.store)
       }
       defer { page.close() }
       #expect(await page.draw() > 0)
@@ -174,9 +173,15 @@
     func visibility() async {
       let hosted = HostedStore()
       defer { hosted.finish() }
-      let page = OffscreenPage { RemoteBrowserTabView(store: hosted.store) }
+      let tab = RemoteBrowserTabController(store: hosted.store)
+      let page = OffscreenPage { tab.view }
       await page.draw()
       #expect(hosted.driverCalls.contains("visible true"))
+      tab.isTabVisible = false
+      #expect(hosted.driverCalls.last == "visible false")
+      tab.isTabVisible = true
+      tab.isTabVisible = true
+      #expect(hosted.driverCalls.filter { $0 == "visible true" }.count == 2)
       page.close()
       await letTasksRun()
       #expect(hosted.driverCalls.last == "visible false")
@@ -189,7 +194,7 @@
       UserDefaults.standard.removeObject(forKey: RemoteViewportModeDefaults.key)
       let store = RemoteBrowserStore(sessionID: "s", tabID: "t")
       store.pasteboard = MemoryPasteboard()
-      let page = OffscreenPage { RemoteBrowserTabView(store: store) }
+      let page = OffscreenPage { RemoteBrowserPage(store: store) }
       defer { page.close() }
       await page.draw()
       store.attach(using: host, mode: .control, hostID: nil)
@@ -209,7 +214,7 @@
       defer { hosted.finish() }
       await hosted.hostSends(HostedStore.snapshot(owner: .agent, holder: .nobody))
       let page = OffscreenPage {
-        RemoteBrowserControlStrip(store: hosted.store).buttonStyle(.borderless)
+        RemoteBrowserControlStrip(store: hosted.store)
       }
       defer { page.close() }
       await page.draw()
@@ -224,7 +229,7 @@
       defer { hosted.finish() }
       await hosted.hostSends(HostedStore.snapshot())
       let page = OffscreenPage {
-        RemoteBrowserControlStrip(store: hosted.store).buttonStyle(.borderless)
+        RemoteBrowserControlStrip(store: hosted.store)
       }
       defer { page.close() }
       await page.draw()
@@ -243,7 +248,7 @@
         HostedStore.snapshot(connection: .connecting),
       ]
       let page = OffscreenPage {
-        RemoteBrowserControlStrip(store: hosted.store).buttonStyle(.borderless)
+        RemoteBrowserControlStrip(store: hosted.store)
       }
       defer { page.close() }
       for snapshot in snapshots {
@@ -284,19 +289,21 @@
       let hosted = HostedStore(mode: .fixed(RemoteViewportSize(width: 640, height: 480, dpr: 2)))
       defer { hosted.finish() }
       await hosted.hostSends(HostedStore.snapshot())
-      let page = OffscreenPage {
-        VStack { RemoteViewportMenuItems(store: hosted.store, editingCustomSize: .constant(false)) }
-          .buttonStyle(.borderless)
-      }
+      let viewport = RemoteViewportMenu(store: hosted.store)
+      let page = OffscreenPage { viewport }
       defer { page.close() }
       await page.draw()
-      #expect(page.popupTitles == ["Set Remote Size (640 \u{00D7} 480 @2x)"])
-      try #require(page.buttons.count == 2)
-      page.buttons[1].performClick(nil)
+      let menu = try #require(viewport.menu)
+      #expect(menu.item(withTitle: "Set Remote Size (640 × 480 @2x)")?.submenu != nil)
+      let fit = try #require(menu.items.firstIndex { $0.title == "Fit to Window" })
+      menu.performActionForItem(at: fit)
       #expect(hosted.store.viewportMode == .fitWindow)
       await page.draw()
-      #expect(page.popupTitles == ["Set Remote Size"])
-      page.buttons[0].performClick(nil)
+      let updated = try #require(viewport.menu)
+      #expect(updated.item(withTitle: "Set Remote Size")?.submenu != nil)
+      #expect(updated.item(withTitle: "Fit to Window")?.state == .on)
+      let keep = try #require(updated.items.firstIndex { $0.title == "Keep Remote Size" })
+      updated.performActionForItem(at: keep)
       #expect(hosted.store.viewportMode == .keep)
     }
 
@@ -306,7 +313,7 @@
       defer { hosted.finish() }
       await hosted.hostSends(HostedStore.snapshot(owner: .agent, holder: .nobody))
       let page = OffscreenPage {
-        VStack { RemoteViewportMenuItems(store: hosted.store, editingCustomSize: .constant(false)) }
+        RemoteViewportMenu(store: hosted.store)
       }
       defer { page.close() }
       #expect(await page.draw() > 0)
@@ -318,7 +325,10 @@
       defer { page.close() }
       #expect(await page.draw() > 0)
       #expect(page.textFields.count == 2)
-      let sharp = try #require(page.buttons.last)
+      let sharp = try #require(
+        page.buttons.first {
+          $0.accessibilityIdentifier() == "remote-browser.viewport.custom.sharp"
+        })
       #expect(sharp.state == (size.dpr > 1 ? .on : .off))
     }
 

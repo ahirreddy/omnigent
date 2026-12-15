@@ -1,12 +1,11 @@
+import OmnigentPlatform
 import OmnigentViewTesting
-import SwiftUI
 import Testing
 
 @testable import OmnigentUIComponents
 
 #if os(macOS)
   import AppKit
-  import OmnigentPlatform
   @testable import OmnigentUITestSupport
 #else
   import UIKit
@@ -15,7 +14,7 @@ import Testing
 @Suite("Native General settings switches")
 @MainActor
 struct SettingsSwitchRowTests {
-  private func row(_ value: Binding<Bool>) -> SettingsSwitchRow {
+  private func row(_ value: NativeValue<Bool>) -> SettingsSwitchRow {
     SettingsSwitchRow(
       title: "Always steer",
       detail: "Send follow-ups straight into the running turn instead of queuing them.",
@@ -25,9 +24,9 @@ struct SettingsSwitchRowTests {
   @Test("Switch actions write through and external preference changes reach the same control")
   func bindingAndAccessibility() {
     var enabled = false
-    let model = row(Binding(get: { enabled }, set: { enabled = $0 }))
+    let model = row(NativeValue(get: { enabled }, set: { enabled = $0 }))
     let view = SettingsSwitchView(frame: .zero)
-    var environment = EnvironmentValues()
+    var environment = NativeViewContext()
     view.apply(model, in: environment)
     let toggle = view.toggle
     #if os(macOS)
@@ -57,7 +56,7 @@ struct SettingsSwitchRowTests {
   func layout() {
     let model = row(.constant(true))
     let view = SettingsSwitchView(frame: .zero)
-    var environment = EnvironmentValues()
+    var environment = NativeViewContext()
     view.apply(model, in: environment)
     let wide = view.size(at: 520)
     let narrow = view.size(at: 180)
@@ -69,13 +68,13 @@ struct SettingsSwitchRowTests {
       view.layoutIfNeeded()
     #endif
     #expect(view.toggle.frame.maxX == narrow.width)
-    environment.layoutDirection = .rightToLeft
+    environment.isRightToLeft = true
     view.apply(model, in: environment)
     #if os(macOS)
       view.layoutSubtreeIfNeeded()
     #else
       view.layoutIfNeeded()
-      environment.dynamicTypeSize = .accessibility3
+      environment.dynamicTypeSize = .init(.accessibilityExtraLarge)
       view.apply(model, in: environment)
       #expect(view.size(at: narrow.width).height > narrow.height)
     #endif
@@ -89,14 +88,19 @@ struct SettingsSwitchRowTests {
       let store = try #require(UserDefaults(suiteName: name))
       defer { store.removePersistentDomain(forName: name) }
       let selection = EditedValue<SettingsReveal?>(nil)
-      let screen = OffscreenWindow(
-        Form {
-          MacGeneralPreferenceSections()
-          Text("Other settings").frame(height: 1200)
-        }.formStyle(.grouped)
-          .defaultAppStorage(store)
-          .revealsSettingsRows(selection.binding), width: 450, height: 220)
-      defer { screen.close() }
+      var context = NativeViewContext()
+      context.settingsDefaults = store
+      let groups = SwitchGroupsView(SettingsSwitchGroup.Kind.allCases, in: context)
+      let reveal = NativeSettingsReveal(request: selection.binding)
+      reveal.changed = { [weak reveal] in
+        reveal?.update(&context)
+        groups.apply(context)
+      }
+      let stack = NativeStack()
+      stack.append(groups)
+      stack.append(NSTextField(labelWithString: "Other settings"), fixed: 1200)
+      let screen = OffscreenWindow(NativeScrollPane(content: stack), width: 450, height: 220)
+      defer { withExtendedLifetime(reveal) { screen.close() } }
       try await screen.letTasksRun()
       let toggles = screen.allViews.compactMap { $0 as? NSSwitch }
       #expect(toggles.count == 6)
@@ -134,11 +138,16 @@ struct SettingsSwitchRowTests {
     @Test("Picking a search result focuses its native switch")
     func searchFocus() async throws {
       let selection = EditedValue<SettingsReveal?>(nil)
-      let screen = OffscreenWindow(
-        Form { ComposerSettingsSection() }.formStyle(.grouped)
-          .revealsSettingsRows(selection.binding),
-        width: 650, height: 350)
-      defer { screen.close() }
+      let context = NativeViewContext()
+      let groups = SwitchGroupsView([.composer], in: context)
+      let reveal = NativeSettingsReveal(request: selection.binding)
+      reveal.changed = { [weak reveal] in
+        var next = context
+        reveal?.update(&next)
+        groups.apply(next)
+      }
+      let screen = OffscreenWindow(groups, width: 650, height: 350)
+      defer { withExtendedLifetime(reveal) { screen.close() } }
       selection.value = SettingsReveal(anchor: "settings.always-steer")
       try await screen.letTasksRun()
       let toggle = try #require(
@@ -154,9 +163,11 @@ struct SettingsSwitchRowTests {
       let suite = "native-settings-\(UUID())"
       let store = try #require(UserDefaults(suiteName: suite))
       defer { store.removePersistentDomain(forName: suite) }
-      let screen = try InProcessWindow(
-        controller: UIHostingController(
-          rootView: Form { ProjectBoardSettingsSection() }.defaultAppStorage(store)))
+      var context = NativeViewContext()
+      context.settingsDefaults = store
+      let controller = UIViewController()
+      controller.view = ProjectBoardSettingsSection().makeView(in: context)
+      let screen = try InProcessWindow(controller: controller)
       defer { screen.close() }
       await screen.settle()
       let toggle = try #require(
@@ -170,4 +181,43 @@ struct SettingsSwitchRowTests {
       #expect(store.object(forKey: InterfacePreferences.projectBoardKey) as? Bool == false)
     }
   #endif
+}
+
+@Test("The same color well follows light and dark appearance without changing the other variant")
+@MainActor
+func appearanceColorWell() throws {
+  let suite = "theme-switch-\(UUID())"
+  let store = try #require(UserDefaults(suiteName: suite))
+  defer { store.removePersistentDomain(forName: suite) }
+  let preferences = ThemePreferences(defaults: store)
+  var context = NativeViewContext()
+  context.settingsDefaults = store
+  context.isDark = false
+  let settings = ThemeSettingsView(preferences: preferences)
+  let controls = settings.makeView(in: context)
+  #if os(macOS)
+    let screen = OffscreenWindow(controls, width: 700, height: 1_800)
+    let tints = { screen.allViews.compactMap { $0 as? NSColorWell } }
+    func choose(_ color: NSColor, in well: NSColorWell) {
+      well.color = color
+      _ = well.sendAction(well.action, to: well.target)
+    }
+  #else
+    let screen = try InProcessWindow(view: controls)
+    let tints = { screen.views(UIColorWell.self) }
+    func choose(_ color: UIColor, in well: UIColorWell) {
+      well.selectedColor = color
+      well.sendActions(for: .valueChanged)
+    }
+  #endif
+  defer { screen.close() }
+  try #require(tints().count == 2)
+  let tint = try #require(tints().last)
+  choose(.red, in: tint)
+  context.isDark = true
+  settings.update(controls, in: context)
+  #expect(tints().last === tint)
+  choose(.blue, in: tint)
+  #expect(preferences.custom.tint == "#ff0000")
+  #expect(preferences.custom.darkTint == "#0000ff")
 }

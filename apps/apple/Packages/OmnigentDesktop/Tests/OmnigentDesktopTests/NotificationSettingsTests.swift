@@ -1,10 +1,10 @@
 #if os(macOS)
+  import Observation
   import AppKit
   import Foundation
   import OmnigentPlatform
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentDesktop
@@ -17,11 +17,12 @@
 
     private func notifications(
       _ fixture: DesktopFixture, isAvailable: Bool = false
-    ) -> OffscreenWindow<NotificationSettingsTab> {
+    ) -> OffscreenWindow<NSView> {
       OffscreenWindow(
         NotificationSettingsTab(
           preferences: fixture.desktop.preferences, notifications: fixture.desktop.notifications,
-          isAvailable: isAvailable),
+          isAvailable: isAvailable
+        ).makeView(),
         width: 580, height: 640)
     }
 
@@ -99,14 +100,18 @@
       search.request = SettingsRowRequest(anchor: anchor)
       let fixture = try DesktopFixture()
       defer { fixture.cleanUp() }
-      let screen = OffscreenWindow(
-        NotificationSettingsTab(
-          preferences: fixture.desktop.preferences, notifications: fixture.desktop.notifications,
-          isAvailable: false
-        )
-        .modifier(
-          SettingsRowScroller(request: Bindable(search).request, markStyle: AnyShapeStyle(.tint))),
-        width: 400, height: 140)
+      var context = NativeViewContext()
+      context.requestedSettingsRow = search.request
+      context.foundSettingsRow = NativeValue(
+        get: { nil },
+        set: { found in
+          if search.request == found { search.request = nil }
+        })
+      let form = NotificationSettingsTab(
+        preferences: fixture.desktop.preferences, notifications: fixture.desktop.notifications,
+        isAvailable: false
+      ).makeView(in: context)
+      let screen = OffscreenWindow(form, width: 400, height: 140)
       defer { screen.close() }
       let control = try #require(
         screen.allViews.compactMap { $0 as? NSSwitch }.first {
@@ -122,6 +127,8 @@
       scroll.contentView.scroll(to: .zero)
       screen.activeWindow.makeFirstResponder(nil)
       search.request = SettingsRowRequest(anchor: anchor)
+      context.requestedSettingsRow = search.request
+      form.update(in: context)
       #expect(await settle(screen, until: wasRevealed))
     }
 
@@ -235,8 +242,8 @@
         readForced: { _, _ in forced })
     }
 
-    private func advanced(_ managed: ManagedPreferences) -> OffscreenWindow<AdvancedSettingsTab> {
-      OffscreenWindow(AdvancedSettingsTab(managed: managed), width: 580, height: 560)
+    private func advanced(_ managed: ManagedPreferences) -> OffscreenWindow<NSView> {
+      OffscreenWindow(AdvancedSettingsTab(managed: managed).makeView(), width: 580, height: 560)
     }
 
     @Test("Advanced lists the organization's servers and where they came from")
@@ -251,6 +258,17 @@
       #expect(!text.contains("(profile)"))
       #expect(text.contains("On"))
       #expect(text.contains("Read from the ai.omnigent.mac preference domain."))
+      let document = try #require(screen.allViews.compactMap { $0 as? SettingsDocument }.first)
+      let server = try #require(document.subviews.first { $0.accessibilityLabel() == "corp.test" })
+      #expect(server.accessibilityValue() as? String == "https://corp.test/")
+      let fields = server.subviews.compactMap { $0 as? NSTextField }
+      let name = try #require(fields.first { $0.stringValue == "corp.test" })
+      let address = try #require(fields.first { $0.stringValue == "https://corp.test/" })
+      #expect(name.frame.width > 0 && name.frame.maxX < address.frame.minX)
+      screen.window.setContentSize(CGSize(width: 190, height: 560))
+      await flush(screen)
+      #expect(name.frame.maxY < address.frame.minY)
+      #expect(server.bounds.contains(address.frame))
     }
 
     @Test("a forced list is marked as a profile, and two domains are both named")
@@ -291,8 +309,15 @@
       defer { screen.close() }
       await flush(screen)
       let key = "NSWindow Frame \(ServerWindowMetrics.frameAutosaveName)"
+      let previous = UserDefaults.standard.string(forKey: key)
+      defer { UserDefaults.standard.set(previous, forKey: key) }
       UserDefaults.standard.set("0 0 100 100 0 0 800 800", forKey: key)
-      try screen.click(screen.controlFrames[0])
+      let reset = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.title == "Reset Window Position"
+        })
+      #expect(screen.window.makeFirstResponder(reset))
+      try screen.click(reset)
       #expect(UserDefaults.standard.string(forKey: key) == nil)
       #expect(screen.controlFrames.count == 1)
       #expect(try screen.allText().contains("No managed preference domain is read."))

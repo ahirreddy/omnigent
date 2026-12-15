@@ -2,7 +2,8 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import Observation
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -13,17 +14,19 @@
     var showsApprove = true
   }
 
-  private struct ReportingCard: View {
+  private struct ReportingCard {
     let model: ApproveModel
     let surfaces: DecisionSurfaces
 
-    var body: some View {
-      ScrollView {
-        Color.clear.frame(height: 200)
-          .reportsInlineDecision("one", showsApprove: model.showsApprove)
-      }
-      .environment(surfaces)
-      .frame(width: 400, height: 300)
+    func makeView() -> NSView {
+      let values = NativeViewContext().setting(\.decisionSurfaces, surfaces)
+      let card = ObservedContent(
+        reading: { model.showsApprove },
+        render: { approve in
+          InlineDecisionReporter(
+            SizedContent(NSView(), height: 200), id: "one", showsApprove: approve, in: values)
+        })
+      return NativeScrollPane(content: card)
     }
   }
 
@@ -56,15 +59,16 @@
   @MainActor
   struct DecisionsGapsTests {
     @Test("An inline card that stops offering Approve tells the dock so")
-    func approveChanges() {
+    func approveChanges() async {
       let model = ApproveModel()
       let surfaces = DecisionSurfaces()
-      let screen = OffscreenWindow(ReportingCard(model: model, surfaces: surfaces))
+      let screen = OffscreenWindow(
+        ReportingCard(model: model, surfaces: surfaces).makeView(), width: 400, height: 300)
       defer { screen.close() }
       screen.settle()
       #expect(surfaces.visibility.approvable == ["one"])
       model.showsApprove = false
-      screen.settle()
+      await screen.settleTasks()
       #expect(surfaces.visibility.approvable.isEmpty)
       #expect(surfaces.visibility.onScreen == ["one"])
     }
@@ -78,7 +82,8 @@
       let screen = OffscreenWindow(
         DecisionCardScreen(
           card: .sample(message: "Edit", toolInput: input), model: DecisionCardModel(),
-          log: DecisionResponseLog()))
+          log: DecisionResponseLog()
+        ).makeView())
       defer { screen.close() }
       screen.settle()
       #expect(try screen.shows("added 1"))
@@ -103,7 +108,7 @@
 
     /// Submit is off while the validator objects; once the name passes it is the last button
     /// but one, and sends the answers.
-    private func answerAda<Content: View>(
+    private func answerAda<Content: NSView>(
       _ screen: OffscreenWindow<Content>, log: FormValidationLog
     ) throws {
       #expect(try screen.shows("Must be Ada"))
@@ -122,10 +127,11 @@
     func inlineFormValidator() throws {
       let log = FormValidationLog()
       let screen = OffscreenWindow(
-        ScrollView {
-          InlineDecisions(state: .requests([FormValidationLog.card]), actions: log.actions)
-        }
-        .frame(width: 800, height: 600))
+        NativeScrollPane(
+          content:
+            InlineDecisions(state: .requests([FormValidationLog.card]), actions: log.actions)
+            .makeView(in: .init())
+        ), width: 800, height: 600)
       defer { screen.close() }
       screen.settle()
       try answerAda(screen, log: log)
@@ -137,7 +143,8 @@
       let screen = OffscreenWindow(
         DecisionDockScreen(
           host: DecisionDockModelHost(.requests([FormValidationLog.card])),
-          actions: log.actions, startsExpanded: true))
+          actions: log.actions, startsExpanded: true
+        ).makeView())
       defer { screen.close() }
       screen.settle()
       try answerAda(screen, log: log)

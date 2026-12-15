@@ -1,180 +1,29 @@
+import Observation
 import OmnigentPlatform
-import SwiftUI
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// The PR the user opened from the Pull Requests tab, as the web's PR panel lays it out: back to
 /// the list, the repository and branches, the title with its status, then Summary, Comments and
 /// Changes. With the host offline, the PR as the server stored it.
-struct PullRequestDetailView: View {
+struct PullRequestDetailView {
   let content: PullRequestDetailContent
   let extras: PullRequestPanelExtras
   let listCount: Int
   let open: (@MainActor (URL) -> Void)?
 
-  @State private var tab: PullRequestDetailTab = .summary
-  @State private var linking = false
-  @State private var descriptionDraft: PullRequestDescriptionDraft?
-  @State private var commentDraft = ""
-
-  private var actions: PullRequestPanelActions { extras.actions }
-
-  var body: some View {
-    VStack(spacing: 0) {
-      toolbar
-      Divider()
-      if linking, let link = actions.link {
-        PullRequestLinkField(
-          isBusy: extras.isBusy, link: link, close: { linking = false },
-          placeholder: extras.provider.linkPlaceholder)
-        Divider()
-      }
-      if let acknowledge = extras.acknowledgeWrite {
-        PullRequestWriteNotice(checkAgain: actions.refresh, acknowledge: acknowledge)
-      } else if extras.showsLastLoadedDetail {
-        PullRequestErrorBar(
-          message: "Can’t reach this session’s machine right now. Showing what was loaded before.",
-          dismiss: nil)
-      }
-      if let error = extras.error, extras.acknowledgeWrite == nil {
-        PullRequestErrorBar(message: error, dismiss: actions.dismissError)
-      }
-      switch content {
-      case .loading:
-        LoadingCaption(title: "Loading pull request\u{2026}")
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
-      case .hostRecovery(let title, let message, let retry):
-        ContentUnavailableView {
-          Label(title, systemImage: retry ? "network.slash" : "arrow.triangle.2.circlepath")
-        } description: {
-          if let message { Text(message) }
-        } actions: {
-          if retry, let refresh = actions.refresh {
-            Button("Check again", action: refresh)
-          } else {
-            ProgressView().controlSize(.small)
-          }
-        }
-      case .failed(let message):
-        ContentUnavailableView {
-          Label("Couldn't Load the Pull Request", systemImage: "exclamationmark.triangle")
-        } description: {
-          Text(message)
-        } actions: {
-          if let refresh = actions.refresh { Button("Try Again", action: refresh) }
-        }
-      case .unavailable(let title, let message, let systemImage):
-        ContentUnavailableView {
-          Label(title, systemImage: systemImage)
-        } description: {
-          Text(Self.inlineCode(message))
-        } actions: {
-          if !extras.accountChoices.isEmpty, let setAccount = actions.setAccount {
-            PullRequestAccountPicker(
-              title: "Account", accounts: extras.accountChoices, isBusy: extras.isBusy,
-              choose: setAccount)
-          }
-        }
-      case .stored(let state):
-        PullRequestStoredView(state: state, open: open)
-      case .ready(let state):
-        ready(state)
-      }
-    }
+  func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let view = RequestDetailContent(frame: .zero)
+    update(view, in: context)
+    return view
   }
 
-  private var toolbar: some View {
-    HStack(spacing: Theme.Spacing.small) {
-      // One PR has no list to go back to, as on the web.
-      if let showList = actions.showList, listCount > 1 {
-        Button(action: showList) {
-          Label("All pull requests (\(listCount))", systemImage: "chevron.left")
-        }
-        .accessibilityIdentifier("pr-back")
-      }
-      Spacer(minLength: 0)
-      extras.lifecycle
-      extras.pendingReview
-      if let refresh = actions.refresh {
-        Button(action: refresh) {
-          Image(systemName: "arrow.clockwise").accessibilityLabel("Refresh")
-        }
-        .help("Refresh")
-      }
-      if actions.link != nil {
-        Button {
-          linking.toggle()
-        } label: {
-          Image(systemName: "plus").accessibilityLabel("Link a PR")
-        }
-        .help("Link a pull request to this session")
-        .accessibilityIdentifier("pr-link")
-      }
-      if let link = content.link {
-        if let url = URL(string: link.url) {
-          Button {
-            open?(url)
-          } label: {
-            Image(systemName: "safari").accessibilityLabel("Open on \(link.providerName)")
-          }
-          .help("Open on \(link.providerName)")
-        }
-        if let unlink = actions.unlink {
-          Button {
-            unlink(link.url)
-          } label: {
-            Image(systemName: "minus.circle").accessibilityLabel("Unlink PR")
-          }
-          .disabled(extras.isBusy)
-          .help("Unlink this pull request from the session")
-        }
-      }
-    }
-    .buttonStyle(.borderless)
-    .padding(.horizontal, Theme.Spacing.medium)
-    .padding(.vertical, Theme.Spacing.small)
-  }
-
-  private func ready(_ state: PullRequestDetailViewState) -> some View {
-    VStack(alignment: .leading, spacing: 0) {
-      PullRequestDetailHeader(state: state, extras: extras)
-        .padding(.horizontal, Theme.Spacing.medium)
-        .padding(.vertical, Theme.Spacing.small)
-      Picker("Pull request", selection: $tab) {
-        ForEach(PullRequestDetailTab.allCases) { item in
-          Text(item.title(state)).tag(item)
-        }
-      }
-      .pickerStyle(.segmented)
-      .labelsHidden()
-      .padding(.horizontal, Theme.Spacing.medium)
-      .padding(.bottom, Theme.Spacing.small)
-      Divider()
-      switch tab {
-      case .summary:
-        PullRequestSummaryView(
-          state: state, extras: extras, open: open, draft: $descriptionDraft)
-      case .comments:
-        PullRequestCommentsView(
-          state: state, extras: extras, open: open, keptDraft: $commentDraft)
-      case .changes:
-        if let changes = extras.changes {
-          changes
-        } else {
-          ContentUnavailableView(
-            "Changes", systemImage: "plus.forwardslash.minus",
-            description: Text("The pull request's changes appear here."))
-        }
-      }
-    }
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-    .onChange(of: state.url) {
-      descriptionDraft = nil
-      commentDraft = ""
-    }
-    .onChange(of: extras.opensChanges, initial: true) { _, opens in
-      guard opens else { return }
-      tab = .changes
-      actions.changesOpened?()
-    }
+  func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? RequestDetailContent)?.show(self, in: context)
   }
 }
 
@@ -185,39 +34,6 @@ extension PullRequestDetailView {
     let options = AttributedString.MarkdownParsingOptions(
       interpretedSyntax: .inlineOnlyPreservingWhitespace)
     return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
-  }
-}
-
-/// The provider accounts to read and write the PR as, the one in use selected; choosing one
-/// saves it for the session's repository.
-struct PullRequestAccountPicker: View {
-  let title: String
-  let accounts: [PullRequestAccountChoice]
-  let isBusy: Bool
-  let choose: @MainActor (String) -> Void
-
-  var body: some View {
-    // A menu picker outside a form shows only its value on iOS, so the title is its own label.
-    LabeledContent(title) {
-      Picker(
-        title,
-        selection: Binding(
-          get: { accounts.first(where: \.selected)?.login ?? "" },
-          set: { login in if !login.isEmpty { choose(login) } })
-      ) {
-        if !accounts.contains(where: \.selected) {
-          Text("Choose an account").tag("")
-        }
-        ForEach(accounts) { account in
-          Text(account.title).tag(account.login)
-        }
-      }
-      .pickerStyle(.menu)
-      .labelsHidden()
-      .accessibilityIdentifier("pr-account")
-    }
-    .fixedSize()
-    .disabled(isBusy)
   }
 }
 
@@ -238,52 +54,189 @@ enum PullRequestDetailTab: String, CaseIterable, Identifiable {
   }
 }
 
-/// The PR as the server stored it while the host is offline: repository, title and number
-/// linking out, the stored state, and what loads the rest.
-private struct PullRequestStoredView: View {
-  let state: PullRequestStoredViewState
-  let open: (@MainActor (URL) -> Void)?
+private final class RequestDetailContent: NativeLayoutView {
+  private let tools = NativeSlot(frame: .zero)
+  private let link = RequestLinkEntry(frame: .zero)
+  private let status = NativeSlot(frame: .zero)
+  private let error = NativeSlot(frame: .zero)
+  private let detail = NativeSlot(frame: .zero)
+  private var linking = false
+  private var source: PullRequestDetailView?
+  private var context = NativeViewContext()
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      Text(state.repository)
-        .font(.caption.monospaced())
-        .foregroundStyle(.secondary)
-        .lineLimit(1)
-      HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.small) {
-        Button {
-          if let url = URL(string: state.url) { open?(url) }
-        } label: {
-          Text(state.title).font(.headline).lineLimit(3).multilineTextAlignment(.leading)
-          Text(state.numberLabel).foregroundStyle(.secondary)
-        }
-        .buttonStyle(.plain)
-        .help("Open on \(state.providerName)")
-        Spacer(minLength: 0)
-        PullRequestStatusChip(status: state.status)
-      }
-      Divider()
-      Label(state.hint, systemImage: "server.rack")
-        .font(.callout)
-        .foregroundStyle(.secondary)
-        .accessibilityIdentifier("pr-stored-hint")
-    }
-    .padding(Theme.Spacing.medium)
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    let column = NativeStack(views: [tools, contentDivider(), link, status, error])
+    column.append(detail, share: 1)
+    addSubview(column)
   }
-}
 
-/// The status as a tinted capsule.
-struct PullRequestStatusChip: View {
-  let status: PullRequestSummary.Status
+  func show(_ source: PullRequestDetailView, in context: NativeViewContext) {
+    self.source = source
+    self.context = context
+    let extras = source.extras
+    let actions = extras.actions
+    tools.content = toolbar(source)
+    setLinking(linking)
+    if let acknowledge = extras.acknowledgeWrite {
+      status.content = PullRequestWriteNotice(checkAgain: actions.refresh, acknowledge: acknowledge)
+        .makeView(in: context)
+    } else if extras.showsLastLoadedDetail {
+      status.content = PullRequestErrorBar(
+        message: "Can’t reach this session’s machine right now. Showing what was loaded before.",
+        dismiss: nil
+      ).makeView(in: context)
+    } else {
+      status.content = nil
+    }
+    error.content =
+      extras.acknowledgeWrite == nil
+      ? extras.error.map {
+        PullRequestErrorBar(message: $0, dismiss: actions.dismissError).makeView(in: context)
+      } : nil
+    updateDetail(source)
+  }
 
-  var body: some View {
-    Label(status.title, systemImage: PullRequestStatusIcon.symbol(status))
-      .font(.caption.weight(.medium))
-      .foregroundStyle(PullRequestStatusIcon.color(status))
-      .padding(.horizontal, Theme.Spacing.small)
-      .padding(.vertical, Theme.Spacing.tiny)
-      .background(PullRequestStatusIcon.color(status).opacity(0.12), in: Capsule())
-      .fixedSize()
+  private func setLinking(_ next: Bool) {
+    guard let source else { return }
+    linking = next
+    link.show(linking: next, extras: source.extras, in: context) { [weak self] in
+      self?.setLinking(false)
+    }
+  }
+
+  private func toolbar(_ source: PullRequestDetailView) -> NativeView {
+    let row = NativeStack(
+      .horizontal, spacing: Theme.Spacing.small,
+      insets: .init(horizontal: Theme.Spacing.medium, vertical: Theme.Spacing.small))
+    let extras = source.extras
+    let actions = extras.actions
+    if let back = actions.showList, source.listCount > 1 {
+      let button = ContentAction(
+        "All pull requests (\(source.listCount))", symbol: "chevron.backward",
+        in: context, action: back)
+      row.append(button.named("pr-back"), share: 1)
+    } else {
+      row.appendSpace()
+    }
+    if let lifecycle = extras.lifecycle { row.append(lifecycle) }
+    if let review = extras.pendingReview { row.append(review) }
+    if let refresh = actions.refresh {
+      row.append(
+        ContentAction(
+          "Refresh", symbol: "arrow.clockwise", iconOnly: true, in: context, action: refresh))
+    }
+    if actions.link != nil {
+      let add = ContentAction(
+        "Link a PR", symbol: "plus", iconOnly: true, in: context
+      ) { [weak self] in
+        guard let self else { return }
+        self.setLinking(!self.linking)
+      }
+      add.explain("Link a pull request to this session")
+      row.append(add.named("pr-link"))
+    }
+    if let page = source.content.link {
+      if let url = URL(string: page.url) {
+        row.append(
+          ContentAction(
+            "Open on \(page.providerName)", symbol: "safari", iconOnly: true,
+            in: context
+          ) { source.open?(url) })
+      }
+      if let unlink = actions.unlink {
+        let button = ContentAction(
+          "Unlink PR", symbol: "minus.circle", iconOnly: true,
+          in: context
+        ) { unlink(page.url) }
+        button.isEnabled = !extras.isBusy && context.isEnabled
+        button.explain("Unlink this pull request from the session")
+        row.append(button)
+      }
+    }
+    return row
+  }
+
+  private func updateDetail(_ source: PullRequestDetailView) {
+    let extras = source.extras
+    let actions = extras.actions
+    switch source.content {
+    case .loading:
+      detail.content = inspectorCentered(LoadingCaptionView(title: "Loading pull request…"))
+    case .hostRecovery(let title, let message, let retry):
+      let action =
+        retry ? actions.refresh.map { ContentAction("Check again", in: context, action: $0) } : nil
+      detail.content = requestNotice(
+        title, symbol: retry ? "network.slash" : "arrow.triangle.2.circlepath",
+        message: message, action: action ?? inspectorSpinner(), in: context)
+    case .failed(let message):
+      let action = actions.refresh.map { ContentAction("Try Again", in: context, action: $0) }
+      detail.content = requestNotice(
+        "Couldn't Load the Pull Request", symbol: "exclamationmark.triangle",
+        message: message, action: action, in: context)
+    case .unavailable(let title, let message, let symbol):
+      let stack = NativeStack(spacing: Theme.Spacing.small, alignment: .center)
+      stack.append(contentIcon(symbol, size: 34))
+      stack.append(contentLabel(title, font: context.font(.headline)))
+      stack.append(inlineCode(message))
+      if !extras.accountChoices.isEmpty, let choose = actions.setAccount {
+        stack.append(
+          PullRequestAccountPicker(
+            title: "Account", accounts: extras.accountChoices,
+            isBusy: extras.isBusy, choose: choose
+          ).makeView(in: context))
+      }
+      detail.content = inspectorCentered(stack)
+    case .stored(let state):
+      detail.content = stored(state, in: source)
+    case .ready(let state):
+      let page = detail.content as? ReadyRequest ?? ReadyRequest(frame: .zero)
+      page.show(state, extras: extras, open: source.open, in: context)
+      detail.content = page
+    }
+  }
+
+  private func inlineCode(_ message: String) -> NativeView {
+    let text = PullRequestDetailView.inlineCode(message)
+    let rendered = NSMutableAttributedString()
+    for run in text.runs {
+      let font =
+        run.inlinePresentationIntent?.contains(.code) == true ? Theme.codeFont : context.font(.body)
+      rendered.append(
+        NSAttributedString(
+          string: String(text[run.range].characters),
+          attributes: [.font: font, .foregroundColor: NativeColor.secondaryText]))
+    }
+    let label = contentLabel("", font: context.font(.body), selectable: true)
+    #if os(macOS)
+      label.attributedStringValue = rendered
+    #else
+      label.attributedText = rendered
+    #endif
+    return label
+  }
+
+  private func stored(_ state: PullRequestStoredViewState, in source: PullRequestDetailView)
+    -> NativeView
+  {
+    let stack = NativeStack(spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium))
+    stack.append(
+      contentLabel(state.repository, font: Theme.codeFont, color: .secondaryText, lines: 1))
+    let line = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+    let text = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+    text.append(contentLabel(state.title, font: context.font(.headline), lines: 3), share: 1)
+    text.append(contentLabel(state.numberLabel, font: context.font(.body), color: .secondaryText))
+    let button = PressableContent(text, label: "\(state.title), \(state.numberLabel)", in: context)
+    {
+      if let url = URL(string: state.url) { source.open?(url) }
+    }
+    button.button.explain("Open on \(state.providerName)")
+    line.append(button, share: 1)
+    line.append(PullRequestStatusChip(status: state.status).makeView(in: context))
+    stack.append(line)
+    stack.append(contentDivider())
+    stack.append(
+      contentCaption(state.hint, symbol: "server.rack", in: context).named("pr-stored-hint"))
+    return stack
   }
 }

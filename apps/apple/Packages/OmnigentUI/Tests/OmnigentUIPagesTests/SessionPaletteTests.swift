@@ -1,8 +1,8 @@
 #if os(macOS)
   import AppKit
+  import OmnigentPlatform
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
   @testable import OmnigentUIComponents
 
@@ -28,8 +28,11 @@
       state.quickPickAvailable = true
       var performed: [PaletteTarget] = []
       let screen = OffscreenWindow(
-        CommandPalette(state: state, commands: []) { performed.append($0) }
-          .environment(\.paletteRecentSessions, RecentSessionsAction { _ in }), width: 640,
+        CommandPalette(
+          state: state, commands: [],
+          context: NativeViewContext().setting(
+            \.paletteRecentSessions, RecentSessionsAction { _ in })
+        ) { performed.append($0) }, width: 640,
         height: 520)
       defer { screen.close() }
       screen.settle()

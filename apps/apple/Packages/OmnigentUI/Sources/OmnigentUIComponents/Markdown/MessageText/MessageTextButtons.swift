@@ -1,6 +1,6 @@
 #if os(macOS)
-  import AppKit
-  import UniformTypeIdentifiers
+  public import AppKit
+  public import UniformTypeIdentifiers
 
   /// A borderless button with ``View/hoverHighlight(cornerRadius:)``'s fill under the pointer.
   final class MessageHoverButton: NSButton {
@@ -58,16 +58,18 @@
     }
   }
 
-  /// Saves text where the person picks in the save panel, as ``TextExporter`` does for SwiftUI;
-  /// a failure shows in an alert.
+  /// Saves text to the selected location and reports failures in an alert.
   @MainActor
-  enum MessageTextExport {
+  public enum MessageTextExport {
     static func save(_ text: String, name: String, type: UTType? = nil, from view: NSView) {
       save(Data(text.utf8), name: name, type: type, from: view)
     }
 
-    static func save(
-      _ data: Data, name: String, type: UTType?, from view: NSView, allowsWrite: (() -> Bool)? = nil
+    /// Presents a save panel in the originating window and reports write failures.
+    public static func save(
+      _ data: Data, name: String, type: UTType?, from view: NSView,
+      allowsWrite: (() -> Bool)? = nil,
+      finished: (@MainActor (Result<URL, any Error>) -> Void)? = nil
     ) {
       let panel = NSSavePanel()
       panel.nameFieldStringValue = name
@@ -80,8 +82,9 @@
         guard response == .OK, allowsWrite?() != false, let url = panel.url else { return }
         do {
           try data.write(to: url, options: .atomic)
+          finished?(.success(url))
         } catch {
-          showFailure(error, in: window)
+          if let finished { finished(.failure(error)) } else { showFailure(error, in: window) }
         }
       }
       if let window {

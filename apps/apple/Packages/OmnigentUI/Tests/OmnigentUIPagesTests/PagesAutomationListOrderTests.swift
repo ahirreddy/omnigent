@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -19,11 +19,12 @@
     }
 
     private func page(_ rows: [AutomationRow], actions: AutomationsActions)
-      -> OffscreenWindow<AutomationsView>
+      -> OffscreenWindow<NSView>
     {
       SystemSideEffects.reset()
       return OffscreenWindow(
-        AutomationsView(state: AutomationsViewState(rows: rows, hasAny: true), actions: actions),
+        AutomationsView(state: AutomationsViewState(rows: rows, hasAny: true), actions: actions)
+          .makeView(in: .init()),
         width: 1_000, height: 800)
     }
 

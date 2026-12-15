@@ -1,7 +1,7 @@
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
 
 /// The Nests picker's server search, opened from a row's Move session › Nests.
 extension ConnectedServerView {
@@ -17,10 +17,10 @@ extension ConnectedServerView {
   }
 
   /// The picker: the loaded nests and the server's matches; choosing one moves the session.
-  func nestPickerSheet(_ flow: NestPickerFlow) -> some View {
+  func nestPickerSheet(_ flow: NestPickerFlow) -> NestPickerSheet {
     let state = sidebarState
     let rowInfo = state.rowInfo
-    let query = Binding(get: { flow.query }, set: { flow.query = $0 })
+    let query = NativeValue(get: { flow.query }, set: { flow.query = $0 })
     return NestPickerSheet(
       session: flow.session, local: state.list.sessions,
       isShared: { rowInfo[$0]?.isShared == true }, results: flow.results, query: query,

@@ -19,17 +19,17 @@ extension HarnessesScreenTests {
       .json(#"{"configured_harnesses":{"claude-native":true}}"#))
     let screen = try await opened(server)
     defer { screen.close() }
-    try screen.clickControl(at: Self.claudeSetUp)
+    try screen.clickSetting("harness-settings-setup-claude-native")
     try await settle(screen, untilShowing: "Set Up Claude Code on Mac")
-    try screen.clickControl(at: 1)
+    try screen.clickSetting("harness-setup-add-credential")
     try await settle(screen, until: "the credential check") {
       !server.requests("GET", "/v1/hosts/h1/credentials/detected").isEmpty
     }
     try await settle(screen, untilShowing: "Use an API key or gateway URL instead")
     #expect(server.requests("POST", "/v1/hosts/h1/harnesses/claude-native/credential").isEmpty)
-    try screen.clickControl(at: 3)
+    try screen.clickSetting("harness-auth-manual")
     try await settle(screen, untilShowing: "Found $ANTHROPIC_API_KEY on Mac.")
-    try screen.clickControl(at: 1)
+    try screen.clickSetting("harness-credential-adopt")
     try await settle(screen, until: "the credential") {
       !server.requests("POST", "/v1/hosts/h1/harnesses/claude-native/credential").isEmpty
     }
@@ -47,17 +47,14 @@ extension HarnessesScreenTests {
       .json(#"{"host_id":"h1","configured_harnesses":{"claude-native":"needs-auth"}}"#))
     let screen = try await opened(server)
     defer { screen.close() }
-    try screen.clickControl(at: Self.claudeDetails)
+    try screen.clickSetting("harness-settings-open-claude-native")
     try await settle(screen, untilShowing: "Not signed in")
-    // Back, the tabs (open on Settings while it needs a sign-in), then the credential's button.
-    try screen.clickControl(at: 2)
+    try screen.clickSetting("harness-detail-credential-action")
     try await settle(screen, untilShowing: "Personal subscription")
-    try screen.clickControl(at: 2)
-    try screen.clickControl(at: screen.controlFrames.count - 1)
+    try screen.clickSetting("Personal subscription")
+    try screen.clickSetting("harness-auth-continue")
     try await settle(screen, untilShowing: "Sign In to Claude Code on Mac")
-    let controls = screen.controlFrames.count
-    // Check Again is the last control but Close, and the sheet says what happened.
-    try screen.clickControl(at: controls - 1)
+    try screen.clickSetting("harness-fix-check-again")
     try await settle(screen, until: "the check") {
       !server.requests("POST", "/v1/hosts/h1/harnesses/refresh").isEmpty
     }
@@ -65,9 +62,9 @@ extension HarnessesScreenTests {
     server.route(
       "/v1/hosts/h1/harnesses/refresh", method: "POST",
       .json(#"{"host_id":"h1","configured_harnesses":{"claude-native":true}}"#))
-    try screen.clickControl(at: screen.controlFrames.count - 1)
+    try screen.clickSetting("harness-fix-check-again")
     try await settle(screen, untilShowing: "Claude Code is ready on Mac.")
-    try screen.clickControl(at: screen.controlFrames.count - 1)
+    try screen.clickSetting("Done")
     try await settle(screen, until: "the sheet to close") {
       (try? screen.shows("Sign In to Claude Code on Mac")) == false
     }
@@ -93,17 +90,17 @@ extension HarnessesScreenTests {
     server.route(login + "/pending", method: "DELETE", .json("{}"))
     let screen = try await opened(server)
     defer { screen.close() }
-    try screen.clickControl(at: Self.codexSetUp)
+    try screen.clickSetting("harness-settings-setup-codex-native")
     try await settle(screen, untilShowing: "Set Up Sign-In")
-    try screen.clickControl(at: 1)
+    try screen.clickSetting("harness-setup-add-credential")
     try await settle(screen, untilShowing: "Personal subscription")
     #expect(try !screen.shows("Managed gateway"))
     #expect(server.requests("POST", login).isEmpty)
-    try screen.clickControl(at: screen.controlFrames.count - 1)
+    try screen.clickSetting("harness-auth-continue")
     try await settle(screen, untilShowing: "AB-12")
     #expect(server.requests("POST", login).count == 1)
     #expect(server.requests("POST", "/v1/hosts/h1/harnesses/codex/logout").isEmpty)
-    try screen.clickControl(at: screen.controlFrames.count - 1)
+    try screen.clickSetting("Cancel")
     try await settle(screen, until: "the device login was cancelled") {
       server.requests("DELETE", login + "/pending").count == 1
     }
@@ -118,18 +115,18 @@ extension HarnessesScreenTests {
       path, method: "POST", .json(#"{"configured_harnesses":{"claude-native":"needs-auth"}}"#))
     let screen = try await opened(server)
     defer { screen.close() }
-    try screen.clickControl(at: Self.claudeDetails)
+    try screen.clickSetting("harness-settings-open-claude-native")
     try await settle(screen, untilShowing: "Not signed in")
-    try screen.clickControl(at: 2)
+    try screen.clickSetting("harness-detail-credential-action")
     try await settle(screen, untilShowing: "Managed gateway")
-    try screen.clickControl(at: screen.controlFrames.count - 1)
+    try screen.clickSetting("harness-auth-continue")
     try await settle(screen, untilShowing: "Set Up Managed Gateway on Mac")
     #expect(try screen.shows("omni setup"))
     #expect(server.requests("POST", "/v1/hosts/h1/harnesses/claude-native/credential").isEmpty)
-    try screen.clickControl(at: screen.controlFrames.count - 1)
+    try screen.clickSetting("harness-fix-check-again")
     try await settle(screen, untilShowing: "Still not signed in on Mac.")
     server.route(path, method: "POST", .json(#"{"configured_harnesses":{"claude-native":true}}"#))
-    try screen.clickControl(at: screen.controlFrames.count - 1)
+    try screen.clickSetting("harness-fix-check-again")
     try await settle(screen, untilShowing: "Claude Code is ready on Mac.")
   }
 }

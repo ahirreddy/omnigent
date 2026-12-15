@@ -1,6 +1,5 @@
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
   import UIKit
 
@@ -22,10 +21,10 @@
       var downloads: [String] = []
       var actions = WorkspaceActions.none
       actions.download = { downloads.append($0) }
-      let screen = try InProcessWindow(
-        FileTreeView(
-          model: model, source: source, actions: actions, openFile: { opened.append($0.path) }),
-        width: 393, height: 420)
+      let view = FileTreeView(
+        model: model, source: source, actions: actions, openFile: { opened.append($0.path) }
+      ).makeView()
+      let screen = try InProcessWindow(view: view, width: 393, height: 420)
       defer { screen.close() }
       await screen.settle()
       let table = try #require(screen.views(UITableView.self).first)
@@ -72,7 +71,8 @@
       await model.loadRoot()
       source.failure = WorkspaceFailure(.forbidden, message: "Access denied")
       await model.expand("src")
-      let screen = try InProcessWindow(FileTreeView(model: model, source: source, actions: .none))
+      let view = FileTreeView(model: model, source: source, actions: .none).makeView()
+      let screen = try InProcessWindow(view: view)
       defer { screen.close() }
       await screen.settle()
       let table = try #require(screen.views(UITableView.self).first)
@@ -99,14 +99,15 @@
       arguments: [393, 930])
     func anchor(width: Int) async throws {
       let files = (0..<160).map {
-        WorkspaceEntry(path: String(format: "file-%03d", $0), kind: .file)
+        WorkspaceEntry(path: "file-" + "00\($0)".suffix(3), kind: .file)
       }
       let source = ListedSource(["": files])
       let model = FileTreeModel(source: source)
       await model.loadRoot()
+      let view = FileTreeView(model: model, source: source, actions: .none).makeView()
       let screen = try InProcessWindow(
-        FileTreeView(model: model, source: source, actions: .none),
-        width: CGFloat(width), height: 420, horizontalSizeClass: width < 600 ? .compact : .regular)
+        view: view, width: CGFloat(width), height: 420,
+        horizontalSizeClass: width < 600 ? .compact : .regular)
       defer { screen.close() }
       await screen.settle()
       let table = try #require(screen.views(UITableView.self).first)
@@ -133,6 +134,55 @@
       #expect(cell.accessibilityIdentifier == "workspace.tree.row.file-159")
       #expect(cell.accessibilityTraits.contains(.selected))
       #expect(table.visibleCells.count < 30)
+    }
+
+    @Test("compact navigation pushes a file and popping back restores the tree")
+    func compactBrowser() async throws {
+      let model = WorkspaceBrowserModel(source: SampleWorkspaceDataSource())
+      let browser = WorkspaceBrowserView(model: model)
+      let root = browser.makeView()
+      let screen = try InProcessWindow(view: root)
+      defer { screen.close() }
+      await screen.settle()
+      let navigation = try #require(
+        screen.window.rootViewController?.children.compactMap { $0 as? UINavigationController }
+          .first)
+      let panel = try #require(navigation.topViewController)
+      await model.open(.file(path: WorkspaceSamples.mainFile.path, line: 4))
+      await screen.settle(.milliseconds(450))
+      #expect(navigation.viewControllers.count == 2)
+      let source = try #require(screen.views(MobileSourceList.self).first)
+      browser.update(root)
+      await screen.settle()
+      #expect(screen.views(MobileSourceList.self).first === source)
+      _ = navigation.popViewController(animated: false)
+      await screen.settle()
+      #expect(model.document == nil)
+      #expect(navigation.topViewController === panel)
+    }
+
+    @Test("a regular-width browser keeps the list and file side by side")
+    func regularBrowser() async throws {
+      let model = WorkspaceBrowserModel(source: SampleWorkspaceDataSource())
+      await model.open(.file(path: WorkspaceSamples.mainFile.path, line: 4))
+      let screen = try InProcessWindow(
+        view: WorkspaceBrowserView(model: model).makeView(),
+        width: 1_100, height: 760, horizontalSizeClass: .regular)
+      defer { screen.close() }
+      await screen.settle()
+      let tabs = try #require(
+        screen.views(UISegmentedControl.self).first {
+          $0.accessibilityIdentifier == "workspace.panel.tabs"
+        })
+      let source = try #require(screen.views(MobileSourceList.self).first)
+      let left = source.convert(source.bounds, to: screen.window)
+      let right = tabs.convert(tabs.bounds, to: screen.window)
+      #expect(left.width > 280 && left.maxX <= right.minX)
+      tabs.selectedSegmentIndex = 1
+      tabs.sendActions(for: .valueChanged)
+      await screen.settle()
+      #expect(model.tab == .search)
+      #expect(screen.views(MobileSourceList.self).first === source)
     }
   }
 #endif

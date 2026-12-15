@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -26,7 +26,8 @@
       SystemSideEffects.reset()
       let screen = OffscreenWindow(
         AutomationEditorSheet(
-          draft: draft.binding, context: context, save: {}, cancel: {}), width: 720,
+          draft: draft.binding, context: context, save: {}, cancel: {}
+        ).makeView(in: .init()), width: 720,
         height: 1_500)
       defer { screen.close() }
       let editor = try #require(

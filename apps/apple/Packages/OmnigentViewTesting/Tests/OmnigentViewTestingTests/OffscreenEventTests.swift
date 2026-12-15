@@ -1,6 +1,5 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
   import Testing
 
   @testable import OmnigentViewTesting
@@ -15,14 +14,6 @@
     }
   }
 
-  private struct RecorderView: NSViewRepresentable {
-    let recorder: MouseDownRecorder
-
-    func makeNSView(context: Context) -> MouseDownRecorder { recorder }
-    func updateNSView(_ view: MouseDownRecorder, context: Context) {}
-  }
-
-  /// Reports the menu item it was asked to run.
   @MainActor
   private final class MenuItemTarget: NSObject {
     private let report: (String) -> Void
@@ -39,57 +30,106 @@
   @MainActor
   private final class Log {
     var picked: Set<String> = []
-    var hovered: [Bool] = []
+    var hovered: [NSEvent.EventType] = []
     var deleted: [String] = []
   }
 
-  private struct Rows: View {
-    let log: Log
-    @State private var selection: Set<String> = []
+  private final class Rows: NSTableView, NSTableViewDataSource, NSTableViewDelegate {
+    private let log: Log
+    private let names = ["First", "Second"]
+    private let withButton: Bool
 
-    var body: some View {
-      List(["First", "Second"], id: \.self, selection: $selection) { name in
-        Text(name)
-          .draggable(name)
-          .contextMenu {
-            Button("Delete") { log.deleted.append(name) }
-          }
-      }
-      .onChange(of: selection) { _, new in log.picked = new }
+    init(log: Log, withButton: Bool = false) {
+      self.log = log
+      self.withButton = withButton
+      super.init(frame: CGRect(x: 0, y: 0, width: 280, height: 120))
+      headerView = nil
+      let column = NSTableColumn(identifier: .init("names"))
+      column.width = 260
+      addTableColumn(column)
+      rowHeight = 32
+      delegate = self
+      dataSource = self
+      reloadData()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    func numberOfRows(in tableView: NSTableView) -> Int { withButton ? 1 : names.count }
+
+    func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
+      if withButton { return EventButton("In row") { [log] in log.deleted.append("row") } }
+      return NSTextField(labelWithString: names[row])
+    }
+
+    func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int)
+      -> (any NSPasteboardWriting)?
+    {
+      let item = NSPasteboardItem()
+      return item.setString(names[row], forType: .string) ? item : nil
+    }
+
+    func tableViewSelectionDidChange(_ notification: Notification) {
+      log.picked = Set(selectedRowIndexes.map { names[$0] })
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+      let index = row(at: convert(event.locationInWindow, from: nil))
+      guard names.indices.contains(index) else { return nil }
+      let name = names[index]
+      return eventMenu("Delete") { [log] in log.deleted.append(name) }
     }
   }
 
-  private struct ChangingControls: View {
-    @State private var name = ""
-    @State private var showsExtra = true
-
-    var body: some View {
-      VStack(spacing: 8) {
-        TextField("Name", text: $name)
-        Button("Save") {}.disabled(name.isEmpty)
-        Button("Hide") { showsExtra = false }
-        if showsExtra { Button("Extra") {} }
-      }
-      .frame(width: 200, height: 200)
-    }
+  @MainActor
+  private func changingControls() -> NSView {
+    let extra = EventButton("Extra")
+    let hide = EventButton("Hide") { extra.removeFromSuperview() }
+    let save = EventButton("Save")
+    save.isEnabled = false
+    let field = EventField("Name") { save.isEnabled = !$0.isEmpty }
+    return EventColumn([field, save, hide, extra])
   }
 
-  private struct BorderedInContainers: View {
-    let log: Log
+  @MainActor
+  private func borderedFixture(log: Log) -> NSView {
+    let body = NSView(frame: CGRect(x: 0, y: 0, width: 300, height: 300))
+    let table = NSScrollView(frame: CGRect(x: 0, y: 160, width: 280, height: 120))
+    table.documentView = Rows(log: log, withButton: true)
+    body.addSubview(table)
+    let scroll = NSScrollView(frame: CGRect(x: 0, y: 0, width: 280, height: 120))
+    let button = EventButton("In scroll") { log.deleted.append("scrolled") }
+    button.controlSize = .small
+    scroll.documentView = EventColumn([button])
+    body.addSubview(scroll)
+    return body
+  }
 
-    var body: some View {
-      VStack {
-        List(["Row"], id: \.self) { _ in
-          Button("In row") { log.deleted.append("row") }.buttonStyle(.bordered)
-        }
-        ScrollView {
-          LazyVStack {
-            Button("In lazy") { log.deleted.append("lazy") }
-              .buttonStyle(.bordered).controlSize(.small)
-          }
-        }
-      }
+  private final class PointerView: NSView {
+    private let log: Log
+
+    init(log: Log, clicks: Int = 1) {
+      self.log = log
+      super.init(frame: .zero)
+      let gesture = NSClickGestureRecognizer(target: self, action: #selector(tapped))
+      gesture.numberOfClicksRequired = clicks
+      addGestureRecognizer(gesture)
+      addTrackingArea(
+        NSTrackingArea(
+          rect: .zero, options: [.mouseEnteredAndExited, .inVisibleRect, .activeAlways],
+          owner: self, userInfo: nil))
     }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    @objc private func tapped(_ gesture: NSClickGestureRecognizer) {
+      log.deleted.append(gesture.numberOfClicksRequired == 2 ? "double" : "tap")
+    }
+
+    override func mouseEntered(with event: NSEvent) { log.hovered.append(event.type) }
+    override func mouseExited(with event: NSEvent) { log.hovered.append(event.type) }
   }
 
   @MainActor
@@ -98,10 +138,7 @@
     @Test("resting frames are the controls' frames once they stop moving, however long that takes")
     func restingFrames() {
       let screen = OffscreenWindow(
-        VStack {
-          Button("One") {}
-          Button("Two") {}
-        }, width: 200, height: 200)
+        EventColumn([EventButton("One"), EventButton("Two")]), width: 200, height: 200)
       defer { screen.close() }
       let resting = screen.restingControlFrames()
       #expect(resting.count == 2)
@@ -113,7 +150,7 @@
     @Test("an event runs in its own run loop, so stopping that loop can't stop the test runner's")
     func eventIsNested() throws {
       let recorder = MouseDownRecorder()
-      let screen = OffscreenWindow(RecorderView(recorder: recorder), width: 200, height: 200)
+      let screen = OffscreenWindow(recorder, width: 200, height: 200)
       defer { screen.close() }
       try screen.click(CGPoint(x: 100, y: 100))
       // A test's stack ends at its task's async frames, so any run loop on it is a nested one.
@@ -142,10 +179,10 @@
         withTitle: "Choose", action: #selector(MenuItemTarget.choose(_:)), keyEquivalent: ""
       ).target = target
       let screen = OffscreenWindow(
-        VStack {
-          RecorderView(recorder: anchor).frame(height: 10)
-          Button("Open choices") { menu.popUp(positioning: nil, at: .zero, in: anchor) }
-        }, width: 240, height: 160)
+        EventColumn([
+          anchor,
+          EventButton("Open choices") { menu.popUp(positioning: nil, at: .zero, in: anchor) },
+        ]), width: 240, height: 160)
       defer { screen.close() }
       let frame = try #require(screen.controlFrames.first)
       let opened = try screen.openMenu(CGPoint(x: frame.midX, y: frame.midY))
@@ -168,7 +205,7 @@
 
     @Test("the control list follows controls enabling and going away")
     func controlsChange() throws {
-      let screen = OffscreenWindow(ChangingControls(), width: 300, height: 300)
+      let screen = OffscreenWindow(changingControls(), width: 300, height: 300)
       defer { screen.close() }
       let before = screen.controlFrames.count
       try screen.clickControl(at: 0)
@@ -179,19 +216,19 @@
       #expect(screen.controlFrames.count == enabled - 1)
     }
 
-    @Test("bordered buttons in a list row and a lazy stack are listed and clickable")
+    @Test("bordered buttons in a list row and a scroll view are listed and clickable")
     func borderedInContainers() throws {
       let log = Log()
-      let screen = OffscreenWindow(BorderedInContainers(log: log), width: 300, height: 300)
+      let screen = OffscreenWindow(borderedFixture(log: log), width: 300, height: 300)
       defer { screen.close() }
       for index in screen.controlFrames.indices { try screen.clickControl(at: index) }
-      #expect(Set(log.deleted) == ["row", "lazy"], "\(log.deleted)")
+      #expect(Set(log.deleted) == ["row", "scrolled"], "\(log.deleted)")
     }
 
     @Test("a borderless button-style menu is listed and opens")
     func borderlessMenu() throws {
       let screen = OffscreenWindow(
-        Menu("More") { Button("Item") {} }.menuStyle(.button).buttonStyle(.borderless),
+        menuButton("More"),
         width: 200, height: 100)
       defer { screen.close() }
       let frame = try #require(screen.controlFrames.first)
@@ -202,7 +239,7 @@
     @Test("a plain click whose menu stays open closes it and fails, rather than hanging the run")
     func plainClickOnAMenuFails() throws {
       let screen = OffscreenWindow(
-        StuckMenuView().frame(width: 200, height: 100), width: 200, height: 100)
+        StuckMenuView(), width: 200, height: 100)
       defer { screen.close() }
       // While another app takes focus or tracks a menu of its own, this menu closes by itself and
       // the click passes: click again once that is over.
@@ -226,13 +263,14 @@
     func destructiveButtons() throws {
       let log = Log()
       let screen = OffscreenWindow(
-        VStack(spacing: 8) {
-          Button("Bordered", role: .destructive) { log.deleted.append("bordered") }
-            .buttonStyle(.bordered)
-          Button("Borderless", role: .destructive) { log.deleted.append("borderless") }
-            .buttonStyle(.borderless)
-          Button("Default", role: .destructive) { log.deleted.append("default") }
-        },
+        EventColumn(
+          ["Bordered", "Borderless", "Default"].map { title in
+            let button = EventButton(title, bordered: title != "Borderless") {
+              log.deleted.append(title.lowercased())
+            }
+            button.hasDestructiveAction = true
+            return button
+          }),
         width: 200, height: 150)
       defer { screen.close() }
       for index in screen.controlFrames.indices { try screen.clickControl(at: index) }
@@ -243,7 +281,7 @@
     func clickReachesTapGesture() throws {
       let log = Log()
       let screen = OffscreenWindow(
-        Color.blue.contentShape(Rectangle()).onTapGesture { log.deleted.append("tap") },
+        PointerView(log: log),
         width: 120, height: 80)
       defer { screen.close() }
       #expect(log.deleted.isEmpty)
@@ -257,8 +295,7 @@
     func doubleClick() throws {
       let log = Log()
       let screen = OffscreenWindow(
-        Color.blue.contentShape(Rectangle())
-          .onTapGesture(count: 2) { log.deleted.append("double") },
+        PointerView(log: log, clicks: 2),
         width: 120, height: 80)
       defer { screen.close() }
       let middle = CGPoint(x: 60, y: 40)
@@ -271,7 +308,7 @@
 
     @Test("a stop queued as a synchronous test returns doesn't end the run")
     func stopAsSyncTestReturns() {
-      let screen = OffscreenWindow(Text("Still"), width: 100, height: 100)
+      let screen = OffscreenWindow(NSTextField(labelWithString: "Still"), width: 100, height: 100)
       // After close, whose run loop would otherwise take the stop.
       screen.close()
       CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue) {
@@ -283,10 +320,10 @@
     func clickAfterMenu() throws {
       let log = Log()
       let screen = OffscreenWindow(
-        VStack {
-          Menu("More") { Button("Item") {} }
-          Button("Remove") { log.deleted.append("remove") }.buttonStyle(.borderless)
-        },
+        EventColumn([
+          menuButton("More"),
+          EventButton("Remove", bordered: false) { log.deleted.append("remove") },
+        ]),
         width: 200, height: 120)
       defer { screen.close() }
       let frames = screen.controlFrames
@@ -299,7 +336,7 @@
     func clickingAView() throws {
       let log = Log()
       let screen = OffscreenWindow(
-        Button("Whole window") { log.deleted.append("clicked") }.buttonStyle(.borderless),
+        EventButton("Whole window", bordered: false) { log.deleted.append("clicked") },
         width: 200, height: 100)
       defer { screen.close() }
       try screen.click(screen.host)
@@ -308,7 +345,7 @@
 
     @Test("a menu item is found at any depth, and a missing one is an error")
     func choosingMenuItems() throws {
-      let screen = OffscreenWindow(Text("Menus"), width: 100, height: 100)
+      let screen = OffscreenWindow(NSTextField(labelWithString: "Menus"), width: 100, height: 100)
       defer { screen.close() }
       var chosen: [String] = []
       let target = MenuItemTarget { chosen.append($0) }
@@ -329,7 +366,7 @@
 
     @Test("opening a menu where there is none is an error")
     func noMenuToOpen() throws {
-      let screen = OffscreenWindow(Text("Plain"), width: 100, height: 100)
+      let screen = OffscreenWindow(NSTextField(labelWithString: "Plain"), width: 100, height: 100)
       defer { screen.close() }
       #expect(throws: OffscreenWindowError.notFound("a menu")) {
         _ = try screen.openMenu(CGPoint(x: 50, y: 50))
@@ -339,30 +376,25 @@
     @Test("hovering a view reports entering it, and ending the hover reports leaving")
     func hover() throws {
       let log = Log()
-      let screen = OffscreenWindow(
-        Color.gray.frame(width: 200, height: 200).onHover { log.hovered.append($0) },
-        width: 200, height: 200)
+      let screen = OffscreenWindow(PointerView(log: log), width: 200, height: 200)
       defer { screen.close() }
       try screen.hover(CGPoint(x: 100, y: 100))
-      #expect(log.hovered == [true])
+      try screen.hover(CGPoint(x: 90, y: 80))
+      #expect(log.hovered == [.mouseEntered])
       try screen.endHover()
-      #expect(log.hovered == [true, false])
+      try screen.endHover()
+      #expect(log.hovered == [.mouseEntered, .mouseExited])
     }
   }
 #endif
 
 #if os(macOS)
   /// Opens a context menu on a left click, which tracks until something closes it.
-  private struct StuckMenuView: NSViewRepresentable {
-    final class MenuView: NSView {
-      override func mouseDown(with event: NSEvent) {
-        let menu = NSMenu(title: "Stuck")
-        menu.addItem(withTitle: "Item", action: nil, keyEquivalent: "")
-        NSMenu.popUpContextMenu(menu, with: event, for: self)
-      }
+  private final class StuckMenuView: NSView {
+    override func mouseDown(with event: NSEvent) {
+      let menu = NSMenu(title: "Stuck")
+      menu.addItem(withTitle: "Item", action: nil, keyEquivalent: "")
+      NSMenu.popUpContextMenu(menu, with: event, for: self)
     }
-
-    func makeNSView(context: Context) -> MenuView { MenuView() }
-    func updateNSView(_ view: MenuView, context: Context) {}
   }
 #endif

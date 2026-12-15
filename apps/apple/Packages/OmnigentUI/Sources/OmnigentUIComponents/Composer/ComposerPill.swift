@@ -1,10 +1,13 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
 
-/// The Mac's row under the pill: where the session runs on the leading side (the host picker,
-/// the context line, folder, worktree and pull request) and the task indicators (background
-/// tasks, sub-agents, the goal), then plain-text controls on the trailing side: model and
-/// effort, approval mode, and the context ring. Each opens its menu.
-struct ComposerFooter: View {
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+struct ComposerFooter {
   let state: ComposerViewState
   let actions: ComposerActions
   let isEditable: Bool
@@ -32,184 +35,156 @@ struct ComposerFooter: View {
   /// How narrow where it runs may get before the row splits in two.
   static let shortestLeadingWidth: CGFloat = 140
 
-  var body: some View {
-    // A narrow pane first shortens where it runs; only a very narrow one gives it its own line.
-    ViewThatFits(in: .horizontal) {
-      row(leading)
-      if indicators.isEmpty {
-        row(
-          leading.frame(
-            minWidth: Self.shortestLeadingWidth, idealWidth: Self.shortestLeadingWidth,
-            maxWidth: .infinity, alignment: .leading))
-      }
-      VStack(alignment: .leading, spacing: Theme.Spacing.extraSmall) {
-        leadingControls(wrapping: true)
-        FlowLayout(spacing: Theme.Spacing.small) { trailingControls(compact: true) }
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
-    }
-    .font(.callout)
-    .menuStyle(.button)
-    .buttonStyle(.borderless)
-    .padding(.horizontal, Theme.Spacing.small)
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("composer-footer")
+  func makeView(in context: NativeViewContext) -> ComposerStatus {
+    let status = ComposerStatus(.footer)
+    update(status, in: context)
+    return status
   }
 
-  private func row(_ leading: some View) -> some View {
-    HStack(spacing: Theme.Spacing.medium) {
-      leading
-      Spacer(minLength: Theme.Spacing.small)
-      trailing
+  func update(_ status: ComposerStatus, in context: NativeViewContext) {
+    status.apply(
+      state, actions: actions, in: context, isEditable: isEditable, details: showsContextDetails
+    ) {
+      let row = row(status, in: context)
+      return context.composerFillsWindow
+        ? NativeStack(spacing: Theme.Spacing.small, views: [contentDivider(), row]) : row
     }
   }
 
-  private var leading: some View { leadingControls(wrapping: false) }
-
-  @ViewBuilder private func leadingControls(wrapping: Bool) -> some View {
-    if hasLeading {
-      let layout =
-        wrapping
-        ? AnyLayout(FlowLayout(spacing: Theme.Spacing.small))
-        : AnyLayout(HStackLayout(spacing: Theme.Spacing.medium))
-      layout {
-        // The context line names the host; the chip keeps its symbol, status and menu.
-        if let hosts = choosableHosts {
-          HostChip(hosts: hosts, actions: actions.extras, showsName: false).tint(.secondary)
-            .fixedSize()
-        }
-        if state.tray != nil || state.context != nil {
-          tray.leadingItems.menuIndicator(.visible)
-        }
-        if !indicators.isEmpty {
-          ComposerIndicatorsView(
-            indicators: indicators, actions: actions.extras.indicators, wraps: wrapping)
-        }
-      }
-      .font(.caption)
-      // Plain menus keep the row's caption size; borderless ones use the control font.
-      .buttonStyle(.plain)
-      .foregroundStyle(.secondary)
-      .accessibilityElement(children: .contain)
-      .accessibilityIdentifier("composer-tray")
+  private func row(_ status: ComposerStatus, in context: NativeViewContext) -> NativeView {
+    let actions = status.menus.forwarded
+    let leading = NativeStack(.horizontal, spacing: Theme.Spacing.medium, alignment: .center)
+    if let hosts = choosableHosts {
+      leading.append(
+        HostChip(hosts: hosts, actions: actions.extras, showsName: false).makeView(in: context))
     }
-  }
-
-  private var trailing: some View {
-    HStack(spacing: Theme.Spacing.small) { trailingControls(compact: false) }
-      .fixedSize()
-  }
-
-  @ViewBuilder private func trailingControls(compact: Bool) -> some View {
+    if tray.hasLeadingItems {
+      leading.append(tray.leadingItems(status, in: context), share: 1)
+    }
+    if !indicators.isEmpty {
+      leading.append(status.indicators)
+    }
+    let trailing = FlowLayout(spacing: Theme.Spacing.small)
     if actions.extras.isPlanOn, state.purpose == .session {
-      PlanModeBadge(exit: actions.extras.togglePlan)
+      trailing.addSubview(PlanModeBadge(exit: actions.extras.togglePlan).makeView(in: context))
     }
-    if let configuration = state.configuration {
-      ConfigurationMenu(
-        configuration: configuration, actions: actions, isCompact: compact,
-        showsAgent: state.purpose == .start
-      )
-      .disabled(!isEditable)
-      .tint(.primary)
+    if state.configuration != nil { trailing.addSubview(status.model) }
+    if state.approvalModes != nil { trailing.addSubview(status.approvals) }
+    if state.tray?.contextFraction != nil { trailing.addSubview(status.usage) }
+    let footer = NativeStack(insets: .init(horizontal: Theme.Spacing.small, vertical: 0))
+    if hasLeading {
+      var minimum = Self.shortestLeadingWidth
+      if !indicators.isEmpty {
+        // Keep the indicators visible while the host and directory labels give up space.
+        let fixed = status.indicators.contentSizeThatFits().width
+        minimum =
+          tray.hasLeadingItems || choosableHosts != nil
+          ? minimum + leading.spacing + fixed : max(minimum, fixed)
+      }
+      footer.append(
+        ContentPair(
+          leading.named("composer-tray"), trailing,
+          minimumLeading: minimum, spacing: Theme.Spacing.small))
+    } else {
+      footer.alignment = .end
+      footer.append(trailing)
     }
-    if let modes = state.approvalModes {
-      ApprovalModeChip(modes: modes, select: actions.extras.selectApprovalMode)
-        .disabled(!isEditable)
-        .tint(.primary)
-    }
-    if let fraction = state.tray?.contextFraction {
-      tray.contextUsage(fraction, showsPercent: false)
-        .padding(.horizontal, Theme.Spacing.extraSmall)
-    }
+    return footer.named("composer-footer")
   }
 }
 
-/// "Plan mode" while Codex plans instead of editing (web `composer-plan-mode`); its context
-/// menu leaves plan mode when the viewer may.
-struct PlanModeBadge: View {
+struct PlanModeBadge {
   let exit: (@MainActor () -> Void)?
 
-  var body: some View {
-    Label("Plan mode", systemImage: "doc.text")
-      .font(.caption.weight(.medium))
-      .foregroundStyle(.primary)
-      .help("The agent plans and asks before making changes")
-      .contextMenu {
-        if let exit { Button("Exit Plan mode", action: exit) }
-      }
-      .accessibilityIdentifier("composer-plan-mode")
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let label = contentCaption("Plan mode", symbol: "doc.text", in: context, color: .primaryText)
+    label.explain("The agent plans and asks before making changes")
+    let badge = ContentMenuHost(label) { _ in
+      guard let exit else { return [] }
+      return [.action(.init(title: "Exit Plan mode", run: exit))]
+    }
+    #if os(macOS)
+      badge.setAccessibilityElement(true)
+      badge.setAccessibilityRole(.group)
+    #else
+      badge.isAccessibilityElement = true
+    #endif
+    badge.describeContent("Plan mode")
+    return badge.named("composer-plan-mode")
   }
 }
 
-/// The chrome of a composer menu: a chip on touch, plain text with a hover highlight under the
-/// Mac's pill.
-struct ComposerControlChrome: ViewModifier {
-  @Environment(\.composerLayoutStyle) private var layout
+final class ComposerCardSurface: NativeSlot {
+  let card = NativeStack(spacing: Theme.Spacing.small)
+  private let background = ThemeBackdrop(.glass(), in: .init())
+  private let hud = NativeSlot(frame: .zero)
 
-  func body(content: Content) -> some View {
-    if layout == .card {
-      content
-        .font(.callout)
-        .padding(.horizontal, Theme.Spacing.extraSmall)
-        .padding(.vertical, Theme.Spacing.tiny)
-        .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.small / 2))
-        .hoverHighlight(cornerRadius: Theme.Radius.small / 2)
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    content = card
+    addSubview(hud)
+    #if os(macOS)
+      wantsLayer = true
+    #else
+      hud.isUserInteractionEnabled = false
+    #endif
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  func configure(
+    in context: NativeViewContext, cli: Bool, collapsed: Bool, targeted: Bool,
+    edit: ComposerEditing.Edit
+  ) {
+    let shell = edit.shell != nil && !cli
+    let fills = context.composerFillsWindow
+    let touch = context.composerLayoutStyle == .touch
+    if cli {
+      card.insets = .init(
+        horizontal: 0, vertical: touch ? ComposerBarMetrics.outerPadding : CLIMetrics.bandPadding)
+    } else if touch {
+      card.insets =
+        collapsed
+        ? .init(
+          horizontal: ComposerBarMetrics.collapsedHorizontalPadding,
+          vertical: ComposerBarMetrics.collapsedVerticalPadding) : ComposerBarMetrics.openPadding
     } else {
-      content.composerChip()
+      card.insets = .init(ComposerPillMetrics.padding)
     }
-  }
-}
-
-/// The Mac's pill: white in light mode (lifted off every palette's canvas, as the design asks)
-/// and tinted glass in dark, with a thin border and a soft shadow. Under Reduce Transparency the
-/// dark pill is the theme's solid surface. A drop or keyboard focus strengthens the border.
-struct ComposerPillSurface: ViewModifier {
-  let isTargeted: Bool
-  let isFocused: Bool
-  @Environment(\.colorScheme) private var colorScheme
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-  func body(content: Content) -> some View {
-    let shape = RoundedRectangle(cornerRadius: Theme.Radius.composer, style: .continuous)
-    content
-      .background {
-        if colorScheme == .light { shape.fill(.white) }
-      }
-      .glassSurface(in: shape)
-      .overlay {
-        shape.strokeBorder(
-          isTargeted ? AnyShapeStyle(Theme.focus) : AnyShapeStyle(ThemeColor.border),
-          lineWidth: isTargeted ? 1.5 : (isFocused ? 1 : 0.5)
-        )
-        .animation(reduceMotion ? nil : Theme.Motion.feedback, value: isFocused)
-        .allowsHitTesting(false)
-      }
-      .shadow(
-        color: .black.opacity(colorScheme == .light ? 0.08 : 0.3), radius: 10, x: 0, y: 3
-      )
-  }
-}
-
-/// The Mac's pill or the touch bar's card.
-struct ComposerCardSurface: ViewModifier {
-  let layout: ComposerLayoutStyle
-  let isTargeted: Bool
-  let isFocused: Bool
-  /// The window is the card (the New Agent panel), so none is drawn.
-  var fillsWindow = false
-
-  @ViewBuilder func body(content: Content) -> some View {
-    if fillsWindow {
-      content
+    card.spacing = collapsed || context.usesPhonePortraitComposer ? 0 : Theme.Spacing.small
+    let radius: CGFloat = cli || fills ? 0 : Theme.Radius.composer
+    let style: ThemeBackdrop.Style =
+      cli
+      ? .card(tint: .system(context.cliPalette.composerBand.color)) : .glass()
+    if fills && !cli {
+      if card.backdrop != nil { card.backdrop = nil }
     } else {
-      surface(content)
+      background.configure(style, in: context, radius: radius)
+      if card.backdrop !== background { card.backdrop = background }
     }
+    #if os(macOS)
+      guard let layer else { return }
+    #endif
+    layer.cornerRadius = radius
+    layer.cornerCurve = .continuous
+    let stroke: ThemeColor = shell ? .accent : (targeted ? Theme.focus : .border)
+    layer.borderColor = stroke.resolve(in: context).cgColor
+    layer.borderWidth = shell || targeted ? 1.5 : (fills || cli ? 0 : (edit.focused ? 1 : 0.5))
+    layer.shadowColor = NativeColor.black.cgColor
+    layer.shadowRadius = 10
+    layer.shadowOffset = .init(width: 0, height: 3)
+    layer.shadowOpacity = fills || cli ? 0 : (context.isDark ? 0.3 : 0.08)
+    hud.content = edit.mode.map { ApprovalModeHUD(option: $0).makeView(in: context) }
   }
 
-  @ViewBuilder private func surface(_ content: Content) -> some View {
-    switch layout {
-    case .card: content.modifier(ComposerPillSurface(isTargeted: isTargeted, isFocused: isFocused))
-    case .touch: content.composerSurface(isTargeted: isTargeted, isFocused: isFocused)
-    }
+  override func arrange(in rect: CGRect) {
+    card.place(in: rect)
+    guard hud.content != nil else { return }
+    let size = hud.contentSizeThatFits(width: rect.width)
+    hud.place(
+      in: CGRect(
+        x: rect.midX - size.width / 2, y: rect.minY - Theme.Spacing.extraLarge,
+        width: size.width, height: size.height))
   }
 }

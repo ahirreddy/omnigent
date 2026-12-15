@@ -1,14 +1,16 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
-  struct MobilePullRequestCommitList: UIViewControllerRepresentable {
+  struct MobilePullRequestCommitList: NativeControlConfiguration {
     let history: PullRequestCommitHistory
 
-    func makeUIViewController(context: Context) -> MobileCommitHistoryController {
+    typealias Coordinator = Void
+    typealias Control = MobileCommitHistoryController
+    func makeControl(context: Context) -> MobileCommitHistoryController {
       MobileCommitHistoryController(style: .plain)
     }
-    func updateUIViewController(_ controller: MobileCommitHistoryController, context: Context) {
+    func refresh(_ controller: MobileCommitHistoryController, context: Context) {
       controller.update(history, environment: context.environment)
     }
   }
@@ -25,7 +27,7 @@
       tableView.register(MobileCommitHistoryCell.self, forCellReuseIdentifier: "commit")
     }
 
-    func update(_ next: PullRequestCommitHistory, environment: EnvironmentValues) {
+    func update(_ next: PullRequestCommitHistory, environment: NativeViewContext) {
       loadViewIfNeeded()
       let previous = history
       history = next

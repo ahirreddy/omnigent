@@ -1,4 +1,10 @@
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// What the user has entered into a decision card so far: form answers and the "Tell the agent
 /// instead" reply. Kept per card id and shared by the inline card, the dock and the iPhone sheet,
@@ -149,209 +155,161 @@ struct FormDraft: Hashable {
 
 /// The fields of a form decision, laid out as native controls. Each field's problem shows right
 /// under it: the local one first, else the validator's when it names that field.
-struct DecisionFormFields: View {
+struct DecisionFormFields {
   let fields: [FormField]
-  @Binding var draft: FormDraft
+  @NativeValue var draft: FormDraft
   let cardID: String
   var isQuestion = false
-  @Environment(\.answerSessionDirectory) private var sessionDirectory
-  /// The core validator's problem, attributed to a field by ``DecisionFormProblem/field(in:)``.
-  var validatorProblem: (key: String, message: String)?
-  @Environment(\.decisionIDPrefix) private var idPrefix
+  var validatorProblem: @MainActor () -> (key: String, message: String)? = { nil }
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.large) {
-      ForEach(fields) { field in
-        VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-          HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.small) {
-            Text(field.title).font(.callout.weight(.semibold))
-            Text(field.required ? "Required" : "Optional")
-              .font(.caption)
-              .foregroundStyle(.secondary)
-          }
-          if !field.detail.isEmpty {
-            Text(field.detail)
-              .font(.caption)
-              .foregroundStyle(.secondary)
-              .fixedSize(horizontal: false, vertical: true)
-          }
-          control(for: field)
-          if let problem = problem(for: field) {
-            Label(problem.message, systemImage: "exclamationmark.circle")
-              .font(.caption)
-              .foregroundStyle(problem.isInvalid ? Theme.failure : Theme.secondary)
-              .fixedSize(horizontal: false, vertical: true)
-              .accessibilityIdentifier("\(idPrefix)request-field-problem-\(cardID)-\(field.key)")
-          }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("\(idPrefix)request-field-\(cardID)-\(field.key)")
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let form = NativeStack(spacing: Theme.Spacing.large)
+    for field in fields {
+      let id = "\(context.decisionIDPrefix)request-field"
+      let section = NativeStack(spacing: Theme.Spacing.small)
+      let title = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+      title.append(
+        contentLabel(field.title, font: context.font(.callout, weight: .semibold)), share: 1)
+      title.append(
+        contentLabel(
+          field.required ? "Required" : "Optional", font: context.font(.caption1),
+          color: .secondaryText))
+      section.append(title)
+      if !field.detail.isEmpty {
+        section.append(
+          contentLabel(field.detail, font: context.font(.caption1), color: .secondaryText))
       }
+      section.append(control(for: field, in: context))
+      section.append(
+        ObservedContent {
+          guard let problem = problem(for: field) else { return nil }
+          return contentCaption(
+            problem.message, symbol: "exclamationmark.circle", in: context,
+            color: problem.isInvalid ? Theme.failure.resolve(in: context) : .secondaryText
+          )
+          .named("\(id)-problem-\(cardID)-\(field.key)")
+        })
+      form.append(section.named("\(id)-\(cardID)-\(field.key)"))
     }
+    return form
   }
 
   private func problem(for field: FormField) -> FieldProblem? {
     if let local = draft.problem(for: field) { return local }
-    guard let validatorProblem, validatorProblem.key == field.key else { return nil }
-    return .invalid(validatorProblem.message)
+    guard let problem = validatorProblem(), problem.key == field.key else { return nil }
+    return .invalid(problem.message)
   }
 
-  @ViewBuilder
-  private func control(for field: FormField) -> some View {
+  private func control(for field: FormField, in context: NativeViewContext) -> NativeView {
     switch field.kind {
     case .text, .number, .integer:
-      textControl(field)
+      return textControl(field, in: context)
     case .boolean:
-      Picker(field.title, selection: booleanBinding(field)) {
-        Text("Yes").tag(YesNo.answeredYes)
-        Text("No").tag(YesNo.answeredNo)
-      }
-      .pickerStyle(.segmented)
-      .labelsHidden()
-      .fixedSize()
-    case .singleChoice, .multipleChoice:
-      VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
-        optionControls(field)
-        if field.allowsCustom {
-          Group {
-            if field.isSecret {
-              SecureField("Other answer", text: customBinding(field))
-            } else if isQuestion, let sessionDirectory {
-              AnswerSessionField(
-                text: customBinding(field),
-                tags: Binding(
-                  get: { draft.sessionTags[field.key, default: []] },
-                  set: { draft.sessionTags[field.key] = $0 }),
-                directory: sessionDirectory)
-            } else {
-              TextField("Other answer", text: customBinding(field), axis: .vertical)
-            }
+      let answer = booleanBinding(field)
+      let selection = NativeValue<Int>(
+        get: {
+          switch answer.value {
+          case .unanswered: -1
+          case .answeredYes: 0
+          case .answeredNo: 1
           }
-          .textFieldStyle(.roundedBorder)
-          .padding(.top, Theme.Spacing.extraSmall)
-          .accessibilityLabel("Other answer for \(field.title)")
-        }
-        if let hint = FormFieldHint.choices(field) { FormFieldHint.text(hint) }
-        if let option = draft.previewedOption(for: field) {
-          OptionPreview(option: option)
-            .padding(.top, Theme.Spacing.extraSmall)
-            .accessibilityIdentifier("\(idPrefix)request-field-preview-\(cardID)-\(field.key)")
-        }
-        if field.acceptsNotes { notesControl(field) }
-      }
+        }, set: { answer.value = $0 == 0 ? .answeredYes : ($0 == 1 ? .answeredNo : .unanswered) })
+      return NativeStack(
+        alignment: .start,
+        views: [
+          ContentSegments(field.title, labels: ["Yes", "No"], selection: selection, in: context)
+        ])
+    case .singleChoice, .multipleChoice:
+      return choiceControls(field, in: context)
     }
   }
 
-  private func notesControl(_ field: FormField) -> some View {
-    TextField(
-      "Notes (optional)",
-      text: Binding(
-        get: { draft.notes[field.key, default: ""] }, set: { draft.notes[field.key] = $0 }),
-      axis: .vertical
-    )
-    .lineLimit(1...4)
-    .textFieldStyle(.roundedBorder)
-    .padding(.top, Theme.Spacing.extraSmall)
-    .accessibilityLabel("Notes for \(field.title)")
-    .accessibilityIdentifier("\(idPrefix)request-field-notes-\(cardID)-\(field.key)")
+  private func choiceControls(_ field: FormField, in context: NativeViewContext) -> NativeView {
+    let column = NativeStack(spacing: Theme.Spacing.tiny)
+    let prefix = context.decisionIDPrefix
+    appendOptions(for: field, to: column, in: context)
+    if field.allowsCustom {
+      let custom: NativeView
+      if !field.isSecret, isQuestion, let directory = context.answerSessionDirectory {
+        custom = AnswerSessionField(
+          text: customBinding(field),
+          tags: NativeValue(
+            get: { draft.sessionTags[field.key, default: []] },
+            set: { draft.sessionTags[field.key] = $0 }), directory: directory, in: context)
+      } else {
+        custom = ContentField(
+          "Other answer", text: customBinding(field), secure: field.isSecret, lines: 1...6,
+          in: context)
+      }
+      custom.describeContent("Other answer for \(field.title)")
+      column.append(custom)
+    }
+    if let hint = FormFieldHint.choices(field) {
+      column.append(contentLabel(hint, font: context.font(.caption1), color: .secondaryText))
+    }
+    if field.options.contains(where: { !$0.preview.isEmpty }) {
+      column.append(
+        ObservedContent {
+          guard let option = draft.previewedOption(for: field) else { return nil }
+          return OptionPreview(option: option).makeView(in: context)
+            .named("\(prefix)request-field-preview-\(cardID)-\(field.key)")
+        })
+    }
+    if field.acceptsNotes {
+      let notes = ContentField(
+        "Notes (optional)",
+        text: NativeValue(
+          get: { draft.notes[field.key, default: ""] }, set: { draft.notes[field.key] = $0 }),
+        lines: 1...4, in: context)
+      notes.describeContent("Notes for \(field.title)")
+      column.append(notes.named("\(prefix)request-field-notes-\(cardID)-\(field.key)"))
+    }
+    return column
   }
 
-  @ViewBuilder
-  private func textControl(_ field: FormField) -> some View {
+  private func textControl(_ field: FormField, in context: NativeViewContext) -> NativeView {
+    let column = NativeStack(spacing: Theme.Spacing.small)
+    let line = NativeStack(.horizontal, spacing: Theme.Spacing.small)
     let binding = textBinding(field)
-    HStack(spacing: Theme.Spacing.small) {
-      Group {
-        if field.isSecret {
-          SecureField(field.title, text: binding)
-        } else if let format = field.format {
-          TextField(FormFieldHint.placeholder(format), text: binding)
-            .textEntry(for: format)
-        } else if field.kind == .text {
-          TextField(field.title, text: binding, axis: .vertical)
-            .lineLimit(field.exactText ? 4...12 : 1...6)
-        } else {
-          TextField(field.kind == .integer ? "Whole number" : "Number", text: binding)
-            #if os(iOS)
-              .keyboardType(field.kind == .integer ? .numberPad : .decimalPad)
-            #endif
-        }
-      }
-      .textFieldStyle(.roundedBorder)
-      .labelsHidden()
-      .accessibilityLabel(field.title)
-      if let format = field.format, format == .date || format == .dateTime {
-        FormDateEntry(format: format, title: field.title, text: binding)
-      }
+    let editor: ContentField
+    if field.isSecret {
+      editor = ContentField(field.title, text: binding, secure: true, in: context)
+    } else if let format = field.format {
+      editor = ContentField(FormFieldHint.placeholder(format), text: binding, in: context)
+      editor.textEntry(for: format)
+    } else if field.kind == .text {
+      editor = ContentField(
+        field.title, text: binding, lines: field.exactText ? 4...12 : 1...6, in: context)
+    } else {
+      editor = ContentField(
+        field.kind == .integer ? "Whole number" : "Number", text: binding, in: context)
+      #if os(iOS)
+        editor.field.keyboardType = field.kind == .integer ? .numberPad : .decimalPad
+      #endif
     }
+    editor.describeContent(field.title)
+    line.append(editor, share: 1)
+    if let format = field.format, format == .date || format == .dateTime {
+      line.append(FormDateEntry(format: format, title: field.title, text: binding, in: context))
+    }
+    column.append(line)
     if let maxLength = field.maxLength, field.kind == .text {
-      let count = binding.wrappedValue.unicodeScalars.count
-      Text("\(count) of \(maxLength) characters")
-        .font(.caption2.monospacedDigit())
-        .foregroundStyle(UInt64(count) > maxLength ? Theme.failure : .secondary)
+      column.append(
+        ObservedContent {
+          let count = binding.value.unicodeScalars.count
+          return contentLabel(
+            "\(count) of \(maxLength) characters", font: context.font(.caption2),
+            color: UInt64(count) > maxLength ? Theme.failure.resolve(in: context) : .secondaryText)
+        })
     }
-    if let hint = FormFieldHint.range(field) { FormFieldHint.text(hint) }
-  }
-
-  private func toggle(_ value: String, in field: FormField) {
-    var current = draft.selection(for: field)
-    if field.kind == .singleChoice {
-      current = [value]
-      draft.custom[field.key] = nil
-      draft.sessionTags[field.key] = nil
-    } else if let index = current.firstIndex(of: value) {
-      current.remove(at: index)
-    } else {
-      current.append(value)
+    if let hint = FormFieldHint.range(field) {
+      column.append(contentLabel(hint, font: context.font(.caption1), color: .secondaryText))
     }
-    draft.selected[field.key] = current
+    return column
   }
 
-  /// A choice's options: radio rows or checkboxes, or a pop-up menu for a long plain list.
-  @ViewBuilder
-  private func optionControls(_ field: FormField) -> some View {
-    if Self.choosesFromMenu(field) {
-      Picker(field.title, selection: menuBinding(field)) {
-        Text("Choose\u{2026}").tag(String?.none)
-        ForEach(field.options) { option in
-          Text(option.label).tag(String?.some(option.value))
-        }
-      }
-      .pickerStyle(.menu)
-      .labelsHidden()
-      .fixedSize()
-      .accessibilityLabel(field.title)
-    } else {
-      ForEach(field.options) { option in
-        OptionRow(
-          option: option, isMultiple: field.kind == .multipleChoice,
-          isSelected: draft.selection(for: field).contains(option.value)
-        ) {
-          toggle(option.value, in: field)
-        }
-      }
-    }
-  }
-
-  /// Most options a single choice lists as radio rows; a longer plain list is a pop-up menu.
-  static let menuThreshold = 10
-
-  /// A long single choice whose options are bare labels (a Pi select, a model list) picks from a
-  /// menu, as a Mac or iOS settings list would.
-  static func choosesFromMenu(_ field: FormField) -> Bool {
-    field.kind == .singleChoice && field.options.count > menuThreshold
-      && field.options.allSatisfy { $0.detail.isEmpty && $0.preview.isEmpty }
-  }
-
-  private func menuBinding(_ field: FormField) -> Binding<String?> {
-    Binding(
-      get: { draft.selection(for: field).first },
-      set: { value in
-        if let value { toggle(value, in: field) } else { draft.selected[field.key] = [] }
-      })
-  }
-
-  private func textBinding(_ field: FormField) -> Binding<String> {
-    Binding(get: { draft.text(for: field) }, set: { draft.text[field.key] = $0 })
+  private func textBinding(_ field: FormField) -> NativeValue<String> {
+    NativeValue(get: { draft.text(for: field) }, set: { draft.text[field.key] = $0 })
   }
 
   /// A yes/no answer; `unanswered` is distinct from No.
@@ -361,8 +319,8 @@ struct DecisionFormFields: View {
     case answeredNo
   }
 
-  private func booleanBinding(_ field: FormField) -> Binding<YesNo> {
-    Binding(
+  private func booleanBinding(_ field: FormField) -> NativeValue<YesNo> {
+    NativeValue(
       get: {
         switch draft.booleanAnswer(for: field) {
         case .bool(value: true): .answeredYes
@@ -379,8 +337,8 @@ struct DecisionFormFields: View {
       })
   }
 
-  private func customBinding(_ field: FormField) -> Binding<String> {
-    Binding(
+  private func customBinding(_ field: FormField) -> NativeValue<String> {
+    NativeValue(
       get: { draft.custom[field.key, default: ""] },
       set: { newValue in
         draft.custom[field.key] = newValue

@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -16,12 +16,11 @@
       let spy = TabSpy()
     }
 
-    private struct Entry: View {
-      let tabs: WindowTabs
-
-      var body: some View {
-        Color.clear.tabOverview(
-          isPresented: Bindable(tabs).shown, state: tabs.state, actions: tabs.spy.actions)
+    private func entry(tabs: WindowTabs) -> NSView {
+      ObservedTabControl {
+        TabOverviewPresentation(
+          isPresented: NativeValue(get: { tabs.shown }, set: { tabs.shown = $0 }),
+          state: tabs.state, actions: tabs.spy.actions)
       }
     }
 
@@ -29,9 +28,9 @@
     func attachedOverview() async throws {
       let tabs = WindowTabs()
       let other = WindowTabs()
-      let first = OffscreenWindow(Entry(tabs: tabs), width: 800, height: 600)
+      let first = OffscreenWindow(entry(tabs: tabs), width: 800, height: 600)
       defer { first.close() }
-      let second = OffscreenWindow(Entry(tabs: other), width: 800, height: 600)
+      let second = OffscreenWindow(entry(tabs: other), width: 800, height: 600)
       defer { second.close() }
       tabs.shown = true
       #expect(await first.waitUntil { first.window.attachedSheet != nil })
@@ -109,7 +108,7 @@
       let state = TabsState(tabs: tabs, selectedID: "page299")
       let spy = TabSpy()
       let screen = OffscreenWindow(
-        TabOverviewSheet(state: state, actions: spy.actions) {}, width: 550, height: 440)
+        TabOverviewSheet(state: state, actions: spy.actions) {}.makeView(), width: 550, height: 440)
       defer { screen.close() }
       let collection = try #require(screen.allViews.compactMap { $0 as? NSCollectionView }.first)
       #expect(collection.numberOfItems(inSection: 0) == tabs.count + 1)

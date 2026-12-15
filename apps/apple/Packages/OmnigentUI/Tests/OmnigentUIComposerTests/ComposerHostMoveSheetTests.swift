@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -49,11 +49,12 @@
 
     private func sheet(
       _ kind: HostMoveKind, _ actions: HostMoveActions
-    ) -> OffscreenWindow<ComposerSheetHost<HostMoveSheet>> {
+    ) -> OffscreenWindow<NSView> {
       let log = log
       let screen = OffscreenWindow(
-        ComposerSheetHost(
-          sheet: HostMoveSheet(kind: kind, actions: actions) { log.closes += 1 }))
+        ComposerSheetHost { context in
+          HostMoveSheet(kind: kind, actions: actions) { log.closes += 1 }.makeView(in: context)
+        })
       _ = MainLoop.settle(until: { screen.window.attachedSheet != nil })
       return screen
     }
@@ -154,7 +155,7 @@
         HostMoveSheet(
           kind: .resume(preferredHostID: nil, workspace: nil),
           actions: actions(hosts: .failure(FolderBrowseError(message: "Server down")))
-        ) {})
+        ) {}.makeView(in: .init()))
       defer { failed.close() }
       #expect(try MainLoop.settle(until: { try failed.shows("Server down") }))
 
@@ -162,7 +163,7 @@
         HostMoveSheet(
           kind: .switchHost(currentHostID: "only"),
           actions: actions(hosts: .success([HostMoveTarget(id: "only", name: "O", isOnline: true)]))
-        ) {})
+        ) {}.makeView(in: .init()))
       defer { none.close() }
       #expect(try MainLoop.settle(until: { try none.shows("No other hosts are online.") }))
       #expect(try none.shows("Move this session to another connected machine."))
@@ -171,7 +172,7 @@
         HostMoveSheet(
           kind: .resume(preferredHostID: nil, workspace: nil),
           actions: actions(hosts: .success([]))
-        ) {})
+        ) {}.makeView(in: .init()))
       defer { offline.close() }
       #expect(
         try MainLoop.settle(until: { try offline.shows("None of your machines are online.") }))
@@ -180,7 +181,8 @@
     @Test("the switch warning says files stay behind; the home fills in once it loads")
     func warningAndHome() async throws {
       let screen = OffscreenWindow(
-        HostMoveSheet(kind: .switchHost(currentHostID: "old"), actions: actions()) {})
+        HostMoveSheet(kind: .switchHost(currentHostID: "old"), actions: actions()) {}.makeView(
+          in: .init()))
       defer { screen.close() }
       await screen.drainTasks()
       #expect(try screen.shows("Anything uncommitted stays on the old machine"))
@@ -194,7 +196,7 @@
       let screen = OffscreenWindow(
         HostMoveSheet(
           kind: .switchHost(currentHostID: "old"), actions: actions(hosts: .success(hosts))
-        ) {})
+        ) {}.makeView(in: .init()))
       defer { screen.close() }
       await screen.drainTasks()
       #expect(screen.fields.first?.stringValue == "/Users/me")

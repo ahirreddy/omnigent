@@ -44,8 +44,7 @@ struct DatabricksRedirectTests {
 
 @MainActor
 struct WindowTintTests {
-  /// Built on the main actor as the window does; SwiftUI's async renderer resolves the tint off
-  /// the main thread, where a provider isolated to the main actor traps.
+  /// UIKit can resolve the window’s tint on a background thread.
   @Test func adaptiveColorResolvesOffTheMainThread() async {
     let color = UIColor.adaptive(light: .white, dark: .black)
     let (light, dark) = await Task.detached {

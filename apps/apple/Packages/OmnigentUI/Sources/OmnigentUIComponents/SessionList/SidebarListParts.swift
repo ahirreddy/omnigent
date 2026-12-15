@@ -1,14 +1,8 @@
 import Foundation
 import OmnigentPlatform
-import SwiftUI
 
 /// What the list shows with no sessions and no projects: loading, no matches, or none.
-struct SidebarEmptyState: View {
-  let state: SidebarViewState
-  let searchText: String
-  /// Turns the Running or Needs you filter off with `nil`.
-  var setQuickFilter: (@MainActor (SessionFilter?) -> Void)?
-
+enum SidebarEmptyState {
   /// What the list says when there is nothing to list.
   enum Content: Equatable {
     case filteredOut(String)
@@ -43,86 +37,6 @@ struct SidebarEmptyState: View {
     return .empty(showsArchived ? "No archived sessions" : "No sessions")
   }
 
-  var body: some View {
-    switch Self.content(state: state, searchText: searchText) {
-    case .filteredOut(let title):
-      VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-        Text(title).font(.callout).foregroundStyle(.secondary)
-        if let setQuickFilter {
-          Button("Show All Sessions") { setQuickFilter(nil) }
-            #if os(macOS)
-              .buttonStyle(.link)
-            #else
-              .buttonStyle(.borderless)
-            #endif
-            .font(.callout)
-            .accessibilityIdentifier("sidebar-clear-filter")
-        }
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .padding(.horizontal, Theme.Spacing.small)
-      .listRowSeparator(.hidden)
-    case .loading:
-      LoadingCaption(title: "Loading sessions\u{2026}")
-    case .noMatches(let query):
-      ContentUnavailableView.search(text: query)
-    case .empty(let title):
-      ContentUnavailableView(title, systemImage: "bubble.left.and.bubble.right")
-        .font(.callout)
-        .listRowSeparator(.hidden)
-    case .nothing:
-      EmptyView()
-    }
-  }
-}
-
-/// The list's load failure, with Retry, under the sidebar.
-struct SessionListErrorBar: View {
-  let message: String
-  let retry: (@MainActor () -> Void)?
-
-  var body: some View {
-    HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.small) {
-      Image(systemName: "exclamationmark.triangle.fill")
-        .foregroundStyle(Theme.failure)
-        .accessibilityHidden(true)
-      Text(message).font(.caption).lineLimit(3).textSelection(.enabled)
-      Spacer(minLength: 4)
-      if let retry {
-        Button("Retry", action: retry).controlSize(.small)
-          .accessibilityIdentifier("session-list-retry")
-      }
-    }
-    .padding(Theme.Spacing.medium)
-    .background(.bar)
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("session-list-error")
-  }
-}
-
-/// The list is this device's saved copy because the server cannot be reached: a quiet line under
-/// the sidebar, with Retry.
-struct SessionListOfflineBar: View {
-  let message: String
-  let retry: (@MainActor () -> Void)?
-
-  var body: some View {
-    HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.small) {
-      Image(systemName: "wifi.slash")
-        .foregroundStyle(.secondary)
-        .accessibilityHidden(true)
-      Text(message).font(.caption).foregroundStyle(.secondary).lineLimit(3)
-      Spacer(minLength: 4)
-      if let retry {
-        Button("Retry", action: retry).controlSize(.small)
-          .accessibilityIdentifier("sidebar-offline-retry")
-      }
-    }
-    .padding(Theme.Spacing.medium)
-    .background(.bar)
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("sidebar-offline")
-  }
 }
 
 /// The line under the sidebar while the list is this device's saved copy.
@@ -133,56 +47,42 @@ nonisolated public enum SidebarSavedListNotice: Hashable, Sendable {
   case refreshing(String)
 }
 
-/// The list is this device's saved copy while the server's is on its way: a quiet line under
-/// the sidebar with a spinner.
-struct SessionListRefreshingBar: View {
-  let message: String
-
-  var body: some View {
-    HStack(alignment: .center, spacing: Theme.Spacing.small) {
-      ProgressView().controlSize(.small)
-      Text(message).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-      Spacer(minLength: 4)
-    }
-    .padding(Theme.Spacing.medium)
-    .background(.bar)
-    .accessibilityElement(children: .combine)
-    .accessibilityIdentifier("sidebar-refreshing")
-  }
-}
-
 #if os(iOS)
+  import UIKit
   /// A row's iPhone and iPad swipe actions: read state and pin leading, archive trailing.
-  struct SessionSwipeActions: ViewModifier {
-    let session: SessionSummary
-    let isUnread: Bool
-    let menu: SessionRowMenu
+  extension SessionRowMenu {
+    struct Swipe {
+      let title: String
+      let symbol: String
+      let tint: ThemeColor
+      let perform: @MainActor () -> Void
+    }
 
-    func body(content: Content) -> some View {
-      content
-        .swipeActions(edge: .leading) {
-          if let setUnread = menu.actions.setUnread, isUnread || !session.isMuted {
-            Button(
-              isUnread ? "Read" : "Unread",
-              systemImage: isUnread ? "envelope.open" : "envelope.badge"
-            ) {
-              setUnread(session, !isUnread)
-            }
-            .tint(Theme.unread)
-          }
-          if menu.offersPin {
-            Button(session.isPinned ? "Unpin" : "Pin", systemImage: "pin") { menu.togglePin() }
-              .tint(.orange)
-          }
+    func swipes(leading: Bool) -> [Swipe] {
+      var items: [Swipe] = []
+      if leading {
+        if let setUnread = actions.setUnread, isUnread || !session.isMuted {
+          items.append(
+            .init(
+              title: isUnread ? String(localized: "Read") : String(localized: "Unread"),
+              symbol: isUnread ? "envelope.open" : "envelope.badge", tint: Theme.unread
+            ) { setUnread(session, !isUnread) })
         }
-        .swipeActions(edge: .trailing) {
-          if let setArchived = menu.actions.setArchived, session.canArchive {
-            Button(session.isArchived ? "Unarchive" : "Archive", systemImage: "archivebox") {
-              setArchived(session, !session.isArchived)
-            }
-            .tint(.indigo)
-          }
+        if offersPin {
+          items.append(
+            .init(
+              title: session.isPinned ? String(localized: "Unpin") : String(localized: "Pin"),
+              symbol: "pin", tint: .system(.systemOrange), perform: togglePin))
         }
+      } else if let setArchived = actions.setArchived, session.canArchive {
+        items.append(
+          .init(
+            title: session.isArchived
+              ? String(localized: "Unarchive") : String(localized: "Archive"),
+            symbol: "archivebox", tint: .system(.systemIndigo)
+          ) { setArchived(session, !session.isArchived) })
+      }
+      return items
     }
   }
 #endif
@@ -231,99 +131,29 @@ nonisolated enum SessionRowTooltip {
   }
 }
 
-/// The sidebar's search field. The sidebar makes a new binding with every render and a new
-/// binding never compares equal to the last, so the field is a modifier of its own that takes
-/// the text and one relay: it updates when the text changes, not with every row.
-struct SidebarSearchField: ViewModifier {
-  @Binding private var text: String
-  @State private var relay: SearchTextRelay
-
-  init(text: Binding<String>) {
-    _text = text
-    _relay = State(initialValue: SearchTextRelay(text))
-  }
-
-  func body(content: Content) -> some View {
-    relay.latest = $text
-    return content.modifier(SidebarSearchFieldContent(text: text, relay: relay))
-  }
-}
-
 /// The sidebar's latest search binding, behind a reference that stays the same between renders.
 @MainActor
 final class SearchTextRelay {
-  var latest: Binding<String>
+  var latest: NativeValue<String>
 
-  init(_ latest: Binding<String>) {
+  init(_ latest: NativeValue<String>) {
     self.latest = latest
   }
 
   /// Reads and writes through whichever binding is the latest when it is used.
-  var binding: Binding<String> {
-    Binding(get: { self.latest.wrappedValue }, set: { self.latest.wrappedValue = $0 })
+  var binding: NativeValue<String> {
+    NativeValue(get: { self.latest.wrappedValue }, set: { self.latest.wrappedValue = $0 })
   }
 }
 
-/// The field itself. iPhone and iPad keep one search entry point: where the header's Search
-/// opens the palette (titles and message content), the field is left out, so a compact width
-/// does not also float a search button beside the list. The Mac draws its own field, under the
-/// sidebar's header.
-private struct SidebarSearchFieldContent: ViewModifier {
-  /// What the field shows. The body reads it through the relay; a new value is what runs it.
-  let text: String
-  let relay: SearchTextRelay
-  @Environment(\.openCommandPalette) private var openPalette
-
-  func body(content: Content) -> some View {
-    field(content).countsRenders("search field")
-  }
-
-  @ViewBuilder
-  private func field(_ content: Content) -> some View {
-    #if os(iOS)
-      if openPalette != nil {
-        content
-      } else {
-        content.searchable(text: relay.binding, placement: .sidebar, prompt: "Search sessions")
-      }
-    #else
-      content.safeAreaInset(edge: .top, spacing: 0) {
-        SidebarSearchBox(text: relay.binding)
-          .padding(.horizontal, Theme.Spacing.medium)
-          .padding(.bottom, Theme.Spacing.small)
-          .background { SidebarBarBackdrop() }
-      }
-    #endif
-  }
-}
-
-extension EnvironmentValues {
+extension NativeViewContext {
   /// The sidebar is peeking over the content, outside the split view (Mac).
-  @Entry var isSidebarPeek = false
-}
-
-/// New session and Select sessions, on the Sessions header (the web's header actions).
-struct SessionsHeaderButtons: View {
-  let newSession: (@MainActor () -> Void)?
-  let select: () -> Void
-
-  var body: some View {
-    if let newSession {
-      Button("New session", systemImage: "plus.bubble", action: newSession)
-        .help("New session")
-        .accessibilityIdentifier("sessions-new-session")
-    }
-    Button("Select sessions", systemImage: "checklist", action: select)
-      .help("Select sessions")
-      .accessibilityIdentifier("toggle-selection-mode")
+  var isSidebarPeek: Bool {
+    get { self[IsSidebarPeekOption.self] }
+    set { self[IsSidebarPeekOption.self] = newValue }
   }
-}
 
-extension View {
-  /// A section header's title and controls: icon-only borderless buttons in the muted ink.
-  func sidebarHeaderControls() -> some View {
-    labelStyle(.iconOnly)
-      .buttonStyle(.borderless)
-      .foregroundStyle(.secondary)
+  private enum IsSidebarPeekOption: NativeContextKey {
+    static let defaultValue: Bool = false
   }
 }

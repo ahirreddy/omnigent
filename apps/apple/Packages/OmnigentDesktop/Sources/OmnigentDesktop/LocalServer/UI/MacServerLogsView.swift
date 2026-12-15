@@ -1,7 +1,8 @@
-import AppKit
+public import AppKit
 import Observation
 
-final class MacServerLogsView: NSView {
+/// The server and host logs, including selection, copy, clear and follow controls.
+public final class LocalServerLogsView: NSView {
   @Observable fileprivate final class Selection {
     var showsHost = false
   }
@@ -22,7 +23,8 @@ final class MacServerLogsView: NSView {
   private var placeholder: NSStackView?
   private var folderMessage: String?
 
-  init(manager: LocalServerManager) {
+  /// Shows server and host logs or explains why local logs are unavailable.
+  public init(manager: LocalServerManager) {
     self.manager = manager
     super.init(frame: .zero)
     if case .unavailable(let reason) = manager.capability {

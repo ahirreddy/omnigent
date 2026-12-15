@@ -1,117 +1,113 @@
-import SwiftUI
+import OmnigentPlatform
 
-/// A run's tasks as one segment each, colored by where it stands (web `RunTimeline`); a click
-/// opens that task in the run's session, and a segment's menu offers its action.
-struct WorkflowRunStrip: View {
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+struct WorkflowRunStrip {
   let run: WorkflowRunRowState
   let actions: WorkflowDetailActions
 
-  var body: some View {
+  private var strip: TaskProgressStrip {
     TaskProgressStrip(
       segments: run.steps.map(TaskProgressSegment.init), prefix: "workflow-run-segment-\(run.id)",
       open: { actions.openTask?(run.sessionID, $0) },
       perform: actions.taskAction.map { perform in { id, kind in perform(run.id, id, kind) } })
   }
-}
 
-/// A run's buttons at its row's right: stop, continue or "Stopping…", the workflow it follows,
-/// and View on the graph.
-struct WorkflowRunControls: View {
-  let run: WorkflowRunRowState
-  let actions: WorkflowDetailActions
-  @State private var showsGraph = false
-
-  var body: some View {
-    HStack(spacing: Theme.Spacing.extraSmall) {
-      if let control = run.control { runControl(control) }
-      if let workflowID = run.workflowLinkID, let open = actions.openWorkflow {
-        Button("Open the workflow", systemImage: "flowchart") { open(workflowID) }
-          .labelStyle(.iconOnly)
-          .buttonStyle(.borderless)
-          .help("Open the workflow")
-          .accessibilityIdentifier("workflow-run-workflow-\(run.id)")
-      }
-      if let graph = run.graph, !graph.steps.isEmpty {
-        Button("View this run on the graph", systemImage: "arrow.up.left.and.arrow.down.right") {
-          showsGraph = true
-        }
-        .labelStyle(.iconOnly)
-        .buttonStyle(.borderless)
-        .help("View this run on the graph")
-        .accessibilityIdentifier("workflow-run-graph-\(run.id)")
-        .sheet(isPresented: $showsGraph) {
-          WorkflowRunGraphSheet(run: run, graph: graph, actions: actions) { showsGraph = false }
-        }
-      }
-    }
-    .foregroundStyle(.secondary)
+  func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    strip.makeView(in: context)
   }
 
-  @ViewBuilder private func runControl(_ control: WorkflowRunControl) -> some View {
-    switch control {
-    case .stopping:
-      Label {
-        Text("Stopping\u{2026}")
-      } icon: {
-        ProgressView().controlSize(.mini)
-      }
-      .font(.caption)
-      .accessibilityIdentifier("workflow-run-stopping-\(run.id)")
-    case .stop:
-      Button("Stop", systemImage: "stop.fill") { actions.runControl?(run.id, .stop) }
-        .labelStyle(.iconOnly)
-        .buttonStyle(.borderless)
-        .disabled(run.isActing)
-        .help("Stop")
-        .accessibilityIdentifier("workflow-run-stop-\(run.id)")
-    case .play:
-      Button("Continue the plan", systemImage: "play.fill") { actions.runControl?(run.id, .play) }
-        .labelStyle(.iconOnly)
-        .buttonStyle(.borderless)
-        .disabled(run.isActing)
-        .help("Continue the plan")
-        .accessibilityIdentifier("workflow-run-continue-\(run.id)")
-    }
+  func update(_ view: NativeView, in context: NativeViewContext) {
+    strip.update(view, in: context)
   }
 }
 
-/// A run on its workflow's graph: the title, when it started and where it stands, then each
-/// task's box in its state, with the task's action in its menu.
-private struct WorkflowRunGraphSheet: View {
+struct WorkflowRunControls {
   let run: WorkflowRunRowState
-  let graph: WorkflowGraphState
   let actions: WorkflowDetailActions
-  let close: @MainActor () -> Void
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
-      HStack(alignment: .firstTextBaseline) {
-        VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
-          Text(run.title).font(.headline)
-          Text(
-            ([TaskTimes.stamp(run.startedAt, now: .now)] + [run.stateLabel].filter { !$0.isEmpty })
-              .joined(separator: " \u{00B7} ")
-          )
-          .font(.caption).foregroundStyle(.secondary)
-        }
-        Spacer()
-        if let open = actions.openSession {
-          Button("Open Session") {
-            close()
-            open(run.sessionID)
-          }
-          .accessibilityIdentifier("workflow-run-graph-open-session")
-        }
-        Button("Done", action: close).keyboardShortcut(.cancelAction)
-      }
-      WorkflowStepsGraph(graph: graph) { step, action in
-        actions.taskAction?(run.id, step.id, action)
-      }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let line = NativeStack(.horizontal, spacing: Theme.Spacing.extraSmall)
+    if let control = run.control { line.append(runControl(control, in: context)) }
+    if let workflowID = run.workflowLinkID, let open = actions.openWorkflow {
+      let link = ContentAction(
+        "Open the workflow", symbol: "flowchart", iconOnly: true,
+        in: context
+      ) { open(workflowID) }
+      line.append(link.named("workflow-run-workflow-\(run.id)"))
     }
-    .padding(Theme.Spacing.large)
+    if let graph = run.graph, !graph.steps.isEmpty {
+      let zoom = ContentAction(
+        "View this run on the graph", symbol: "arrow.up.left.and.arrow.down.right",
+        iconOnly: true, in: context
+      ) { [weak line] in
+        var anchor = context
+        anchor.presentationAnchor = line
+        anchor.presentSheet(
+          run.title, size: CGSize(width: 720, height: 580), showsDone: false
+        ) { sheet in
+          graphSheet(graph, in: sheet)
+        }
+      }
+      line.append(zoom.named("workflow-run-graph-\(run.id)"))
+    }
+    return line
+  }
+
+  private func runControl(_ control: WorkflowRunControl, in context: NativeViewContext)
+    -> NativeView
+  {
+    if control == .stopping {
+      return NativeStack(
+        .horizontal, spacing: Theme.Spacing.tiny,
+        views: [
+          inspectorSpinner(compact: true),
+          contentLabel("Stopping…", font: context.font(.caption1), color: .secondaryText),
+        ]
+      )
+      .named("workflow-run-stopping-\(run.id)")
+    }
+    let stop = control == .stop
+    let button = ContentAction(
+      stop ? "Stop" : "Continue the plan", symbol: stop ? "stop.fill" : "play.fill",
+      iconOnly: true, in: context
+    ) { actions.runControl?(run.id, control) }
+    button.isEnabled = !run.isActing && context.isEnabled
+    return button.named("workflow-run-\(stop ? "stop" : "continue")-\(run.id)")
+  }
+
+  private func graphSheet(_ graph: WorkflowGraphState, in context: NativeViewContext) -> NativeView
+  {
+    let stack = NativeStack(spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.large))
+    let header = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+    let title = NativeStack(spacing: Theme.Spacing.tiny)
+    title.append(contentLabel(run.title, font: context.font(.headline)))
+    let summary =
+      ([TaskTimes.stamp(run.startedAt, now: .now)] + [run.stateLabel].filter { !$0.isEmpty })
+      .joined(separator: " · ")
+    title.append(contentLabel(summary, font: context.font(.caption1), color: .secondaryText))
+    header.append(title, share: 1)
+    if let open = actions.openSession {
+      let link = ContentAction("Open Session", in: context) {
+        context.dismiss()
+        open(run.sessionID)
+      }
+      header.append(link.named("workflow-run-graph-open-session"))
+    }
+    let done = ContentAction("Done", in: context, action: context.dismiss)
     #if os(macOS)
-      .frame(minWidth: 560, idealWidth: 720, minHeight: 420)
+      done.keyEquivalent = "\u{1b}"
     #endif
-    .accessibilityIdentifier("workflow-run-graph-sheet")
+    header.append(done)
+    stack.append(header)
+    let steps = WorkflowStepsGraph(graph: graph) { step, action in
+      actions.taskAction?(run.id, step.id, action)
+    }
+    stack.append(steps.makeView(in: context), share: 1)
+    return stack.named("workflow-run-graph-sheet")
   }
 }

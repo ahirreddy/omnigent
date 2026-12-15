@@ -1,5 +1,6 @@
+import Observation
+import OmnigentPlatform
 import OmnigentViewTesting
-import SwiftUI
 import Testing
 
 @testable import OmnigentUIComponents
@@ -22,7 +23,7 @@ import Testing
     state.rows[124].isBusy = true
   }
 
-  var page: some View {
+  var page: AutomationsView {
     var actions = AutomationsActions()
     actions.create = { self.operations.append("new") }
     actions.openDetail = { self.operations.append("open \($0)") }
@@ -32,11 +33,6 @@ import Testing
   }
 }
 
-private struct AutomationScrollPage: View {
-  let fixture: AutomationScrollFixture
-  var body: some View { fixture.page }
-}
-
 @MainActor @Suite("Automations scrolling", .serialized)
 struct PagesAutomationScrollingTests {
   #if os(macOS)
@@ -44,8 +40,7 @@ struct PagesAutomationScrollingTests {
     func resizeShortList() throws {
       let fixture = AutomationScrollFixture()
       fixture.state.rows = Array(fixture.state.rows.prefix(10))
-      let screen = OffscreenWindow(
-        AutomationScrollPage(fixture: fixture), width: 1_000, height: 1_000)
+      let screen = OffscreenWindow(fixture.page.makeView(), width: 1_000, height: 1_000)
       defer { screen.close() }
       let field = try #require(screen.allViews.compactMap { $0 as? NSSearchField }.first)
       let firstMenu = try #require(screen.automationMenus.first)
@@ -71,10 +66,11 @@ struct PagesAutomationScrollingTests {
         actions.runNow = { fixture.operations.append("run \(row.id)") }
         return actions
       }
+      var context = NativeViewContext()
+      context.isRightToLeft = true
+      context.accessibilityVoiceOverEnabled = voiceOver
       let screen = OffscreenWindow(
-        ScrollView { region.list(voiceOver: voiceOver) }.environment(
-          \.layoutDirection, .rightToLeft),
-        width: 600, height: 800)
+        NativeScrollPane(content: region.makeView(in: context)), width: 600, height: 800)
       defer { screen.close() }
       let cards = screen.allViews.compactMap { $0 as? MacAutomationCard }
       let card = try #require(cards.first { $0.accessibilityIdentifier() == "automation-job-121" })
@@ -111,8 +107,9 @@ struct PagesAutomationScrollingTests {
     @Test("Reused Mac cards perform the current action and keep owner, trigger and busy rules")
     func recycledMacMenus() throws {
       let fixture = AutomationScrollFixture()
-      let screen = OffscreenWindow(
-        AutomationScrollPage(fixture: fixture), width: 1_000, height: 800)
+      let context = NativeViewContext()
+      let root = fixture.page.makeView(in: context)
+      let screen = OffscreenWindow(root, width: 1_000, height: 800)
       defer { screen.close() }
       let region = try #require(screen.allViews.compactMap { $0 as? AutomationCards }.first)
       let scroll = try #require(region.enclosingScrollView)
@@ -154,6 +151,7 @@ struct PagesAutomationScrollingTests {
       #expect(try !menu(124).isEnabled)
       let offset = scroll.contentView.bounds.origin
       fixture.state.rows[121].isBusy = true
+      fixture.page.update(root, in: context)
       screen.settle()
       #expect(try !menu(121).isEnabled)
       #expect(scroll.contentView.bounds.origin == offset)
@@ -164,9 +162,12 @@ struct PagesAutomationScrollingTests {
       arguments: [393, 1_024])
     func recycledTouchCards(width: Int) async throws {
       let fixture = AutomationScrollFixture()
+      var context = NativeViewContext()
+      context.isRightToLeft = width > 600
+      context.layoutWidth = width < 600 ? .compact : .regular
+      let root = fixture.page.makeView(in: context)
       let screen = try InProcessWindow(
-        AutomationScrollPage(fixture: fixture)
-          .environment(\.layoutDirection, width < 600 ? .leftToRight : .rightToLeft),
+        view: root,
         width: CGFloat(width), height: 800, horizontalSizeClass: width < 600 ? .compact : .regular)
       defer { screen.close() }
       await screen.settle()
@@ -202,6 +203,7 @@ struct PagesAutomationScrollingTests {
       #expect(try !screen.isEnabled("automation-menu-job-124"))
       let offset = scroll.contentOffset
       fixture.state.rows[121].isBusy = true
+      fixture.page.update(root, in: context)
       await screen.settle()
       #expect(try !screen.isEnabled("automation-menu-job-121"))
       #expect(scroll.contentOffset == offset)

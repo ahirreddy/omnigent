@@ -1,7 +1,6 @@
 #if os(macOS)
   import AppKit
   import QuartzCore
-  import SwiftUI
 
   /// How the Mac sidebar shows and hides (`omnigent:sidebar-slide`, read at launch).
   enum SidebarSlideMode: String {
@@ -20,73 +19,6 @@
     }
   }
 
-  extension View {
-    /// On Mac, shows and hides the sidebar of the split view holding this view as
-    /// ``SidebarSlideMode`` says, and gives `columns` that split view's sidebar.
-    /// - Parameter columns: The shell's sidebar visibility.
-    /// - Returns: The view.
-    func sidebarSlide(_ columns: ShellColumns) -> some View {
-      background { SidebarSlideAnchor(mode: SidebarSlideMode.launchValue, columns: columns) }
-    }
-
-    /// Animates nothing under this view while a collapse lays the window out at its new widths
-    /// (``SidebarSlide/holdsAnimations``): the slide moves the window, not SwiftUI.
-    /// - Returns: The view.
-    func sidebarSlideTransactions() -> some View {
-      transaction { transaction in
-        if SidebarSlide.holdsAnimations { transaction.disablesAnimations = true }
-      }
-    }
-  }
-
-  /// Finds the split view controller holding it, gives `columns` its sidebar, and has the
-  /// sidebar slide as `mode` says.
-  struct SidebarSlideAnchor: NSViewRepresentable {
-    let mode: SidebarSlideMode
-    let columns: ShellColumns
-
-    func makeNSView(context: Context) -> AnchorView { AnchorView(mode: mode, columns: columns) }
-
-    func updateNSView(_ view: AnchorView, context: Context) {}
-
-    final class AnchorView: NSView {
-      let mode: SidebarSlideMode
-      let columns: ShellColumns
-      private(set) var slide: SidebarSlide?
-
-      init(mode: SidebarSlideMode, columns: ShellColumns) {
-        self.mode = mode
-        self.columns = columns
-        super.init(frame: .zero)
-      }
-
-      @available(*, unavailable)
-      required init?(coder: NSCoder) {
-        fatalError("init(coder:) is not supported")
-      }
-
-      override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-      override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        let controller = unsafe window == nil ? nil : SidebarSlide.controller(holding: self)
-        if let sidebar = controller?.splitViewItems.first(where: { $0.behavior == .sidebar }) {
-          columns.sidebar = sidebar
-        }
-        guard mode != .animated, let controller else {
-          slide = nil
-          return
-        }
-        if slide?.controller !== controller { slide = SidebarSlide(controller, mode: mode) }
-      }
-    }
-  }
-
-  /// Shows and hides a split view controller's sidebar in one layout pass at the final width:
-  /// the item's collapse takes no time in AppKit, so no frame lays the window out again. In
-  /// ``SidebarSlideMode/prerendered`` Core Animation then moves the columns from where they
-  /// were and blends the previous layer tree into the new one on the render server. Clicks in the window are dropped until the slide ends: the views are where they
-  /// will be, not where they show.
   @MainActor
   final class SidebarSlide {
     static let duration: CFTimeInterval = 0.25
@@ -166,8 +98,7 @@
     private func willSlide() {
       finish()
       start = nil
-      // SwiftUI reports the collapse with an animated transaction; animating its views to their
-      // new frames would lay the window out at every frame of the slide.
+      // Animating individual views would lay out the window every frame of the slide.
       Self.holdsAnimations = true
       Self.holdAnimationGroup()
       guard mode == .prerendered, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
@@ -223,8 +154,7 @@
       group.allowsImplicitAnimation = false
     }
 
-    /// While a collapse lays the window out, SwiftUI animates nothing in the shell
-    /// (``View/sidebarSlideTransactions()``).
+    /// Layout changes stay unanimated inside a sidebar collapse.
     static var holdsAnimations = false
 
     private func animate() {

@@ -2,88 +2,133 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
-  private struct TextKinds: View {
-    @State private var isOpen = false
+  private final class TextKinds: NSView {
+    private let revealed = NSTextField(labelWithString: "Revealed")
 
-    var body: some View {
-      VStack {
-        Text("Plain text")
-        Text("Count \(3) done")
-        Text(verbatim: "Verbatim {braces}")
-        Text(AttributedString("Attributed"))
-        Text("Selectable").textSelection(.enabled)
-        Text("Laid out")
-          .overlayPreferenceValue(Text.LayoutKey.self) { _ in Color.clear }
-          .textSelection(.enabled)
-        Button("Reveal") { isOpen = true }
-        if isOpen { Text("Revealed") }
+    override var isFlipped: Bool { true }
+
+    init() {
+      super.init(frame: CGRect(x: 0, y: 0, width: 300, height: 300))
+      let attributed = NSTextField(
+        labelWithAttributedString: NSAttributedString(string: "Attributed"))
+      let selectable = NSTextField(labelWithString: "Selectable")
+      selectable.isSelectable = true
+      revealed.isHidden = true
+      let button = NSButton(title: "Reveal", target: self, action: #selector(reveal))
+      let fields: [NSView] = [
+        NSTextField(labelWithString: "Plain text"), NSTextField(labelWithString: "Count \(3) done"),
+        NSTextField(labelWithString: "Verbatim {braces}"), attributed, selectable,
+        NSTextField(wrappingLabelWithString: "Laid out"), button, revealed,
+      ]
+      for (index, field) in fields.enumerated() {
+        field.frame = CGRect(x: 8, y: index * 34, width: 250, height: 28)
+        addSubview(field)
       }
     }
+
+    @objc private func reveal() { revealed.isHidden = false }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
   }
 
-  private struct RowsAndSheet: View {
-    @State private var names = ["Kept row", "Removed row"]
-    @State private var isOpen = false
+  private final class RowsAndSheet: NSView, NSTableViewDelegate, NSTableViewDataSource {
+    private let table = NSTableView()
+    private var names = ["Kept row", "Removed row"]
 
-    var body: some View {
-      VStack {
-        Button("Remove") { names.removeLast() }
-        Button("Open") { isOpen = true }
-        List(names, id: \.self) { Text($0) }
-      }
-      .sheet(isPresented: $isOpen) { Text("Sheet text").frame(width: 200, height: 100) }
+    init() {
+      super.init(frame: CGRect(x: 0, y: 0, width: 300, height: 300))
+      let remove = NSButton(title: "Remove", target: self, action: #selector(removeLast))
+      let open = NSButton(title: "Open", target: self, action: #selector(openSheet))
+      remove.frame = CGRect(x: 8, y: 260, width: 160, height: 28)
+      open.frame = CGRect(x: 8, y: 220, width: 160, height: 28)
+      addSubview(remove)
+      addSubview(open)
+      let scroll = NSScrollView(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
+      let column = NSTableColumn(identifier: .init("name"))
+      column.width = 270
+      table.addTableColumn(column)
+      table.headerView = nil
+      table.delegate = self
+      table.dataSource = self
+      scroll.documentView = table
+      addSubview(scroll)
+      table.reloadData()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    func numberOfRows(in tableView: NSTableView) -> Int { names.count }
+
+    func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
+      NSTextField(labelWithString: names[row])
+    }
+
+    @objc private func removeLast() {
+      names.removeLast()
+      table.reloadData()
+    }
+
+    @objc private func openSheet() {
+      let panel = NSPanel(
+        contentRect: CGRect(x: 0, y: 0, width: 200, height: 100),
+        styleMask: .titled, backing: .buffered, defer: false)
+      panel.isReleasedWhenClosed = false
+      panel.contentView = NSTextField(labelWithString: "Sheet text")
+      unsafe window?.beginSheet(panel)
     }
   }
 
   @MainActor
-  @Observable
-  private final class ToolbarTitle {
-    var text = "Old title"
-  }
+  private final class ToolbarTitle: NSObject, NSToolbarDelegate {
+    private let label = NSTextField(labelWithString: "Old title")
+    private let identifier = NSToolbarItem.Identifier("title")
 
-  private struct ToolbarAndContent: View {
-    let title: ToolbarTitle
+    var text: String {
+      get { label.stringValue }
+      set { label.stringValue = newValue }
+    }
 
-    var body: some View {
-      Text("Content").toolbar { ToolbarItem(placement: .principal) { Text(title.text) } }
+    func install(in window: NSWindow) {
+      let toolbar = NSToolbar(identifier: "test")
+      toolbar.delegate = self
+      window.toolbar = toolbar
+    }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+      [identifier]
+    }
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+      [identifier]
+    }
+
+    func toolbar(
+      _ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
+      willBeInsertedIntoToolbar flag: Bool
+    ) -> NSToolbarItem? {
+      let item = NSToolbarItem(itemIdentifier: identifier)
+      item.view = label
+      return item
     }
   }
 
-  /// An AppKit text view in a SwiftUI host, as a message's TextKit text is.
-  private struct TextKitText: NSViewRepresentable {
-    let text: String
-    var isEditable = false
-
-    func makeNSView(context: Context) -> NSTextView {
-      let view = NSTextView(usingTextLayoutManager: true)
-      view.isEditable = isEditable
-      view.string = text
-      return view
-    }
-
-    func updateNSView(_ view: NSTextView, context: Context) {}
-  }
-
-  /// A view showing a drawing of laid-out text, as a message's text drawn ahead is.
   private final class DrawnTextView: NSView {
-    var text: String?
-
-    @objc var drawnText: String? { text }
+    @objc var drawnText: String?
   }
 
-  private struct DrawnText: NSViewRepresentable {
-    let text: String?
-
-    func makeNSView(context: Context) -> DrawnTextView {
-      let view = DrawnTextView()
-      view.text = text
-      return view
-    }
-
-    func updateNSView(_ view: DrawnTextView, context: Context) {}
+  @MainActor
+  private func textPage(_ body: NSView, _ tail: NSView) -> NSView {
+    let root = NSView(frame: CGRect(x: 0, y: 0, width: 320, height: 260))
+    root.addSubview(NSTextField(labelWithString: "Native text"))
+    body.frame = CGRect(x: 0, y: 20, width: 300, height: 120)
+    tail.frame = CGRect(x: 0, y: 140, width: 300, height: 40)
+    root.addSubview(body)
+    root.addSubview(tail)
+    return root
   }
 
   @Suite("Shown text", .serialized)
@@ -91,32 +136,27 @@
   struct ShownTextTests {
     @Test("Reads a drawing of laid-out text by paragraph and cell, and nothing it doesn't show")
     func drawnText() throws {
-      let screen = OffscreenWindow(
-        VStack {
-          Text("SwiftUI text")
-          DrawnText(text: "Drawn paragraph\n\t1.\tA step\nCell\t\u{FFFC}")
-            .frame(width: 300, height: 80)
-          DrawnText(text: nil).frame(width: 300, height: 40)
-        }, width: 320, height: 180)
+      let drawing = DrawnTextView()
+      drawing.drawnText = "Drawn paragraph\n\t1.\tA step\nCell\t\u{FFFC}"
+      let screen = OffscreenWindow(textPage(drawing, DrawnTextView()), width: 320, height: 180)
       defer { screen.close() }
       let shown = try screen.shownText()
       #expect(
-        shown.sorted() == ["1.", "A step", "Cell", "Drawn paragraph", "SwiftUI text"], "\(shown)")
+        shown.sorted() == ["1.", "A step", "Cell", "Drawn paragraph", "Native text"], "\(shown)")
     }
 
     @Test("Reads a read-only TextKit view by paragraph and cell, and leaves editors out")
     func textKitViews() throws {
-      let screen = OffscreenWindow(
-        VStack {
-          Text("SwiftUI text")
-          TextKitText(text: "First paragraph\n\t•\tAn item\nCell one\tCell two \u{FFFC}\n \nEnd")
-            .frame(width: 300, height: 120)
-          TextKitText(text: "Typed draft", isEditable: true).frame(width: 300, height: 40)
-        }, width: 320, height: 260)
+      let readOnly = NSTextView(usingTextLayoutManager: true)
+      readOnly.isEditable = false
+      readOnly.string = "First paragraph\n\t•\tAn item\nCell one\tCell two \u{FFFC}\n \nEnd"
+      let editor = NSTextView(usingTextLayoutManager: true)
+      editor.string = "Typed draft"
+      let screen = OffscreenWindow(textPage(readOnly, editor), width: 320, height: 260)
       defer { screen.close() }
       let shown = try screen.shownText()
       for piece in [
-        "SwiftUI text", "First paragraph", "•", "An item", "Cell one", "Cell two", "End",
+        "Native text", "First paragraph", "•", "An item", "Cell one", "Cell two", "End",
       ] {
         #expect(shown.filter { $0 == piece }.count == 1, "\(piece) in \(shown)")
       }
@@ -126,7 +166,7 @@
 
     @Test("Reads a mounted AppKit label and follows its visibility and current title")
     func nativeLabel() throws {
-      let screen = OffscreenWindow(Text("Content"), width: 220, height: 120)
+      let screen = OffscreenWindow(NSView(), width: 220, height: 120)
       defer { screen.close() }
       let label = NSTextField(labelWithString: "First result")
       label.frame = CGRect(x: 0, y: 0, width: 180, height: 24)
@@ -142,17 +182,20 @@
     }
 
     /// Without the setting, an empty list would read as a view showing nothing.
-    @Test("A process that records no view tree fails the read")
-    func noViewTree() throws {
-      let screen = OffscreenWindow(Text("Plain text"), width: 200, height: 100)
+    @Test("Excludes drawn text under transparent or hidden ancestors and reads it once revealed")
+    func ancestorVisibility() throws {
+      let drawing = DrawnTextView()
+      drawing.drawnText = "A drawing"
+      let page = textPage(drawing, NSView())
+      let screen = OffscreenWindow(page, width: 320, height: 260)
       defer { screen.close() }
-      let setting = "SWIFTUI_VIEW_DEBUG"
-      let saved = try #require(ProcessInfo.processInfo.environment[setting])
-      unsafe unsetenv(setting)
-      defer { unsafe setenv(setting, saved, 1) }
-      #expect(throws: OffscreenWindowError.notFound("SwiftUI's view tree")) {
-        try screen.shownText()
-      }
+      page.alphaValue = 0
+      #expect(try screen.shownText().isEmpty)
+      page.alphaValue = 1
+      page.isHidden = true
+      #expect(try screen.shownText().isEmpty)
+      page.isHidden = false
+      #expect(try screen.shownText().sorted() == ["A drawing", "Native text"])
     }
 
     @Test("Reads every kind of text, resolved, and follows state")
@@ -199,25 +242,25 @@
       #expect(try !screen.shows("Sheet text"))
       try screen.clickControl(at: 1)
       #expect(try screen.shows("Sheet text"))
+      if let sheet = screen.window.attachedSheet { screen.window.endSheet(sheet) }
     }
 
     @Test("Reads the toolbar apart from the content, and follows its state")
     func toolbar() throws {
       let title = ToolbarTitle()
-      let screen = OffscreenWindow(ToolbarAndContent(title: title), width: 400, height: 200)
+      let screen = OffscreenWindow(NSTextField(labelWithString: "Content"), width: 400, height: 200)
       defer { screen.close() }
       #expect(try screen.toolbarText().isEmpty, "a window with no titlebar has no toolbar")
-      screen.window.contentView = nil
       screen.window.styleMask = [.titled, .resizable, .fullSizeContentView]
-      screen.host.sceneBridgingOptions = [.toolbars, .title]
-      screen.window.contentView = screen.host
+      title.install(in: screen.window)
       screen.settle(0.5)
       #expect(try screen.toolbarText() == ["Old title"])
       #expect(try !screen.shows("Old title"))
       title.text = "New title"
       screen.settle(0.2)
       #expect(try screen.toolbarText() == ["New title"])
-      #expect(try screen.shownText() == ["Content"])
+      let shown = try screen.shownText()
+      #expect(shown == ["Content"])
     }
   }
 #endif

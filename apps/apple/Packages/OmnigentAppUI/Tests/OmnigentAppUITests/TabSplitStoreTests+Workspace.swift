@@ -6,7 +6,8 @@ import Testing
 
 #if os(macOS)
   import OmnigentViewTesting
-  import SwiftUI
+  import AppKit
+  import OmnigentPlatform
 #endif
 
 extension TabSplitStoreTests {
@@ -290,10 +291,10 @@ extension TabSplitStoreTests {
       store.splitPane(chat, axis: .columns)
       let tab = try #require(store.selected)
       for width: CGFloat in [440, 210] {
-        let pane = WorkspacePane(tab: tab, store: store, session: session, browser: nil) {
-          Color.clear
+        let pane = WorkspacePane(tab: tab, store: store, session: session, browser: nil) { _ in
+          NSView()
         }
-        let screen = OffscreenWindow(pane, width: width, height: 100)
+        let screen = OffscreenWindow(pane.makeView(in: .init()), width: width, height: 100)
         defer { screen.close() }
         let select = try center(of: "workspace-pane-tab-\(tab.id)", in: screen)
         let close = try center(of: "workspace-pane-close-\(tab.id)", in: screen)

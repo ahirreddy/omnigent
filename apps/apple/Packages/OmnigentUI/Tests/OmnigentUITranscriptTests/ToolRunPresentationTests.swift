@@ -5,7 +5,7 @@ import Testing
 
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
   @testable import OmnigentUITestSupport
 #endif
@@ -235,7 +235,7 @@ struct ToolRunPresentationTests {
       let links = WorkspaceFileLinks(
         root: { "/work/sample" }, home: { nil },
         listFolder: { _ in .init(files: []) }, open: { opened.append($0) })
-      var values = EnvironmentValues()
+      var values = NativeViewContext()
       values.workspaceFileLinks = links
       let environment = TranscriptTableEnvironment()
       environment.values = values
@@ -314,7 +314,7 @@ struct ToolRunPresentationTests {
       }
       #expect(other.header.toggle.accessibilityValue?.contains("Expanded, Running") == true)
       button.sendActions(for: .primaryActionTriggered)
-      screen.surroundings.typeSize = .accessibility5
+      screen.surroundings.typeSize = .init(.accessibilityExtraExtraExtraLarge)
       await screen.settle()
       #expect(button.bounds.height > 44)
       #expect(button.accessibilityValue?.contains("Collapsed, Running") == true)

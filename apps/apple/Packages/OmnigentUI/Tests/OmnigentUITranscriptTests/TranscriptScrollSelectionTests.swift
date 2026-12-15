@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -23,7 +23,9 @@
       var actions = ConversationActions()
       actions.replyWithSelection = { log.add($0) }
       let screen = transcriptScreen(
-        TableTranscriptHost(conversation: conversation, actions: actions),
+        { context in
+          TableTranscriptHost(conversation: conversation, actions: actions).makeView(in: context)
+        },
         width: down ? 900 : 430, height: 310)
       defer { screen.close() }
       try await letOpeningEnd(screen)
@@ -72,7 +74,9 @@
       var actions = ConversationActions()
       actions.replyWithSelection = { _ in }
       let screen = transcriptScreen(
-        TableTranscriptHost(conversation: conversation, actions: actions),
+        { context in
+          TableTranscriptHost(conversation: conversation, actions: actions).makeView(in: context)
+        },
         width: 450, height: 360)
       defer { screen.close() }
       try await letOpeningEnd(screen)
@@ -94,31 +98,31 @@
       #expect(history.visibleEnd(at: point) == nil)
     }
 
-    private func clickReply(for editor: MessageTextKitView, in screen: OffscreenWindow<AnyView>)
+    private func clickReply(for editor: MessageTextKitView, in screen: OffscreenWindow<NSView>)
       throws
     {
       let bounds = try #require(editor.dragSelection?.rect)
       let anchor = screen.host.convert(bounds, from: nil).intersection(screen.host.bounds)
-      let targets = screen.controlFrames.filter {
-        $0.minY > anchor.maxY - 2 && $0.minY < anchor.maxY + 12
-          || $0.maxY > anchor.minY - 12 && $0.maxY < anchor.minY + 2
-      }
-      let target = try #require(
-        targets.min { abs($0.midX - anchor.midX) < abs($1.midX - anchor.midX) })
-      try screen.click(CGPoint(x: target.midX, y: target.midY))
+      let reply = try #require(screen.visibleTranscriptButton("selection-reply"))
+      let popup = try #require(unsafe reply.superview)
+      let frame = screen.host.convert(popup.bounds, from: popup)
+      #expect(
+        abs(frame.maxY - anchor.minY) <= Theme.Spacing.small + 1
+          || abs(frame.minY - anchor.maxY) <= Theme.Spacing.small + 1)
+      try screen.click(reply)
     }
   }
 
   @MainActor
   private final class ScrollQuoteGesture {
-    let screen: OffscreenWindow<AnyView>
+    let screen: OffscreenWindow<NSView>
     let clip: NSClipView
     let down: Bool
     var ticks = 0
     var finalText = ""
     var highlightedMultipleRows = false
 
-    init(screen: OffscreenWindow<AnyView>, clip: NSClipView, down: Bool) {
+    init(screen: OffscreenWindow<NSView>, clip: NSClipView, down: Bool) {
       self.screen = screen
       self.clip = clip
       self.down = down

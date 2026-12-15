@@ -2,10 +2,7 @@
   import AppKit
   import QuartzCore
 
-  /// A message action's button in a text cell, as ``MessageActionRow`` draws one: an enabled
-  /// one under the pointer takes the hover highlight SwiftUI's `hoverHighlight()` gives, and it
-  /// tells its row when it takes or gives up the keyboard, so the row stays shown while it has
-  /// it.
+  /// A hoverable action button that keeps its message controls visible while focused.
   final class TranscriptMessageActionButton: NSButton {
     /// Told once the button has taken or given up the keyboard.
     var focusChanged: (() -> Void)?
@@ -14,8 +11,12 @@
     private var hoverArea: NSTrackingArea?
     private(set) var isHovered = false
 
-    /// How long the highlight fades in or out, as SwiftUI's feedback animation.
+    /// Duration of the hover transition in seconds.
     static let hoverFade: CFTimeInterval = 0.16
+
+    override func accessibilityPerformPress() -> Bool {
+      isEnabled && sendAction(action, to: target)
+    }
 
     override func becomeFirstResponder() -> Bool {
       let became = super.becomeFirstResponder()
@@ -50,8 +51,7 @@
       setHovered(false)
     }
 
-    /// Shows the highlight while the pointer is over an enabled button, fading as SwiftUI's
-    /// does unless motion is off or reduced.
+    /// Highlight enabled buttons on hover, respecting reduced motion.
     func setHovered(_ hovered: Bool) {
       isHovered = hovered
       wantsLayer = true

@@ -1,12 +1,12 @@
 import AppKit
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
 import OmnigentViewTextReading
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -26,13 +26,13 @@ struct NestedAgentEntryTests {
   /// The connected window over `server`, once the server's pages are read.
   private func window(
     _ server: AppServer
-  ) async throws -> (OffscreenWindow<ConnectedServerView>, NestedWindow) {
+  ) async throws -> (OffscreenWindow<NSView>, NestedWindow) {
     let session = try await signedInSession(server)
     let selection = WindowSelection()
     let view = ConnectedServerView(
       session: session, selection: selection.binding, sidebar: SidebarModel(),
       opener: ExternalURLOpener { _ in true }, openInNewWindow: nil, serverSwitching: nil)
-    let screen = OffscreenWindow(view, width: 1200, height: 800)
+    let screen = OffscreenWindow(view.makeView(in: .init()), width: 1200, height: 800)
     try await settle(screen, until: "the server's pages") {
       session.connection.pages?.offered != nil
     }
@@ -41,7 +41,7 @@ struct NestedAgentEntryTests {
   }
 
   /// The context menu of the window's one session row.
-  private func sessionMenu(_ screen: OffscreenWindow<ConnectedServerView>) throws -> NSMenu {
+  private func sessionMenu(_ screen: OffscreenWindow<NSView>) throws -> NSMenu {
     let list = try #require(screen.allViews.lazy.compactMap { $0 as? NSTableView }.first)
     for row in 0..<list.numberOfRows {
       if let menu = try? contextMenu(ofListRow: row, in: screen),

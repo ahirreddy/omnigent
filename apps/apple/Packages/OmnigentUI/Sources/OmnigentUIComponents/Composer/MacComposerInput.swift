@@ -1,11 +1,16 @@
+import OmnigentPlatform
+
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
   extension MacComposerTextEditor {
     final class Input: NSTextView {
       let measurement = ComposerDraftMeasurement()
-      var placeholder: NSAttributedString?
+      private var hintWidth: CGFloat = 0
+      var placeholder: NSAttributedString? {
+        didSet { hintWidth = ceil(placeholder?.size().width ?? 0) }
+      }
+      var compactPlaceholder: NSAttributedString?
       weak var owner: Coordinator?
       var focusBinding: MacComposerFocusBinding?
 
@@ -14,11 +19,18 @@
         super.viewWillMove(toWindow: newWindow)
       }
 
+      func prompt(fitting width: CGFloat) -> NSAttributedString? {
+        if width < hintWidth, let compactPlaceholder { return compactPlaceholder }
+        return placeholder
+      }
+
       override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        guard string.isEmpty, let placeholder else { return }
+        guard string.isEmpty else { return }
         let rect = bounds.insetBy(dx: ComposerDraftStyle.horizontalPadding, dy: 0)
-        placeholder.draw(with: rect, options: [.usesLineFragmentOrigin, .usesFontLeading])
+        prompt(fitting: rect.width)?.draw(
+          with: rect,
+          options: [.usesLineFragmentOrigin, .usesFontLeading, .truncatesLastVisibleLine])
       }
 
       override func becomeFirstResponder() -> Bool {
@@ -51,6 +63,21 @@
           }
         }
         return (super.accessibilityCustomActions() ?? []) + [action]
+      }
+
+      override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(paste(_:)), isEditable, owner?.parent.references != nil,
+          let types = NSPasteboard.general.types,
+          types.contains(.fileURL) || types.contains(.tiff) || types.contains(.png)
+        {
+          return true
+        }
+        return super.validateMenuItem(menuItem)
+      }
+
+      override func deleteBackward(_ sender: Any?) {
+        if isEditable, !hasMarkedText(), owner?.parent.references?.backspace() == true { return }
+        super.deleteBackward(sender)
       }
 
       override func paste(_ sender: Any?) {

@@ -1,55 +1,32 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
-  /// Marks where SwiftUI put a view, with an AppKit view whose frame a test reads.
-  private struct FrameMarker: NSViewRepresentable {
-    final class MarkerView: NSView {}
-
-    func makeNSView(context: Context) -> MarkerView { MarkerView() }
-    func updateNSView(_ view: MarkerView, context: Context) {}
-  }
-
-  /// The shell with one tab in its strip, over a detail the test supplies.
-  private struct ShellOver<Detail: View>: View {
-    @ViewBuilder let detail: Detail
-
-    var body: some View {
-      AppShell(
-        sidebar: SidebarSamples.empty, selection: .constant(nil), searchText: .constant(""),
-        actions: SidebarActions(sessions: SessionListActions()),
-        tabs: (TabsState(tabs: [TabFixture.tab("a")], selectedID: "a"), TabActions())
-      ) { _ in
-        detail
-      }
-    }
-  }
+  private final class FrameMarker: NSView {}
 
   /// The window's tabs float over its content in the title bar. On Mac nothing in the detail is
   /// drawn under them: a page starts where they end, and a scroll view has no rows above that.
   @Suite("The Mac detail below the window's tabs", .serialized)
   @MainActor
   struct AppShellBelowTitlebarTests {
-    private typealias Screen = OffscreenWindow<AnyView>
+    private typealias Screen = OffscreenWindow<NSView>
 
     /// The shell over `detail` in a window with a title bar, once its toolbar holds the tabs. The
     /// root takes the window's size from it: a fixed frame would overflow the title bar's inset.
-    private func window(_ detail: some View) async throws -> Screen {
-      let root = ShellOver { detail }
-        .environment(\.flattensGlass, true)
-        .transaction { $0.disablesAnimations = true }
-      let screen = OffscreenWindow(AnyView(root), width: 1_100, height: 700)
-      let frame = screen.window.frame
-      screen.window.contentView = nil
-      screen.window.styleMask = [.titled, .resizable, .fullSizeContentView]
-      screen.window.setFrame(frame, display: false)
-      screen.host.sceneBridgingOptions = [.toolbars, .title]
-      screen.window.contentView = screen.host
+    private func window(_ detail: NSView) async throws -> Screen {
+      let shell = AppShell(
+        sidebar: SidebarSamples.empty, selection: .constant(nil), searchText: .constant(""),
+        actions: SidebarActions(sessions: SessionListActions()),
+        tabs: (TabsState(tabs: [TabFixture.tab("a")], selectedID: "a"), TabActions())
+      ) { _, _ in detail }
+      var context = NativeViewContext()
+      context.flattensGlass = true
+      let screen = titledShell(shell.makeView(in: context), width: 1_100)
       let hasTabs = await screen.waitUntil { screen.window.toolbar?.items.isEmpty == false }
       #expect(hasTabs, "the toolbar holds the tab strip")
       return screen
@@ -83,7 +60,7 @@
 
     /// The marker the detail shows: the shell also builds its detail to measure it.
     private func marker(_ screen: Screen) -> NSView? {
-      let markers = screen.drawnViews.filter { $0 is FrameMarker.MarkerView }
+      let markers = screen.drawnViews.filter { $0 is FrameMarker }
       return markers.max { $0.frame.width < $1.frame.width }
     }
 
@@ -101,7 +78,7 @@
 
     @Test("The toolbar floats over the top of the content, as the app's does")
     func toolbarCoversTheContent() async throws {
-      let screen = try await window(Color.clear)
+      let screen = try await window(NSView())
       defer { screen.close() }
       let covers = await screen.waitUntil {
         frameInWindow(screen.host).maxY - tabsBottom(screen) > 40
@@ -111,7 +88,7 @@
 
     @Test("A page ends where the tabs do, even one that ignores the safe area")
     func pageStopsAtTheTabs() async throws {
-      let screen = try await window(FrameMarker().ignoresSafeArea())
+      let screen = try await window(FrameMarker())
       defer { screen.close() }
       try await expectAtTheTabs(screen, "the page") { top(marker(screen)) }
       let page = frameInWindow(try #require(marker(screen)))
@@ -120,7 +97,9 @@
 
     @Test("A scroll view starts where the tabs end, with no inset and its first row at its top")
     func scrollViewStartsAtTheTabs() async throws {
-      let screen = try await window(ScrollView { Color.clear.frame(height: 3_000) })
+      let list = NSScrollView()
+      list.documentView = NativeLayoutView(frame: CGRect(x: 0, y: 0, width: 400, height: 3000))
+      let screen = try await window(list)
       defer { screen.close() }
       try await expectAtTheTabs(screen, "the scroll view") { top(detailScrollView(screen)) }
       let scroll = try #require(detailScrollView(screen))
@@ -143,9 +122,11 @@
       let rows = [TranscriptFixture.user("u", "Question"), TranscriptFixture.answer("a", "Answer")]
       let conversation = LiveConversation(
         ConversationViewState(header: TranscriptFixture.header, rows: rows))
+      var context = NativeViewContext()
+      context.layoutWidth = .regular
       let screen = try await window(
-        LiveTranscriptHost(conversation: conversation, actions: ConversationActions())
-          .environment(\.layoutWidth, .regular))
+        LiveTranscriptHost(conversation: conversation, actions: ConversationActions()).makeView(
+          in: context))
       defer { screen.close() }
       try await expectAtTheTabs(screen, "the transcript") { top(detailScrollView(screen)) }
       let scroll = try #require(detailScrollView(screen))

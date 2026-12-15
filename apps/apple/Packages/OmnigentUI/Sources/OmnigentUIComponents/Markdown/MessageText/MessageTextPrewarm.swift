@@ -112,7 +112,7 @@
         guard current.width == width, current.palette.style == palette.style else {
           return false
         }
-        // A note without drawing (a SwiftUI row's) keeps the drawing a text cell asked for.
+        // A request for layout alone must preserve any drawing requested by a text cell.
         return raster == nil || (current.raster != nil && current.scale == scale)
       }
     }

@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -39,7 +39,9 @@
       _ conversation: LiveConversation, actions: ConversationActions = ConversationActions()
     ) async throws -> (TranscriptScrollDriver, TranscriptTableController) {
       let window = transcriptScreen(
-        TableTranscriptHost(conversation: conversation, actions: actions), width: Self.width,
+        { context in
+          TableTranscriptHost(conversation: conversation, actions: actions).makeView(in: context)
+        }, width: Self.width,
         height: Self.height)
       try await letOpeningEnd(window)
       let driver = TranscriptScrollDriver(screen: window)
@@ -65,6 +67,14 @@
       let (driver, controller) = try await screen(session())
       let window = driver.screen
       defer { window.close() }
+      let navigation = try #require(
+        window.allViews.compactMap { $0 as? MacTranscriptNavigation.Buttons }.first)
+      let modified = try key(NSUpArrowFunctionKey, [.command, .option, .shift])
+      #expect(!navigation.performKeyEquivalent(with: modified))
+      navigation.isHidden = true
+      let previous = try key(NSUpArrowFunctionKey, [.command, .option, .numericPad])
+      #expect(!navigation.performKeyEquivalent(with: previous))
+      navigation.isHidden = false
       // Opening framed the latest question at the top.
       #expect(topRow(controller) == "u17")
       try pressMessageKey(.previous, on: window)
@@ -155,7 +165,9 @@
       window.settle(0.05)
       #expect(driver.offset > start + 100)
     }
+  }
 
+  extension TranscriptTableNavigationTests {
     @Test("Jump to top shows on pointing at the top and goes there")
     func jumpToTop() async throws {
       let (driver, controller) = try await screen(session())
@@ -166,7 +178,11 @@
       // Hidden until the pointer is at the top.
       try window.click(pill)
       #expect(driver.offset > 100)
-      try window.hover(CGPoint(x: Self.width / 2, y: 40))
+      let navigation = try #require(
+        window.allViews.compactMap { $0 as? MacTranscriptNavigation.Buttons }.first)
+      navigation.updateTrackingAreas()
+      try navigation.hoveredByPointer(true, at: CGPoint(x: navigation.bounds.midX, y: 40))
+      try await letTasksRun(window)
       try window.click(pill)
       #expect(await window.waitUntil { driver.offset <= controller.minimumOffset + 1 })
       #expect(!controller.follow.follows)
@@ -181,6 +197,7 @@
       window.liveScroll(scrollView, began: true)
       for _ in 1...6 { driver.move(to: driver.offset - 20) }
       window.liveScroll(scrollView, began: false)
+      try await letTasksRun(window)
       try window.click(CGPoint(x: Self.width / 2, y: 22))
       #expect(await window.waitUntil { driver.offset <= controller.minimumOffset + 1 })
     }

@@ -1,4 +1,5 @@
-public import SwiftUI
+import Foundation
+public import OmnigentPlatform
 
 /// Which control answers Command-Return in a conversation. Exactly one owns it at a time, and
 /// only the owner shows the hint.
@@ -24,14 +25,21 @@ nonisolated public enum CommandReturnOwner: Hashable, Sendable {
   }
 }
 
-extension EnvironmentValues {
+extension NativeViewContext {
   /// Set by ``ConversationScreen``; `nil` leaves Send and Approve each with their own shortcut.
-  @Entry public var commandReturnOwner: CommandReturnOwner?
+  public var commandReturnOwner: CommandReturnOwner? {
+    get { self[CommandReturnOwnerOption.self] }
+    set { self[CommandReturnOwnerOption.self] = newValue }
+  }
+
+  private enum CommandReturnOwnerOption: NativeContextKey {
+    static let defaultValue: CommandReturnOwner? = nil
+  }
 }
 
 /// The dock's candidate for Command-Return (its ``DecisionDockModel/shortcutTarget``), inline or
 /// docked, reported up to the screen that arbitrates.
-struct ApproveShortcutCandidate: PreferenceKey {
+enum ApproveShortcutCandidate {
   static let defaultValue: DecisionShortcutTarget? = nil
 
   static func reduce(

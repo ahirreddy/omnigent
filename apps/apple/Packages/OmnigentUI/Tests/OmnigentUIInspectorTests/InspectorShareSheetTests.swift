@@ -3,7 +3,7 @@
   import Vision
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -14,6 +14,17 @@
   final class SheetLog {
     var calls: [String] = []
     var choices: ForkChoices?
+  }
+
+  @MainActor func inspectorShareSheet(
+    _ state: ShareViewState, _ actions: ShareActions, log: SheetLog
+  ) -> OffscreenWindow<NSView> {
+    let root = ComposerSheetHost(size: CGSize(width: 520, height: 520)) { context in
+      ShareSheet(state: state, actions: actions) {
+        log.calls.append("done")
+      }.makeView(in: context)
+    }
+    return OffscreenWindow(root, width: 700, height: 700)
   }
 
   @Suite("Inspector: the share sheet", .serialized)
@@ -31,13 +42,10 @@
     }
 
     private func sheet(_ state: ShareViewState, _ actions: ShareActions, log: SheetLog)
-      -> OffscreenWindow<AnyView>
+      -> OffscreenWindow<NSView>
     {
       SystemSideEffects.reset()
-      let view = Color.clear.sheet(isPresented: .constant(true)) {
-        ShareSheet(state: state, actions: actions) { log.calls.append("done") }
-      }
-      return OffscreenWindow(AnyView(view), width: 700, height: 700)
+      return inspectorShareSheet(state, actions, log: log)
     }
 
     @Test("With no grants it says so; Done closes")
@@ -47,7 +55,7 @@
       defer { screen.close() }
       #expect(try screen.shows("Share this session"))
       #expect(try screen.shows("No grants yet."))
-      try screen.clickControl(at: screen.controlFrames.count - 1)
+      try screen.clickElement("share-done")
       #expect(log.calls == ["done"])
     }
 
@@ -75,9 +83,9 @@
       let screen = sheet(ShareViewState(), actions(log), log: log)
       defer { screen.close() }
       #expect(try screen.shows("Workspace files"))
-      let toggle = try #require(screen.allViews.compactMap { $0 as? NSSwitch }.first)
-      let frame = toggle.convert(toggle.bounds, to: screen.activeWindow.contentView)
-      try screen.click(CGPoint(x: frame.maxX - 3, y: frame.midY))
+      let toggle = try screen.tabButton("share-workspace-files")
+      #expect(toggle.state == .off)
+      toggle.performClick(nil)
       #expect(log.calls == ["files true"])
       let without = sheet(ShareViewState(), ShareActions(), log: log)
       defer { without.close() }
@@ -91,10 +99,9 @@
       defer { screen.close() }
       #expect(try screen.shows("ada@example.com"))
       #expect(try !screen.shows("No grants yet."))
-      // General access, then the grant's role, then the new grant's role.
-      try screen.pick("Edit", in: screen.pickers[1])
+      try screen.pick("Edit", in: screen.tabButton("share-role-ada"))
       #expect(log.calls == ["role ada edit"])
-      try screen.click(try #require(screen.plainButtons.first))
+      try screen.clickElement("share-remove-ada")
       #expect(log.calls == ["role ada edit", "remove ada"])
     }
 
@@ -105,30 +112,30 @@
       limited.removeGrant = nil
       let screen = sheet(ShareViewState(grants: [ada]), limited, log: log)
       defer { screen.close() }
-      #expect(screen.plainButtons.isEmpty)
+      #expect(!screen.allViews.contains { $0.accessibilityIdentifier() == "share-remove-ada" })
     }
 
-    private func field(_ screen: OffscreenWindow<AnyView>) throws -> NSTextField {
+    private func field(_ screen: OffscreenWindow<NSView>) throws -> NSTextField {
       try #require(screen.allViews.compactMap { $0 as? NSTextField }.first { $0.isEditable })
     }
 
     @Test("Add invites the typed person with the chosen role, then clears the field")
-    func add() throws {
+    func add() async throws {
       let log = SheetLog()
       let screen = sheet(ShareViewState(), actions(log), log: log)
       defer { screen.close() }
-      let enabledBefore = screen.controlFrames.count
+      #expect(try !screen.tabButton("share-add").isEnabled)
       let input = try field(screen)
       try screen.click(input)
       try screen.type("  bob@example.com ")
-      // Add has come on.
-      #expect(screen.controlFrames.count == enabledBefore + 1)
-      try screen.pick("Edit", in: try #require(screen.pickers.last))
-      // Add, then Done.
-      try screen.clickControl(at: screen.controlFrames.count - 2)
+      await screen.settleTasks()
+      #expect(try screen.tabButton("share-add").isEnabled)
+      try screen.pick("Edit", in: screen.tabButton("share-add-role"))
+      try screen.clickElement("share-add")
+      await screen.settleTasks()
       #expect(log.calls == ["add bob@example.com edit"])
       #expect(input.stringValue.isEmpty)
-      #expect(screen.controlFrames.count == enabledBefore)
+      #expect(try !screen.tabButton("share-add").isEnabled)
     }
 
     @Test("Return in the field adds too, but blank text adds nothing")
@@ -174,7 +181,7 @@
       let sharing = try #require(screen.window.attachedSheet)
       #expect(sharing.attachedSheet == nil)
       // The form’s focus proxy and General access precede Open in mobile app.
-      try screen.clickControl(at: 2)
+      try screen.clickElement("share-mobile")
       let mobile = try #require(sharing.attachedSheet?.contentView)
       #expect(try screen.shownText(under: mobile).contains("Existing session permissions apply."))
       #expect(try scannedQR(in: mobile) == session.absoluteString)
@@ -182,7 +189,7 @@
     }
 
     @Test("A file QR appears only after workspace sharing is confirmed", arguments: [false, true])
-    func mobileFile(confirmed: Bool) throws {
+    func mobileFile(confirmed: Bool) async throws {
       let log = SheetLog()
       var state = ShareViewState()
       let session = try #require(URL(string: "omnigent://example.com/c/conv_a"))
@@ -195,11 +202,11 @@
         log.calls.append("prepare")
         return confirmed
       }
-      let screen = OffscreenWindow(ShareSheet(state: state, actions: actions) {})
+      let screen = OffscreenWindow(ShareSheet(state: state, actions: actions) {}.makeView())
       defer { screen.close() }
       #expect(try screen.shows("turns on workspace browsing"))
       try screen.clickElement("share-mobile-file")
-      screen.settle(0.2)
+      await screen.settleTasks()
       #expect(log.calls == ["prepare"])
       if confirmed {
         let sheet = try #require(screen.window.attachedSheet?.contentView)
@@ -221,7 +228,7 @@
     }
 
     @Test("Copy link copies the session's link and says so")
-    func copyLink() throws {
+    func copyLink() async throws {
       let log = SheetLog()
       let link = try #require(URL(string: "https://example.test/s"))
       let screen = sheet(ShareViewState(link: link), actions(log), log: log)
@@ -229,7 +236,8 @@
       #expect(try screen.shows("Copy link"))
       #expect(try screen.shows("Share\u{2026}"))
       // Copy link, Share, Done.
-      try screen.clickControl(at: screen.controlFrames.count - 3)
+      try screen.clickElement("share-copy-link")
+      await screen.settleTasks()
       #expect(SystemSideEffects.pasteboard.string(forType: .string) == "https://example.test/s")
       #expect(try screen.shows("Copied!"))
     }

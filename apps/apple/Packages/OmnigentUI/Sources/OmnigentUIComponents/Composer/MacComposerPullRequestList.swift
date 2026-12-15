@@ -1,22 +1,23 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
-  struct MacComposerPullRequestList: NSViewRepresentable {
+  struct MacComposerPullRequestList: NativeControlConfiguration {
     let pullRequests: [PullRequestSummary]
     let open: (@MainActor (String) -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator() }
-    func makeNSView(context: Context) -> NSScrollView { context.coordinator.scroll }
+    typealias Control = NSScrollView
+    func makeControl(context: Context) -> NSScrollView { context.coordinator.scroll }
 
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
+    func refresh(_ scroll: NSScrollView, context: Context) {
       context.coordinator.update(
         pullRequests, open: context.environment.isEnabled ? open : nil,
         style: ComposerPullRequestFace.Style(context.environment),
         locale: context.environment.locale)
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context)
+    func measure(_ proposal: ControlSizeLimit, control nsView: NSScrollView, context: Context)
       -> CGSize?
     {
       let body =

@@ -1,12 +1,12 @@
 import AppKit
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentTerminalStores
 import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
 import OmnigentViewTextReading
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -28,28 +28,52 @@ struct TabPagesTests {
   func browserTab() throws {
     let host = FakeBrowserHost()
     let page = host.makePage(url: URL(string: "https://example.com"))
-    let navigation = BrowserTabNavigation(showSessions: {}, tabsButton: AnyView(EmptyView()))
+    let navigation = BrowserTabNavigation(showSessions: {}, tabsButton: { _ in NativeView() })
     let shown = OffscreenWindow(
       BrowserTabContainer(
         host: host, tab: AppTab(content: .browser(browserID: page.id)), browserID: page.id,
-        navigation: navigation, changed: {}),
+        navigation: navigation, changed: {}
+      ).makeView(in: .init()),
       width: 400, height: 300)
     defer { shown.close() }
     #expect(try shown.shows("Page example.com"))
     let none = OffscreenWindow(
       BrowserTabContainer(
         host: nil, tab: AppTab(content: .browser(browserID: page.id)), browserID: page.id,
-        navigation: navigation, changed: {}),
+        navigation: navigation, changed: {}
+      ).makeView(in: .init()),
       width: 400, height: 300)
     defer { none.close() }
     #expect(try none.shows("Browser Unavailable"))
+  }
+
+  @Test("A hidden browser yields focus and reuses its native page on return")
+  func retainedBrowser() throws {
+    let host = FakeBrowserHost()
+    let page = host.makePage(url: URL(string: "https://example.com"))
+    let source = BrowserTabContainer(
+      host: host, tab: AppTab(content: .browser(browserID: page.id)), browserID: page.id,
+      navigation: BrowserTabNavigation(showSessions: {}, tabsButton: { _ in NSView() }), changed: {}
+    )
+    var context = NativeViewContext()
+    let root = source.makeView(in: context)
+    let screen = OffscreenWindow(root, width: 400, height: 300)
+    defer { screen.close() }
+    let label = try #require(screen.allViews.compactMap { $0 as? NSTextField }.first)
+    context.isTabContentHidden = true
+    source.update(root, in: context)
+    context.isTabContentHidden = false
+    source.update(root, in: context)
+    #expect(host.visibility == [false, true])
+    #expect(screen.allViews.contains { $0 === label })
   }
 
   @Test("An agent's browser shows when it runs one")
   func agentBrowser() throws {
     let host = FakeBrowserHost()
     let shown = OffscreenWindow(
-      AgentBrowserTabContainer(host: host, sessionID: "conv_agent", showChat: {}), width: 400,
+      AgentBrowserTabContainer(host: host, sessionID: "conv_agent", showChat: {}).makeView(
+        in: .init()), width: 400,
       height: 300)
     defer { shown.close() }
     #expect(try shown.shows("Agent page"))
@@ -69,7 +93,8 @@ struct TabPagesTests {
     store.terminals.apply(terminals: [other], harness: .notTerminalFirst)
     let closed = OffscreenWindow(
       TerminalTabView(
-        session: session, sessionID: "conv_a", terminalID: "terminal_gone", showChat: {}),
+        session: session, sessionID: "conv_a", terminalID: "terminal_gone", showChat: {}
+      ).makeView(in: .init()),
       width: 500, height: 400)
     defer { closed.close() }
     try await settle(closed, untilShowing: "Terminal Closed")
@@ -80,7 +105,7 @@ struct TabPagesTests {
     let session = try await session()
     let waiting = SideChatTabContainer(
       session: session, sessionID: "conv_a", rowID: "row", showChat: {})
-    let screen = OffscreenWindow(waiting, width: 500, height: 400)
+    let screen = OffscreenWindow(waiting.makeView(in: .init()), width: 500, height: 400)
     defer { screen.close() }
     try await settle(screen, untilShowing: "Loading the side chat\u{2026}")
   }

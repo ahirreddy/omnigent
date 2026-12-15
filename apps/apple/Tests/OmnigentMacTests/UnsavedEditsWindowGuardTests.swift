@@ -7,13 +7,13 @@ import Testing
   @testable import OmnigentMacAppStore
 #endif
 
-/// The window guard stands in front of SwiftUI's window delegate. The window subscribes the
+/// The window guard stands in front of the workspace's window delegate. The window subscribes the
 /// guard to each delegate notification the original answers, so a resize after the original or
 /// an earlier guard is released must still reach a live delegate, or AppKit throws an
 /// unrecognized selector and the app quits.
 @MainActor
 struct UnsavedEditsWindowGuardTests {
-  private final class SwiftUIDelegate: NSObject, NSWindowDelegate {
+  private final class WorkspaceDelegate: NSObject, NSWindowDelegate {
     var resizes = 0
 
     func windowDidResize(_ notification: Notification) { resizes += 1 }
@@ -33,12 +33,12 @@ struct UnsavedEditsWindowGuardTests {
 
   @Test func resizeReachesTheOriginalAfterAnEarlierGuardAndTheOriginalAreReleased() {
     let window = makeWindow()
-    var original: SwiftUIDelegate? = SwiftUIDelegate()
+    var original: WorkspaceDelegate? = WorkspaceDelegate()
     weak let tracked = original
     window.delegate = original
     var earlier: UnsavedEditsWindowGuard? = makeGuard()
     earlier?.install(on: window)
-    // SwiftUI rebuilt the window's view: a new guard installs before the old one goes away.
+    // A workspace replaced its view and a new guard installs before the old one goes away.
     let current = makeGuard()
     current.install(on: window)
     earlier = nil
@@ -52,7 +52,7 @@ struct UnsavedEditsWindowGuardTests {
 
   @Test func removingTheGuardHandsTheWindowBack() {
     let window = makeWindow()
-    let original = SwiftUIDelegate()
+    let original = WorkspaceDelegate()
     window.delegate = original
     let guardian = makeGuard()
     guardian.install(on: window)

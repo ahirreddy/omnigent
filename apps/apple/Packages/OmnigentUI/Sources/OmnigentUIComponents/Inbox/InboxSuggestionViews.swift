@@ -1,207 +1,156 @@
-import Charts
-import SwiftUI
+import OmnigentPlatform
 
-/// An agent-posted item, opened: its body, charts, links, where it came from, Dismiss with a
-/// reason and the agent's actions, as the web's suggestion card.
-struct InboxSuggestionDetail: View {
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+/// Agent-authored follow-ups, links and actions share one native layout.
+struct InboxSuggestionDetail {
   let item: InboxItem
   let suggestion: InboxSuggestion
   let actions: InboxActions
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
-      Text(suggestion.title).font(Theme.Typography.label).fontWeight(.semibold)
-      MarkdownView(suggestion.body)
-        .frame(maxWidth: .infinity, alignment: .leading)
-      ForEach(suggestion.charts) { InboxChartView(chart: $0) }
-      if !suggestion.links.isEmpty { links }
-      // Omni Advisor runs in hidden sessions, so its items name none.
-      if !suggestion.isAdvisor { postedFrom }
-      buttons
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let content = NativeStack(spacing: Theme.Spacing.medium)
+    content.append(contentLabel(suggestion.title, font: context.font(.body, weight: .semibold)))
+    content.append(MarkdownView(suggestion.body).makeView(in: context))
+    for chart in suggestion.charts {
+      content.append(InboxChartView(chart: chart).makeView(in: context))
     }
-    .accessibilityIdentifier("inbox-suggestion-\(item.id)")
-  }
-
-  private var links: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.extraSmall) {
-      Text("Source").font(.caption.weight(.medium)).foregroundStyle(.secondary)
-      ForEach(suggestion.links) { link in
-        Button(link.title) { actions.openLink?(link) }
-          #if os(macOS)
-            .buttonStyle(.link)
-          #else
-            .buttonStyle(.borderless)
-          #endif
-          .lineLimit(1)
-          .disabled(actions.openLink == nil)
-          .accessibilityIdentifier("inbox-suggestion-link-\(link.id)")
+    if !suggestion.links.isEmpty {
+      content.append(
+        contentLabel(
+          "Source", font: context.font(.caption1, weight: .medium),
+          color: .secondaryText))
+      for link in suggestion.links {
+        let button = ContentAction(link.title, in: context) { actions.openLink?(link) }
+        button.isEnabled = context.isEnabled && actions.openLink != nil
+        button.identify("inbox-suggestion-link-\(link.id)")
+        content.append(button)
       }
     }
-    .font(.callout)
+    if !suggestion.isAdvisor { content.append(postedFrom(in: context)) }
+    if let buttons = buttons(in: context) { content.append(buttons) }
+    return content.named("inbox-suggestion-\(item.id)")
   }
 
-  private var postedFrom: some View {
-    HStack(spacing: Theme.Spacing.extraSmall) {
-      Text("Posted from").foregroundStyle(.secondary)
-      Button(suggestion.sourceTitle) { actions.openSource?(item) }
-        #if os(macOS)
-          .buttonStyle(.link)
-        #else
-          .buttonStyle(.borderless)
-        #endif
-        .disabled(actions.openSource == nil)
-        .accessibilityIdentifier("inbox-suggestion-source-\(item.id)")
-      if !item.agentName.isEmpty, item.agentName != suggestion.sourceTitle {
-        Text("\u{00B7} \(item.agentName)").foregroundStyle(.secondary)
-      }
+  private func postedFrom(in context: NativeViewContext) -> NativeView {
+    let title = suggestion.sourceTitle
+    let link = ContentAction(title, in: context) { actions.openSource?(item) }
+    link.isEnabled = context.isEnabled && actions.openSource != nil
+    link.identify("inbox-suggestion-source-\(item.id)")
+    let row = InboxButtonLine()
+    row.append(contentLabel("Posted from", font: context.font(.callout), color: .secondaryText))
+    row.append(link)
+    if !item.agentName.isEmpty, item.agentName != title {
+      row.append(
+        contentLabel("· \(item.agentName)", font: context.font(.callout), color: .secondaryText))
     }
-    .font(.callout)
+    return row
   }
 
-  private var buttons: some View {
-    HStack {
-      Spacer(minLength: 0)
-      if let dismiss = actions.dismissSuggestion {
-        Menu("Dismiss") {
-          ForEach(suggestion.dismissChoices) { choice in
-            Button(choice.title) { dismiss(item, choice) }
-          }
-        }
-        .fixedSize()
-        .accessibilityIdentifier("inbox-suggestion-dismiss-\(item.id)")
-      }
-      if let take = actions.takeSuggestionAction {
-        ForEach(Array(suggestion.actions.enumerated()), id: \.offset) { index, label in
-          if index == 0 {
-            Button(label) { take(item, index) }.primaryActionStyle()
-              .accessibilityIdentifier("inbox-suggestion-action-\(item.id)-\(index)")
-          } else {
-            Button(label) { take(item, index) }.buttonStyle(.bordered)
-              .accessibilityIdentifier("inbox-suggestion-action-\(item.id)-\(index)")
-          }
+  private func buttons(in context: NativeViewContext) -> NativeView? {
+    let row = InboxButtonLine()
+    if let dismiss = actions.dismissSuggestion {
+      let menu = contentMenu("Dismiss", symbol: "chevron.down", iconOnly: false, in: context) {
+        suggestion.dismissChoices.map { choice in
+          .action(.init(title: choice.title) { dismiss(item, choice) })
         }
       }
+      row.append(menu.named("inbox-suggestion-dismiss-\(item.id)"))
     }
+    if let take = actions.takeSuggestionAction {
+      for (index, label) in suggestion.actions.enumerated() {
+        let button = ContentAction(label, in: context) { take(item, index) }
+        button.styleInboxAction(primary: index == 0, in: context)
+        row.append(button.named("inbox-suggestion-action-\(item.id)-\(index)"))
+      }
+    }
+    return row.subviews.isEmpty ? nil : row
   }
 }
 
-/// A failed automation, opened: its name and why, Open automation and Mark as read.
-struct InboxAutomationFailureDetail: View {
+struct InboxAutomationFailureDetail {
   let item: InboxItem
   let failure: InboxAutomationFailure
   let actions: InboxActions
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      Text(failure.name).font(Theme.Typography.label).fontWeight(.semibold)
-      Text(failure.reason).font(.callout).foregroundStyle(.secondary)
-        .fixedSize(horizontal: false, vertical: true)
-      HStack {
-        if let open = actions.openAutomation {
-          Button("Open automation", systemImage: "arrow.up.forward.app") { open(item) }
-            .primaryActionStyle()
-            .accessibilityIdentifier("inbox-open-automation-\(item.id)")
-        }
-        if let markRead = actions.markRead {
-          Button("Mark as read", systemImage: "envelope.open") { markRead(item) }
-            .buttonStyle(.bordered)
-            .accessibilityIdentifier("inbox-mark-read-\(item.id)")
-        }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let content = NativeStack(spacing: Theme.Spacing.small)
+    content.append(contentLabel(failure.name, font: context.font(.body, weight: .semibold)))
+    content.append(
+      contentLabel(failure.reason, font: context.font(.callout), color: .secondaryText))
+    let row = InboxButtonLine()
+    if let open = actions.openAutomation {
+      let button = ContentAction("Open automation", symbol: "arrow.up.forward.app", in: context) {
+        open(item)
       }
+      button.styleInboxAction(primary: true, in: context)
+      row.append(button.named("inbox-open-automation-\(item.id)"))
     }
-    .accessibilityIdentifier("inbox-automation-failure-\(item.id)")
+    if let markRead = actions.markRead {
+      let button = ContentAction("Mark as read", symbol: "envelope.open", in: context) {
+        markRead(item)
+      }
+      button.styleInboxAction(primary: false, in: context)
+      row.append(button.named("inbox-mark-read-\(item.id)"))
+    }
+    if !row.subviews.isEmpty { content.append(row) }
+    return content.named("inbox-automation-failure-\(item.id)")
   }
 }
 
-/// An agent's chart: lines or bars with an optional band, markers and source.
-struct InboxChartView: View {
-  let chart: InboxChart
+extension ContentAction {
+  fileprivate func styleInboxAction(primary: Bool, in context: NativeViewContext) {
+    #if os(macOS)
+      isBordered = true
+      bezelStyle = .push
+      if primary { bezelColor = context.controlAccent }
+    #else
+      var style = primary ? UIButton.Configuration.filled() : .bordered()
+      style.title = configuration?.title
+      style.image = configuration?.image
+      style.imagePadding = 6
+      configuration = style
+    #endif
+  }
+}
 
-  private struct Point: Identifiable {
-    let series: String
-    let index: Int
-    let label: String
-    let value: Double
-    let emphasis: Bool
-    var id: String { "\(series)-\(index)" }
+/// Lines of agent-defined actions can exceed the phone's width.
+private final class InboxButtonLine: NativeLayoutView {
+  func append(_ child: NativeView) { addSubview(child) }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    measure(width: limit.width ?? .greatestFiniteMagnitude, place: false)
   }
 
-  private var points: [Point] {
-    chart.series.flatMap { series in
-      series.values.enumerated().compactMap { index, value in
-        value.map {
-          Point(
-            series: series.name, index: index, label: chart.labels[index], value: $0,
-            emphasis: series.emphasis)
-        }
-      }
-    }
+  override func arrange(in rect: CGRect) {
+    _ = measure(width: rect.width, place: true)
   }
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      Text(chart.title).font(.callout.weight(.medium))
-      Chart {
-        if let band = chart.highlight {
-          RectangleMark(
-            xStart: .value("From", chart.labels[band.lowerBound]),
-            xEnd: .value("To", chart.labels[band.upperBound])
-          )
-          .foregroundStyle(Theme.accent.opacity(0.12))
-        }
-        ForEach(points) { point in
-          if chart.isBar {
-            BarMark(x: .value("Label", point.label), y: .value("Value", point.value))
-              .foregroundStyle(by: .value("Series", point.series))
-              .opacity(point.emphasis || chart.series.count == 1 ? 1 : 0.6)
-          } else {
-            LineMark(x: .value("Label", point.label), y: .value("Value", point.value))
-              .foregroundStyle(by: .value("Series", point.series))
-              .interpolationMethod(.monotone)
-              .lineStyle(StrokeStyle(lineWidth: point.emphasis ? 3 : 1.5))
-          }
-        }
-        ForEach(chart.markers.sorted { $0.key < $1.key }, id: \.key) { index, label in
-          RuleMark(x: .value("Marker", chart.labels[index]))
-            .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
-            .foregroundStyle(.secondary)
-            .annotation(position: .top) { Text(label).font(.caption2).foregroundStyle(.secondary) }
-        }
+  private func measure(width: CGFloat, place: Bool) -> CGSize {
+    var leading: CGFloat = 0
+    var top: CGFloat = 0
+    var bottom: CGFloat = 0
+    var widest: CGFloat = 0
+    let gap = Theme.Spacing.small
+    for view in subviews {
+      let size = view.contentSizeThatFits()
+      let length = min(width, size.width)
+      if leading > 0, leading + length > width {
+        leading = 0
+        top = bottom + gap
       }
-      .chartXScale(domain: chart.labels)
-      .chartLegend(chart.series.count > 1 ? .visible : .hidden)
-      .chartYAxis {
-        AxisMarks { value in
-          AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [3, 3]))
-          AxisValueLabel { Text(Self.format(value.as(Double.self) ?? 0, unit: chart.unit)) }
-        }
+      if place {
+        let left = isLayoutRightToLeft ? width - leading - length : leading
+        view.place(in: CGRect(x: left, y: top, width: length, height: size.height))
       }
-      .frame(height: 192)
-      if let source = chart.source {
-        if let url = chart.sourceURL {
-          Link("Source: \(source)", destination: url).font(.caption)
-        } else {
-          Text("Source: \(source)").font(.caption).foregroundStyle(.secondary)
-        }
-      }
+      widest = max(widest, leading + length)
+      leading += length + gap
+      bottom = max(bottom, top + size.height)
     }
-    .accessibilityElement(children: .contain)
-    .accessibilityLabel(chart.title)
-    .accessibilityIdentifier("inbox-chart")
-  }
-
-  /// A value with the chart's unit, as the web: `12 ms`, `40%`, `1.25`, at most two decimals.
-  static func format(_ value: Double, unit: String?) -> String {
-    let text: String
-    if value.rounded() == value, abs(value) < 1e15 {
-      text = String(Int64(value))
-    } else {
-      let hundredths = (value * 100).rounded() / 100
-      text =
-        hundredths.rounded() == hundredths && abs(hundredths) < 1e15
-        ? String(Int64(hundredths)) : "\(hundredths)"
-    }
-    guard let unit, !unit.isEmpty else { return text }
-    return unit == "%" ? "\(text)%" : "\(text) \(unit)"
+    return CGSize(width: widest, height: bottom)
   }
 }

@@ -2,9 +2,9 @@ import Foundation
 import OSLog
 import Observation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
 
 /// How Pinned and each project sort their sessions, kept across launches for each server and
 /// user beside the sidebar's display options. Pinned's custom order is the server's pin order.
@@ -120,16 +120,17 @@ extension ConnectedServerView {
   }
 }
 
-/// Keeps the saved group sorts to what the sidebar still shows, in a body of its own: a change
-/// to the list then runs this and not the window.
-struct GroupSortPruning: ViewModifier {
+/// A separate observation keeps list changes out of the window's layout.
+struct GroupSortPruning {
   let store: SidebarGroupSortStore
   let account: String?
   /// The sidebar's state, and whether a search hides sessions.
   let shown: () -> (state: SidebarViewState, isSearching: Bool)
 
-  func body(content: Content) -> some View {
-    content.onChange(of: pruned, initial: true) { _, pruned in
+  func observe(_ changes: NativeObservation) {
+    changes.bind {
+      pruned
+    } update: { pruned in
       store.update(account) { $0 = pruned }
     }
   }

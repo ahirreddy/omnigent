@@ -1,4 +1,4 @@
-import SwiftUI
+import OmnigentPlatform
 
 struct ComposerActionGroup {
   let stop: ComposerActionFace?
@@ -13,13 +13,15 @@ struct ComposerActionGroup {
   import AppKit
   typealias ComposerActionGroupBase = NSView
 
-  extension ComposerActionGroup: NSViewRepresentable {
-    func makeNSView(context: Context) -> ComposerActionGroupView { .init(frame: .zero) }
-    func updateNSView(_ view: ComposerActionGroupView, context: Context) {
+  extension ComposerActionGroup: NativeControlConfiguration {
+    typealias Coordinator = Void
+    typealias Control = ComposerActionGroupView
+    func makeControl(context: Context) -> ComposerActionGroupView { .init(frame: .zero) }
+    func refresh(_ view: ComposerActionGroupView, context: Context) {
       view.update(self, environment: context.environment)
     }
-    func sizeThatFits(
-      _ proposal: ProposedViewSize, nsView: ComposerActionGroupView, context: Context
+    func measure(
+      _ proposal: ControlSizeLimit, control nsView: ComposerActionGroupView, context: Context
     ) -> CGSize? {
       nsView.size(fitting: proposal.width)
     }
@@ -28,13 +30,15 @@ struct ComposerActionGroup {
   import UIKit
   typealias ComposerActionGroupBase = UIView
 
-  extension ComposerActionGroup: UIViewRepresentable {
-    func makeUIView(context: Context) -> ComposerActionGroupView { .init(frame: .zero) }
-    func updateUIView(_ view: ComposerActionGroupView, context: Context) {
+  extension ComposerActionGroup: NativeControlConfiguration {
+    typealias Coordinator = Void
+    typealias Control = ComposerActionGroupView
+    func makeControl(context: Context) -> ComposerActionGroupView { .init(frame: .zero) }
+    func refresh(_ view: ComposerActionGroupView, context: Context) {
       view.update(self, environment: context.environment)
     }
-    func sizeThatFits(
-      _ proposal: ProposedViewSize, uiView: ComposerActionGroupView, context: Context
+    func measure(
+      _ proposal: ControlSizeLimit, control uiView: ComposerActionGroupView, context: Context
     ) -> CGSize? {
       uiView.size(fitting: proposal.width)
     }
@@ -55,7 +59,7 @@ final class ComposerActionGroupView: ComposerActionGroupBase {
   private var targetSize: CGFloat = 0
   private var captionSize = CGSize.zero
   private var captionText: String?
-  private var captionTypeSize: DynamicTypeSize?
+  private var captionTypeSize: InterfaceTextSize?
   private var rtl = false
 
   override init(frame: CGRect) {
@@ -78,7 +82,7 @@ final class ComposerActionGroupView: ComposerActionGroupBase {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-  func update(_ group: ComposerActionGroup, environment: EnvironmentValues) {
+  func update(_ group: ComposerActionGroup, environment: NativeViewContext) {
     let previousSize = size(fitting: nil)
     let wasRTL = rtl
     let stopWasHidden = stop.isHidden
@@ -125,7 +129,7 @@ final class ComposerActionGroupView: ComposerActionGroupBase {
     }
   }
 
-  private func updateEditor(_ controls: ComposerEditorActions?, environment: EnvironmentValues) {
+  private func updateEditor(_ controls: ComposerEditorActions?, environment: NativeViewContext) {
     if let controls {
       let views = editorViews ?? ComposerEditorActionViews(in: self)
       editorViews = views
@@ -136,7 +140,7 @@ final class ComposerActionGroupView: ComposerActionGroupBase {
     }
   }
 
-  private func updateCaption(_ text: String?, environment: EnvironmentValues) {
+  private func updateCaption(_ text: String?, environment: NativeViewContext) {
     guard text != captionText || captionTypeSize != environment.dynamicTypeSize else { return }
     captionText = text
     captionTypeSize = environment.dynamicTypeSize
@@ -150,7 +154,7 @@ final class ComposerActionGroupView: ComposerActionGroupBase {
       if caption.stringValue != text { caption.stringValue = text }
     #else
       let traits = UITraitCollection(
-        preferredContentSizeCategory: UIContentSizeCategory(environment.dynamicTypeSize))
+        preferredContentSizeCategory: environment.dynamicTypeSize.category)
       let font = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traits)
       if caption.font != font { caption.font = font }
       if caption.text != text { caption.text = text }

@@ -1,21 +1,25 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
-  struct MacSidebarHeader: NSViewRepresentable {
+  struct MacSidebarHeader: NativeControlConfiguration {
     let state: SidebarViewState
     let actions: SidebarActions
     let brand: String
     let openSearch: (() -> Void)?
     let openSettings: (() -> Void)?
 
-    func makeNSView(context: Context) -> MacSidebarHeaderView { MacSidebarHeaderView() }
+    typealias Coordinator = Void
+    typealias Control = MacSidebarHeaderView
+    func makeControl(context: Context) -> MacSidebarHeaderView { MacSidebarHeaderView() }
 
-    func updateNSView(_ view: MacSidebarHeaderView, context: Context) {
+    func refresh(_ view: MacSidebarHeaderView, context: Context) {
       view.show(self, environment: context.environment)
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: MacSidebarHeaderView, context: Context)
+    func measure(
+      _ proposal: ControlSizeLimit, control nsView: MacSidebarHeaderView, context: Context
+    )
       -> CGSize?
     {
       nsView.size(for: proposal.width)
@@ -82,7 +86,7 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func show(_ header: MacSidebarHeader, environment: EnvironmentValues) {
+    func show(_ header: MacSidebarHeader, environment: NativeViewContext) {
       newSession = header.actions.sessions.newSession
       openSearch = header.openSearch
       openSettings = header.openSettings
@@ -92,7 +96,7 @@
       let tone = connected ? Theme.success : ThemeColor.secondary
       let next = Presentation(
         brand: header.brand, showsServer: hasServer, server: current?.name, connected: connected,
-        statusColor: NSColor(tone.resolve(in: environment)), newSession: newSession != nil,
+        statusColor: tone.resolve(in: environment), newSession: newSession != nil,
         search: openSearch != nil, settings: openSettings != nil, locale: environment.locale,
         enabled: environment.isEnabled,
         rightToLeft: environment.layoutDirection == .rightToLeft)
@@ -122,7 +126,7 @@
       }
     }
 
-    private func showTools(_ next: Presentation, environment: EnvironmentValues) {
+    private func showTools(_ next: Presentation, environment: NativeViewContext) {
       search.isHidden = !next.search
       settings.isHidden = !next.settings
       search.show(
@@ -165,57 +169,32 @@
       return search.isHidden || settings.isHidden ? target : 2 * target + Theme.Spacing.tiny
     }
 
-    private var rowHeight: CGFloat { max(brandSize.height, toolsWidth > 0 ? target : 0) }
-
-    private var idealWidth: CGFloat {
-      brandSize.width + toolsWidth + Theme.Spacing.small
-        + (server.isHidden ? 0 : serverSize.width + Theme.Spacing.small)
+    private func frames(width: CGFloat?) -> SidebarHeaderFrames {
+      SidebarHeaderFrames(
+        width: width, brand: brandSize, server: server.isHidden ? nil : serverSize,
+        tools: CGSize(width: toolsWidth, height: toolsWidth > 0 ? target : 0),
+        spacing: Theme.Spacing.small, rightToLeft: rightToLeft)
     }
 
     func size(for proposedWidth: CGFloat?) -> CGSize {
-      let width = proposedWidth ?? idealWidth
-      var height = rowHeight
-      if !server.isHidden {
-        height =
-          width >= idealWidth
-          ? max(height, serverSize.height) : height + Theme.Spacing.small + serverSize.height
-      }
-      return CGSize(width: width, height: height)
+      frames(width: proposedWidth).size
     }
 
     override func layout() {
       super.layout()
-      let sameLine = bounds.width >= idealWidth
-      let height = sameLine ? max(rowHeight, server.isHidden ? 0 : serverSize.height) : rowHeight
-      let toolsStart = max(0, bounds.width - toolsWidth)
-      let brandWidth = min(
-        brandSize.width, max(0, toolsStart - (toolsWidth == 0 ? 0 : Theme.Spacing.small)))
-      place(
-        brand, x: 0, y: (height - brandSize.height) / 2, width: brandWidth, height: brandSize.height
-      )
-      if !server.isHidden {
-        let width = min(bounds.width, serverSize.width)
-        place(
-          server, x: sameLine ? toolsStart - Theme.Spacing.small - width : 0,
-          y: sameLine ? (height - serverSize.height) / 2 : height + Theme.Spacing.small,
-          width: width, height: serverSize.height)
+      let layout = frames(width: bounds.width)
+      func place(_ view: NSView, _ frame: CGRect) {
+        if view.frame != frame { view.frame = frame }
       }
-      if !search.isHidden {
-        place(search, x: toolsStart, y: (height - target) / 2, width: target, height: target)
+      place(brand, layout.brand)
+      if let frame = layout.server { place(server, frame) }
+      let leading = layout.tools.minX
+      let trailing = layout.tools.maxX - target
+      func tool(at left: CGFloat) -> CGRect {
+        CGRect(x: left, y: layout.tools.minY, width: target, height: target)
       }
-      if !settings.isHidden {
-        place(
-          settings, x: bounds.width - target, y: (height - target) / 2, width: target,
-          height: target)
-      }
-    }
-
-    private func place(
-      _ view: NSView, x leading: CGFloat, y top: CGFloat, width: CGFloat, height: CGFloat
-    ) {
-      let left = rightToLeft ? bounds.width - leading - width : leading
-      let frame = CGRect(x: left, y: top, width: width, height: height)
-      if view.frame != frame { view.frame = frame }
+      if !search.isHidden { place(search, tool(at: rightToLeft ? trailing : leading)) }
+      if !settings.isHidden { place(settings, tool(at: rightToLeft ? leading : trailing)) }
     }
   }
 #endif

@@ -1,5 +1,5 @@
+import OmnigentPlatform
 import OmnigentViewTesting
-import SwiftUI
 import Testing
 
 @testable import OmnigentUIComponents
@@ -65,7 +65,8 @@ struct NativeLinkedRequestListTests {
 
   #if os(macOS)
     private func exercise(panel: () -> PullRequestsPanel, update: () -> Void) async throws {
-      let screen = OffscreenWindow(panel(), width: 520, height: 320)
+      let host = panel().makeView()
+      let screen = OffscreenWindow(host, width: 520, height: 320)
       defer { screen.close() }
       await screen.settleTasks()
       let table = try #require(screen.allViews.compactMap { $0 as? LinkedRequestTable }.first)
@@ -85,7 +86,7 @@ struct NativeLinkedRequestListTests {
       menu.performActionForItem(at: 0)
       menu.performActionForItem(at: menu.numberOfItems - 1)
       update()
-      screen.host.rootView = panel()
+      panel().update(host, in: .init())
       await screen.settleTasks()
       #expect(table.view(atColumn: 0, row: 0, makeIfNecessary: false) === first)
       #expect(
@@ -99,9 +100,11 @@ struct NativeLinkedRequestListTests {
     }
   #else
     private func exercise(panel: () -> PullRequestsPanel, update: () -> Void) async throws {
-      let host = UIHostingController(rootView: panel())
+      var context = NativeViewContext()
+      context.layoutWidth = .compact
+      let host = panel().makeView(in: context)
       let screen = try InProcessWindow(
-        controller: host, width: 340, height: 420, horizontalSizeClass: .compact)
+        view: host, width: 340, height: 420, horizontalSizeClass: .compact)
       defer { screen.close() }
       await screen.settle()
       let table = try #require(
@@ -115,7 +118,7 @@ struct NativeLinkedRequestListTests {
       #expect(
         first.more.menu?.children.map(\.title) == ["Open in GitHub", "Copy PR Link", "Unlink PR"])
       update()
-      host.rootView = panel()
+      panel().update(host, in: context)
       await screen.settle()
       #expect(table.cellForRow(at: path) === first)
       #expect(

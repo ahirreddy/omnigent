@@ -1,4 +1,4 @@
-import SwiftUI
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
@@ -14,129 +14,89 @@ import SwiftUI
   /// The web's selection popup: selecting transcript text shows "Reply", which quotes it in the
   /// composer, and "Ask in side chat" above the selection. Scrolling or clearing the selection
   /// hides it.
-  struct TranscriptSelectionPopup: ViewModifier {
-    let reply: (@MainActor (String) -> Void)?
-    let ask: (@MainActor (String) -> Void)?
-    /// The table transcript's scrolls, which no SwiftUI scroll view reports.
-    var feed: TranscriptScrollFeed?
-    @State private var selection: TranscriptSelection?
-    @State private var clearRequest = 0
+  final class TranscriptSelectionPopup: NativeLayoutView {
+    private let watcher = SelectionWatcher.WatcherView()
+    private var selection: TranscriptSelection?
+    private var popup: NativeStack?
+    private var context = NativeViewContext()
 
-    func body(content: Content) -> some View {
-      feed?.selectionMoved = { if selection != nil { selection = nil } }
-      return
-        content
-        .background {
-          SelectionWatcher(clearRequest: clearRequest) { next in
-            if next != selection { selection = next }
-          }
-        }
-        .onScrollGeometryChange(for: CGFloat.self) {
-          $0.contentOffset.y
-        } action: { _, _ in
-          if feed == nil, selection != nil { selection = nil }
-        }
-        .overlay {
-          // A layout places the popup; the overlay ignores alignment guides on a view in this `if`.
-          if let selection, let reply {
-            SelectionPopupPlacement(selection: selection.rect, gap: Theme.Spacing.small) {
-              buttons(selection.text, reply: reply)
-            }
-          }
-        }
+    override init(frame: CGRect) {
+      super.init(frame: frame)
+      addSubview(watcher)
+      watcher.changed = { [weak self] in self?.setSelection($0) }
     }
 
-    private func buttons(_ text: String, reply: @escaping @MainActor (String) -> Void)
-      -> some View
-    {
-      HStack(spacing: Theme.Spacing.extraSmall) {
-        button("Reply", symbol: "arrowshape.turn.up.left", id: "selection-reply") {
-          reply(text)
-        }
-        if let ask {
-          button(
-            "Ask in side chat", symbol: "bubble.left.and.bubble.right", id: "selection-side-chat"
-          ) { ask(text) }
-        }
-      }
-      .padding(Theme.Spacing.tiny)
-      .glassSurface(in: Capsule(), isInteractive: true)
-      .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+    func apply(_ context: NativeViewContext, feed: TranscriptScrollFeed) {
+      self.context = context
+      feed.selectionMoved = { [weak self] in self?.setSelection(nil) }
+      if selection != nil { updateButtons() }
     }
 
-    private func button(
-      _ title: String, symbol: String, id: String, action: @escaping @MainActor () -> Void
-    ) -> some View {
-      Button {
-        action()
-        clearRequest += 1
-      } label: {
-        Label(title, systemImage: symbol)
-          .font(.callout)
-          .padding(.horizontal, Theme.Spacing.small)
-          .padding(.vertical, Theme.Spacing.extraSmall)
-          .contentShape(Capsule())
+    private func setSelection(_ next: TranscriptSelection?) {
+      guard next != selection else { return }
+      selection = next
+      updateButtons()
+    }
+
+    private func updateButtons() {
+      popup?.removeFromSuperview()
+      popup = nil
+      guard let selection, let reply = context.conversationActions.replyWithSelection else {
+        return
       }
-      .buttonStyle(.plain)
-      .hoverHighlight(cornerRadius: Theme.Radius.small)
-      .accessibilityIdentifier(id)
+      let row = NativeStack(
+        .horizontal, spacing: Theme.Spacing.extraSmall,
+        insets: ContentInsets(Theme.Spacing.small))
+      row.backdrop = ThemeBackdrop(.glass(interactive: true), in: context, radius: 18)
+      func button(
+        _ title: String, symbol: String, id: String, action: @escaping @MainActor (String) -> Void
+      ) {
+        let control = ContentAction(title, symbol: symbol, in: context) { [weak self] in
+          action(selection.text)
+          self?.watcher.clearSelection()
+          self?.setSelection(nil)
+        }
+        control.identify(id)
+        row.append(control)
+      }
+      button("Reply", symbol: "arrowshape.turn.up.left", id: "selection-reply", action: reply)
+      if let ask = context.conversationActions.askInSideChat {
+        button(
+          "Ask in side chat", symbol: "bubble.left.and.bubble.right",
+          id: "selection-side-chat", action: ask)
+      }
+      popup = row
+      addSubview(row)
+      requestLayout()
+    }
+
+    override func arrange(in rect: CGRect) {
+      watcher.place(in: rect)
+      guard let popup, let selection else { return }
+      let placement = SelectionPopupPlacement(selection: selection.rect, gap: Theme.Spacing.small)
+      popup.place(in: placement.frame(size: popup.contentSizeThatFits(), in: rect))
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+      let hit = super.hitTest(point)
+      return hit === self ? nil : hit
     }
   }
 
-  /// Centers the popup just above the selection, or just below it without room above, and keeps
-  /// it inside the transcript's width.
-  struct SelectionPopupPlacement: Layout {
+  struct SelectionPopupPlacement {
     let selection: CGRect
-    /// The space between the popup and the selection, and the transcript's edges.
     let gap: CGFloat
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-      proposal.replacingUnspecifiedDimensions()
-    }
-
-    func placeSubviews(
-      in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
-    ) {
-      for popup in subviews {
-        let size = popup.sizeThatFits(.unspecified)
-        let above = selection.minY - gap - size.height
-        let preferred = above >= 0 ? above : selection.maxY + gap
-        let top = min(max(gap, preferred), max(gap, bounds.height - size.height - gap))
-        let widest = max(gap, bounds.width - gap - size.width)
-        let leading = min(max(selection.midX - size.width / 2, gap), widest)
-        popup.place(
-          at: CGPoint(x: bounds.minX + leading, y: bounds.minY + top), proposal: .init(size))
-      }
+    func frame(size: CGSize, in bounds: CGRect) -> CGRect {
+      let above = selection.minY - gap - size.height
+      let preferred = above >= 0 ? above : selection.maxY + gap
+      let top = min(max(gap, preferred), max(gap, bounds.height - size.height - gap))
+      let widest = max(gap, bounds.width - gap - size.width)
+      let leading = min(max(selection.midX - size.width / 2, gap), widest)
+      return CGRect(origin: CGPoint(x: bounds.minX + leading, y: bounds.minY + top), size: size)
     }
   }
 
-  /// Reports the selection in the transcript's selectable text. SwiftUI's selectable `Text` is an
-  /// `NSTextField` that selects through the window's field editor, so a selection is the field
-  /// editor of a non-editable field, inside this view's bounds.
-  struct SelectionWatcher: NSViewRepresentable {
-    let clearRequest: Int
-    let changed: @MainActor (TranscriptSelection?) -> Void
-
-    func makeNSView(context: Context) -> WatcherView {
-      let view = WatcherView()
-      view.changed = changed
-      view.clearRequest = clearRequest
-      return view
-    }
-
-    func updateNSView(_ view: WatcherView, context: Context) {
-      view.changed = changed
-      if view.clearRequest != clearRequest {
-        view.clearRequest = clearRequest
-        // Clearing writes the popup's state, which SwiftUI drops during a view update.
-        Task { @MainActor in view.clearSelection() }
-      }
-    }
-
-    static func dismantleNSView(_ view: WatcherView, coordinator: ()) {
-      view.stop()
-    }
-
+  enum SelectionWatcher {
     final class WatcherView: NSView {
       var changed: (@MainActor (TranscriptSelection?) -> Void)?
       var clearRequest = 0
@@ -303,18 +263,3 @@ import SwiftUI
     }
   }
 #endif
-
-extension View {
-  /// The selection popup over the transcript on the Mac; `reply` `nil` hides it. `feed` gives
-  /// it the table transcript's scrolls.
-  func transcriptSelectionPopup(
-    reply: (@MainActor (String) -> Void)?, ask: (@MainActor (String) -> Void)?,
-    feed: TranscriptScrollFeed? = nil
-  ) -> some View {
-    #if os(macOS)
-      modifier(TranscriptSelectionPopup(reply: reply, ask: ask, feed: feed))
-    #else
-      self
-    #endif
-  }
-}

@@ -1,24 +1,21 @@
-import OmnigentPlatform
-import SwiftUI
-
-extension View {
-  /// On Mac, gives the view a fixed minimum size without measuring it (``UnmeasuredMinimum``),
-  /// for the root of a split view column or inspector, whose hosting controller would otherwise
-  /// measure the whole view on every update. Elsewhere the view is unchanged.
-  /// - Parameter minimum: The size reported for zero and unspecified proposals.
-  /// - Returns: The view.
-  @ViewBuilder func unmeasuredMinimum(_ minimum: CGSize) -> some View {
-    #if os(macOS)
-      UnmeasuredMinimum(minimum: minimum) { self }
-    #else
-      self
-    #endif
-  }
-}
+import CoreGraphics
+public import OmnigentPlatform
 
 typealias UnmeasuredMinimum = MinimumSizeLayout
 
 extension UnmeasuredMinimum {
   /// With the narrowest sidebar and inspector this column still fits the smallest window.
-  static let column = CGSize(width: 240, height: 200)
+  nonisolated static let column = CGSize(width: 240, height: 200)
+}
+
+extension NativeViewContext {
+  /// Reports how many trailing controls the active pane needs beside its tabs.
+  public var titlebarTrailingItems: (@MainActor (Int?) -> Void)? {
+    get { self[TrailingItemsKey.self] }
+    set { self[TrailingItemsKey.self] = newValue }
+  }
+
+  private enum TrailingItemsKey: NativeContextKey {
+    static let defaultValue: (@MainActor (Int?) -> Void)? = nil
+  }
 }

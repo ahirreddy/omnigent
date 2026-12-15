@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -13,17 +13,28 @@
     private static let first = "https://a.test/first"
     private static let second = "https://b.test/second"
 
-    private func cli(_ text: String, _ rendering: OutputRendering) -> some View {
-      CLIOutputText(text: text, isStreaming: false)
-        .transcriptAppearance(TranscriptAppearance(style: .cli, outputRendering: rendering))
+    private func cli(_ text: String, _ rendering: OutputRendering)
+      -> @MainActor (NativeViewContext) -> NSView
+    {
+      { context in
+        var values = context.setting(
+          \.transcriptAppearance, TranscriptAppearance(style: .cli, outputRendering: rendering))
+        values.applyCLIPalette()
+        return CLIOutputText(text: text, isStreaming: false).makeView(in: values)
+      }
     }
 
     @Test("A text with no link gets no pointer areas, in any rendering")
     func noLink() {
-      let views: [AnyView] =
-        [AnyView(MarkdownView("# Plain\n\nwords and `code`\n\n| a | b |\n|---|---|\n| c | d |"))]
-        + [OutputRendering.plain, .styled, .rich].map { AnyView(cli("# Plain\n\nwords", $0)) }
-        + [AnyView(CLIUserText(text: "plain words")), AnyView(InlineMarkdownText("**plain**"))]
+      let views: [@MainActor (NativeViewContext) -> NSView] =
+        [
+          {
+            MarkdownView("# Plain\n\nwords and `code`\n\n| a | b |\n|---|---|\n| c | d |").makeView(
+              in: $0)
+          },
+          { CLIUserText(text: "plain words").makeView(in: $0) },
+          { InlineMarkdownText("**plain**").makeView(in: $0) },
+        ] + [OutputRendering.plain, .styled, .rich].map { cli("# Plain\n\nwords", $0) }
       for view in views {
         let hosted = LinkedTextScreen(view)
         defer { hosted.screen.close() }
@@ -33,8 +44,9 @@
 
     @Test("One link has one rectangle, and a click in it opens the link")
     func oneLink() throws {
-      let hosted = LinkedTextScreen(
-        MarkdownView("Caf\u{00E9} \u{1F600} see [the site](\(Self.first)) now"))
+      let hosted = LinkedTextScreen({
+        MarkdownView("Caf\u{00E9} \u{1F600} see [the site](\(Self.first)) now").makeView(in: $0)
+      })
       defer { hosted.screen.close() }
       let rects = hosted.linkRects
       try #require(rects.count == 1)
@@ -44,8 +56,9 @@
 
     @Test("Two links have a rectangle each")
     func twoLinks() throws {
-      let hosted = LinkedTextScreen(
-        MarkdownView("[one](\(Self.first)) and then [two](\(Self.second))."))
+      let hosted = LinkedTextScreen({
+        MarkdownView("[one](\(Self.first)) and then [two](\(Self.second)).").makeView(in: $0)
+      })
       defer { hosted.screen.close() }
       let rects = hosted.linkRects
       try #require(rects.count == 2)
@@ -58,7 +71,7 @@
     func wrappingLink() throws {
       let label = "a link with enough words in it to run on to a second line"
       let hosted = LinkedTextScreen(
-        MarkdownView("Read [\(label)](\(Self.first)) first."), width: 260)
+        { MarkdownView("Read [\(label)](\(Self.first)) first.").makeView(in: $0) }, width: 260)
       defer { hosted.screen.close() }
       let rects = hosted.linkRects
       try #require(rects.count >= 2)
@@ -84,13 +97,23 @@
         |------|
         | cell [c](https://a.test/c) |
         """
-      let hosted = LinkedTextScreen(MarkdownView(source))
+      let hosted = LinkedTextScreen({ MarkdownView(source).makeView(in: $0) })
       defer { hosted.screen.close() }
       let rects = hosted.linkRects
-      try #require(rects.count == 4)
-      for (rect, name) in zip(rects, ["h", "i", "q", "c"]) {
+      try #require(rects.count == 3)
+      for (rect, name) in zip(rects, ["h", "i", "q"]) {
         #expect(try hosted.openedByClicking(rect.center) == ["https://a.test/\(name)"])
       }
+      let field = try #require(
+        hosted.screen.allViews.compactMap { $0 as? MacMarkdownTable.Field }.first {
+          $0.stringValue.contains("cell")
+        })
+      let link = try #require(
+        field.cell?.accessibilityChildren()?.compactMap { $0 as? any NSAccessibilityProtocol }.first
+      )
+      let frame = hosted.screen.host.convert(
+        hosted.screen.window.convertFromScreen(link.accessibilityFrame()), from: nil)
+      #expect(try hosted.openedByClicking(frame.center) == ["https://a.test/c"])
     }
 
     @Test(
@@ -111,7 +134,9 @@
         "one\u{2029}see https://a.test/first now", "one\u{2028}see https://a.test/first now",
       ])
     func carriageReturns(output: String) throws {
-      let hosted = LinkedTextScreen(CLISourceText(text: output, tintsMarkdown: false))
+      let hosted = LinkedTextScreen({
+        CLISourceText(text: output, tintsMarkdown: false).makeView(in: $0)
+      })
       defer { hosted.screen.close() }
       let rects = hosted.linkRects
       try #require(rects.count == 1)
@@ -138,16 +163,18 @@
 
     @Test("A CLI user message and a decision's text find their links")
     func otherTexts() throws {
-      let user = LinkedTextScreen(
-        CLIUserText(text: "> quoted \(Self.first)\n\nmine\nand \(Self.second)"))
+      let user = LinkedTextScreen({
+        CLIUserText(text: "> quoted \(Self.first)\n\nmine\nand \(Self.second)").makeView(in: $0)
+      })
       defer { user.screen.close() }
       let rects = user.linkRects
       try #require(rects.count == 2)
       #expect(try user.openedByClicking(rects[0].center) == [Self.first])
       #expect(try user.openedByClicking(rects[1].center) == [Self.second])
 
-      let decision = LinkedTextScreen(
-        InlineMarkdownText("Allow **fetch** of [the page](\(Self.first))?"))
+      let decision = LinkedTextScreen({
+        InlineMarkdownText("Allow **fetch** of [the page](\(Self.first))?").makeView(in: $0)
+      })
       defer { decision.screen.close() }
       let asked = decision.linkRects
       try #require(asked.count == 1)
@@ -161,20 +188,26 @@
         Issue.record("expected a paragraph")
         return
       }
-      let renderer = ImageRenderer(content: Color.gray.frame(width: 40, height: 16))
-      renderer.scale = 1
-      let image = try #require(renderer.cgImage)
-      let typeset = { (_: RichBlockRequest) -> RenderedRichBlock? in
-        RenderedRichBlock(image: image, scale: 1, size: CGSize(width: 40, height: 16), baseline: 12)
-      }
-      let links = MarkdownParagraphText.linkSpans(in: paragraph, size: 14, typeset: typeset)
-      #expect(links == [LinkSpan(paragraph: 0, range: 10..<10 + Self.first.utf16.count)])
-      #expect(
-        MarkdownParagraphText.linkSpans(in: paragraph, size: 14, typeset: { _ in nil })
-          == LinkGeometry.spans(in: paragraph), "math still in Unicode keeps its characters")
-      let hosted = LinkedTextScreen(
-        MarkdownParagraphText.compose(paragraph, size: 14, typeset: typeset)
-          .linkPointer(links).textSelection(.enabled))
+      let context = try #require(
+        unsafe CGContext(
+          data: nil, width: 40, height: 16, bitsPerComponent: 8, bytesPerRow: 0,
+          space: CGColorSpaceCreateDeviceRGB(),
+          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+      let image = try #require(context.makeImage())
+      let typeset = RenderedRichBlock(
+        image: image, scale: 1, size: CGSize(width: 40, height: 16), baseline: 12)
+      var builder = MessageTextBuilder(palette: MessageTextPalette(MessageTextFixture.style))
+      let plain = builder.document([.paragraph(paragraph)])
+      #expect(plain.links.first?.range.location == "Area π r² at ".utf16.count)
+      builder = MessageTextBuilder(palette: MessageTextPalette(MessageTextFixture.style))
+      builder.typesetMath = ["\\pi r^2": typeset]
+      let document = builder.document([.paragraph(paragraph)])
+      #expect(document.links.first?.range == NSRange(location: 10, length: Self.first.utf16.count))
+      let hosted = LinkedTextScreen({ values in
+        let host = MessageTextHostView(frame: .zero)
+        host.show(document, fillsWidth: true, openURL: values.openURL)
+        return host
+      })
       defer { hosted.screen.close() }
       let rects = hosted.linkRects
       try #require(rects.count == 1)

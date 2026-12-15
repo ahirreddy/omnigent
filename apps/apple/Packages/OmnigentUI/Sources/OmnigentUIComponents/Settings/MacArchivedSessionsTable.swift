@@ -1,8 +1,8 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
-  struct MacArchivedSessionsTable: NSViewRepresentable {
+  struct MacArchivedSessionsTable: NativeControlConfiguration {
     let groups: [ArchivedGroup]
     let selection: Set<String>
     let allowsUnarchive: Bool
@@ -11,9 +11,11 @@
     let select: (String) -> Void
     let restore: (SessionSummary) -> Void
     let remove: (String) -> Void
+    typealias Coordinator = MacArchiveTableCoordinator
     func makeCoordinator() -> MacArchiveTableCoordinator { MacArchiveTableCoordinator() }
-    func makeNSView(context: Context) -> NSScrollView { context.coordinator.scroll }
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
+    typealias Control = NSScrollView
+    func makeControl(context: Context) -> NSScrollView { context.coordinator.scroll }
+    func refresh(_ scroll: NSScrollView, context: Context) {
       context.coordinator.apply(self, enabled: context.environment.isEnabled)
     }
 

@@ -1,268 +1,267 @@
-import SwiftUI
+import OmnigentPlatform
 
-/// A workflow's description (web `WorkflowDescription`): three lines with a chevron for the rest,
-/// and a pencil that edits it in place. While the planning chat proposes a different one, both
-/// show to choose from: Save plan keeps the current one unless the proposal's is chosen.
-struct WorkflowDescriptionSection: View {
-  let state: WorkflowDetailState
-  let actions: WorkflowDetailActions
-  @State private var expanded = false
-  /// The text being edited, and what the editor opened with; `nil` while it shows.
-  @State private var draft: String?
-  @State private var draftStart = ""
-  @State private var isSaving = false
-  @State private var error: String?
-  @State private var confirmingDiscard = false
-  @FocusState private var editorFocused: Bool
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
-  /// More than this many characters, or more than three lines, may be cut off.
-  private static let foldedLength = 240
+/// An in-flight edit survives proposal and status updates to the same workflow.
+final class WorkflowDescriptionSection: NativeSlot {
+  private var expanded = false
+  private var editing: WorkflowDescriptionEditor?
+  private var input: WorkflowDetailView?
+  private var context = NativeViewContext()
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      heading
-      if draft != nil {
-        editor
-      } else if let proposed = state.proposedDescription {
-        choices(proposed)
-      } else {
-        Text(state.description)
-          .foregroundStyle(.primary.opacity(0.9))
-          .lineLimit(expanded ? nil : 3)
-          .textSelection(.enabled)
-          .fixedSize(horizontal: false, vertical: true)
-          .accessibilityIdentifier("workflow-detail-description")
-      }
+  func show(_ source: WorkflowDetailView, in context: NativeViewContext) {
+    if input?.state.id != source.state.id {
+      editing = nil
+      expanded = false
     }
-    .confirmationDialog("Discard your description changes?", isPresented: $confirmingDiscard) {
-      Button("Discard Changes", role: .destructive) { close() }
+    input = source
+    self.context = context
+    if let editing, !source.state.isReadOnly, let save = source.actions.saveDescription {
+      editing.saveDescription = save
+      return
     }
+    editing = nil
+    showSummary()
   }
 
-  private var mayFold: Bool {
-    state.description.count > Self.foldedLength
+  private func showSummary() {
+    guard let input else { return }
+    let state = input.state
+    let long =
+      state.description.count > 240
       || state.description.split(separator: "\n", omittingEmptySubsequences: false).count > 3
-  }
-
-  private var heading: some View {
-    HStack(spacing: Theme.Spacing.extraSmall) {
-      if draft == nil, state.proposedDescription == nil, mayFold {
-        Button {
-          withAnimation(Theme.Motion.disclosure) { expanded.toggle() }
-        } label: {
-          HStack(spacing: Theme.Spacing.extraSmall) {
-            Image(systemName: "chevron.down")
-              .font(.caption.weight(.semibold))
-              .rotationEffect(.degrees(expanded ? 0 : -90))
-            Text("Description")
-          }
-          .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityValue(expanded ? "Expanded" : "Collapsed")
-        .accessibilityIdentifier("workflow-detail-description-toggle")
-      } else {
-        Text("Description")
+    let heading = NativeStack(.horizontal, spacing: Theme.Spacing.extraSmall)
+    if state.proposedDescription == nil, long {
+      let toggle = ContentAction(
+        "Description", symbol: expanded ? "chevron.down" : "chevron.forward", in: context
+      ) { [weak self] in
+        self?.expanded.toggle()
+        self?.showSummary()
       }
-      if draft == nil, !state.isReadOnly, actions.saveDescription != nil {
-        Button("Edit description", systemImage: "pencil", action: edit)
-          .labelStyle(.iconOnly)
-          .buttonStyle(.borderless)
-          .imageScale(.small)
-          .help("Edit description")
-          .accessibilityIdentifier("workflow-detail-edit-description")
-      }
-    }
-    .font(AutomationStyle.sectionTitle)
-    .foregroundStyle(.secondary)
-    .accessibilityAddTraits(.isHeader)
-  }
-
-  private var editor: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      TextField(
-        "Workflow description", text: Binding(get: { draft ?? "" }, set: { draft = $0 }),
-        axis: .vertical
-      )
-      .lineLimit(4...12)
-      .textFieldStyle(.roundedBorder)
-      .focused($editorFocused)
-      .disabled(isSaving)
-      .onChange(of: draft) { _, text in
-        if let text, text.count > NewWorkflowSheet.descriptionLimit {
-          draft = String(text.prefix(NewWorkflowSheet.descriptionLimit))
-        }
-      }
-      .onKeyPress(.escape) {
-        cancel()
-        return .handled
-      }
-      .accessibilityIdentifier("workflow-description-editor")
-      if let error {
-        Text("Couldn\u{2019}t save the description. \(error)").font(.callout)
-          .foregroundStyle(Theme.failure)
-          .accessibilityIdentifier("workflow-description-error")
-      }
-      HStack(spacing: Theme.Spacing.small) {
-        Button("Save", action: save)
-          .buttonStyle(.borderedProminent)
-          .keyboardShortcut(.return, modifiers: .command)
-          .disabled(
-            isSaving || (draft ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-          )
-          .accessibilityIdentifier("workflow-description-save")
-        Button("Cancel", action: cancel)
-          .disabled(isSaving)
-          .accessibilityIdentifier("workflow-description-cancel")
-        if isSaving { ProgressView().controlSize(.small) }
-      }
-      .controlSize(.small)
-    }
-  }
-
-  /// Keep current or Use proposed, as radio cards.
-  private func choices(_ proposed: String) -> some View {
-    let layout =
-      layoutCompact
-      ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.Spacing.medium))
-      : AnyLayout(HStackLayout(alignment: .top, spacing: Theme.Spacing.medium))
-    return layout {
-      choice(
-        "Keep current", text: state.description, chosen: !state.usesProposedDescription,
-        identifier: "workflow-detail-keep-description"
-      ) { actions.chooseProposedDescription?(false) }
-      choice(
-        "Use proposed", text: proposed, chosen: state.usesProposedDescription,
-        identifier: "workflow-detail-use-proposed-description"
-      ) { actions.chooseProposedDescription?(true) }
-    }
-    .accessibilityElement(children: .contain)
-    .accessibilityLabel("Description")
-  }
-
-  @Environment(\.layoutWidth) private var layoutWidth
-  private var layoutCompact: Bool { layoutWidth == .compact }
-
-  private func choice(
-    _ label: String, text: String, chosen: Bool, identifier: String,
-    select: @escaping @MainActor () -> Void
-  ) -> some View {
-    Button(action: select) {
-      VStack(alignment: .leading, spacing: Theme.Spacing.extraSmall) {
-        HStack {
-          Text(label).font(.caption.weight(.medium)).foregroundStyle(.secondary)
-          Spacer(minLength: 0)
-          Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
-            .foregroundStyle(chosen ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-            .accessibilityHidden(true)
-        }
-        Text(text).font(.callout).foregroundStyle(.primary.opacity(0.9))
-          .multilineTextAlignment(.leading)
-          .fixedSize(horizontal: false, vertical: true)
-      }
-      .padding(Theme.Spacing.medium)
-      .frame(maxWidth: .infinity, alignment: .topLeading)
-      .automationCard(isHighlighted: chosen)
-      .overlay {
-        if chosen {
-          RoundedRectangle(cornerRadius: AutomationStyle.cardRadius, style: .continuous)
-            .strokeBorder(.tint, lineWidth: 1.5)
-        }
-      }
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .accessibilityAddTraits(chosen ? [.isSelected] : [])
-    .accessibilityIdentifier(identifier)
-  }
-
-  /// The editor starts from the chosen wording.
-  private func edit() {
-    let start =
-      state.usesProposedDescription
-      ? (state.proposedDescription ?? state.description)
-      : state.description
-    draftStart = start
-    draft = start
-    error = nil
-    editorFocused = true
-  }
-
-  private func cancel() {
-    let changed =
-      (draft ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-      != draftStart.trimmingCharacters(in: .whitespacesAndNewlines)
-    if changed {
-      confirmingDiscard = true
+      #if os(macOS)
+        toggle.setAccessibilityValue(expanded ? "Expanded" : "Collapsed")
+      #else
+        toggle.accessibilityValue = expanded ? "Expanded" : "Collapsed"
+      #endif
+      heading.append(toggle.named("workflow-detail-description-toggle"))
     } else {
-      close()
+      heading.append(context.formHeading("Description"))
     }
-  }
-
-  private func close() {
-    draft = nil
-    error = nil
-  }
-
-  private func save() {
-    guard let text = draft, let saveDescription = actions.saveDescription else { return }
-    isSaving = true
-    error = nil
-    Task {
-      let failure = await saveDescription(text)
-      isSaving = false
-      if let failure {
-        error = failure
-        editorFocused = true
-      } else {
-        close()
+    if !state.isReadOnly, input.actions.saveDescription != nil {
+      let edit = ContentAction(
+        "Edit description", symbol: "pencil", iconOnly: true, in: context
+      ) { [weak self] in
+        self?.edit()
       }
+      heading.append(edit.named("workflow-detail-edit-description"))
     }
+    let body = NativeStack(spacing: Theme.Spacing.small, views: [heading])
+    if let proposal = state.proposedDescription {
+      body.append(choices(state, proposed: proposal))
+    } else {
+      let text = reviewText(state.description, font: context.font(.body))
+      #if os(macOS)
+        (text as? NSTextField)?.maximumNumberOfLines = expanded ? 0 : 3
+      #else
+        (text as? UITextView)?.textContainer.maximumNumberOfLines = expanded ? 0 : 3
+      #endif
+      body.append(text.named("workflow-detail-description"))
+    }
+    content = body
+  }
+
+  private func choices(_ state: WorkflowDetailState, proposed: String) -> NativeView {
+    let compact = context.layoutWidth == .compact
+    let cards = NativeStack(
+      compact ? .vertical : .horizontal, spacing: Theme.Spacing.medium, alignment: .fill)
+    cards.describeContent("Description")
+    cards.append(
+      choice(
+        "Keep current", text: state.description, proposed: false,
+        chosen: !state.usesProposedDescription), share: compact ? 0 : 1)
+    cards.append(
+      choice(
+        "Use proposed", text: proposed, proposed: true,
+        chosen: state.usesProposedDescription), share: compact ? 0 : 1)
+    return cards
+  }
+
+  private func choice(_ title: String, text: String, proposed: Bool, chosen: Bool) -> NativeView {
+    let name = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+    name.append(context.formDetail(title), share: 1)
+    name.append(
+      contentIcon(
+        chosen ? "checkmark.circle.fill" : "circle",
+        color: chosen ? context.controlAccent : .secondaryText))
+    let card = NativeStack(
+      spacing: Theme.Spacing.extraSmall, insets: .init(Theme.Spacing.medium),
+      views: [name, contentLabel(text, font: context.font(.callout))])
+    card.backdrop = AutomationStyle.card(in: context, highlighted: chosen)
+    let action = PressableContent(card, label: "\(title), \(text)", in: context) { [weak self] in
+      self?.input?.actions.chooseProposedDescription?(proposed)
+    }
+    #if os(macOS)
+      action.button.setAccessibilitySelected(chosen)
+    #else
+      if chosen { action.button.accessibilityTraits.insert(.selected) }
+    #endif
+    action.button.identify(
+      proposed ? "workflow-detail-use-proposed-description" : "workflow-detail-keep-description")
+    return action
+  }
+
+  private func edit() {
+    guard let input, let save = input.actions.saveDescription else { return }
+    let state = input.state
+    let proposal = state.usesProposedDescription ? state.proposedDescription : nil
+    let editor = WorkflowDescriptionEditor(proposal ?? state.description, save: save, in: context)
+    editor.close = { [weak self] in
+      self?.editing = nil
+      self?.showSummary()
+    }
+    editing = editor
+    content = editor
   }
 }
 
-/// An automation that runs the workflow: its name opening its page, its Paused pill, and its
-/// schedule with when it next and last ran.
-struct WorkflowAutomationRow: View {
+private final class WorkflowDescriptionEditor: NativeSlot {
+  typealias Save = @MainActor (String) async -> String?
+  var saveDescription: Save
+  var close: (@MainActor () -> Void)?
+  private let start: String
+  private let draft: NativeValue<String>
+  private let context: NativeViewContext
+  private let editor: ContentField
+  private let error = NativeSlot()
+  private let saving = NativeValue.local(false)
+  private let validation = NativeObservation()
+
+  init(_ start: String, save: @escaping Save, in context: NativeViewContext) {
+    let draft = NativeValue.local(start)
+    self.draft = draft
+    self.start = start
+    self.context = context
+    self.saveDescription = save
+    self.editor = ContentField(
+      "Workflow description",
+      text: .init(
+        get: { draft.value },
+        set: {
+          draft.value = String($0.prefix(NewWorkflowSheet.descriptionLimit))
+        }), lines: 4...12, in: context)
+    super.init(frame: .zero)
+    editor.identifyEditor("workflow-description-editor")
+    editor.keyPressed = { [weak self] key in
+      guard key == .cancel else { return false }
+      self?.cancel()
+      return true
+    }
+    editor.focusWhenShown()
+    error.isHidden = true
+    content = NativeStack(
+      spacing: Theme.Spacing.small,
+      views: [context.formHeading("Description"), editor, error, buttons()])
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  private func buttons() -> NativeView {
+    let save = ContentAction("Save", in: context) { [weak self] in self?.save() }.pageButton(
+      primary: true)
+    let cancel = ContentAction("Cancel", in: context) { [weak self] in self?.cancel() }.pageButton()
+    let spinner = inspectorSpinner()
+    #if os(macOS)
+      save.keyEquivalent = "\r"
+      save.keyEquivalentModifierMask = [.command]
+    #endif
+    validation.observe { [weak self] in
+      guard let self else { return }
+      let enabled = !self.saving.value && self.context.isEnabled
+      cancel.isEnabled = enabled
+      save.isEnabled = enabled && !self.trimmed.isEmpty
+      spinner.isHidden = !self.saving.value
+      self.editor.setEditable(enabled)
+      self.invalidateMeasurement()
+    }
+    return NativeStack(
+      .horizontal, spacing: Theme.Spacing.small,
+      views: [
+        save.named("workflow-description-save"), cancel.named("workflow-description-cancel"),
+        spinner,
+      ])
+  }
+
+  private var trimmed: String { draft.value.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+  private func cancel() {
+    guard !saving.value, let close else { return }
+    if trimmed == start.trimmingCharacters(in: .whitespacesAndNewlines) {
+      close()
+    } else {
+      context.confirm(
+        "Discard your description changes?", message: "", accept: "Discard Changes",
+        destructive: true, action: close)
+    }
+  }
+
+  private func save() {
+    guard !saving.value, !trimmed.isEmpty else { return }
+    saving.value = true
+    error.isHidden = true
+    let text = draft.value
+    Task { [weak self, saveDescription] in
+      let failure = await saveDescription(text)
+      guard let self else { return }
+      self.saving.value = false
+      guard let failure else {
+        self.close?()
+        return
+      }
+      self.error.content = contentLabel(
+        "Couldn’t save the description. \(failure)",
+        font: self.context.font(.callout), color: .systemRed
+      ).named("workflow-description-error")
+      self.error.isHidden = false
+      self.editor.setEditable(true)
+      self.editor.focus()
+    }
+  }
+
+  #if os(iOS)
+    override var keyCommands: [UIKeyCommand] {
+      [UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(saveFromKeyboard))]
+    }
+    @objc private func saveFromKeyboard() { save() }
+  #endif
+}
+
+struct WorkflowAutomationRow {
   let row: WorkflowAutomationRowState
   let open: @MainActor () -> Void
-  @State private var isHovered = false
 
-  var body: some View {
-    Button(action: open) {
-      HStack(alignment: .top, spacing: Theme.Spacing.medium) {
-        Image(systemName: "clock").foregroundStyle(.secondary).frame(width: 20)
-          .accessibilityHidden(true)
-        VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
-          HStack(spacing: Theme.Spacing.small) {
-            Text(row.name).lineLimit(1)
-            if row.isPaused {
-              Text("Paused").font(.caption2.weight(.medium)).foregroundStyle(.secondary)
-                .padding(.horizontal, 6).padding(.vertical, 1)
-                .background(.quaternary, in: Capsule())
-            }
-          }
-          HStack(spacing: 0) {
-            Text(row.schedule)
-            if let last = row.lastRun {
-              Text(" \u{00B7} ")
-              Text(last).foregroundStyle(
-                row.lastRunFailed ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
-            }
-          }
-          .font(.caption).foregroundStyle(.secondary)
-        }
-        Spacer(minLength: 0)
-      }
-      .padding(.horizontal, Theme.Spacing.small).padding(.vertical, Theme.Spacing.small)
-      .background(
-        RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous)
-          .fill(isHovered ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear))
-      )
-      .contentShape(Rectangle())
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let name = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+    name.append(contentLabel(row.name, font: context.font(.body), lines: 1))
+    if row.isPaused { name.append(inspectorBadge("Paused", in: context)) }
+    let schedule = NativeStack(.horizontal, spacing: 0, views: [context.formDetail(row.schedule)])
+    if let last = row.lastRun {
+      schedule.append(context.formDetail(" · "))
+      schedule.append(
+        context.formDetail(last, color: row.lastRunFailed ? .systemRed : .secondaryText))
     }
-    .buttonStyle(.plain)
-    .onHover { isHovered = $0 }
-    .accessibilityIdentifier("workflow-automation-\(row.id)")
+    let line = NativeStack(
+      .horizontal, spacing: Theme.Spacing.medium,
+      insets: .init(Theme.Spacing.small), alignment: .start)
+    line.append(contentIcon("clock"), fixed: 20)
+    line.append(NativeStack(spacing: Theme.Spacing.tiny, views: [name, schedule]), share: 1)
+    let action = PressableContent(
+      line, label: "\(row.name), \(row.schedule)", in: context, action: open)
+    action.button.identify("workflow-automation-\(row.id)")
+    return action
   }
 }

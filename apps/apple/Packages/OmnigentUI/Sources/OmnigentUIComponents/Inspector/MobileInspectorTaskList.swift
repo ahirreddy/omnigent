@@ -1,44 +1,59 @@
+import OmnigentPlatform
+
 #if canImport(UIKit)
-  import SwiftUI
   import UIKit
 
-  struct MobileInspectorTaskList: UIViewControllerRepresentable {
+  struct MobileInspectorTaskList: NativeControlConfiguration {
+    typealias Coordinator = Void
+    typealias Control = MobileTaskTableController
     let source: InspectorTaskList
 
-    func makeUIViewController(context: Context) -> MobileTaskTableController {
+    func makeControl(context: Context) -> MobileTaskTableController {
       MobileTaskTableController(style: .plain)
     }
-    static func dismantleUIViewController(_ controller: MobileTaskTableController, coordinator: ())
-    {
+    static func releaseControl(_ controller: MobileTaskTableController, coordinator: ()) {
       controller.stopClock()
     }
-    func updateUIViewController(_ controller: MobileTaskTableController, context: Context) {
+    func refresh(_ controller: MobileTaskTableController, context: Context) {
       controller.update(source, environment: context.environment)
     }
   }
 
   final class MobileTaskTableController: UITableViewController {
     private var list: InspectorTaskList?
-    private var environment = EnvironmentValues()
+    private var environment = NativeViewContext()
     private var timer: Timer?
     private var interval: TimeInterval?
     private typealias DataSource = UITableViewDiffableDataSource<Int, InspectorTaskRows.ID>
     private lazy var source = DataSource(tableView: tableView) { [weak self] table, path, id in
       guard let self else { return nil }
-      if case .task = id {
+      switch id {
+      case .header:
+        guard let list = self.list else { return nil }
+        let cell = table.dequeueReusableCell(withIdentifier: "header", for: path)
+        (cell as? MobileTaskHeaderCell)?.show(list, environment: self.environment)
+        return cell
+      case .task:
         let cell = table.dequeueReusableCell(withIdentifier: "task", for: path)
         if let cell = cell as? MobileInspectorTaskCell { self.show(cell, id: id) }
         return cell
+      case .history, .formattedHistory:
+        let cell = table.dequeueReusableCell(withIdentifier: "history", for: path)
+        if let cell = cell as? MobileTaskHistoryCell { self.showHistory(cell, id: id) }
+        return cell
+      case .workflows:
+        let cell = table.dequeueReusableCell(withIdentifier: "slot", for: path)
+        self.showSlot(cell)
+        return cell
       }
-      let cell = table.dequeueReusableCell(withIdentifier: "slot", for: path)
-      self.showSlot(cell, id: id)
-      return cell
     }
 
     override func viewDidLoad() {
       super.viewDidLoad()
+      tableView.register(MobileTaskHeaderCell.self, forCellReuseIdentifier: "header")
       tableView.register(MobileInspectorTaskCell.self, forCellReuseIdentifier: "task")
-      tableView.register(UITableViewCell.self, forCellReuseIdentifier: "slot")
+      tableView.register(MobileTaskHistoryCell.self, forCellReuseIdentifier: "history")
+      tableView.register(MobileInspectorContentCell.self, forCellReuseIdentifier: "slot")
       tableView.backgroundColor = .clear
       tableView.separatorStyle = .none
       tableView.rowHeight = UITableView.automaticDimension
@@ -47,7 +62,7 @@
       tableView.accessibilityLabel = "Tasks"
     }
 
-    func update(_ next: InspectorTaskList, environment: EnvironmentValues) {
+    func update(_ next: InspectorTaskList, environment: NativeViewContext) {
       loadViewIfNeeded()
       let last = list?.jump
       list = next
@@ -61,10 +76,14 @@
       for cell in tableView.visibleCells {
         guard let path = tableView.indexPath(for: cell), let id = source.itemIdentifier(for: path)
         else { continue }
-        if let task = cell as? MobileInspectorTaskCell {
+        if let header = cell as? MobileTaskHeaderCell {
+          header.show(next, environment: environment)
+        } else if let task = cell as? MobileInspectorTaskCell {
           show(task, id: id)
+        } else if let history = cell as? MobileTaskHistoryCell {
+          showHistory(history, id: id)
         } else {
-          showSlot(cell, id: id)
+          showSlot(cell)
         }
       }
       if let jump = next.jump, jump != last, let path = source.indexPath(for: .task(jump.id)) {
@@ -83,14 +102,20 @@
         row, expanded: list.expanded.contains(id), flashed: list.jump?.id == id, in: environment)
     }
 
-    private func showSlot(_ cell: UITableViewCell, id: InspectorTaskRows.ID) {
-      guard let list else { return }
-      cell.selectionStyle = .none
-      cell.backgroundColor = .clear
-      let environment = environment
-      cell.contentConfiguration = UIHostingConfiguration {
-        list.slot(id).environment(\.self, environment)
-      }.margins(.all, 0)
+    private func showHistory(_ cell: MobileTaskHistoryCell, id: InspectorTaskRows.ID) {
+      switch id {
+      case .history(let key), .formattedHistory(let key):
+        guard let row = list?.rows.tasks[key] else { return }
+        cell.show(row, formatted: id == .formattedHistory(key), environment: environment)
+      default: return
+      }
+    }
+
+    private func showSlot(_ cell: UITableViewCell) {
+      guard let list, let cell = cell as? MobileInspectorContentCell else { return }
+      let content = cell.content as? WorkflowTaskSlot ?? WorkflowTaskSlot(frame: .zero)
+      cell.show(content)
+      content.show(list, in: environment)
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -142,6 +167,44 @@
       timer.tolerance = next * 0.1
       RunLoop.main.add(timer, forMode: .common)
       self.timer = timer
+    }
+  }
+
+  final class MobileTaskHistoryCell: UITableViewCell {
+    let card = TaskHistoryCard(frame: .zero)
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+      super.init(style: style, reuseIdentifier: reuseIdentifier)
+      selectionStyle = .none
+      backgroundColor = .clear
+      contentView.addSubview(card)
+      card.heightChanged = { [weak self] _ in self?.invalidateHeight() }
+    }
+
+    func show(_ row: TaskRowState, formatted: Bool, environment: NativeViewContext) {
+      card.updateFormattedGoal(formatted ? row : nil, environment: environment)
+      if card.show(row, environment: environment) { invalidateHeight() }
+    }
+
+    private func invalidateHeight() {
+      setNeedsLayout()
+      contentView.invalidateIntrinsicContentSize()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override func systemLayoutSizeFitting(
+      _ targetSize: CGSize,
+      withHorizontalFittingPriority horizontalFittingPriority: UILayoutPriority,
+      verticalFittingPriority: UILayoutPriority
+    ) -> CGSize {
+      CGSize(width: targetSize.width, height: card.place(width: targetSize.width))
+    }
+
+    override func layoutSubviews() {
+      super.layoutSubviews()
+      card.place(width: contentView.bounds.width)
     }
   }
 #endif

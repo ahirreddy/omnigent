@@ -60,6 +60,8 @@ public final class ConnectionStore {
   public internal(set) var savedListServerURL: String?
   /// The owner reported by the displayed saved list. Older caches may omit it.
   public internal(set) var savedListViewerID: String?
+  /// Verified owner when the same saved list continues offline.
+  var offlineListAccountID: String?
   /// Bumped when the server's host inventory changes.
   public internal(set) var hostsRevision = 0
   /// Bumped when the server's project list changes.

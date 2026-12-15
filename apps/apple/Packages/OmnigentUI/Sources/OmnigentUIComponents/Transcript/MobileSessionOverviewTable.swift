@@ -1,17 +1,21 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
-  struct MobileSessionOverviewTable: UIViewControllerRepresentable {
+  struct MobileSessionOverviewTable: NativeControlConfiguration {
     let rows: [SessionOverviewRow]
 
-    func makeUIViewController(context: Context) -> Controller { Controller(style: .insetGrouped) }
+    typealias Coordinator = Void
+    typealias Control = Controller
+    func makeControl(context: Context) -> Controller { Controller(style: .insetGrouped) }
 
-    func updateUIViewController(_ view: Controller, context: Context) {
+    func refresh(_ view: Controller, context: Context) {
       view.show(rows, environment: context.environment)
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, uiViewController: Controller, context: Context)
+    func measure(
+      _ proposal: ControlSizeLimit, control uiViewController: Controller, context: Context
+    )
       -> CGSize?
     {
       let width = proposal.width ?? 300
@@ -40,7 +44,7 @@
       private var footer: String?
       private var added = UIColor.systemGreen
       private var removed = UIColor.systemRed
-      private var sizeCategory: DynamicTypeSize?
+      private var sizeCategory: InterfaceTextSize?
       private var cellHeight: CGFloat {
         max(
           52,
@@ -65,10 +69,10 @@
         tableView.contentInsetAdjustmentBehavior = .never
       }
 
-      func show(_ next: [SessionOverviewRow], environment: EnvironmentValues) {
+      func show(_ next: [SessionOverviewRow], environment: NativeViewContext) {
         loadViewIfNeeded()
-        let nextAdded = UIColor(ThemeColor.diffAdded.resolve(in: environment))
-        let nextRemoved = UIColor(ThemeColor.diffRemoved.resolve(in: environment))
+        let nextAdded = ThemeColor.diffAdded.resolve(in: environment)
+        let nextRemoved = ThemeColor.diffRemoved.resolve(in: environment)
         let styleChanged =
           added != nextAdded || removed != nextRemoved
           || sizeCategory != environment.dynamicTypeSize
@@ -176,7 +180,7 @@
           || sizeCategory?.isAccessibilitySize == true
         content.prefersSideBySideTextAndSecondaryText = !large
         let traits = UITraitCollection(
-          preferredContentSizeCategory: UIContentSizeCategory(sizeCategory ?? .large))
+          preferredContentSizeCategory: (sizeCategory ?? .large).category)
         content.textProperties.font = .preferredFont(forTextStyle: .body, compatibleWith: traits)
         content.text = row.title
         content.textProperties.numberOfLines = large ? 0 : 1

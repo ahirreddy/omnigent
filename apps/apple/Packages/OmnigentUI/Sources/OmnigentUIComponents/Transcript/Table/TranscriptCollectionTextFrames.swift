@@ -9,8 +9,9 @@
     var run: CGRect = .zero
     /// A prompt's bubble.
     var bubble: CGRect?
-    var promptStrip: CGRect?
-    var stripLayout: TranscriptCollectionPromptLayout?
+    var avatar: CGRect?
+    var strip: CGRect?
+    var stripLayout: TranscriptCollectionStripLayout?
     /// An answer's "Worked for" line.
     var worked: CGRect?
     /// The message's own frame in the column: what a linked message's flash tints.
@@ -19,32 +20,39 @@
 
     init(
       role: TranscriptTableTextMessage.Role, runSize: CGSize,
-      metrics: TranscriptTableTextMetrics, stripLayout: TranscriptCollectionPromptLayout? = nil,
-      mirrored: Bool = false, workedHeight: CGFloat?
+      metrics: TranscriptTableTextMetrics, stripLayout: TranscriptCollectionStripLayout? = nil,
+      mirrored: Bool = false, hasAvatar: Bool = false, workedHeight: CGFloat?
     ) {
+      self.stripLayout = stripLayout
+      let bottom: CGFloat
       switch role {
       case .answer:
         run = CGRect(origin: CGPoint(x: metrics.columnX, y: 0), size: runSize)
-        var bottom = runSize.height
+        strip = stripLayout?.below(run, mirrored: mirrored)
+        var height = strip?.maxY ?? run.maxY
         if let workedHeight {
-          bottom += Theme.Spacing.small
+          height += Theme.Spacing.small
           worked = CGRect(
-            x: metrics.columnX, y: bottom, width: metrics.columnWidth, height: workedHeight)
-          bottom += workedHeight
+            x: metrics.columnX, y: height, width: metrics.columnWidth, height: workedHeight)
+          height += workedHeight
         }
-        content = CGRect(x: metrics.columnX, y: 0, width: metrics.columnWidth, height: bottom)
-        height = (bottom + Theme.Spacing.row).rounded(.up)
+        bottom = height
       case .user:
-        self.stripLayout = stripLayout
         let innerWidth = max(runSize.width, stripLayout?.size.width ?? 0)
         let padding = Theme.Spacing.bubbleHorizontal(hasHinge: metrics.hasHinge)
         let bubbleWidth = innerWidth + 2 * padding
-        let bubbleX =
-          mirrored ? metrics.columnX : metrics.columnX + metrics.columnWidth - bubbleWidth
+        let lane = hasAvatar ? TranscriptTableTextMetrics.avatarLane : 0
+        let right = metrics.columnX + metrics.columnWidth
+        if hasAvatar {
+          let size = lane - Theme.Spacing.small
+          avatar = CGRect(
+            x: mirrored ? metrics.columnX : right - size, y: 0, width: size, height: size)
+        }
+        let bubbleX = mirrored ? metrics.columnX + lane : right - lane - bubbleWidth
         let leading = bubbleX + padding
         let gap = stripLayout.map { $0.size.height + Theme.Spacing.small } ?? 0
         if let stripLayout {
-          promptStrip = CGRect(
+          strip = CGRect(
             x: leading + (mirrored ? innerWidth - stripLayout.size.width : 0),
             y: Theme.Spacing.bubbleVertical, width: stripLayout.size.width,
             height: stripLayout.size.height)
@@ -56,10 +64,10 @@
           size: runSize)
         let bubbleHeight = runSize.height + gap + 2 * Theme.Spacing.bubbleVertical
         bubble = CGRect(x: bubbleX, y: 0, width: bubbleWidth, height: bubbleHeight)
-        content = CGRect(
-          x: metrics.columnX, y: 0, width: metrics.columnWidth, height: bubbleHeight)
-        height = (bubbleHeight + Theme.Spacing.row).rounded(.up)
+        bottom = max(bubbleHeight, avatar?.maxY ?? 0)
       }
+      content = CGRect(x: metrics.columnX, y: 0, width: metrics.columnWidth, height: bottom)
+      height = (bottom + Theme.Spacing.row).rounded(.up)
     }
   }
 #endif

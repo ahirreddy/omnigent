@@ -1,4 +1,4 @@
-import SwiftUI
+import Observation
 
 /// Whether the draft has text. Only what answers Command-Return reads it, so a draft's first
 /// key does not run the conversation's body and rebuild the transcript beneath it.
@@ -41,24 +41,5 @@ struct CommandReturnArbitration {
   var owner: CommandReturnOwner {
     guard let approvableCardID else { return .send }
     return .resolve(canSend: canSend, approvableCardID: approvableCardID)
-  }
-}
-
-/// Tells the conversation's Send and Approve which of them owns Command-Return.
-struct CommandReturnOwnership: ViewModifier {
-  let arbitration: CommandReturnArbitration
-
-  func body(content: Content) -> some View {
-    content.environment(\.commandReturnOwner, arbitration.owner)
-  }
-}
-
-/// The inline card's Approve takes Command-Return while the draft does not own it.
-struct InlineApproveShortcut: ViewModifier {
-  let target: DecisionShortcutTarget?
-  @Environment(\.commandReturnOwner) private var owner
-
-  func body(content: Content) -> some View {
-    content.decisionApproveShortcut(target, on: .inline, owner: owner)
   }
 }

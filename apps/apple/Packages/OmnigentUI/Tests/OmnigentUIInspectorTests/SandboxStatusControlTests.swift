@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -15,10 +15,16 @@
   struct SandboxStatusControlTests {
     private let log = HostLog()
 
-    private func control(_ state: SandboxStatusState) -> OffscreenWindow<AnyView> {
+    private func control(_ state: SandboxStatusState) -> OffscreenWindow<NSView> {
       transcriptScreen(
-        SandboxStatusControl(state: state, actions: SandboxFixture.actions(log))
-          .padding(40),
+        { context in
+          NativeStack(
+            insets: .init(40),
+            views: [
+              SandboxStatusControl(state: state, actions: SandboxFixture.actions(log)).makeView(
+                in: context)
+            ])
+        },
         width: 420, height: 320)
     }
 

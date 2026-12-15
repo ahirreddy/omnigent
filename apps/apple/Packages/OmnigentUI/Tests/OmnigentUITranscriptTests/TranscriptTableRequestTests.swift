@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -48,8 +48,10 @@
       actions: ConversationActions = ConversationActions()
     ) async throws -> (TranscriptScrollDriver, TranscriptTableController) {
       let window = transcriptScreen(
-        TableTranscriptHost(conversation: LiveConversation(state), actions: actions)
-          .environment(surfaces),
+        { context in
+          TableTranscriptHost(conversation: LiveConversation(state), actions: actions).makeView(
+            in: context.setting(\.decisionSurfaces, surfaces))
+        },
         width: Self.width, height: Self.height)
       try await letOpeningEnd(window)
       let driver = TranscriptScrollDriver(screen: window)
@@ -78,8 +80,41 @@
       #expect(surfaces.visibility.approvable == ["card"])
     }
 
+    @Test("Scrolling and typing keep the same inline question editor focused")
+    func inlineQuestionKeepsFocus() async throws {
+      let surfaces = DecisionSurfaces()
+      var actions = ConversationActions()
+      actions.respond = { _, _ in Issue.record("Typing submitted the form") }
+      let (driver, controller) = try await screen(
+        state([form]), surfaces: surfaces, actions: actions)
+      let window = driver.screen
+      defer { window.close() }
+      let card = try #require(controller.realizedCell(at: controller.model.rows.count - 1))
+      let editor = try #require(
+        window.allViews.compactMap { $0 as? NSTextView }.first { $0.isDescendant(of: card) })
+      try #require(window.window.makeFirstResponder(editor))
+      try window.type("a")
+      await window.settleTasks()
+      #expect(window.window.firstResponder === editor)
+      let position = try #require(controller.tableViewport.footer)
+      driver.move(to: driver.offset - 8)
+      await window.settleTasks()
+      #expect(controller.tableViewport.footer != position)
+      #expect(surfaces.visibility.onScreen == [form.id])
+      #expect(window.window.firstResponder === editor)
+      // A conversation refresh republishes the environment even when the form is unchanged.
+      let values = try #require(controller.environment.values)
+      controller.environment.values = values
+      await window.settleTasks()
+      #expect(window.window.firstResponder === editor)
+      try window.type("b")
+      await window.settleTasks()
+      #expect(editor.string == "ab")
+      #expect(window.window.firstResponder === editor)
+    }
+
     /// Presses Tab, or Shift-Tab, as the keyboard does; returns the view that then has it.
-    private func tab(_ window: OffscreenWindow<AnyView>, backward: Bool = false) throws -> NSView? {
+    private func tab(_ window: OffscreenWindow<NSView>, backward: Bool = false) throws -> NSView? {
       try window.press(
         keyCode: 48, characters: backward ? "\u{19}" : "\t", modifiers: backward ? .shift : [])
       return window.activeWindow.firstResponder as? NSView

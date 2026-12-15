@@ -1,5 +1,5 @@
+import CoreFoundation
 import Foundation
-import SwiftUI
 
 /// A tool call's input or result as the web's Fields view shows it: a JSON object's keys
 /// beside their values, short text inline, anything else as code.
@@ -85,76 +85,5 @@ nonisolated enum ToolFieldOutput: Equatable {
     } else {
       self = .code(output)
     }
-  }
-}
-
-/// The labeled values of an input or result.
-struct ToolFieldsGrid: View {
-  let fields: [ToolField]
-
-  var body: some View {
-    Grid(alignment: .topLeading, horizontalSpacing: Theme.Spacing.medium, verticalSpacing: 6) {
-      ForEach(fields) { field in
-        GridRow {
-          Text(field.key)
-            .font(.caption.monospaced())
-            .foregroundStyle(.secondary)
-            .gridColumnAlignment(.leading)
-          value(field.value)
-        }
-      }
-    }
-  }
-
-  @ViewBuilder private func value(_ value: ToolFieldValue) -> some View {
-    switch value {
-    case .scalar(let text):
-      Text(verbatim: text.isEmpty ? "\u{201C}\u{201D}" : text)
-        .font(.callout)
-        .textSelection(.enabled)
-        .fixedSize(horizontal: false, vertical: true)
-    case .empty:
-      Text("null").font(.callout.monospaced()).foregroundStyle(.secondary)
-    case .fields(let fields):
-      Self(fields: fields)
-    case .code(let code):
-      CodeBlockView(code: code, language: "json", maxLines: 12)
-    }
-  }
-}
-
-/// A tool call's input and result as fields, the web's default view, with Raw beside it.
-struct ToolFieldsBody: View {
-  let input: [ToolField]
-  let output: String?
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      if !input.isEmpty {
-        label("Input")
-        ToolFieldsGrid(fields: input)
-      }
-      if let output {
-        label("Result")
-        result(output)
-      }
-    }
-    .frame(maxWidth: .infinity, alignment: .leading)
-  }
-
-  @ViewBuilder private func result(_ output: String) -> some View {
-    switch ToolFieldOutput(output) {
-    case .grid(let fields): ToolFieldsGrid(fields: fields)
-    case .empty: Text("No output").font(.callout).foregroundStyle(.secondary)
-    case .text(let text): Text(verbatim: text).font(.callout).textSelection(.enabled)
-    case .code(let code): CodeBlockView(code: code, language: nil, maxLines: 30)
-    }
-  }
-
-  private func label(_ title: String) -> some View {
-    Text(title)
-      .font(.caption.weight(.semibold))
-      .foregroundStyle(.secondary)
-      .textCase(.uppercase)
   }
 }

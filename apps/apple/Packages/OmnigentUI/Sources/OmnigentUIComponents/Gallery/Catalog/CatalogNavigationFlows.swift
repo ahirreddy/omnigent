@@ -1,4 +1,10 @@
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Flows between surfaces: Inbox triage, the command palette and tabs.
 enum NavigationFlowCatalog {
@@ -8,19 +14,19 @@ enum NavigationFlowCatalog {
         .inbox, "triage", "Inbox Triage",
         summary: "Work through requests with J, K and E without opening each session.",
         systemImage: "tray.full", keywords: ["j k e", "keyboard", "triage"],
-        script: triage, live: { _ in AnyView(NavigationStack { InboxTriagePlayground() }) }),
+        script: triage, live: { InboxTriagePlayground().makeView(in: $0.environment) }),
       .flow(
         .palette, "palette-jump", "Command-K to a Session",
         summary: "Open the palette, filter, and jump straight to another session.",
         systemImage: "command", keywords: ["cmd k", "jump", "search"],
         script: paletteJump,
-        live: { context in AnyView(CatalogScenarioPage(.palette, context: context)) }),
+        live: { context in CatalogScenarioPage(.palette, context: context).makeView() }),
       .flow(
         .tabs, "tabs", "Tabs: Open, Close, Reopen",
         summary: "Open a terminal, a browser and a side chat in tabs, close one and reopen it.",
         systemImage: "square.on.square", canvas: .largeScreen,
         keywords: ["terminal", "browser", "side chat", "reopen"],
-        script: tabs, live: { _ in AnyView(TabsPlayground()) }),
+        script: tabs, live: { TabsPlayground().makeView(in: $0.environment) }),
     ]
   }
 
@@ -56,7 +62,8 @@ enum NavigationFlowCatalog {
           state.items[0].phase = .failed(message: "The host is offline. Reconnect and try again.")
         },
       ],
-      render: { state, _ in AnyView(TriageFlowScreen(state: state)) })
+      render: { state, context in TriageFlowScreen(state: state).makeView(in: context.environment) }
+    )
   }
 
   // MARK: Palette
@@ -80,7 +87,9 @@ enum NavigationFlowCatalog {
           model.jump(to: "sess_a2")
         },
       ],
-      render: { model, context in AnyView(PaletteFlowScreen(model: model, screen: context.screen)) }
+      render: { model, context in
+        PaletteFlowScreen(model: model, screen: context.screen).makeView(in: context.environment)
+      }
     )
   }
 
@@ -125,7 +134,8 @@ enum NavigationFlowCatalog {
         },
       ],
       render: { model, context in
-        AnyView(CatalogTabsShell(model: model.wrappedValue, screen: context.screen))
+        CatalogTabsShell(model: model.wrappedValue, screen: context.screen).makeView(
+          in: context.environment)
       })
   }
 }
@@ -140,12 +150,12 @@ enum TriageSteps {
   }
 }
 
-private struct TriageFlowScreen: View {
-  @Binding var state: InboxViewState
+private struct TriageFlowScreen {
+  @NativeValue var state: InboxViewState
 
-  var body: some View {
-    NavigationStack {
-      InboxView(
+  func makeView(in context: NativeViewContext) -> NativeView {
+    CatalogRegion { mounted in
+      let page = InboxView(
         state: state,
         actions: InboxActions(
           open: { _ in },
@@ -159,6 +169,11 @@ private struct TriageFlowScreen: View {
               TriageSteps.respond(&state, at: index, response)
             }
           }))
+      if let mounted {
+        page.update(mounted, in: context)
+        return mounted
+      }
+      return page.makeView(in: context)
     }
   }
 }
@@ -204,24 +219,23 @@ struct PaletteFlowModel {
   }
 }
 
-private struct PaletteFlowScreen: View {
-  @Binding var model: PaletteFlowModel
+private struct PaletteFlowScreen {
+  @NativeValue var model: PaletteFlowModel
   let screen: CatalogScreen
 
-  var body: some View {
-    CatalogShell(model: model.page, screen: screen)
-      .overlay {
-        if model.isOpen {
-          let results = model.results
-          CatalogSheetOverlay {
-            CommandPalette(state: results.state, commands: results.commands) { target in
-              if case .session(let id) = target { model.jump(to: id) }
-            }
-            .frame(maxWidth: 640, maxHeight: 540)
-            .background(.regularMaterial)
-          }
-        }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    ObservedContent {
+      let page = CatalogShell(model: model.page, screen: screen).makeView(in: context)
+      guard model.isOpen else { return page }
+      let results = model.results
+      let palette = CommandPalette(
+        state: results.state, commands: results.commands, context: context
+      ) { target in
+        if case .session(let id) = target { model.jump(to: id) }
       }
+      return CatalogSheetOverlay(
+        page: page, sheet: palette, size: .init(width: 640, height: 540), in: context)
+    }
   }
 }
 
@@ -237,121 +251,108 @@ extension TabSamples {
 
 /// The shell with its tab strip drawn in place of the titlebar (a nested canvas has no window
 /// toolbar), and the selected tab's content.
-struct CatalogTabsShell: View {
-  @Bindable var model: TabsPlaygroundModel
-  let screen: CatalogScreen
-  @State private var selection: SidebarDestination?
-  @State private var search = ""
-
-  var body: some View {
-    HStack(spacing: 0) {
-      if screen.showsSidebar {
-        NavigationStack {
-          SidebarView(
-            state: PreviewData.sidebar, selection: $selection, searchText: $search,
-            actions: CatalogActions.sidebar)
-        }
-        .frame(width: 272)
-        Divider()
-      }
-      VStack(spacing: 0) {
-        TabStrip(state: model.state, actions: model.actions)
-          .padding(.horizontal, Theme.Spacing.small)
-          .frame(height: 44)
-          .background(.bar)
-        Divider()
-        CatalogTabContent(model: model)
-      }
-    }
-    .onChange(of: selection) { _, destination in
-      if case .session(let id) = destination { model.openChat(id) }
-    }
-  }
-}
-
-/// The selected tab's content, built from the public tab surfaces.
-private struct CatalogTabContent: View {
+struct CatalogTabsShell {
   let model: TabsPlaygroundModel
-  @Environment(\.remoteBrowserPreview) private var remoteBrowser
+  let screen: CatalogScreen
 
-  var body: some View {
-    if let tab = model.state.selected {
-      Group {
-        switch tab.kind {
-        case .chat:
-          GalleryConversation(
-            state: PreviewData.shellConversation, composer: PreviewData.sessionComposer)
-        case .terminal, .agentTerminal:
-          TerminalSample(title: tab.title)
-        case .sideChat:
-          SideChatTabView(
-            state: SideChatTabState(
-              phase: TabSamples.sideChatLoaded,
-              sessionTitle: "Refactor token refresh and add tests"),
-            openConversation: { model.openChat(PreviewData.sessionID) })
-        case .browser, .agentBrowser:
-          BrowserSample(tab: tab)
-        case .remoteBrowser:
-          if let remoteBrowser { remoteBrowser } else { BrowserSample(tab: tab) }
-        case .pullRequest, .newTab, .newSession, .inbox, .canvas, .automations, .workflows, .usage,
-          .project,
-          .grid,
-          .extensionPage:
-          NewTabPage(
-            state: TabsPlaygroundModel.newTabState,
-            actions: NewTabPageActions(
-              newSideChat: { model.replaceSelected(.sideChat, "Side chat 1") },
-              newTerminal: { name in model.replaceSelected(.terminal, name ?? "zsh") },
-              openBrowser: { model.replaceSelected(.browser, "Omnigent Docs") }))
-        }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let shell = NativeStack(.horizontal, alignment: .fill)
+    if screen.showsSidebar {
+      let current = NativeValue<SidebarDestination?>.local(nil)
+      let selection = NativeValue(
+        get: { current.value },
+        set: { destination in
+          current.value = destination
+          if case .session(let id) = destination { model.openChat(id) }
+        })
+      let sidebar = SidebarView(
+        state: PreviewData.sidebar, selection: selection,
+        searchText: .local(""), actions: CatalogActions.sidebar)
+      shell.append(sidebar.makeView(in: context), fixed: 272)
+      shell.append(contentDivider(vertical: true))
+    }
+    let page = NativeStack()
+    let tabs = CatalogRegion { mounted in
+      let strip = TabStrip(state: model.state, actions: model.actions)
+      if let mounted {
+        strip.update(mounted, in: context)
+        return mounted
       }
-      .id(tab.id)
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
-    } else {
-      NewTabPage(state: NewTabPageState(), actions: CatalogActions.newTab)
+      return strip.makeView(in: context)
+    }
+    let row = NativeStack(insets: .init(horizontal: Theme.Spacing.small, vertical: 0))
+    row.backdrop = ThemeBackdrop(.card(tint: .surface), in: context, radius: 0)
+    row.append(tabs, share: 1)
+    page.append(row, fixed: 44)
+    page.append(contentDivider())
+    let selected = ObservedContent(
+      reading: { model.state.selected },
+      render: { item in
+        if let item { return content(for: item, in: context) }
+        return NewTabPage(state: NewTabPageState(), actions: CatalogActions.newTab).makeView(
+          in: context)
+      })
+    page.append(selected, share: 1)
+    shell.append(page, share: 1)
+    return shell
+  }
+
+  private func content(for tab: TabItemState, in context: NativeViewContext) -> NativeView {
+    switch tab.kind {
+    case .chat:
+      return GalleryConversation(
+        state: PreviewData.shellConversation, composer: PreviewData.sessionComposer
+      ).makeView(in: context)
+    case .terminal, .agentTerminal:
+      return terminal(tab.title, in: context)
+    case .sideChat:
+      let page = SideChatTabView(
+        state: SideChatTabState(
+          phase: TabSamples.sideChatLoaded, sessionTitle: "Refactor token refresh and add tests"),
+        openConversation: { model.openChat(PreviewData.sessionID) })
+      return page.makeView(in: context)
+    case .browser, .agentBrowser:
+      return browser(tab, in: context)
+    case .remoteBrowser:
+      return context.remoteBrowserPreview?() ?? browser(tab, in: context)
+    case .pullRequest, .newTab, .newSession, .inbox, .canvas, .automations, .workflows, .usage,
+      .project, .grid, .extensionPage:
+      let actions = NewTabPageActions(
+        newSideChat: { model.replaceSelected(.sideChat, "Side chat 1") },
+        newTerminal: { name in model.replaceSelected(.terminal, name ?? "zsh") },
+        openBrowser: { model.replaceSelected(.browser, "Omnigent Docs") })
+      return NewTabPage(state: TabsPlaygroundModel.newTabState, actions: actions).makeView(
+        in: context)
     }
   }
-}
 
-private struct TerminalSample: View {
-  let title: String
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 2) {
-      ForEach(
-        [
-          "~/src/omnigent/client-core main", "$ cargo test -p omnigent-core",
-          "running 214 tests", "test refresh::expiry ... ok", "$ \u{2588}",
-        ], id: \.self
-      ) { Text(verbatim: $0) }
-      Spacer(minLength: 0)
+  private func terminal(_ title: String, in context: NativeViewContext) -> NativeView {
+    let stack = NativeStack(spacing: 2, insets: .init(Theme.Spacing.large))
+    let font = NativeFont.monospacedSystemFont(
+      ofSize: context.font(.callout).pointSize, weight: .regular)
+    for line in [
+      "~/src/omnigent/client-core main", "$ cargo test -p omnigent-core",
+      "running 214 tests", "test refresh::expiry ... ok", "$ \u{2588}",
+    ] {
+      stack.append(contentLabel(line, font: font, color: .white))
     }
-    .font(.system(.callout, design: .monospaced))
-    .padding(Theme.Spacing.large)
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    .background(Color(white: 0.04))
-    .environment(\.colorScheme, .dark)
-    .accessibilityLabel("Terminal \(title)")
+    stack.catalogLayer.backgroundColor = NativeColor(white: 0.04, alpha: 1).cgColor
+    stack.describeContent("Terminal \(title)")
+    return stack
   }
-}
 
-private struct BrowserSample: View {
-  let tab: TabItemState
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
-      Text(tab.link?.absoluteString ?? "https://omnigent.ai/docs")
-        .font(.callout).foregroundStyle(.secondary)
-        .padding(.horizontal, Theme.Spacing.small)
-        .padding(.vertical, Theme.Spacing.extraSmall)
-        .background(ThemeColor.hover, in: Capsule())
-      Text(tab.title).font(.largeTitle.weight(.semibold))
-      Text("Omnigent runs coding agents on your servers and keeps you in the loop.")
-        .foregroundStyle(.secondary)
-      Spacer()
-    }
-    .padding(Theme.Spacing.section)
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    .background(.background)
+  private func browser(_ tab: TabItemState, in context: NativeViewContext) -> NativeView {
+    let address = NativeStack(
+      insets: .init(horizontal: 8, vertical: 4),
+      views: [context.formDetail(tab.link?.absoluteString ?? "https://omnigent.ai/docs")])
+    address.backdrop = ThemeBackdrop(.card(tint: .hover), in: context, radius: 16)
+    return NativeStack(
+      spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.section),
+      views: [
+        address, contentLabel(tab.title, font: context.font(.largeTitle, weight: .semibold)),
+        contentLabel(
+          "Omnigent runs coding agents on your servers and keeps you in the loop.",
+          font: context.font(.body), color: .secondaryText),
+      ])
   }
 }

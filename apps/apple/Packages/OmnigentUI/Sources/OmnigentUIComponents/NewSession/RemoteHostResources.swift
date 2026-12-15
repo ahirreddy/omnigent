@@ -1,5 +1,11 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 extension RemoteHostInventory {
   /// One live resource gauge. CPU is a percentage. Other values are bytes.
@@ -28,40 +34,43 @@ extension RemoteHostInventory {
   }
 }
 
-struct RemoteHostResources: View {
+struct RemoteHostResources {
   let name: String
   let read: @Sendable (String) async throws -> [RemoteHostInventory.Resource]
-  @State private var expanded = false
-  @State private var values: [RemoteHostInventory.Resource] = []
-  @State private var error: String?
 
-  var body: some View {
-    DisclosureGroup("Resources", isExpanded: $expanded) {
-      VStack(alignment: .leading, spacing: 4) {
-        if let error { Text(error).foregroundStyle(.secondary) }
-        if values.isEmpty && error == nil { ProgressView().controlSize(.small) }
-        ForEach(values) { resource in
-          LabeledContent(resource.id, value: resource.display)
-          if resource.total > 0 {
-            ProgressView(value: min(max(resource.used / resource.total, 0), 1))
+  func makeView(in context: NativeViewContext) -> NativeView {
+    contentDisclosure("Resources", expanded: .local(false), in: context) {
+      ContentLoad(LoadingCaptionView(title: "Reading resources…")) { present in
+        while !Task.isCancelled {
+          do {
+            let resources = try await read(name)
+            guard !Task.isCancelled else { return }
+            let stack = NativeStack(.vertical, spacing: Theme.Spacing.extraSmall)
+            for resource in resources {
+              stack.append(
+                ContentPair(context.formDetail(resource.id), context.formDetail(resource.display)))
+              if resource.total > 0 {
+                let fraction = min(max(resource.used / resource.total, 0), 1)
+                #if os(macOS)
+                  let progress = NSProgressIndicator()
+                  progress.isIndeterminate = false
+                  progress.minValue = 0
+                  progress.maxValue = 1
+                  progress.doubleValue = fraction
+                #else
+                  let progress = UIProgressView()
+                  progress.progress = Float(fraction)
+                #endif
+                progress.describeContent(resource.id)
+                stack.append(progress)
+              }
+            }
+            present(stack)
+          } catch {
+            if !Task.isCancelled { present(context.formDetail(error.localizedDescription)) }
           }
+          do { try await Task.sleep(for: .seconds(10)) } catch { return }
         }
-      }
-      .font(.caption)
-    }
-    .task(id: expanded) {
-      guard expanded else { return }
-      while !Task.isCancelled {
-        do {
-          let result = try await read(name)
-          guard !Task.isCancelled else { return }
-          values = result
-          error = nil
-        } catch {
-          guard !Task.isCancelled else { return }
-          self.error = error.localizedDescription
-        }
-        do { try await Task.sleep(for: .seconds(10)) } catch { return }
       }
     }
   }

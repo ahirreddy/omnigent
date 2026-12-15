@@ -1,15 +1,19 @@
-#if os(macOS)
-  import AppKit
-  import SwiftUI
+#if os(macOS) || os(iOS)
+  import OmnigentPlatform
+  import Foundation
 
-  struct MacSidebarHeadingSource {
+  #if os(macOS)
+    typealias MacSidebarHeadingSource = SidebarHeadingSource
+  #endif
+
+  struct SidebarHeadingSource {
     struct Control {
       let id: String
       let title: String
       let symbol: String
       var hint: String?
       var press: (() -> Void)?
-      var menu: ((Locale) -> NSMenu)?
+      var menu: ((Locale) -> SidebarHeadingMenu)?
     }
 
     let title: String
@@ -19,7 +23,7 @@
     var marker: SidebarHiddenMarker?
     var drop: ((SidebarDragItem) -> Bool)?
 
-    init(title: String, expansion: Binding<Bool>) {
+    init(title: String, expansion: NativeValue<Bool>) {
       self.title = title
       expanded = expansion.wrappedValue
       toggle = { expansion.wrappedValue.toggle() }
@@ -32,17 +36,11 @@
     }
   }
 
-  extension MacSidebarTable.Row {
-    init(id: MacSidebarTable.RowID, heading: @escaping @MainActor () -> MacSidebarHeadingSource) {
-      self.init(id: id, heading: heading, content: { AnyView(EmptyView()) })
-    }
-  }
-
   extension SidebarView {
-    func heading(_ section: SidebarSections.Section, expanded: Binding<Bool>)
-      -> MacSidebarHeadingSource
+    func heading(_ section: SidebarSections.Section, expanded: NativeValue<Bool>)
+      -> SidebarHeadingSource
     {
-      var source = MacSidebarHeadingSource(title: section.title, expansion: expanded)
+      var source = SidebarHeadingSource(title: section.title, expansion: expanded)
       if !source.expanded { source.marker = sectionMarker(section) }
       if !isBulkSelecting, let target = dropHandler.sectionTarget(section) {
         source.drop = { dropHandler.drop($0, on: target) }
@@ -57,25 +55,29 @@
                 locale: locale)
             }))
       }
-      if section.isProjects, !isBulkSelecting {
-        if actions.createProject != nil {
-          source.controls.append(
-            .init(
-              id: "sidebar-new-project", title: "New project",
-              symbol: "plus", press: { paletteControls.beginNewProject() }))
-        }
-        if !state.projects.isEmpty {
-          source.controls.append(
-            .init(
-              id: "project-list-actions", title: "Project list actions",
-              symbol: "ellipsis", menu: { paletteControls.projectsMenu.sectionMenu(locale: $0) }))
-        }
-      }
+      if section.isProjects, !isBulkSelecting { source.controls += projectHeadingControls }
       if section.showsDisplayMenu { addSessionControls(to: &source) }
       return source
     }
 
-    private func addSessionControls(to source: inout MacSidebarHeadingSource) {
+    var projectHeadingControls: [SidebarHeadingSource.Control] {
+      var controls: [SidebarHeadingSource.Control] = []
+      if actions.createProject != nil {
+        controls.append(
+          .init(
+            id: "sidebar-new-project", title: "New project",
+            symbol: "plus", press: { paletteControls.beginNewProject() }))
+      }
+      if !state.projects.isEmpty {
+        controls.append(
+          .init(
+            id: "project-list-actions", title: "Project list actions",
+            symbol: "ellipsis", menu: { paletteControls.projectsMenu.sectionMenu(locale: $0) }))
+      }
+      return controls
+    }
+
+    private func addSessionControls(to source: inout SidebarHeadingSource) {
       if !isBulkSelecting {
         if let new = actions.sessions.newSession {
           source.controls.append(

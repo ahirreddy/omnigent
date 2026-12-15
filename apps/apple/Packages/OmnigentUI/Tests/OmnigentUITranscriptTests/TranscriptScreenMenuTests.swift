@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -12,43 +12,6 @@
   @MainActor
   private final class ToolbarItemsBox {
     var items: ConversationToolbarItems?
-  }
-
-  private struct MenuScreenHost: View {
-    let state: ConversationViewState
-    let actions: ConversationActions
-    let extras: ConversationExtras
-    let box: ToolbarItemsBox
-    @State private var mode = SessionViewMode.chat
-    @State private var showsInspector = false
-    @State private var draft = ""
-    @State private var fork: ForkViewState?
-
-    init(
-      state: ConversationViewState, actions: ConversationActions, extras: ConversationExtras,
-      box: ToolbarItemsBox, fork: ForkViewState? = nil
-    ) {
-      self.state = state
-      self.actions = actions
-      self.extras = extras
-      self.box = box
-      _fork = State(initialValue: fork)
-    }
-
-    var body: some View {
-      ConversationScreen(
-        state: state, composer: ComposerViewState(), draft: ComposerDraft($draft),
-        showsInspector: $showsInspector, mode: $mode, fork: $fork, actions: actions,
-        composerActions: ComposerActions(send: {}), extras: extras
-      ) {
-        Text("terminal")
-      }
-      .hostsConversationToolbar()
-      .backgroundPreferenceValue(ConversationToolbarKey.self) { items in
-        box.items = items
-        return Color.clear
-      }
-    }
   }
 
   @Suite("Conversation title menu", .serialized)
@@ -74,18 +37,28 @@
       _ state: ConversationViewState, actions: ConversationActions = ConversationActions(),
       extras: ConversationExtras = ConversationExtras(), fork: ForkViewState? = nil,
       layout: LayoutWidth = .regular
-    ) async throws -> OffscreenWindow<AnyView> {
+    ) async throws -> OffscreenWindow<NSView> {
       let window = transcriptScreen(
-        MenuScreenHost(state: state, actions: actions, extras: extras, box: box, fork: fork),
+        { context in
+          var values = context
+          values.publishConversationToolbar = { [weak box] in box?.items = $0 }
+          return ConversationScreen(
+            state: state, composer: ComposerViewState(), draft: ComposerDraft(.local("")),
+            showsInspector: .local(false), mode: .local(.chat), fork: .local(fork),
+            actions: actions,
+            composerActions: ComposerActions(send: {}), extras: extras
+          ) { _ in NSTextField(labelWithString: "terminal") }.makeView(in: values)
+        },
         width: 900, height: 600, layout: layout)
       try await letTasksRun(window, milliseconds: 150)
       return window
     }
 
-    /// The title menu's items as plain buttons, drawn in a window of their own.
-    private func titleMenu() throws -> OffscreenWindow<AnyView> {
+    private func titleMenu() throws -> NSMenu {
       let items = try #require(box.items)
-      return transcriptScreen(VStack { items.titleMenu }, height: 600)
+      let menu = NSMenu(title: "Session")
+      MacTabMenu.append(items.titleMenu(), to: menu)
+      return menu
     }
 
     @Test("Without a summary the menu copies the session's id")
@@ -93,9 +66,8 @@
       let window = try await screen(conversation())
       defer { window.close() }
       let menu = try titleMenu()
-      defer { menu.close() }
-      #expect(try menu.shows("Copy Session ID"))
-      try menu.clickControl(at: 0)
+      #expect(menuTitles(menu).contains("Copy Session ID"))
+      try window.choose("Copy Session ID", in: menu)
       #expect(copiedText() == TranscriptFixture.header.id)
     }
 
@@ -106,8 +78,7 @@
         conversation(), extras: ConversationExtras(exportTranscript: { log.add("export") }))
       defer { window.close() }
       let menu = try titleMenu()
-      defer { menu.close() }
-      try menu.clickControl(at: 1)
+      try window.choose("Export…", in: menu)
       #expect(log.entries == ["export"])
     }
 
@@ -124,11 +95,10 @@
           menuContext: SessionMenuContext(createdBy: CreatingSession(id: "boss", title: "Boss"))))
       defer { window.close() }
       let menu = try titleMenu()
-      defer { menu.close() }
-      #expect(try menu.shows("Go to Parent Session"))
-      #expect(try menu.shows("Go to Creating Session"))
-      try menu.clickControl(at: 1)
-      try menu.clickControl(at: 2)
+      #expect(menuTitles(menu).contains("Go to Parent Session"))
+      #expect(menuTitles(menu).contains("Go to Creating Session"))
+      try window.choose("Go to Parent Session", in: menu)
+      try window.choose("Go to Creating Session", in: menu)
       #expect(log.entries == ["open parent", "open boss"])
     }
 
@@ -138,11 +108,9 @@
         header: TranscriptFixture.header, rows: [TranscriptFixture.answer("a")], terminal: .ready)
       let window = try await screen(state, layout: .compact)
       defer { window.close() }
-      let items = try #require(box.items)
-      let menu = transcriptScreen(VStack { items.titleMenu }, height: 600, layout: .compact)
-      defer { menu.close() }
-      #expect(try menu.shows("Terminal"))
-      #expect(try menu.shows("Files"))
+      let menu = try titleMenu()
+      #expect(menuTitles(menu).contains("Terminal"))
+      #expect(menuTitles(menu).contains("Files"))
     }
 
     @Test("Choosing a panel in a compact window's menu leaves any open document for it")
@@ -151,16 +119,13 @@
       var extras = ConversationExtras()
       extras.slots.documents = InspectorDocuments(
         tabs: [], selected: nil, select: { _ in }, close: { _ in },
-        showPanel: { log.add("show panel") }, content: AnyView(EmptyView()))
+        showPanel: { log.add("show panel") }, content: NSView())
       let state = ConversationViewState(
         header: TranscriptFixture.header, rows: [TranscriptFixture.answer("a")], terminal: .ready)
       let window = try await screen(state, extras: extras, layout: .compact)
       defer { window.close() }
-      let items = try #require(box.items)
-      let menu = transcriptScreen(VStack { items.titleMenu }, height: 600, layout: .compact)
-      defer { menu.close() }
-      // The view picker and Copy Session ID come first; the panels follow.
-      try menu.clickControl(at: 3)
+      let menu = try titleMenu()
+      try window.choose("Files", in: menu)
       try await letTasksRun(window)
       #expect(log.entries == ["show panel"])
     }
@@ -174,15 +139,15 @@
         conversation(summary: summary), extras: ConversationExtras(sessionActions: sessionActions))
       defer { window.close() }
       let menu = try titleMenu()
-      defer { menu.close() }
-      #expect(try menu.shows("Rename\u{2026}"))
-      try menu.clickControl(at: 0)
+      #expect(menuTitles(menu).contains("Rename\u{2026}"))
+      try window.choose("Rename…", in: menu)
       try await letTasksRun(window)
       #expect(log.entries == ["rename session-1 to A session"])
     }
 
     @Test("The session menu's Delete confirms first, then deletes")
     func deleteFromMenu() async throws {
+      SystemSideEffects.answer(alert: .alertSecondButtonReturn)
       var sessionActions = SessionListActions()
       let log = self.log
       sessionActions.delete = { log.add("delete \($0.id)") }
@@ -190,8 +155,7 @@
         conversation(summary: summary), extras: ConversationExtras(sessionActions: sessionActions))
       defer { window.close() }
       let menu = try titleMenu()
-      defer { menu.close() }
-      try menu.clickControl(at: 0)
+      try window.choose("Delete…", in: menu)
       try await letTasksRun(window)
       #expect(log.entries == ["delete session-1"])
     }
@@ -207,8 +171,7 @@
           sessionActions: sessionActions, menuContext: SessionMenuContext(branch: "feature/x")))
       defer { window.close() }
       let menu = try titleMenu()
-      defer { menu.close() }
-      try menu.clickControl(at: 0)
+      try window.choose("Delete…", in: menu)
       try await letTasksRun(window)
       #expect(window.window.attachedSheet != nil)
       #expect(try window.shows("feature/x"))
@@ -216,6 +179,7 @@
 
     @Test("A shared session is left, not deleted")
     func leaveFromMenu() async throws {
+      SystemSideEffects.answer(alert: .alertSecondButtonReturn)
       var sessionActions = SessionListActions()
       let log = self.log
       sessionActions.leave = { log.add("leave \($0.id)") }
@@ -225,8 +189,7 @@
           sessionActions: sessionActions, menuContext: SessionMenuContext(isShared: true)))
       defer { window.close() }
       let menu = try titleMenu()
-      defer { menu.close() }
-      try menu.clickControl(at: 0)
+      try window.choose("Leave session…", in: menu)
       try await letTasksRun(window)
       #expect(log.entries == ["leave session-1"])
     }
@@ -267,10 +230,10 @@
       let window = try await screen(state, layout: .compact)
       defer { window.close() }
       let items = try #require(box.items)
-      // The items in a real menu, as the title menu holds them.
       let menu = transcriptScreen(
-        Menu("Title") { items.titleMenu }.frame(width: 200, height: 40), width: 200, height: 40,
-        layout: .compact)
+        { context in
+          SessionActionsButton(actions: items.titleMenu).makeView(in: context)
+        }, width: 200, height: 40, layout: .compact)
       defer { menu.close() }
       #expect(try !window.shows("terminal"))
       try menu.choose("Terminal", in: try menu.openMenu(control: 0))
@@ -295,10 +258,9 @@
         let window = try await screen(conversation(summary: summary), extras: extras)
         defer { window.close() }
         let menu = try titleMenu()
-        defer { menu.close() }
-        #expect(try menu.shows("Pin") == offers, "\(summary.id)")
-        #expect(try menu.shows("Add to project") == offers, "\(summary.id)")
-        #expect(try menu.shows("Copy Session ID"), "\(summary.id)")
+        #expect(menuTitles(menu).contains("Pin") == offers, "\(summary.id)")
+        #expect(menuTitles(menu).contains("Add to project") == offers, "\(summary.id)")
+        #expect(menuTitles(menu).contains("Copy Session ID"), "\(summary.id)")
       }
     }
   }

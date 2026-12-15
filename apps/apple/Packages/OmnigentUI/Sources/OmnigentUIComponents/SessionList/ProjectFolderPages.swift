@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 /// The paging of one folder: its members are read from the server a page at a time (the web's
 /// `?project=` read), and listed ten more per Show more, or all of them.
@@ -71,35 +71,5 @@ extension ProjectFolder {
     SidebarProjectMore(
       projectID: project.id, title: moreTitle, isWaiting: isWaitingForMore,
       marker: moreMarker, more: pages.showMore)
-  }
-
-  @ViewBuilder var showMore: some View {
-    #if os(iOS)
-      MobileProjectActivity(projectID: project.id, hidden: moreMarker, more: nativeMore)
-        .frame(maxWidth: .infinity, minHeight: rowHeight)
-    #else
-      // Keep the whole row clickable.
-      let reach = rowHeight / 2
-      Button(action: pages.showMore) {
-        HStack {
-          Text(moreTitle)
-          Spacer(minLength: 4)
-          // Drawn only: the button takes its clicks and says its state.
-          moreMarker?.inButton()
-        }
-        .padding(.leading, SessionFamilyMetrics.folderNoteIndent)
-        .padding(.vertical, reach)
-        .contentShape(Rectangle())
-      }
-      .padding(.vertical, -reach)
-      .help(moreMarker?.help ?? "")
-      .buttonStyle(.borderless)
-      .foregroundStyle(.secondary)
-      .disabled(isWaitingForMore)
-      .accessibilityLabel(
-        [moreTitle, moreMarker?.accessibilityText].compactMap(\.self).joined(separator: ", ")
-      )
-      .accessibilityIdentifier("project-show-more-\(project.id)")
-    #endif
   }
 }

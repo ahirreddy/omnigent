@@ -1,6 +1,12 @@
 public import Foundation
 public import Observation
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// The web's Custom theme (`lib/customTheme.ts`): accent and background tint per mode, contrast
 /// and translucent sidebars, based on a preset. Encoded exactly as the web stores it under
@@ -64,11 +70,12 @@ nonisolated public struct CustomTheme: Codable, Hashable, Sendable {
     return OmnigentTheme(
       id: "custom", name: "Custom", blurb: "Your accent, background and contrast.",
       light: ThemePalette(
-        accent: lightAccent, link: base.light.link, selection: lightAccent.opacity(0.12),
+        accent: lightAccent, link: base.light.link, selection: lightAccent.applyingOpacity(0.12),
         canvas: lightBackground.color,
         sidebarTint: translucentSidebar ? nil : RGB.mix(lightBackground, lightCard, 0.42).color),
       dark: ThemePalette(
-        accent: darkAccentColor, link: base.dark.link, selection: darkAccentColor.opacity(0.18),
+        accent: darkAccentColor, link: base.dark.link,
+        selection: darkAccentColor.applyingOpacity(0.18),
         canvas: darkBackground.color, canvasGlow: true,
         sidebarTint: translucentSidebar ? nil : RGB.mix(darkBackground, darkCard, 0.34).color))
   }
@@ -103,7 +110,9 @@ nonisolated struct RGB: Hashable {
       blue: (first.blue * (1 - weight) + second.blue * weight).rounded())
   }
 
-  var color: Color { Color(.sRGB, red: red / 255, green: green / 255, blue: blue / 255) }
+  var color: NativeColor {
+    NativeColor(red: red / 255, green: green / 255, blue: blue / 255, alpha: 1)
+  }
 }
 
 /// The terminal color scheme: the web's `omnigent:terminal-theme`.

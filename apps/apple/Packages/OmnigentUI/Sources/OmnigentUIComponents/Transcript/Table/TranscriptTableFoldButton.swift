@@ -1,6 +1,5 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
   /// A fold's title and chevron as a plain button, as ``WorkedFold`` draws its own: a hover
   /// highlight, a click toggles it, and accessibility sees a button named by the fold's size
@@ -15,8 +14,7 @@
     private var hoverColor: NSColor?
     private var size: CGFloat = 0
 
-    /// An `NSTextField` draws its text this far inside its frame; SwiftUI's text starts at its
-    /// frame's edge.
+    /// The inset between the field's frame and the first glyph.
     static let labelInset: CGFloat = 2
 
     var isExpanded = false {
@@ -71,44 +69,41 @@
       needsLayout = true
     }
 
-    /// The chevron, at the caption's size and semibold, as SwiftUI sets the fold's symbol.
+    /// The chevron uses the semibold caption size.
     static let chevronImage: NSImage? = {
       let size = NSFont.preferredFont(forTextStyle: .caption2).pointSize
       return NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
         .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: size, weight: .semibold))
     }()
 
-    /// The title's width and height, as SwiftUI sets the text.
-    private var titleSize: CGSize {
-      let font = title.font ?? .systemFont(ofSize: size)
-      let width = title.attributedStringValue.size().width.rounded(.up)
-      return CGSize(
-        width: width, height: (font.ascender - font.descender + font.leading).rounded(.up))
+    static func controlHeight(font: NSFont) -> CGFloat {
+      let text = (font.ascender - font.descender + font.leading).rounded(.up)
+      let content = max(text, chevronImage?.size.height ?? 0)
+      return max(Theme.Control.target, content + 2 * Theme.Spacing.extraSmall)
     }
 
-    /// The title, the gap and the chevron, padded to a control's height at least.
+    private var titleWidth: CGFloat { title.attributedStringValue.size().width.rounded(.up) }
+
     override var fittingSize: NSSize {
-      let text = titleSize
-      let symbol = chevron.image?.size ?? .zero
-      let content = max(text.height, symbol.height)
+      let font = title.font ?? .systemFont(ofSize: size)
       return NSSize(
-        width: text.width + Theme.Spacing.small + symbol.width,
-        height: max(Theme.Control.target, content + 2 * Theme.Spacing.extraSmall))
+        width: titleWidth + Theme.Spacing.small + (chevron.image?.size.width ?? 0),
+        height: Self.controlHeight(font: font))
     }
 
     override func layout() {
       super.layout()
       highlight.frame = bounds
-      let text = titleSize
+      let width = titleWidth
       let labelHeight = title.intrinsicContentSize.height
       title.frame = CGRect(
         x: -Self.labelInset, y: ((bounds.height - labelHeight) / 2).rounded(),
-        width: text.width + 2 * Self.labelInset, height: labelHeight)
+        width: width + 2 * Self.labelInset, height: labelHeight)
       let symbol = chevron.image?.size ?? .zero
       let rotation = chevron.frameCenterRotation
       chevron.frameCenterRotation = 0
       chevron.frame = CGRect(
-        x: text.width + Theme.Spacing.small, y: ((bounds.height - symbol.height) / 2).rounded(),
+        x: width + Theme.Spacing.small, y: ((bounds.height - symbol.height) / 2).rounded(),
         width: symbol.width, height: symbol.height)
       chevron.frameCenterRotation = rotation
     }
@@ -181,7 +176,7 @@
     }
   }
 
-  /// A hairline in the separator color, as SwiftUI's `Divider` draws one.
+  /// A separator hairline below the fold header.
   final class TranscriptTableRuleView: NSView {
     init() {
       super.init(frame: .zero)

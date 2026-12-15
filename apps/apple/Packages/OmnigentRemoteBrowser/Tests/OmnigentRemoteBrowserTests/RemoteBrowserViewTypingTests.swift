@@ -3,7 +3,6 @@
   import Foundation
   import OmnigentCoreFFI
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
 
   @testable import OmnigentRemoteBrowser
@@ -13,10 +12,15 @@
   @MainActor
   @Suite("Remote browser view, typing in a window", .serialized)
   struct RemoteBrowserViewTypingTests {
-    /// The page filling a window, in control.
-    private func page(_ hosted: HostedStore) async -> OffscreenWindow<RemoteBrowserSurface> {
+    /// A tab with its address bar and a 1:1 page, in control.
+    private func page(_ hosted: HostedStore) async -> OffscreenWindow<NSView> {
       await hosted.hostSends(HostedStore.snapshot())
-      return OffscreenWindow(RemoteBrowserSurface(store: hosted.store), width: 1000, height: 500)
+      return OffscreenWindow(RemoteBrowserPage(store: hosted.store), width: 1000, height: 575)
+    }
+
+    private func clickPage(_ screen: OffscreenWindow<NSView>) throws {
+      let view = try #require(screen.allViews.compactMap { $0 as? RemoteBrowserView }.first)
+      try screen.click(view.convert(CGPoint(x: 300, y: 200), to: screen.host))
     }
 
     @Test("a click on the page reaches it in CSS pixels and gives it the keyboard")
@@ -27,7 +31,7 @@
       defer { screen.close() }
       let view = try #require(screen.allViews.compactMap { $0 as? RemoteBrowserView }.first)
       #expect(screen.window.firstResponder !== view)
-      try screen.click(CGPoint(x: 300, y: 200))
+      try clickPage(screen)
       #expect(screen.window.firstResponder === view)
       let presses = hosted.connector.driver.mice.filter { $0.kind == .down || $0.kind == .up }
       #expect(presses.map(\.kind) == [.down, .up])
@@ -40,7 +44,7 @@
       defer { hosted.finish() }
       let screen = await page(hosted)
       defer { screen.close() }
-      try screen.click(CGPoint(x: 300, y: 200))
+      try clickPage(screen)
       try screen.type("a")
       let keys = hosted.connector.driver.keys
       #expect(keys.map(\.kind) == [.rawKeyDown, .char, .keyUp])
@@ -54,7 +58,7 @@
       defer { hosted.finish() }
       let screen = await page(hosted)
       defer { screen.close() }
-      try screen.click(CGPoint(x: 300, y: 200))
+      try clickPage(screen)
       try screen.type("\u{1F600}")
       let sent = hosted.connector.driver.ime
       #expect(sent.map(\.op) == [.commit])

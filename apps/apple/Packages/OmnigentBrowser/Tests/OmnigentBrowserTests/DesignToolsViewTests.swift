@@ -1,8 +1,8 @@
 #if os(macOS)
   import AppKit
+  import OmnigentPlatform
   import CoreGraphics
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
 
   @testable import OmnigentBrowser
@@ -30,7 +30,7 @@
       let toolbar = { (fixture: TabFixture) in
         OffscreenWindow(
           BrowserTabToolbar(
-            model: fixture.model, environment: fixture.environment, sheet: .constant(nil)),
+            model: fixture.model, environment: fixture.environment, sheet: { _ in }),
           width: 900, height: 60)
       }
       let without = toolbar(plain)
@@ -65,7 +65,7 @@
     }
 
     @Test("the overlay shows the open tool's layer and closes it when the page changes")
-    func overlay() throws {
+    func overlay() async throws {
       let fixture = try fixture { _ in }
       let tools = fixture.model.designTools
       let screen = OffscreenWindow(
@@ -73,38 +73,37 @@
       defer { screen.close() }
       #expect(!screen.allViews.contains { $0 is BrowserDesignInputView })
       tools.open(.draw)
-      screen.settle()
+      await screen.catchUp()
       #expect(screen.allViews.contains { $0 is BrowserDesignInputView })
       #expect(screen.fields.contains { $0.placeholderString == "Add a note for the agent" })
       try fixture.tab.load(testURL("https://a.example/next"))
-      screen.settle()
+      await screen.catchUp()
       #expect(tools.tool == nil && tools.notice?.message == BrowserDesignTools.pageChangedNotice)
     }
 
     @Test("with no tool open the page takes its clicks, notice or not; an open tool takes them")
-    func clicksReachThePageOnlyWithoutATool() throws {
+    func clicksReachThePageOnlyWithoutATool() async throws {
       let fixture = try fixture { _ in }
       let tools = fixture.model.designTools
       let page = ClickCountingView()
-      let screen = OffscreenWindow(
-        ZStack {
-          ClickTarget(view: page)
-          BrowserDesignOverlay(model: fixture.model)
-        }, width: 600, height: 400)
+      let container = NativeLayoutView(frame: .zero)
+      container.addSubview(page)
+      container.addSubview(BrowserDesignOverlay(model: fixture.model))
+      let screen = OffscreenWindow(container, width: 600, height: 400)
       defer { screen.close() }
       try screen.click(CGPoint(x: 300, y: 200))
       tools.show("Sent to agent.", isError: false)
-      screen.settle()
+      await screen.catchUp()
       try screen.click(CGPoint(x: 300, y: 200))
       #expect(page.clicks == 2)
       tools.open(.draw)
-      screen.settle()
+      await screen.catchUp()
       try screen.click(CGPoint(x: 300, y: 300))
       #expect(page.clicks == 2)
     }
 
     @Test("Draw's text marks: typed where clicked; a click elsewhere keeps them and starts anew")
-    func textMarks() throws {
+    func textMarks() async throws {
       let fixture = try fixture { _ in }
       let tools = fixture.model.designTools
       let screen = OffscreenWindow(
@@ -112,13 +111,13 @@
       defer { screen.close() }
       tools.open(.draw)
       tools.shape = .text
-      screen.settle()
+      await screen.catchUp()
       try screen.click(CGPoint(x: 100, y: 200))
-      screen.settle()
+      await screen.catchUp()
       #expect(screen.fields.contains { $0.placeholderString == "Type, then Return" })
       try screen.type("One")
       try screen.click(CGPoint(x: 300, y: 300))
-      screen.settle()
+      await screen.catchUp()
       #expect(tools.marks.map(\.text) == ["One"])
       #expect(tools.marks.first?.points == [CGPoint(x: 100, y: 200)])
       try screen.type("Two")
@@ -161,12 +160,4 @@
     override func mouseDown(with event: NSEvent) { clicks += 1 }
   }
 
-  /// Shows a given view, so the test keeps hold of it.
-  struct ClickTarget: NSViewRepresentable {
-    let view: ClickCountingView
-
-    func makeNSView(context: Context) -> ClickCountingView { view }
-
-    func updateNSView(_ nsView: ClickCountingView, context: Context) {}
-  }
 #endif

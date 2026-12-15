@@ -4,7 +4,7 @@ public import Observation
 
 /// Live state of every server window: binding, readiness, viewed session and unread count.
 ///
-/// Windows report through `View.serverWindow(_:desktop:...)`. The registry feeds deep-link
+/// Windows report through ServerWindowContent. The registry feeds deep-link
 /// routing, notification suppression and the Dock badge.
 @Observable
 public final class ServerWindowRegistry {

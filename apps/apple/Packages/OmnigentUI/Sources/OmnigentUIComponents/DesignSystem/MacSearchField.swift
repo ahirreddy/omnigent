@@ -1,10 +1,10 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// A native search field that takes the keyboard when its focus token changes.
-  struct MacSearchField: NSViewRepresentable {
-    @Binding var text: String
+  struct MacSearchField: NativeControlConfiguration {
+    @NativeValue var text: String
     let placeholder: String
     let identifier: String
     var focusOnInsertion = false
@@ -15,7 +15,8 @@
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
-    func makeNSView(context: Context) -> Field {
+    typealias Control = Field
+    func makeControl(context: Context) -> Field {
       makeField(coordinator: context.coordinator)
     }
 
@@ -29,7 +30,7 @@
       return field
     }
 
-    func updateNSView(_ field: Field, context: Context) {
+    func refresh(_ field: Field, context: Context) {
       update(field, coordinator: context.coordinator)
     }
 

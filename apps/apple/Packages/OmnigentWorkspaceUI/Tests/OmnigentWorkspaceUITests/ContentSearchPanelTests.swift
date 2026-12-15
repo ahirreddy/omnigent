@@ -3,7 +3,6 @@
   import Foundation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentWorkspaceUI
@@ -14,19 +13,20 @@
   struct ContentSearchPanelTests {
     private func hosted(
       _ model: ContentSearchModel, onOpen: @escaping (ContentMatch) -> Void = { _ in }
-    ) -> OffscreenWindow<ContentSearchPanel> {
+    ) -> OffscreenWindow<NSView> {
       OffscreenWindow(
         ContentSearchPanel(
-          model: model, source: SampleWorkspaceDataSource(), actions: .none, onOpen: onOpen),
+          model: model, source: SampleWorkspaceDataSource(), actions: .none, onOpen: onOpen
+        ).makeView(),
         width: 360, height: 480)
     }
 
-    private func queryField(_ screen: OffscreenWindow<ContentSearchPanel>) throws -> NSTextField {
+    private func queryField(_ screen: OffscreenWindow<NSView>) throws -> NSTextField {
       try #require(screen.allViews.compactMap { $0 as? NSTextField }.first { $0.isEditable })
     }
 
     /// Match case, regular expression and filters: the first row's controls after the field.
-    private func toggles(_ screen: OffscreenWindow<ContentSearchPanel>) throws -> [NSButton] {
+    private func toggles(_ screen: OffscreenWindow<NSView>) throws -> [NSButton] {
       let buttons = screen.allViews.compactMap { $0 as? NSButton }
       return try ["case", "regex", "filters"].map { id in
         try #require(buttons.first { $0.accessibilityIdentifier() == "workspace.search." + id })

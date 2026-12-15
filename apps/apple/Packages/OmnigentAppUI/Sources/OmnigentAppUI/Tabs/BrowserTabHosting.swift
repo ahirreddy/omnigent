@@ -1,7 +1,13 @@
 public import Foundation
+public import OmnigentPlatform
 public import OmnigentStores
 public import OmnigentUIComponents
-public import SwiftUI
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// What a browser tab shows in the strip.
 nonisolated public struct BrowserTabStatus: Hashable, Sendable {
@@ -18,7 +24,7 @@ nonisolated public struct BrowserTabStatus: Hashable, Sendable {
   /// The favicon (PNG).
   public var favicon: Data?
   /// The browser profile's color.
-  public var profileColor: Color?
+  public var profileColor: NativeColor?
   /// An agent driving the page over DevTools.
   public var agentControl: TabAgentControl?
 
@@ -34,7 +40,7 @@ nonisolated public struct BrowserTabStatus: Hashable, Sendable {
   ///   - agentControl: An agent driving the page.
   public init(
     title: String, url: URL? = nil, isLoading: Bool = false, isAudible: Bool = false,
-    hasError: Bool = false, favicon: Data? = nil, profileColor: Color? = nil,
+    hasError: Bool = false, favicon: Data? = nil, profileColor: NativeColor? = nil,
     agentControl: TabAgentControl? = nil
   ) {
     self.title = title
@@ -54,13 +60,16 @@ public struct BrowserTabNavigation {
   /// Shows the session list.
   public var showSessions: @MainActor () -> Void
   /// The tab overview button, with the tab count.
-  public var tabsButton: AnyView
+  public var tabsButton: @MainActor (NativeViewContext) -> NativeView
 
   /// Creates the controls.
   /// - Parameters:
   ///   - showSessions: Shows the session list.
   ///   - tabsButton: The tab overview button.
-  public init(showSessions: @escaping @MainActor () -> Void, tabsButton: AnyView) {
+  public init(
+    showSessions: @escaping @MainActor () -> Void,
+    tabsButton: @escaping @MainActor (NativeViewContext) -> NativeView
+  ) {
     self.showSessions = showSessions
     self.tabsButton = tabsButton
   }
@@ -84,12 +93,16 @@ public protocol BrowserTabHosting: AnyObject {
   ///   - state: Its saved restore state.
   ///   - navigation: The app's controls for the page's address row, where it hides the
   ///     navigation bar (iPhone).
+  ///   - context: The pane's current visibility and navigation actions.
   ///   - onChange: Called when the page's title, URL or history changes, to save the tab.
   /// - Returns: The view.
   func content(
     for id: UUID, restoring state: Data?, navigation: BrowserTabNavigation?,
-    onChange: @escaping @MainActor () -> Void
-  ) -> AnyView
+    in context: NativeViewContext, onChange: @escaping @MainActor () -> Void
+  ) -> NativeView
+
+  /// Reuses the mounted browser as focus or visibility changes.
+  func update(_ view: NativeView, in context: NativeViewContext)
 
   /// The strip's status of a live page, or `nil` before it is built.
   /// - Parameter id: The page.
@@ -114,9 +127,11 @@ public protocol BrowserTabHosting: AnyObject {
   func close(_ id: UUID) throws -> Data?
 
   /// The page an agent drives for a session, read-only; `nil` when the agent has none here.
-  /// - Parameter sessionID: The session.
+  /// - Parameters:
+  ///   - sessionID: The session.
+  ///   - context: The pane's current visibility and navigation actions.
   /// - Returns: The view.
-  func agentContent(for sessionID: String) -> AnyView?
+  func agentContent(for sessionID: String, in context: NativeViewContext) -> NativeView?
 
   /// Connects a window's tabs, so pages a page opens (popups, "Open Link in New Tab") become tabs
   /// beside the opener, in its session, and the omnibox's "Switch to tab" selects one.

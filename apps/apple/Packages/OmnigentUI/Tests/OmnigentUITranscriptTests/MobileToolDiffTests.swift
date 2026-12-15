@@ -1,6 +1,6 @@
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   import UIKit
 
@@ -19,23 +19,23 @@
       let initial = try #require(DiffSummary.parse("@@ -1 +1 @@\n-old\n+new"))
       let longer = try #require(DiffSummary.parse("@@ -1 +1 @@\n-old\n+new\n+more"))
       let replaced = try #require(DiffSummary.parse("@@ -1 +1 @@\n-was\n+now\n+more"))
-      let environment = EnvironmentValues()
-      view.show(initial.lines[...], font: .body, wraps: true, in: environment)
+      let environment = NativeViewContext()
+      view.show(initial.lines[...], font: environment.font(.body), wraps: true, in: environment)
       let selected = try range(of: "-old\n+new", in: text.text)
       text.selectedRange = selected
-      view.show(longer.lines[...], font: .title, wraps: false, in: environment)
+      view.show(longer.lines[...], font: environment.font(.title1), wraps: false, in: environment)
       #expect(text.selectedRange == selected)
-      view.show(replaced.lines[...], font: .title, wraps: false, in: environment)
+      view.show(replaced.lines[...], font: environment.font(.title1), wraps: false, in: environment)
       #expect(text.selectedRange.length == 0)
     }
 
     @Test func rowTintsReachTheViewportEdges() async throws {
       let patch = try #require(DiffSummary.parse("@@ -1 +1 @@\n-removed\n+added\n context"))
       let screen = try InProcessWindow(
-        DiffView(
-          diff: patch, codeFont: .system(size: 17, design: .monospaced), wrapsLines: true
-        )
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading),
+        view: DiffView(
+          diff: patch, codeFont: .monospacedSystemFont(ofSize: 17, weight: .regular),
+          wrapsLines: true
+        ).makeView(in: NativeViewContext()),
         width: 360, height: 440)
       defer { screen.close() }
       await screen.settle()
@@ -78,11 +78,9 @@
       let lines = [
         "--- a/example", "+++ b/example", "+one", "-two", long, " context", "", "+last", "",
       ]
-      let screen = try InProcessWindow(
-        PreviewBlock(text: lines.joined(separator: "\n"))
-          .environment(\.layoutWidth, .compact)
-          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading),
-        width: 360, height: 720)
+      let context = NativeViewContext().setting(\.layoutWidth, .compact)
+      let preview = PreviewBlock(text: lines.joined(separator: "\n")).makeView(in: context)
+      let screen = try InProcessWindow(view: NativeStack(views: [preview]), width: 360, height: 720)
       defer { screen.close() }
       await screen.settle()
       let view = try #require(screen.views(MobileToolDiffView.self).first)
@@ -109,17 +107,15 @@
     @Test func toolOutputScrollsSidewaysInsideVerticalHistory() async throws {
       let long = "+" + String(repeating: "value ", count: 45) + "end"
       let lines = ["@@ -1,1 +1,2 @@", "-old", "+new", long]
+      let details = DetailSectionsView(
+        sections: [
+          .init(id: "output", title: "Output", text: lines.joined(separator: "\n"), isCode: true)
+        ],
+        rowID: "run")
+      let history = NativeStack(views: [details.makeView(in: .init())])
+      history.append(UIView(), fixed: 1200)
       let screen = try InProcessWindow(
-        ScrollView(.vertical) {
-          DetailSectionsView(
-            sections: [
-              .init(
-                id: "output", title: "Output", text: lines.joined(separator: "\n"), isCode: true)
-            ],
-            rowID: "run")
-          Color.clear.frame(height: 1200)
-        },
-        width: 360, height: 650)
+        view: NativeScrollPane(content: history), width: 360, height: 650)
       defer { screen.close() }
       await screen.settle()
       let scroll = try #require(screen.views(MobileToolDiffView.self).first)

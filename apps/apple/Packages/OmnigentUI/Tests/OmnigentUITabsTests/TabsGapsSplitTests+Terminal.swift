@@ -1,5 +1,5 @@
+import OmnigentPlatform
 import OmnigentViewTesting
-import SwiftUI
 import Testing
 
 @testable import OmnigentUIComponents
@@ -15,7 +15,7 @@ import Testing
         axis: .columns, ratio: 0.5, first: .pane(.agent), second: .pane(.shell("first")))
       let other = first.replacing(.shell("first"), with: .shell("replacement"))
       let overlay = WorkspaceDividerOverlay(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
-      let screen = OffscreenWindow(Color.clear, width: 600, height: 400)
+      let screen = OffscreenWindow(NSView(), width: 600, height: 400)
       defer { screen.close() }
       screen.host.addSubview(overlay)
       var previews: [Double] = []
@@ -52,9 +52,16 @@ import Testing
           #expect(path.isEmpty)
           commits.append(ratio)
         },
-        pane: { _ in TextField("Terminal input", text: .constant("text")).frame(maxWidth: .infinity)
+        pane: { _ in
+          let field = NSTextField(string: "text")
+          field.placeholderString = "Terminal input"
+          let stack = NativeStack(.vertical)
+          stack.appendSpace()
+          stack.append(field)
+          stack.appendSpace()
+          return stack
         })
-      let screen = OffscreenWindow(content, width: 600, height: 400)
+      let screen = OffscreenWindow(content.makeView(), width: 600, height: 400)
       defer { screen.close() }
       try screen.click(CGPoint(x: 300, y: 150))
       let editor = try #require(screen.activeWindow.firstResponder as? NSTextView)
@@ -78,6 +85,7 @@ import Testing
     }
   }
 #elseif os(iOS)
+  import UIKit
   extension TabsGapsSplitTests {
     @Test(
       "A nested terminal grip resizes its own shell and passes pane touches through",
@@ -91,10 +99,10 @@ import Testing
         paths.append(path)
         ratios.append(ratio)
       } pane: { _ in
-        Color.clear
+        UIView()
       }
       let screen = try InProcessWindow(
-        view, width: CGFloat(viewWidth), height: 400,
+        view: view.makeView(), width: CGFloat(viewWidth), height: 400,
         horizontalSizeClass: viewWidth < 600 ? .compact : .regular)
       defer { screen.close() }
       await screen.settle()

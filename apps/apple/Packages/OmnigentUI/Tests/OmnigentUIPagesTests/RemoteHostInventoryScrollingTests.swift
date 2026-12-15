@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
@@ -20,11 +20,9 @@
           return .init(state: "")
         })
       let provider = RemoteHostProvider(
-        name: "Compute", instanceTypes: [], live: live, run: { _, _, _, _ in AnyView(EmptyView()) })
-      let screen = OffscreenWindow(
-        Form {
-          RemoteHostList(provider: provider, defaultType: "small", records: []) { _, _ in }
-        }.formStyle(.grouped).environment(\.scenePhase, .active))
+        name: "Compute", instanceTypes: [], live: live, run: { _, _, _, _ in NSView() })
+      let list = RemoteHostList(provider: provider, defaultType: "small", records: []) { _, _ in }
+      let screen = hostInventory(list)
       defer { screen.close() }
       #expect(try await screen.waitUntil { try screen.shows("compute_missing.ssh") })
       #expect(try screen.shows("Archived hosts (1)"))
@@ -51,14 +49,14 @@
         })
       let provider = RemoteHostProvider(
         name: "Compute", instanceTypes: ["small"], knownInstances: known, live: live,
-        run: { _, _, _, _ in AnyView(EmptyView()) })
+        run: { _, _, _, _ in NSView() })
       var started: [String] = []
-      let screen = OffscreenWindow(
-        Form {
-          RemoteHostList(provider: provider, defaultType: "small", records: []) { operation, name in
-            if operation == .start("small") { started.append(name) }
-          }
-        }.formStyle(.grouped).environment(\.scenePhase, .active), width: 640, height: 500)
+      let list = RemoteHostList(
+        provider: provider, defaultType: "small", records: []
+      ) { operation, name in
+        if operation == .start("small") { started.append(name) }
+      }
+      let screen = hostInventory(list)
       defer { screen.close() }
       let first = try #require(names.first)
       let last = try #require(names.last)
@@ -82,10 +80,12 @@
       #expect(screen.visibleHostAction(first, in: scroll) != nil)
       try screen.type(last, intoField: 0)
       #expect(search.currentEditor() != nil)
+      try #require(await screen.waitUntil { screen.visibleHostAction(last, in: scroll) != nil })
       try screen.startHost(last, in: scroll)
       search.selectText(nil)
       try screen.press(keyCode: 51, characters: "\u{7f}")
       #expect(search.stringValue.isEmpty)
+      try #require(await screen.waitUntil { screen.visibleHostAction(first, in: scroll) != nil })
       try screen.startHost(first, in: scroll)
       #expect(started == [last, last, first])
     }

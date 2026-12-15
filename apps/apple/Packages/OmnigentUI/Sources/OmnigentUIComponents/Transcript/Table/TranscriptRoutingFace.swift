@@ -5,7 +5,7 @@
 #endif
 
 #if os(macOS) || os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
 
   /// The native controls shared by standalone routing cards and reopened tool groups.
   final class TranscriptRoutingFace: LoopingPlatformView {
@@ -89,7 +89,7 @@
       let restyled = styleSerial != style.serial || self.judging != judging
       self.judging = judging
       styleSerial = style.serial
-      let values = style.environment.values ?? EnvironmentValues()
+      let values = style.environment.values ?? NativeViewContext()
       rtl = values.layoutDirection == .rightToLeft
       let font = RoutingText.font(style)
       let header = NSMutableAttributedString(
@@ -107,8 +107,8 @@
       #endif
       progress.isHidden = !judging
       toggle.isHidden = output == nil
-      surface?.backgroundColor = ThemeColor.surface.resolve(in: values).resolve(in: values).cgColor
-      surface?.borderColor = ThemeColor.border.resolve(in: values).resolve(in: values).cgColor
+      surface?.backgroundColor = ThemeColor.surface.resolve(in: values).cgColor
+      surface?.borderColor = ThemeColor.border.resolve(in: values).cgColor
       surface?.cornerRadius = Theme.Radius.small
       surface?.borderWidth = values.colorSchemeContrast == .increased ? 1.5 : 0.5
 

@@ -1,10 +1,11 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
 import Testing
 
 @testable import OmnigentUIComponents
 
 #if os(macOS)
+  import AppKit
   @testable import OmnigentUITestSupport
 #elseif os(iOS)
   import UIKit
@@ -19,33 +20,34 @@ enum AutomationUXScreen: String, CaseIterable, CustomTestStringConvertible {
   var testDescription: String { rawValue }
   var isSheet: Bool { [.editorSchedule, .editorTrigger, .editorEdit].contains(self) }
 
-  @MainActor var view: AnyView {
+  @MainActor func makeView(in context: NativeViewContext) -> NativeView {
     typealias Fixture = AutomationUXFixtures
     return switch self {
     case .list:
-      AnyView(AutomationsView(state: Fixture.list, actions: Fixture.listActions))
+      AutomationsView(state: Fixture.list, actions: Fixture.listActions).makeView(in: context)
     case .empty:
-      AnyView(AutomationsView(state: Fixture.empty, actions: Fixture.listActions))
+      AutomationsView(state: Fixture.empty, actions: Fixture.listActions).makeView(in: context)
     case .templates:
-      AnyView(
-        AutomationsView(state: Fixture.list, actions: Fixture.listActions, initialTab: .templates))
+      AutomationsView(state: Fixture.list, actions: Fixture.listActions, initialTab: .templates)
+        .makeView(in: context)
     case .editorSchedule:
-      AnyView(
-        AutomationEditorSheet(
-          draft: .constant(Fixture.scheduleDraft), context: Fixture.editorContext(), save: {},
-          cancel: {}))
+      AutomationEditorSheet(
+        draft: .constant(Fixture.scheduleDraft), context: Fixture.editorContext(), save: {},
+        cancel: {}
+      ).makeView(in: context)
     case .editorTrigger:
-      AnyView(
-        AutomationEditorSheet(
-          draft: .constant(Fixture.triggerDraft), context: Fixture.triggerContext, save: {},
-          cancel: {}))
+      AutomationEditorSheet(
+        draft: .constant(Fixture.triggerDraft), context: Fixture.triggerContext, save: {},
+        cancel: {}
+      ).makeView(in: context)
     case .editorEdit:
-      AnyView(
-        AutomationEditorSheet(
-          draft: .constant(Fixture.editedDraft), context: Fixture.editorContext(editing: true),
-          save: {}, cancel: {}))
+      AutomationEditorSheet(
+        draft: .constant(Fixture.editedDraft), context: Fixture.editorContext(editing: true),
+        save: {}, cancel: {}
+      ).makeView(in: context)
     case .detail:
-      AnyView(AutomationDetailView(state: Fixture.detail, actions: Fixture.detailActions))
+      AutomationDetailView(state: Fixture.detail, actions: Fixture.detailActions).makeView(
+        in: context)
     }
   }
 }
@@ -58,8 +60,8 @@ enum AutomationUXScreen: String, CaseIterable, CustomTestStringConvertible {
     @Test("draws the screen", arguments: AutomationUXScreen.allCases)
     func render(screen: AutomationUXScreen) throws {
       let rendered = try RenderSupport.render(
-        screen.view, width: screen.isSheet ? 720 : 960, height: 900, scheme: .light,
-        layout: .regular)
+        width: screen.isSheet ? 720 : 960, height: 900, scheme: .light,
+        layout: .regular, content: screen.makeView)
       #expect(RenderSupport.inkCoverage(rendered) > 0.005, "\(screen) is blank")
       try RenderSupport.write(rendered, name: "automations-\(screen.rawValue)-mac")
     }
@@ -84,19 +86,18 @@ enum AutomationUXScreen: String, CaseIterable, CustomTestStringConvertible {
         return CGSize(width: 820, height: 1_180)
       }
 
-      var sizeClass: UserInterfaceSizeClass { self == .iphone ? .compact : .regular }
+      var sizeClass: UIUserInterfaceSizeClass { self == .iphone ? .compact : .regular }
     }
 
     @Test("draws the screen", arguments: AutomationUXScreen.allCases, Device.allCases)
     func render(screen: AutomationUXScreen, device: Device) throws {
       let size = device.size(sheet: screen.isSheet)
-      let root = screen.view
-        .environment(\.layoutWidth, device == .iphone ? .compact : .regular)
-        .environment(\.horizontalSizeClass, device.sizeClass)
-        .frame(width: size.width, height: size.height)
-        .background(Color(uiColor: .systemBackground))
-      let controller = UIHostingController(rootView: root)
-      controller.traitOverrides.horizontalSizeClass = device == .iphone ? .compact : .regular
+      let controller = UIViewController()
+      controller.traitOverrides.horizontalSizeClass = device.sizeClass
+      var context = NativeViewContext(view: controller.view)
+      context.layoutWidth = device == .iphone ? .compact : .regular
+      controller.view = screen.makeView(in: context)
+      controller.view.backgroundColor = .systemBackground
       let bounds = CGRect(origin: .zero, size: size)
       let window = Self.window(bounds)
       window.rootViewController = controller

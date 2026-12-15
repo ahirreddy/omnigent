@@ -1,330 +1,292 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
 
-/// The tray's task indicators, as the web's composer bar has them: background tasks still
-/// running, sub-agents still in play (each a count that opens its list), and the goal pill.
-struct ComposerIndicatorsView: View {
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+struct ComposerIndicatorsView {
   let indicators: ComposerTaskIndicators
   let actions: ComposerIndicatorActions
   var wraps = false
 
-  var body: some View {
-    let layout =
-      wraps
-      ? AnyLayout(FlowLayout(spacing: Theme.Spacing.small))
-      : AnyLayout(HStackLayout(spacing: Theme.Spacing.small))
-    layout {
-      if indicators.backgroundTasks > 0 {
-        BackgroundTasksButton(indicators: indicators)
+  func makeView(in context: NativeViewContext) -> Body {
+    let body = Body(wraps: wraps)
+    body.apply(self, in: context)
+    return body
+  }
+
+  final class Body: NativeSlot {
+    private let tasks = Indicator("composer-background-tasks")
+    private let agents = Indicator("composer-subagents")
+    private let goal = NativeSlot(frame: .zero)
+    private var source: ComposerIndicatorsView?
+    private var context = NativeViewContext()
+
+    init(wraps: Bool) {
+      super.init(frame: .zero)
+      let regions = [tasks, agents, goal]
+      if wraps {
+        content = FlowLayout(spacing: Theme.Spacing.small, views: regions)
+      } else {
+        content = NativeStack(
+          .horizontal, spacing: Theme.Spacing.small, alignment: .center, views: regions)
       }
-      if !indicators.subagents.isEmpty {
-        SubagentsButton(indicators: indicators, open: actions.openSubagent)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    func apply(_ next: ComposerIndicatorsView, in values: NativeViewContext) {
+      let old = source
+      let restyle =
+        old == nil || context.dynamicTypeSize != values.dynamicTypeSize
+        || context.isDark != values.isDark || context.isRightToLeft != values.isRightToLeft
+        || context.isEnabled != values.isEnabled || context.locale != values.locale
+      context = values
+      source = next
+      let previous = old?.indicators
+      let current = next.indicators
+      if restyle || previous?.backgroundTasks != current.backgroundTasks
+        || previous?.agentWorking != current.agentWorking
+        || previous?.backgroundTaskList != current.backgroundTaskList
+        || previous?.backgroundTaskNote != current.backgroundTaskNote
+      {
+        updateBackground(current)
       }
-      if let goal = indicators.goal {
-        ComposerGoalButton(goal: goal, open: actions.openGoal)
+      if restyle || previous?.subagents != current.subagents
+        || (old?.actions.openSubagent == nil) != (next.actions.openSubagent == nil)
+      {
+        updateAgents(current)
+      }
+      if restyle || previous?.goal != current.goal
+        || (old?.actions.openGoal == nil) != (next.actions.openGoal == nil)
+      {
+        goal.content = current.goal.map { goal in
+          var open: (@MainActor () -> Void)?
+          if next.actions.openGoal != nil {
+            open = { [weak self] in self?.source?.actions.openGoal?() }
+          }
+          return ComposerGoalButton(goal: goal, open: open).makeView(in: values)
+        }
+        goal.isHidden = goal.content == nil
+        invalidateMeasurement()
+      }
+    }
+
+    private func updateBackground(_ items: ComposerTaskIndicators) {
+      let count = items.backgroundTasks
+      guard count > 0 else {
+        tasks.clear()
+        return
+      }
+      let label = "\(count) background task\(count == 1 ? "" : "s") still running"
+      let status = items.agentWorking ? "Agent working — \(label)" : label
+      let icon =
+        items.agentWorking
+        ? LiveIndicator.makeView(in: context).named("composer-background-tasks-working")
+        : contentIcon("apple.terminal", size: 13)
+      tasks.apply(status, count: count, icon: icon, in: context) { [context] body in
+        let rows = BackgroundTaskRows(indicators: items).makeView(in: context)
+        body.content = NativeScrollPane(content: rows, maximumHeight: 380)
+      }
+    }
+
+    private func updateAgents(_ items: ComposerTaskIndicators) {
+      guard !items.subagents.isEmpty else {
+        agents.clear()
+        return
+      }
+      let tint: ThemeColor =
+        switch items.subagentAlert {
+        case .failed: Theme.failure
+        case .needsYou: Theme.attention
+        default: .secondary
+        }
+      let icon = contentIcon(SubagentRows.symbol, size: 13, color: tint.resolve(in: context))
+      let label = items.subagentSummary
+      let count = items.subagents.count
+      agents.apply(label, count: count, icon: icon, in: context) { [weak self] body in
+        guard let self else { return }
+        var open: (@MainActor (String) -> Void)?
+        if source?.actions.openSubagent != nil {
+          open = { [weak self] id in
+            self?.agents.dismiss()
+            self?.source?.actions.openSubagent?(id)
+          }
+        }
+        body.mount(AgentList(children: items.subagents, label: label, open: open), in: context)
       }
     }
   }
-
 }
 
-/// Opens the current session's goal, keeping the objective and status visible in both chat styles.
-struct ComposerGoalButton: View {
+#if os(macOS)
+  private typealias AgentList = MacComposerSubagentList
+#else
+  private typealias AgentList = MobileComposerSubagentList
+#endif
+
+/// The count can change while the menu is open. Retain both its anchor and the scrolled list.
+private final class Indicator: NativeSlot {
+  private let face = NativeSlot(frame: .zero)
+  private let trigger: PressableContent
+  private let popup = PullRequestPopover()
+  private weak var body: NativeSlot?
+  private var refresh: ((NativeSlot) -> Void)?
+  private var context = NativeViewContext()
+
+  init(_ identifier: String) {
+    trigger = PressableContent(face, label: "", in: .init()) {}
+    super.init(frame: .zero)
+    content = trigger
+    trigger.button.identify(identifier)
+    trigger.button.invoke = { [weak self] in self?.toggle() }
+    attachmentDidChange = { [weak self] in if !$0 { self?.dismiss() } }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  func clear() {
+    isHidden = true
+    refresh = nil
+    dismiss()
+    face.content = nil
+  }
+
+  func dismiss() {
+    if popup.isShown { popup.close() }
+    body = nil
+  }
+
+  func apply(
+    _ label: String, count: Int, icon: NativeView, in context: NativeViewContext,
+    contents: @escaping (NativeSlot) -> Void
+  ) {
+    self.context = context
+    isHidden = false
+    face.content = NativeStack(
+      .horizontal, spacing: Theme.Spacing.extraSmall, alignment: .center,
+      views: [
+        icon, contentLabel(String(count), font: context.font(.caption1), color: .secondaryText),
+      ])
+    trigger.button.isEnabled = context.isEnabled
+    trigger.button.describeContent(label)
+    trigger.button.explain(label)
+    refresh = { body in
+      contents(body)
+      body.describeContent(label)
+    }
+    if let body, popup.isShown {
+      refresh?(body)
+      popup.resize(preferredSize(body))
+    }
+  }
+
+  private func preferredSize(_ body: NativeView) -> CGSize {
+    CGSize(width: 360, height: min(380, body.contentSizeThatFits(width: 360).height))
+  }
+
+  private func toggle() {
+    if popup.isShown {
+      dismiss()
+      return
+    }
+    let panel = NativeSlot(frame: .zero)
+    refresh?(panel)
+    body = panel
+    popup.present(panel, size: preferredSize(panel), from: self, in: context)
+  }
+}
+
+struct ComposerGoalButton {
   let goal: ComposerGoal
   let open: (@MainActor () -> Void)?
 
-  var body: some View {
-    Button {
-      open?()
-    } label: {
-      HStack(spacing: Theme.Spacing.tiny) {
-        Image(systemName: goal.symbol)
-        Text(goal.statusLabel).fontWeight(.medium)
-        Text(verbatim: goal.objective)
-          .lineLimit(1).truncationMode(.tail)
-          .frame(maxWidth: Theme.Control.serverNameWidth, alignment: .leading)
-      }
-      .foregroundStyle(.secondary)
-      .contentShape(Rectangle())
-    }
-    .disabled(open == nil)
-    .help(goal.detail)
-    .accessibilityLabel("Goal, \(goal.statusLabel)")
-    .accessibilityValue(goal.objective)
-    .accessibilityIdentifier("composer-goal")
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let line = NativeStack(.horizontal, spacing: Theme.Spacing.tiny, alignment: .center)
+    line.append(contentIcon(goal.symbol, size: 13))
+    line.append(
+      contentLabel(
+        goal.statusLabel, font: context.font(.caption1, weight: .medium),
+        color: .secondaryText, lines: 1))
+    let title = contentLabel(
+      goal.objective, font: context.font(.caption1), color: .secondaryText, lines: 1)
+    line.append(title, fixed: min(Theme.Control.serverNameWidth, title.contentSizeThatFits().width))
+    let goalButton = PressableContent(
+      line, label: "Goal, \(goal.statusLabel), \(goal.objective)",
+      in: context
+    ) { open?() }
+    goalButton.button.explain(goal.detail)
+    goalButton.button.identify("composer-goal")
+    goalButton.button.isEnabled = open != nil
+    return goalButton
   }
 }
 
-/// A count's list in its popover: grows with its rows up to a cap, then scrolls.
-private struct IndicatorList<Rows: View>: View {
-  let label: String
-  @ViewBuilder let rows: Rows
-
-  var body: some View {
-    ViewThatFits(in: .vertical) {
-      rows
-      ScrollView { rows }
-    }
-    .frame(width: 360)
-    .frame(maxHeight: 380)
-    .accessibilityElement(children: .contain)
-    .accessibilityLabel(label)
-  }
-}
-
-/// The running background shells: the count, opening a list of what each one runs (web
-/// `BackgroundTaskIndicator`).
-private struct BackgroundTasksButton: View {
-  let indicators: ComposerTaskIndicators
-  @State private var isShown = false
-
-  private var label: String {
-    let count = indicators.backgroundTasks
-    return "\(count) background task\(count == 1 ? "" : "s")"
-  }
-
-  /// "Agent working — 2 background tasks still running" while the turn runs (web
-  /// `BackgroundTaskIndicator`).
-  private var status: String {
-    indicators.agentWorking
-      ? "Agent working \u{2014} \(label) still running" : "\(label) still running"
-  }
-
-  var body: some View {
-    Button {
-      isShown.toggle()
-    } label: {
-      Label {
-        Text("\(indicators.backgroundTasks)").monospacedDigit()
-      } icon: {
-        if indicators.agentWorking {
-          ProgressView()
-            .controlSize(.mini)
-            .accessibilityIdentifier("composer-background-tasks-working")
-        } else {
-          Image(systemName: "apple.terminal")
-        }
-      }
-      .foregroundStyle(.secondary)
-      .contentShape(Rectangle())
-    }
-    .help(status)
-    .accessibilityLabel(status)
-    .accessibilityHint("Lists what each one runs")
-    .accessibilityIdentifier("composer-background-tasks")
-    .popover(isPresented: $isShown, arrowEdge: .top) {
-      IndicatorList(label: label) { BackgroundTaskRows(indicators: indicators) }
-    }
-  }
-}
-
-/// Each running shell: its description or command, the command under a description, and that it
-/// is running; then what is said about the ones the session did not name.
-struct BackgroundTaskRows: View {
+struct BackgroundTaskRows {
   let indicators: ComposerTaskIndicators
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
-      ForEach(indicators.backgroundTaskList) { task in
-        HStack(alignment: .top, spacing: Theme.Spacing.small) {
-          Image(systemName: "apple.terminal").foregroundStyle(.secondary)
-            .accessibilityHidden(true)
-          VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
-            Text(task.title).font(.callout)
-            if let command = task.command {
-              BackgroundTaskCommand(command: command)
-            }
-          }
-          Spacer(minLength: Theme.Spacing.small)
-          RunningLabel()
-        }
-        .accessibilityElement(children: .contain)
-      }
-      if let note = indicators.backgroundTaskNote {
-        if !indicators.backgroundTaskList.isEmpty { Divider() }
-        Text(note).font(.callout).foregroundStyle(.secondary)
-      }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let rows = NativeStack(spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.medium))
+    for task in indicators.backgroundTaskList {
+      let row = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .start)
+      row.append(contentIcon("apple.terminal", size: 15))
+      let column = NativeStack(spacing: Theme.Spacing.tiny)
+      column.append(contentLabel(task.title, font: context.font(.callout)))
+      if let command = task.command { column.append(commandView(command, in: context)) }
+      row.append(column, share: 1)
+      let status = NativeStack(
+        .horizontal, spacing: Theme.Spacing.extraSmall, alignment: .center,
+        views: [LiveIndicator.makeView(in: context), context.formDetail("Running")])
+      row.append(status)
+      rows.append(row)
     }
-    .padding(Theme.Spacing.medium)
+    if let note = indicators.backgroundTaskNote {
+      if !indicators.backgroundTaskList.isEmpty { rows.append(contentDivider()) }
+      rows.append(context.formDetail(note))
+    }
+    return rows
+  }
+
+  private func commandView(_ command: String, in context: NativeViewContext) -> NativeView {
+    let expanded = NativeValue.local(false)
+    let font = NativeFont.monospacedSystemFont(
+      ofSize: context.font(.caption1).pointSize, weight: .regular)
+    let text = contentLabel(command, font: font, color: .secondaryText, selectable: true)
+    guard
+      text.contentSizeThatFits(width: 210).height
+        > (font.ascender - font.descender + font.leading + 1) * 2
+    else { return text }
+    return ObservedContent(
+      reading: { expanded.value },
+      render: { opened in
+        let line = NativeStack(.horizontal, spacing: Theme.Spacing.extraSmall, alignment: .start)
+        line.append(
+          contentLabel(
+            command, font: font, color: .secondaryText,
+            lines: opened ? 0 : 2, selectable: true), share: 1)
+        line.append(
+          ContentAction(
+            opened ? "Collapse command" : "Expand command",
+            symbol: opened ? "chevron.down" : "chevron.right", iconOnly: true, in: context
+          ) {
+            expanded.value.toggle()
+          }.named("background-task-command-toggle"))
+        return line
+      })
   }
 }
 
-/// A task's command, two lines until expanded; the chevron shows only when the command is cut
-/// (web `TaskCommand`).
-private struct BackgroundTaskCommand: View {
-  let command: String
-  @State private var isExpanded = false
-  @State private var isClipped = false
-
-  var body: some View {
-    HStack(alignment: .top, spacing: Theme.Spacing.extraSmall) {
-      text
-        .lineLimit(isExpanded ? nil : 2)
-        .textSelection(.enabled)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background { if !isExpanded { clipProbe } }
-      if isClipped || isExpanded {
-        Button {
-          isExpanded.toggle()
-        } label: {
-          Image(systemName: "chevron.right")
-            .font(.caption.weight(.semibold))
-            .rotationEffect(.degrees(isExpanded ? 90 : 0))
-            .frame(width: 16, height: 16)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(.secondary)
-        .accessibilityLabel(isExpanded ? "Collapse command" : "Expand command")
-        .accessibilityIdentifier("background-task-command-toggle")
-      }
-    }
-  }
-
-  private var text: some View {
-    Text(command).font(.caption.monospaced()).foregroundStyle(.secondary)
-  }
-
-  /// Picks the whole command when it fits in the two lines' height, else marks it cut.
-  private var clipProbe: some View {
-    ViewThatFits(in: .vertical) {
-      text.fixedSize(horizontal: false, vertical: true).hidden()
-        .onAppear { isClipped = false }
-      Color.clear.onAppear { isClipped = true }
-    }
-    .accessibilityHidden(true)
-  }
-}
-
-/// "Running" with a spinner, as each running item of a count's list ends.
-private struct RunningLabel: View {
-  var body: some View {
-    HStack(spacing: Theme.Spacing.extraSmall) {
-      ProgressView().controlSize(.mini)
-      Text("Running")
-    }
-    .font(.caption)
-    .foregroundStyle(.secondary)
-  }
-}
-
-/// The sub-agents still in play: the count, tinted for a failure or a request, opening a list
-/// where each row opens its sub-agent (web `SubagentTaskIndicator`).
-private struct SubagentsButton: View {
-  let indicators: ComposerTaskIndicators
-  let open: (@MainActor (String) -> Void)?
-  @State private var isShown = false
-
-  var body: some View {
-    let summary = indicators.subagentSummary
-    Button {
-      isShown.toggle()
-    } label: {
-      Label("\(indicators.subagents.count)", systemImage: SubagentRows.symbol)
-        .monospacedDigit()
-        .foregroundStyle(tint)
-        .contentShape(Rectangle())
-    }
-    .help(summary)
-    .accessibilityLabel(summary)
-    .accessibilityHint("Lists them; choosing one opens it")
-    .accessibilityIdentifier("composer-subagents")
-    .popover(isPresented: $isShown, arrowEdge: .top) {
-      #if os(macOS)
-        MacComposerSubagentList(children: indicators.subagents, label: summary, open: choose)
-      #elseif os(iOS)
-        MobileComposerSubagentList(children: indicators.subagents, label: summary, open: choose)
-          .frame(width: 360)
-      #else
-        IndicatorList(label: summary) { SubagentRows(children: indicators.subagents, open: choose) }
-      #endif
-    }
-  }
-
-  /// Closes the list as it opens the sub-agent, as the web's link does.
-  private var choose: (@MainActor (String) -> Void)? {
-    guard let open else { return nil }
-    return { id in
-      isShown = false
-      open(id)
-    }
-  }
-
-  private var tint: ThemeColor {
-    switch indicators.subagentAlert {
-    case .failed: Theme.failure
-    case .needsYou: Theme.attention
-    default: ThemeColor.secondary
-    }
-  }
-}
-
-/// Each sub-agent in play: its task, its tool when that says something else, and where it
-/// stands. The whole row opens it (web `SubagentNavigationRow`).
-struct SubagentRows: View {
-  /// The glyph for a sub-agent, on the count and each row.
+struct SubagentRows {
   static let symbol = "person.2"
-
   let children: [SubagentChild]
   let open: (@MainActor (String) -> Void)?
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      ForEach(children) { child in
-        row(child)
-      }
-    }
-    .padding(Theme.Spacing.small)
-  }
-
-  private func row(_ child: SubagentChild) -> some View {
-    Button {
-      open?(child.id)
-    } label: {
-      HStack(alignment: .top, spacing: Theme.Spacing.small) {
-        Image(systemName: Self.symbol)
-          .foregroundStyle(.secondary)
-          .frame(width: 20)
-          .accessibilityHidden(true)
-        VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
-          HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.small) {
-            Text(child.name).font(.callout).lineLimit(1).truncationMode(.tail)
-            Spacer(minLength: Theme.Spacing.small)
-            SubagentStatusLabel(child: child)
-          }
-          if let agent = child.composerSubtitle {
-            Text(agent).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
-          }
-        }
-      }
-      .padding(.horizontal, Theme.Spacing.extraSmall)
-      .padding(.vertical, Theme.Spacing.small)
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .disabled(open == nil)
-    .help(child.name)
-    .accessibilityElement(children: .combine)
-    .accessibilityLabel(child.composerAccessibilityLabel)
-    .accessibilityHint(open == nil ? "" : "Opens the sub-agent")
-    .accessibilityIdentifier(child.composerAccessibilityID)
-  }
-}
-
-/// Where a sub-agent stands: a spinner while it starts or works, else a tinted dot.
-private struct SubagentStatusLabel: View {
-  let child: SubagentChild
-
-  var body: some View {
-    HStack(spacing: Theme.Spacing.extraSmall) {
-      if child.composerShowsProgress {
-        ProgressView().controlSize(.mini)
-      } else {
-        Circle().fill(child.composerStatusTint).frame(width: 6, height: 6)
-      }
-      Text(child.statusLabel).lineLimit(1)
-    }
-    .font(.caption)
-    .foregroundStyle(child.composerStatusTint)
-    .fixedSize()
+  func makeView(in context: NativeViewContext, label: String = "Subagents") -> NativeView {
+    AgentList(children: children, label: label, open: open).makeView(in: context)
   }
 }

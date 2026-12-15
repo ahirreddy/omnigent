@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -23,20 +23,20 @@
     }
 
     @Test("Send appears with a draft and sends on click")
-    func sendAppearsWithDraft() throws {
+    func sendAppearsWithDraft() async throws {
       let model = ComposerScreenModel(state: bare())
       let screen = openComposer(model, log.actions)
       defer { screen.close() }
       #expect(screen.buttons.count == 1)
       model.draft = "hello"
-      screen.settle()
+      await screen.settleTasks()
       #expect(screen.buttons.count == 2)
       try screen.tapButton(0)
       #expect(log.events == ["send"])
     }
 
     @Test("a click on a blocked Send does nothing")
-    func sendBlocked() throws {
+    func sendBlocked() async throws {
       // Without a queue, a second message cannot wait behind the one being sent.
       var unqueued = log.actions
       unqueued.extras.queueDraft = nil
@@ -51,7 +51,7 @@
         defer { screen.close() }
         let send = try #require(screen.buttons.first)
         block(&model.state)
-        screen.settle()
+        await screen.settleTasks()
         try screen.click(CGPoint(x: send.midX, y: send.midY))
         #expect(!log.events.contains("send"))
       }
@@ -85,13 +85,13 @@
     }
 
     @Test("Stop stops once: a second click during the interrupt does nothing")
-    func stopDisabled() throws {
+    func stopDisabled() async throws {
       let model = ComposerScreenModel(state: bare { $0.isRunning = true })
       let screen = openComposer(model, log.actions)
       defer { screen.close() }
       let stop = try #require(screen.buttons.first)
       model.state.isStopping = true
-      screen.settle()
+      await screen.settleTasks()
       #expect(screen.allViews.contains { $0 is NSProgressIndicator })
       try screen.click(CGPoint(x: stop.midX, y: stop.midY))
       #expect(log.events.isEmpty)
@@ -139,13 +139,17 @@
       let screen = openComposer(model, log.actions)
       defer { screen.close() }
       let started = DictationStub.count
-      try screen.tapButton(0)
+      let mic = try #require(
+        screen.allViews.compactMap { $0 as? ComposerEditorButtonView }
+          .first { $0.accessibilityIdentifier() == "composer-mic" })
+      #expect(!mic.isEnabled)
+      try screen.click(mic)
       screen.settle()
       #expect(DictationStub.count == started)
     }
 
     @Test("Shift-Command-E expands the editor and again collapses it")
-    func expandShortcut() throws {
+    func expandShortcut() async throws {
       let model = ComposerScreenModel(state: bare())
       let screen = openComposer(model, log.actions)
       defer { screen.close() }
@@ -154,45 +158,50 @@
       let expanded = try screen.pressShortcut(
         keyCode: 14, characters: "e", modifiers: [.command, .shift])
       #expect(expanded)
-      #expect(MainLoop.settle(until: { editorHeight() > collapsed * 3 }))
+      #expect(await screen.waitUntil { editorHeight() > collapsed * 3 })
       _ = try screen.pressShortcut(keyCode: 14, characters: "e", modifiers: [.command, .shift])
-      #expect(MainLoop.settle(until: { editorHeight() < collapsed + 1 }))
+      #expect(await screen.waitUntil { editorHeight() < collapsed + 1 })
+    }
+
+    private func transcript(
+      _ model: ComposerScreenModel, style: TranscriptStyle, actions: ComposerActions
+    ) -> OffscreenWindow<NSView> {
+      let host = TranscriptComposer(
+        draft: ComposerDraft(NativeValue.constant(model).draft), state: model.state,
+        actions: actions, focusRequest: 0, hasTextChanged: { _ in })
+      var context = NativeViewContext()
+      context.transcriptAppearance = TranscriptAppearance(style: style)
+      return OffscreenWindow(host.makeView(in: context), width: 320, height: 520)
     }
 
     @Test("Long drafts keep their full editable text when the measured height is capped")
-    func editorGrows() throws {
+    func editorGrows() async throws {
       for style in TranscriptStyle.allCases {
         let model = ComposerScreenModel(state: bare())
-        @Bindable var bound = model
-        let screen = OffscreenWindow(
-          TranscriptComposer(
-            draft: ComposerDraft { $bound.draft }, state: model.state, actions: log.actions,
-            focusRequest: 0, hasTextChanged: { _ in }
-          )
-          .transcriptAppearance(TranscriptAppearance(style: style)), width: 320, height: 520)
+        let screen = transcript(model, style: style, actions: log.actions)
         defer { screen.close() }
         let editor = try #require(screen.textView)
         let height = { editor.enclosingScrollView?.frame.height ?? 0 }
         let one = height()
         model.draft = "1\n2\n3"
-        #expect(MainLoop.settle(until: { height() > one * 2 }))
+        #expect(await screen.waitUntil { height() > one * 2 })
         for ending in ["\n", "\r\n", "\r", "\u{2028}", "\u{2029}"] {
           model.draft = "1"
-          #expect(MainLoop.settle(until: { height() == one }))
+          #expect(await screen.waitUntil { height() == one })
           model.draft = "1\(ending)2\(ending)"
-          #expect(MainLoop.settle(until: { height() > one * 2 }))
+          #expect(await screen.waitUntil { height() > one * 2 })
         }
         model.draft = String(repeating: "line\n", count: 100)
-        #expect(MainLoop.settle(until: { editor.string == model.draft }))
+        #expect(await screen.waitUntil { editor.string == model.draft })
         let capped = height()
         #expect(capped > one * 3 && capped < 300)
         for separator in [" ", "\n"] {
           model.draft = String(repeating: "wrapped text" + separator, count: 500) + "end"
-          #expect(MainLoop.settle(until: { editor.string == model.draft }))
+          #expect(await screen.waitUntil { editor.string == model.draft })
           #expect(height() == capped)
         }
         model.draft = "short"
-        #expect(MainLoop.settle(until: { editor.string == "short" && height() == one }))
+        #expect(await screen.waitUntil { editor.string == "short" && height() == one })
       }
     }
 
@@ -247,8 +256,7 @@
         state: bare { $0.delivery = .failed(message: "Network down.") })
       let screen = openComposer(model, log.actions)
       defer { screen.close() }
-      // The banner's Copy, then its Dismiss.
-      try screen.tapButton(1)
+      try screen.clickElement("composer-delivery-error-dismiss")
       #expect(log.events == ["dismissDelivery"])
       #expect(try screen.shows("Dismiss"))
       #expect(try !screen.shows("Restore message"))
@@ -264,9 +272,8 @@
       defer { screen.close() }
       #expect(try screen.shows("Discard message"))
       #expect(try screen.shows("Restore message"))
-      // The banner's Copy, its Discard, then its Restore.
-      try screen.tapButton(2)
-      try screen.tapButton(1)
+      try screen.clickElement("composer-delivery-error-retry")
+      try screen.clickElement("composer-delivery-error-dismiss")
       #expect(log.events == ["restoreUnsent", "dismissDelivery"])
     }
   }
@@ -284,27 +291,22 @@
       }
 
       @Test("Typing resolves the live shell hint once per composer render in either style")
-      func shellHintPerRender() throws {
+      func shellHintPerRender() async throws {
         for style in TranscriptStyle.allCases {
           let model = ComposerScreenModel(state: bare())
-          @Bindable var bound = model
           let preview = ShellPreview()
           var actions = log.actions
           actions.extras.shellHint = preview.hint(for:)
-          let screen = OffscreenWindow(
-            TranscriptComposer(
-              draft: ComposerDraft { $bound.draft }, state: model.state, actions: actions,
-              focusRequest: 0, hasTextChanged: { _ in }
-            )
-            .transcriptAppearance(TranscriptAppearance(style: style)), width: 320, height: 520)
+          let screen = transcript(model, style: style, actions: actions)
           defer { screen.close() }
-          screen.focusEditor()
-          screen.settle()
+          restKeyboard(screen)
+          try #require(await screen.waitUntil { screen.window.firstResponder is NSTextView })
+          await screen.settleTasks()
           for text in ["a", "", "!pwd"] {
             preview.reads = 0
-            let renders = RenderTally.recording {
+            let renders = await RenderTally.recordingAsync {
               model.draft = text
-              screen.settle()
+              await screen.settleTasks()
             }["composer", default: 0]
             #expect(renders > 0)
             #expect(preview.reads == renders, "\(style) draft '\(text)'")
@@ -337,8 +339,8 @@
           state: state, rules: rules, hasDraft: true,
           perform: { submitted.append($0) }, interrupt: {}
         )
-        .environment(\.layoutDirection, rtl ? .rightToLeft : .leftToRight)
-        .frame(width: CGFloat(width)), width: CGFloat(width), height: 72)
+        .makeView(in: NativeViewContext().setting(\.isRightToLeft, rtl)), width: CGFloat(width),
+        height: 72)
       defer { screen.close() }
       let buttons = screen.allViews.compactMap { $0 as? ComposerActionButton }
       let send = try #require(buttons.first { $0.accessibilityIdentifier() == "composer-send" })
@@ -354,7 +356,7 @@
     }
 
     @Test("A running turn routes the native button and its menu to the current harness intent")
-    func runningNativeChoices() throws {
+    func runningNativeChoices() async throws {
       var actions = log.actions
       var delivered: [ComposerSendIntent] = []
       actions.extras.submitToHarness = {
@@ -379,14 +381,14 @@
       #expect(old.name == ComposerSendIntent.steer.label)
       #expect(old.handler?() == true)
       model.state.prefersSteer = true
-      screen.settle()
+      await screen.settleTasks()
       #expect(send.accessibilityLabel() == "Send now and steer")
       #expect(old.handler?() == false)
       let menu = try #require(send.menu)
       #expect(menu.items.first?.title == ComposerSendIntent.queue.label)
       menu.performActionForItem(at: 0)
       model.state.availability = .unavailable(reason: "Waiting for host")
-      screen.settle()
+      await screen.settleTasks()
       #expect(!send.isEnabled)
       #expect(send.accessibilityValue() as? String == "Waiting for host")
       #expect(send.menu?.items.first?.isEnabled == false)

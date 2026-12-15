@@ -2,17 +2,11 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
-
-  /// The last height a probed view reported.
-  @MainActor
-  private final class MeasuredHeights {
-    var last: CGFloat?
-  }
 
   extension OffscreenWindow {
     /// The enabled buttons in the open popover, top to bottom, in its window.
@@ -47,7 +41,7 @@
     }
 
     /// Opens the count's list by clicking the count.
-    private func openList(_ screen: OffscreenWindow<ComposerScreen>) throws -> NSView {
+    private func openList(_ screen: OffscreenWindow<NSView>) throws -> NSView {
       let count = try #require(screen.chips.first)
       try screen.click(screen.clickPoint(count))
       _ = MainLoop.settle(until: { screen.popoverWindow?.contentView != nil })
@@ -88,20 +82,20 @@
     }
 
     @Test("an emptied sub-agent count goes away and closes its list")
-    func subagentsDropOut() throws {
+    func subagentsDropOut() async throws {
       let model = ComposerScreenModel(state: ComposerViewState(tray: subagentTray))
       let screen = openComposer(model, log.actions)
       defer { screen.close() }
       _ = try openList(screen)
       model.state.tray?.indicators.subagents = []
-      #expect(MainLoop.settle(until: { screen.popoverWindow == nil }))
+      #expect(await screen.waitUntil { screen.popoverWindow == nil })
       #expect(screen.chips.isEmpty)
     }
 
     @Test(
       "The scrolled sub-agent list keeps row identity and routes the current child action",
       arguments: [false, true])
-    func scrolledSubagents(keyboard: Bool) throws {
+    func scrolledSubagents(keyboard: Bool) async throws {
       var tray = subagentTray
       tray.indicators.subagents = (0..<100).map { child(String($0), .working, agent: "Tool") }
       let model = ComposerScreenModel(state: ComposerViewState(tray: tray))
@@ -118,12 +112,12 @@
       model.state.tray?.indicators.subagents[99].status = .needsYou
       model.state.tray?.indicators.subagents[99].statusLabel = "Waiting for review"
       #expect(
-        MainLoop.settle(until: { row.button.accessibilityLabel() == "Agent 99, Waiting for review" }
-        ))
+        await screen.waitUntil { row.button.accessibilityLabel() == "Agent 99, Waiting for review" }
+      )
       #expect(
         table.view(atColumn: 0, row: 99, makeIfNecessary: false) === row && table.selectedRow == 99)
       model.state.tray?.indicators.subagents.removeFirst()
-      #expect(MainLoop.settle(until: { table.numberOfRows == 99 && table.selectedRow == 98 }))
+      #expect(await screen.waitUntil { table.numberOfRows == 99 && table.selectedRow == 98 })
       let shifted = try #require(
         table.view(atColumn: 0, row: 98, makeIfNecessary: true) as? MacSubagentRow)
       #expect(shifted.button.accessibilityIdentifier() == "composer-subagent-99")
@@ -142,7 +136,7 @@
         #expect(shifted.button.accessibilityPerformPress())
       }
       #expect(log.events == ["subagent:99"])
-      #expect(MainLoop.settle(until: { screen.popoverWindow == nil }))
+      #expect(await screen.waitUntil { screen.popoverWindow == nil })
     }
 
     @Test("a failure, a request and plain work each tint the count their own way")
@@ -152,7 +146,8 @@
         let indicators = ComposerTaskIndicators(subagents: [child("a", status)])
         pictures.insert(
           try RenderSupport.picture(
-            ComposerIndicatorsView(indicators: indicators, actions: ComposerIndicatorActions()),
+            ComposerIndicatorsView(indicators: indicators, actions: ComposerIndicatorActions())
+              .makeView(in: .init()),
             width: 80, height: 30))
       }
       #expect(pictures.count == 3)
@@ -164,39 +159,32 @@
       for status in AgentTreeActivity.allCases.filter(\.isTallied) {
         pictures.insert(
           try RenderSupport.picture(
-            SubagentRows(children: [child("a", status)], open: nil), width: 360, height: 60))
+            SubagentRows(children: [child("a", status)], open: nil).makeView(in: .init()),
+            width: 360, height: 60))
       }
       #expect(pictures.count == 5)
     }
 
     @Test("a long command folds to two lines behind a chevron; a short one has none")
-    func backgroundCommand() throws {
-      let heights = MeasuredHeights()
+    func backgroundCommand() async throws {
       let long = Array(repeating: "--flag value", count: 40).joined(separator: " ")
       let indicators = ComposerTaskIndicators(
         backgroundTasks: 1,
         backgroundTaskList: [ComposerBackgroundTask(id: "1", title: "Server", command: long)])
-      let screen = OffscreenWindow(
-        BackgroundTaskRows(indicators: indicators)
-          .frame(width: 360)
-          .onGeometryChange(for: CGFloat.self) {
-            $0.size.height
-          } action: {
-            heights.last = $0
-          },
-        width: 400, height: 900)
+      let rows = BackgroundTaskRows(indicators: indicators).makeView(in: .init())
+      let screen = OffscreenWindow(rows, width: 360, height: 900)
       defer { screen.close() }
-      screen.settle(0.3)
-      let folded = try #require(heights.last)
-      func toggle() throws {
+      await screen.settleTasks()
+      let folded = rows.contentSizeThatFits(width: 360).height
+      func toggle() async throws {
         let chevron = try #require(screen.controlFrames.first, "the chevron")
         try screen.click(CGPoint(x: chevron.midX, y: chevron.midY))
-        screen.settle(0.3)
+        await screen.settleTasks()
       }
-      try toggle()
-      #expect(try #require(heights.last) > folded)
-      try toggle()
-      #expect(heights.last == folded)
+      try await toggle()
+      #expect(rows.contentSizeThatFits(width: 360).height > folded)
+      try await toggle()
+      #expect(rows.contentSizeThatFits(width: 360).height == folded)
 
       let short = OffscreenWindow(
         BackgroundTaskRows(
@@ -205,9 +193,9 @@
             backgroundTaskList: [
               ComposerBackgroundTask(id: "1", title: "Server", command: "npm run dev")
             ])
-        ).frame(width: 360), width: 400, height: 300)
+        ).makeView(in: .init()), width: 360, height: 300)
       defer { short.close() }
-      #expect(try MainLoop.settle(until: { try short.shows("npm run dev") }))
+      #expect(try await short.waitUntil { try short.shows("npm run dev") })
       #expect(short.controlFrames.isEmpty)
     }
   }

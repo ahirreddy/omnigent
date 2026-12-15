@@ -1,6 +1,6 @@
 #if os(iOS)
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   import UIKit
 
@@ -14,6 +14,64 @@
         screen.views(UITableView.self).first {
           $0.accessibilityIdentifier == "archived-sessions-list"
         })
+    }
+
+    private func choose(_ title: String, from id: String, in screen: InProcessWindow) async throws {
+      let button = try #require(screen.element(id) as? UIButton)
+      #expect(button.showsMenuAsPrimaryAction && button.bounds.height >= 44)
+      let action = try #require(button.menu?.children.first { $0.title == title } as? UIAction)
+      button.sendAction(action)
+      await screen.settle()
+      let current = try #require(screen.element(id) as? UIButton)
+      #expect(current.accessibilityValue == title)
+      #expect(
+        current.menu?.children.compactMap { $0 as? UIAction }.filter {
+          $0.state == .on
+        }.map(\.title) == [title])
+    }
+
+    @Test("Retention and bulk actions follow the displayed project and session ownership")
+    func archiveControls() async throws {
+      let suite = "settings-archived-\(UUID())"
+      let store = try #require(UserDefaults(suiteName: suite))
+      defer { store.removePersistentDomain(forName: suite) }
+      var calls: [String] = []
+      var actions = ServerSettingsActions()
+      actions.delete = { calls.append("delete \($0)") }
+      actions.unarchive = { calls.append(contentsOf: $0) }
+      actions.openSession = { calls.append("open \($0)") }
+      let pane = ArchivedSessionsPane(
+        sessions: [
+          SessionSummary(id: "mine", title: "Mine"), SessionSummary(id: "shared", title: "Shared"),
+        ],
+        info: [
+          "mine": ArchivedSessionInfo(archivedAt: 0, canDelete: true),
+          "shared": ArchivedSessionInfo(projectID: "team", archivedAt: 0, canDelete: false),
+        ],
+        projects: [SettingChoice(id: "team", title: "Team")], hasMore: true, actions: actions)
+      let screen = try InProcessWindow(
+        view: pane.makeView(in: NativeViewContext().setting(\.settingsDefaults, store)), width: 393,
+        height: 780)
+      defer { screen.close() }
+      await screen.settle()
+      let table = try archiveTable(in: screen)
+      let path = IndexPath(row: 0, section: 0)
+      #expect(table.cellForRow(at: path) is TouchArchivedHeaderCell)
+      let height = table.rectForRow(at: path).height
+      try await choose("After 7 days", from: "settings.archived.retention", in: screen)
+      #expect(store.string(forKey: ArchivedRetention.key) == "7")
+      #expect(table.rectForRow(at: path).height > height)
+      #expect(screen.shows("1 session on loaded pages past the 7-day retention"))
+      try await screen.activate("settings.archived.select-all")
+      #expect(try screen.isEnabled("settings.archived.delete"))
+      try await choose("Team", from: "settings.archived.project", in: screen)
+      #expect(!screen.shows("settings.archived.delete-expired"))
+      #expect(try !screen.isEnabled("settings.archived.delete"))
+      #expect(
+        try screen.element("settings.archived.select-all").accessibilityTraits.contains(.selected))
+      try await screen.activate("settings.archived.unarchive")
+      #expect(calls == ["shared"])
+      #expect(try !screen.isEnabled("settings.archived.unarchive"))
     }
 
     private func verifyProtectedRow(
@@ -46,7 +104,7 @@
           SessionSummary(id: "shared", title: title, workspace: "Workspace", agentName: "Agent")
         ],
         info: [:], projects: [], hasMore: false, actions: ServerSettingsActions())
-      let screen = try InProcessWindow(pane, width: 393, height: 700)
+      let screen = try InProcessWindow(view: pane.makeView(in: .init()), width: 393, height: 700)
       defer { screen.close() }
       await screen.settle()
       let table = try archiveTable(in: screen)
@@ -110,9 +168,9 @@
         ArchivedSessionsPane(
           sessions: sessions, info: info, projects: [], hasMore: true, actions: actions)
       }
-      let host = UIHostingController(rootView: pane())
+      let host = pane().makeView(in: .init())
       let screen = try InProcessWindow(
-        controller: host, width: regular ? 950 : 393, height: 650,
+        view: host, width: regular ? 950 : 393, height: 650,
         horizontalSizeClass: regular ? .regular : .compact)
       defer { screen.close() }
       await screen.settle()
@@ -129,7 +187,7 @@
       try await selectRecycledRow(in: screen)
       try replaceVisiblePage(&sessions, in: table)
       info["s191"] = ArchivedSessionInfo(archivedAt: 0, canDelete: false)
-      host.rootView = pane()
+      #expect(pane().refresh(host))
       await screen.settle()
       let shifted = IndexPath(row: 195, section: 1)
       #expect(abs(table.rectForRow(at: shifted).minY - table.contentOffset.y - offset) <= 1)

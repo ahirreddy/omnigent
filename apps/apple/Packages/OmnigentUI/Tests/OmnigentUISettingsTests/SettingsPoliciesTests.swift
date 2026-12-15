@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -45,8 +45,10 @@
       ]
       let actions = actions()
       SystemSideEffects.reset()
-      let screen = OffscreenWindow(
-        PoliciesPane(policies: rows, actions: actions), width: 800, height: 600)
+      let host = NativeSlot(frame: .zero)
+      let pane = PoliciesPane(policies: rows, actions: actions)
+      host.content = pane.makeView(in: NativeViewContext(view: host))
+      let screen = OffscreenWindow(host, width: 800, height: 600)
       defer { screen.close() }
       #expect(try screen.shows("From the server's config file"))
       let toggles = screen.allViews.compactMap { $0 as? NSSwitch }
@@ -60,11 +62,11 @@
         screen.allViews.compactMap { $0 as? NSButton }.first {
           $0.accessibilityLabel() == "Delete One"
         })
-      SystemSideEffects.answer(alert: .alertSecondButtonReturn)
+      SystemSideEffects.answer(alert: .alertFirstButtonReturn)
       try screen.click(delete)
       #expect(SystemSideEffects.record.alertMessages == ["Remove One?"])
       #expect(log.entries.count == 1)
-      SystemSideEffects.answer(alert: .alertFirstButtonReturn)
+      SystemSideEffects.answer(alert: .alertSecondButtonReturn)
       try screen.click(delete)
       #expect(log.entries.last == "delete p1")
     }
@@ -72,7 +74,8 @@
     @Test("no policies says so")
     func none() throws {
       let screen = OffscreenWindow(
-        PoliciesPane(policies: [], actions: ServerSettingsActions()), width: 800, height: 600)
+        PoliciesPane(policies: [], actions: ServerSettingsActions()).makeView(in: .init()),
+        width: 800, height: 600)
       defer { screen.close() }
       #expect(try screen.shows("No default policies."))
       #expect(screen.controlFrames.isEmpty)
@@ -80,7 +83,7 @@
 
     private func addSheet(
       templates: [PolicyTemplate], adds: Bool = true, errorMessage: String? = nil
-    ) throws -> OffscreenWindow<some View> {
+    ) throws -> OffscreenWindow<NSView> {
       let actions = actions(adds: adds)
       let screen = settingsForm(store: store) {
         PoliciesPane(
@@ -272,7 +275,8 @@
           rows: rows, setEnabled: actions().setPolicyEnabled, remove: actions().deletePolicy,
           requestRemoval: { pending = $0 })
       }
-      let screen = OffscreenWindow(list(), width: 620, height: 350)
+      let host = BoundControl(list(), in: .init())
+      let screen = OffscreenWindow(host, width: 620, height: 350)
       defer { screen.close() }
       let table = try #require(screen.allViews.compactMap { $0 as? NSTableView }.first)
       table.scrollRowToVisible(320)
@@ -289,7 +293,7 @@
       #expect(screen.window.makeFirstResponder(toggle))
       rows.insert(ServerSettingRow(id: "new", name: "New"), at: 0)
       rows[row + 1].name = "Revised"
-      screen.host.rootView = list()
+      host.apply(list(), in: .init())
       screen.settle()
       #expect(screen.window.firstResponder === toggle)
       #expect(toggle.accessibilityLabel() == "Revised")
@@ -300,7 +304,7 @@
       let confirmation = try #require(pending)
       #expect(confirmation.name == "Revised")
       rows[row + 1].isReadOnly = true
-      screen.host.rootView = list()
+      host.apply(list(), in: .init())
       screen.settle()
       #expect(!toggle.isEnabled)
       #expect(trash.isHidden)
@@ -314,10 +318,12 @@
         id: "long", name: String(repeating: "Long policy ", count: 9),
         detail: String(repeating: "A detailed description. ", count: 10))
       let screen = OffscreenWindow(
-        MacPolicyTable(
-          rows: [policy], setEnabled: actions().setPolicyEnabled, remove: actions().deletePolicy,
-          requestRemoval: { _ in }
-        ).environment(\.layoutDirection, .rightToLeft), width: 700, height: 400)
+        BoundControl(
+          MacPolicyTable(
+            rows: [policy], setEnabled: actions().setPolicyEnabled, remove: actions().deletePolicy,
+            requestRemoval: { _ in }
+          ), in: NativeViewContext().setting(\.layoutDirection, .rightToLeft)), width: 700,
+        height: 400)
       defer { screen.close() }
       let table = try #require(screen.allViews.compactMap { $0 as? NSTableView }.first)
       let wide = table.rect(ofRow: 0).height

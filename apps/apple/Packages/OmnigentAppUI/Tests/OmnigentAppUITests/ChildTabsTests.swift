@@ -1,11 +1,11 @@
 import AppKit
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -205,7 +205,8 @@ struct ChildTabsTests {
     // The overview's rows carry each tab's menu.
     let strip = try #require(window.tabs.strip)
     let screen = OffscreenWindow(
-      TabOverviewSheet(state: strip.state, actions: strip.actions) {}, width: 600, height: 600)
+      TabOverviewSheet(state: strip.state, actions: strip.actions) {}.makeView(), width: 600,
+      height: 600)
     defer { screen.close() }
     let title = "Move Tab to New Window"
     #expect(!menuTitles(try overviewMenu(for: strip.state.tabs[0].id, in: screen)).contains(title))

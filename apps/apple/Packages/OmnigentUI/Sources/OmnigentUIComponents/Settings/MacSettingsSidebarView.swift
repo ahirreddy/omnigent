@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   final class MacSettingsSidebarView: NSView {
     private let back = NSButton(title: "", target: nil, action: nil)
@@ -37,7 +37,7 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-    func apply(_ navigation: MacSettingsNavigation, environment: EnvironmentValues) {
+    func apply(_ navigation: MacSettingsNavigation, environment: NativeViewContext) {
       onBack = navigation.back
       let rtl = environment.layoutDirection == .rightToLeft
       let relabel = locale != environment.locale

@@ -1,5 +1,5 @@
+import Foundation
 import Observation
-import SwiftUI
 
 /// Where previous and next user message go, from the rows on screen (web `UserMessageNav`).
 nonisolated enum TranscriptNavigation {
@@ -131,37 +131,6 @@ final class TranscriptReadingPosition {
   }
 }
 
-/// The keys for the previous and next user message (Option-Command-Up and -Down), on buttons
-/// that are laid out and never drawn: the transcript shows no control for them.
-struct MessageNavigationKeys: ViewModifier {
-  /// There is a user message to move between.
-  let isEnabled: Bool
-  let previous: () -> Void
-  let next: () -> Void
-
-  func body(content: Content) -> some View {
-    content.overlay(alignment: .bottomTrailing) {
-      if isEnabled {
-        VStack(spacing: 0) {
-          key(AppShortcuts.previousMessage, action: previous)
-          key(AppShortcuts.nextMessage, action: next)
-        }
-        .opacity(0)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-      }
-    }
-  }
-
-  private func key(_ shortcut: KeyboardShortcut, action: @escaping () -> Void) -> some View {
-    Button(action: action) {
-      Color.clear.frame(width: Theme.Control.target, height: Theme.Control.target)
-    }
-    .buttonStyle(.plain)
-    .keyboardShortcut(shortcut)
-  }
-}
-
 /// The reader's own scrolling and pointer position control the transient jump-to-top button.
 @MainActor
 @Observable
@@ -214,7 +183,7 @@ final class ScrollTopTracker {
   /// during the wait move its end.
   private func hideOnceStill() async {
     var since = lastRevealAt
-    var end = since + Theme.Timing.pause(JumpToTopReveal.scrollReveal)
+    var end = since + Theme.Timing.pause(ScrollTopReveal.scrollReveal)
     while end > .now {
       do {
         try await Task.sleep(until: end, clock: .continuous)
@@ -223,7 +192,7 @@ final class ScrollTopTracker {
       }
       guard lastRevealAt != since else { break }
       since = lastRevealAt
-      end = since + Theme.Timing.pause(JumpToTopReveal.scrollReveal)
+      end = since + Theme.Timing.pause(ScrollTopReveal.scrollReveal)
     }
     hideTask = nil
     scrolledUp = false
@@ -246,6 +215,9 @@ final class ScrollTopTracker {
 enum ScrollTopReveal: Equatable {
   case reveal, hide, unchanged
 
+  static let band: CGFloat = 140
+  static let scrollReveal: Duration = .seconds(2)
+
   /// Whether `offset` (points below the top) is at the top. Once there, a few points of
   /// re-measured rows do not leave it.
   static func isAtTop(_ offset: CGFloat, wasAtTop: Bool) -> Bool {
@@ -258,78 +230,4 @@ enum ScrollTopReveal: Equatable {
     if delta > 1, isRevealed { return .hide }
     return .unchanged
   }
-}
-
-/// The web's hover-revealed "Jump to top" pill: pointing within ``band`` of the transcript's top,
-/// or scrolling up, shows a round button centered at the top edge while there is anywhere to go.
-struct JumpToTopReveal: ViewModifier {
-  /// Older history is still on the server.
-  let hasMoreHistory: Bool
-  /// Older history is being read.
-  let isLoading: Bool
-  let jump: () -> Void
-  /// The table transcript's scrolls, which no SwiftUI scroll view reports.
-  var feed: TranscriptScrollFeed?
-  @State private var tracker = ScrollTopTracker()
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-  /// Points below the top edge that count as pointing at the top.
-  static let band: CGFloat = 140
-  /// How long the pill stays after the reader stops scrolling up.
-  static let scrollReveal: Duration = .seconds(2)
-
-  private var isShown: Bool { tracker.isShown(hasMoreHistory: hasMoreHistory) }
-
-  func body(content: Content) -> some View {
-    feed?.offsetChanged = tracker.scrolled
-    feed?.scrollPhaseChanged = tracker.phaseChanged
-    return
-      content
-      .onContinuousHover { phase in
-        let hovering =
-          switch phase {
-          case .active(let location): location.y < Self.band
-          case .ended: false
-          }
-        tracker.hover(hovering)
-      }
-      // Over the table the feed reports the scrolls: a scroll view here is some row's own.
-      .onScrollGeometryChange(for: CGFloat.self) { geometry in
-        geometry.contentOffset.y + geometry.contentInsets.top
-      } action: { _, offset in
-        if feed == nil { tracker.scrolled(to: offset) }
-      }
-      .onScrollPhaseChange { _, phase in
-        guard feed == nil else { return }
-        tracker.phaseChanged(phase.isScrolling)
-      }
-      .overlay(alignment: .top) { pill }
-      .accessibilityAction(named: "Jump to the first message", jump)
-  }
-
-  private var pill: some View {
-    Button(action: jump) {
-      Group {
-        if isLoading {
-          ProgressView().controlSize(.small)
-        } else {
-          Image(systemName: "arrow.up").font(.callout.weight(.semibold))
-        }
-      }
-      .frame(width: 28, height: 28)
-      .contentShape(Circle())
-    }
-    .buttonStyle(.plain)
-    .glassSurface(in: Circle(), isInteractive: true)
-    .help("Jump to the first message")
-    .accessibilityLabel("Jump to the first message")
-    .accessibilityIdentifier("transcript-jump-top")
-    .padding(.top, Theme.Spacing.small)
-    .opacity(isShown ? 1 : 0)
-    .allowsHitTesting(isShown)
-    .accessibilityHidden(!isShown)
-    .animation(
-      reduceMotion ? nil : Theme.Motion.animation(.easeOut(duration: 0.15)), value: isShown)
-  }
-
 }

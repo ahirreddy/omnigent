@@ -1,34 +1,36 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
   /// Presents the tab collection directly above the requesting workspace window.
-  struct MobileTabOverviewPresentation: UIViewRepresentable {
+  struct MobileTabOverviewPresentation: NativeControlConfiguration {
     let overview: TabGridOverview
     let fallback: TabPreviewCapture
 
-    func makeUIView(context: Context) -> Anchor {
+    typealias Coordinator = Void
+    typealias Control = Anchor
+    func makeControl(context: Context) -> Anchor {
       let anchor = Anchor()
       anchor.isUserInteractionEnabled = false
       anchor.accessibilityElementsHidden = true
       return anchor
     }
 
-    func updateUIView(_ anchor: Anchor, context: Context) {
+    func refresh(_ anchor: Anchor, context: Context) {
       anchor.update(overview, environment: context.environment, fallback: fallback)
     }
 
-    static func dismantleUIView(_ anchor: Anchor, coordinator: ()) { anchor.stop() }
+    static func releaseControl(_ anchor: Anchor, coordinator: ()) { anchor.stop() }
 
     final class Anchor: UIView, UIAdaptivePresentationControllerDelegate {
       private var overview: TabGridOverview?
-      private var environment = EnvironmentValues()
+      private var environment = NativeViewContext()
       private var capture: TabPreviewCapture?
       private var grid: MobileTabOverviewController?
       private var scheduled = false
 
       func update(
-        _ next: TabGridOverview, environment: EnvironmentValues, fallback: TabPreviewCapture
+        _ next: TabGridOverview, environment: NativeViewContext, fallback: TabPreviewCapture
       ) {
         overview = next
         self.environment = environment
@@ -80,7 +82,7 @@
       ) {
         controller.overrideUserInterfaceStyle = environment.colorScheme == .dark ? .dark : .light
         controller.show(overview, environment: environment)
-        controller.view.tintColor = UIColor(ThemeColor.controlTint.resolve(in: environment))
+        controller.view.tintColor = ThemeColor.controlTint.resolve(in: environment)
       }
 
       func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {

@@ -1,24 +1,17 @@
 #if os(iOS)
-  import SwiftUI
-  import UIKit
+  public import UIKit
 
-  struct MobileBrowserHistorySheet: UIViewControllerRepresentable {
+  struct MobileBrowserHistorySheet {
     let store: BrowserHistoryStore
     let open: (URL, Bool) -> Void
     let clearData: (() -> Void)?
-    let dismiss: () -> Void
-
-    func makeUIViewController(context: Context) -> MobileHistoryController {
-      MobileHistoryController(sheet: self)
-    }
-
-    func updateUIViewController(_ controller: MobileHistoryController, context: Context) {
-      controller.update(self, environment: context.environment)
-    }
+    let dismiss: (() -> Void)?
   }
 
-  final class MobileHistoryController: UIViewController, UITextFieldDelegate {
-    private var sheet: MobileBrowserHistorySheet
+  /// Mobile history, including multi-selection and keyboard search.
+  public final class BrowserHistoryController: UIViewController, UITextFieldDelegate {
+    private var localeChange: NotificationCenter.ObservationToken?
+    private let sheet: MobileBrowserHistorySheet
     private let search = UISearchTextField()
     private let table = MobileHistoryTable()
     private let remove = UIButton(type: .system)
@@ -32,6 +25,16 @@
     private var calendar = Calendar.current
     private var locale = Locale.current
 
+    /// Opens a visit in this tab or a new one, and optionally offers data management.
+    public convenience init(
+      store: BrowserHistoryStore, open: @escaping (URL, Bool) -> Void,
+      clearData: (() -> Void)? = nil
+    ) {
+      self.init(
+        sheet: MobileBrowserHistorySheet(
+          store: store, open: open, clearData: clearData, dismiss: nil))
+    }
+
     init(sheet: MobileBrowserHistorySheet) {
       self.sheet = sheet
       super.init(nibName: nil, bundle: nil)
@@ -40,8 +43,17 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-    override func viewDidLoad() {
+    public override func viewDidLoad() {
       super.viewDidLoad()
+      updateLabels()
+      localeChange = NotificationCenter.default.addObserver(
+        of: Locale.self, for: .currentLocaleDidChange
+      ) { [weak self] _ in
+        self?.updateLabels()
+      }
+      NotificationCenter.default.addObserver(
+        self, selector: #selector(updateLabels),
+        name: .NSSystemTimeZoneDidChange, object: nil)
       view.backgroundColor = .systemGroupedBackground
       view.accessibilityIdentifier = "browser.history"
       heading.font = .preferredFont(forTextStyle: .title2)
@@ -52,8 +64,8 @@
       search.clearButtonMode = .whileEditing
       search.autocorrectionType = .no
       search.addTarget(self, action: #selector(changeQuery), for: .editingChanged)
-      configure(done) { [weak self] in self?.sheet.dismiss() }
-      configure(clear) { [weak self] in self?.sheet.clearData?() }
+      configure(done) { [weak self] in self?.finishPresentation() }
+      configure(clear) { [weak self] in self?.clearData() }
       clear.accessibilityIdentifier = "browser.history.clear"
       configure(remove) { [weak self] in self?.removeSelected() }
       remove.isEnabled = false
@@ -110,7 +122,7 @@
       button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
     }
 
-    override func viewWillLayoutSubviews() {
+    public override func viewWillLayoutSubviews() {
       super.viewWillLayoutSubviews()
       let width = view.safeAreaLayoutGuide.layoutFrame.width - 32
       let fitting =
@@ -121,23 +133,22 @@
       footer.distribution = footer.axis == .vertical ? .fill : .equalSpacing
     }
 
-    func update(_ next: MobileBrowserHistorySheet, environment: EnvironmentValues) {
-      loadViewIfNeeded()
-      let profileChanged = sheet.store !== next.store
-      sheet = next
-      if profileChanged {
-        search.text = ""
-        table.clearSelection()
+    private func finishPresentation() {
+      if let dismiss = sheet.dismiss { dismiss() } else { dismiss(animated: true) }
+    }
+
+    private func clearData() {
+      if presentingViewController != nil {
+        dismiss(animated: true, completion: sheet.clearData)
+      } else {
+        sheet.clearData?()
       }
-      var grouping = environment.calendar
-      grouping.timeZone = environment.timeZone
-      clear.isHidden = next.clearData == nil
-      guard
-        profileChanged || heading.text == nil || calendar != grouping
-          || locale != environment.locale
-      else { return }
-      calendar = grouping
-      locale = environment.locale
+    }
+
+    @objc private func updateLabels() {
+      calendar = .current
+      locale = .current
+      clear.isHidden = sheet.clearData == nil
       heading.text = String(localized: "History", locale: locale)
       search.placeholder = String(localized: "Search history", locale: locale)
       done.setTitle(String(localized: "Done", locale: locale), for: .normal)
@@ -147,7 +158,7 @@
       setNeedsUpdateProperties()
     }
 
-    override func updateProperties() {
+    public override func updateProperties() {
       super.updateProperties()
       let store = sheet.store
       let query = search.text ?? ""
@@ -174,7 +185,8 @@
 
     @objc private func changeQuery() { setNeedsUpdateProperties() }
 
-    func textFieldDidBeginEditing(_ textField: UITextField) {
+    /// Keeps the history list above the keyboard when search begins.
+    public func textFieldDidBeginEditing(_ textField: UITextField) {
       // Attaching a keyboard guide loads the keyboard services on first use.
       if keyboardBound == nil {
         keyboardBound = content.bottomAnchor.constraint(
@@ -183,13 +195,14 @@
       }
     }
 
-    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+    /// Dismisses the keyboard while leaving the current search in place.
+    public func textFieldShouldReturn(_ textField: UITextField) -> Bool {
       textField.resignFirstResponder()
       return true
     }
 
     @objc private func finish() {
-      if search.isFirstResponder { search.resignFirstResponder() } else { sheet.dismiss() }
+      if search.isFirstResponder { search.resignFirstResponder() } else { finishPresentation() }
     }
 
     private func removeSelected() {
@@ -202,7 +215,7 @@
       switch action {
       case .open, .newTab:
         sheet.open(visit.url, action == .newTab)
-        if action == .open { sheet.dismiss() }
+        if action == .open { finishPresentation() }
       case .remove:
         sheet.store.remove(visitIDs: [id])
       }

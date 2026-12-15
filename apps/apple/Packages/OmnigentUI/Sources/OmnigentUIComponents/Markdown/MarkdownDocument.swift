@@ -1,7 +1,12 @@
 import Foundation
 import Markdown
 import OmnigentPlatform
-import SwiftUI
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Column alignment of a markdown table.
 nonisolated enum MarkdownAlignment: Hashable, Sendable {
@@ -215,7 +220,7 @@ nonisolated enum MarkdownParser {
       }
       var span = AttributedString(code.code)
       span.inlinePresentationIntent = .code
-      span.backgroundColor = Color.secondary.opacity(0.14)
+      span.backgroundColor = NativeColor.secondaryText.applyingOpacity(0.14)
       if WorkspacePaths.mayCite(code.code) { span[WorkspacePathAttribute.self] = code.code }
       return span
     case is Emphasis, is Strong, is Strikethrough:

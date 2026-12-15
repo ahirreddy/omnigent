@@ -1,5 +1,5 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
   final class MobilePullRequestOutlineCell: UITableViewCell {
@@ -11,16 +11,16 @@
       let removed: UIColor
       let selection: UIColor
 
-      init(_ environment: EnvironmentValues) {
+      init(_ environment: NativeViewContext) {
         let traits = UITraitCollection(
-          preferredContentSizeCategory: UIContentSizeCategory(environment.dynamicTypeSize))
+          preferredContentSizeCategory: environment.dynamicTypeSize.category)
         fileFont = .preferredFont(forTextStyle: .callout, compatibleWith: traits)
         folderFont = .systemFont(ofSize: fileFont.pointSize, weight: .medium)
         let caption = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traits)
         statFont = .monospacedDigitSystemFont(ofSize: caption.pointSize, weight: .regular)
-        added = UIColor(ThemeColor.diffAdded.resolve(in: environment))
-        removed = UIColor(ThemeColor.diffRemoved.resolve(in: environment))
-        selection = UIColor(Theme.selection.resolve(in: environment))
+        added = ThemeColor.diffAdded.resolve(in: environment)
+        removed = ThemeColor.diffRemoved.resolve(in: environment)
+        selection = Theme.selection.resolve(in: environment)
       }
     }
 
@@ -127,7 +127,7 @@
         tooltip.defaultToolTip = file.path
         mark.image = viewed ? UIImage(systemName: "checkmark") : nil
         glyph.image = UIImage(systemName: PullRequestFileGlyph.symbol(file.kind))
-        glyph.tintColor = UIColor(PullRequestFileGlyph.color(file.kind))
+        glyph.tintColor = PullRequestFileGlyph.color(file.kind)
         name.text = title
         name.font = style.fileFont
         name.textColor = viewed ? .secondaryLabel : .label

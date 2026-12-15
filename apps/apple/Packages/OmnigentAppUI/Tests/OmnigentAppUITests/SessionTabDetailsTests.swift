@@ -1,12 +1,12 @@
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentRemoteBrowser
 import OmnigentTerminalUI
 import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
 import OmnigentViewTextReading
-import SwiftUI
 import Synchronization
 import Testing
 
@@ -130,7 +130,7 @@ struct SessionTabDetailsTests {
     let off = try await session()
     let tab = AppTab(content: .remoteBrowser(sessionID: "conv_a", tabID: "tab_1"))
     let build = OffscreenWindow(
-      remotePage(off, tab: tab) { _, _ in }, width: 500, height: 400)
+      remotePage(off, tab: tab) { _, _ in }.makeView(in: .init()), width: 500, height: 400)
     defer { build.close() }
     try await settle(build, untilShowing: "Opening the remote browser…")
     #expect(try !build.shows("Remote Browser Unavailable"))
@@ -139,7 +139,7 @@ struct SessionTabDetailsTests {
 
     let session = try await session(remote: FixtureRemoteBrowser(latency: .milliseconds(1)))
     let screen = OffscreenWindow(
-      remotePage(session, tab: tab) { _, _ in }, width: 500, height: 400)
+      remotePage(session, tab: tab) { _, _ in }.makeView(in: .init()), width: 500, height: 400)
     defer { screen.close() }
     try await settle(screen, untilShowing: "Opening the remote browser\u{2026}")
 
@@ -185,7 +185,8 @@ struct SessionTabDetailsTests {
     let message = String(describing: GhosttyError.surfaceCreationFailed)
 
     let page = OffscreenWindow(
-      TerminalTabView(session: session, sessionID: "conv_a", terminalID: "t", showChat: {}),
+      TerminalTabView(session: session, sessionID: "conv_a", terminalID: "t", showChat: {})
+        .makeView(in: .init()),
       width: 500, height: 400)
     defer { page.close() }
     try await settle(page, untilShowing: "Terminal Unavailable")
@@ -212,7 +213,8 @@ struct SessionTabDetailsTests {
         rows: [RowOp.insert(index: 0, row: row)], header: ConversationFixtures.header(),
         sections: []))
     let screen = OffscreenWindow(
-      SideChatTabContainer(session: session, sessionID: "conv_a", rowID: "question", showChat: {}),
+      SideChatTabContainer(session: session, sessionID: "conv_a", rowID: "question", showChat: {})
+        .makeView(in: .init()),
       width: 500, height: 400)
     defer { screen.close() }
     try await settle(screen, untilShowing: "Why is the sky blue?")

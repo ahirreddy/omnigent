@@ -2,7 +2,8 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import Observation
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -18,16 +19,16 @@
     var selectedDocument: String?
     var calls: [String] = []
 
-    var tabBinding: Binding<InspectorTab> {
-      Binding(get: { self.tab }, set: { self.tab = $0 })
+    var tabBinding: NativeValue<InspectorTab> {
+      NativeValue(get: { self.tab }, set: { self.tab = $0 })
     }
 
-    var maximizedBinding: Binding<Bool> {
-      Binding(get: { self.maximized }, set: { self.maximized = $0 })
+    var maximizedBinding: NativeValue<Bool> {
+      NativeValue(get: { self.maximized }, set: { self.maximized = $0 })
     }
 
-    var presentedBinding: Binding<Bool> {
-      Binding(get: { self.isPresented }, set: { self.isPresented = $0 })
+    var presentedBinding: NativeValue<Bool> {
+      NativeValue(get: { self.isPresented }, set: { self.isPresented = $0 })
     }
 
     /// Two open files, with the viewer the shown one would have.
@@ -49,20 +50,40 @@
           calls.append("show panel")
           selectedDocument = nil
         },
-        content: AnyView(Text("viewer of \(selectedDocument ?? "-")")))
+        content: contentLabel("viewer of \(selectedDocument ?? "-")", font: .systemFont(ofSize: 14))
+      )
     }
   }
 
-  struct WorkspacePanelHarness: View {
+  struct WorkspacePanelHarness {
     let host: WorkspaceHost
     let state: ConversationViewState
     let slots: (WorkspaceHost) -> WorkspaceSlots
     var hasMaximize = true
 
-    var body: some View {
-      WorkspaceInspector(
-        state: state, actions: ConversationActions(), slots: slots(host), tab: host.tabBinding,
-        maximized: hasMaximize ? host.maximizedBinding : nil)
+    func makeView(in context: NativeViewContext) -> WorkspacePanelSurface {
+      let surface = WorkspacePanelSurface()
+      surface.show(self, in: context)
+      return surface
+    }
+  }
+
+  final class WorkspacePanelSurface: NativeSlot {
+    private let observation = NativeObservation()
+
+    func show(_ model: WorkspacePanelHarness, in context: NativeViewContext) {
+      observation.observe { [weak self] in
+        guard let self else { return }
+        let panel = WorkspaceInspector(
+          state: model.state, actions: ConversationActions(), slots: model.slots(model.host),
+          tab: model.host.tabBinding,
+          maximized: model.hasMaximize ? model.host.maximizedBinding : nil)
+        if let content {
+          panel.update(content, in: context)
+        } else {
+          content = panel.makeView(in: context)
+        }
+      }
     }
   }
 
@@ -70,9 +91,10 @@
   func workspacePanel(
     _ host: WorkspaceHost, state: ConversationViewState = .inspectorSample,
     width: CGFloat = 700, slots: @escaping (WorkspaceHost) -> WorkspaceSlots = { _ in .filled }
-  ) -> OffscreenWindow<AnyView> {
+  ) -> OffscreenWindow<NSView> {
     OffscreenWindow(
-      AnyView(WorkspacePanelHarness(host: host, state: state, slots: slots)), width: width,
+      WorkspacePanelHarness(host: host, state: state, slots: slots).makeView(in: .init()),
+      width: width,
       height: 500)
   }
 
@@ -181,7 +203,10 @@
       let host = WorkspaceHost()
       host.tab = .search
       let screen = workspacePanel(
-        host, slots: { _ in WorkspaceSlots(files: AnyView(Text("files slot"))) })
+        host,
+        slots: { _ in
+          WorkspaceSlots(files: contentLabel("files slot", font: .systemFont(ofSize: 14)))
+        })
       defer { screen.close() }
       #expect(try screen.shows("files slot"))
       #expect(try !screen.shows("Search"))
@@ -240,30 +265,20 @@
     }
 
     @Test("The column layout gives the panel its width beside the content, or none without one")
-    func columnLayout() throws {
-      let both = OffscreenWindow(
-        AnyView(
-          PanelColumnLayout {
-            Button("content") {}.frame(maxWidth: .infinity, maxHeight: .infinity)
-            Button("panel") {}.frame(maxWidth: .infinity, maxHeight: .infinity)
-          }), width: 1_000, height: 300)
-      defer { both.close() }
-      let frames = both.controlFrames
-      #expect(frames.count == 2)
-      // Each button is centered in the column it was given.
-      #expect(abs(frames[0].midX - (1_000 - PanelColumnLayout.panelWidth(in: 1_000)) / 2) < 1)
-      #expect(abs(frames[1].midX - (1_000 - PanelColumnLayout.panelWidth(in: 1_000) / 2)) < 1)
-
-      let alone = OffscreenWindow(
-        AnyView(PanelColumnLayout { Button("content") {}.frame(maxWidth: .infinity) }),
-        width: 1_000,
-        height: 300)
-      defer { alone.close() }
-      #expect(abs(try #require(alone.controlFrames.first).midX - 500) < 1)
-      // An empty layout takes the space and places nothing.
-      let empty = OffscreenWindow(AnyView(PanelColumnLayout {}), width: 300, height: 300)
-      defer { empty.close() }
-      #expect(empty.controlFrames.isEmpty)
+    func columnLayout() {
+      let bounds = CGRect(x: 0, y: 0, width: 1_000, height: 300)
+      let both = PanelColumnLayout.frames(in: bounds, presented: true, rtl: false)
+      let width = PanelColumnLayout.panelWidth(in: bounds.width)
+      #expect(both.content == CGRect(x: 0, y: 0, width: 1_000 - width, height: 300))
+      #expect(both.panel == CGRect(x: 1_000 - width, y: 0, width: width, height: 300))
+      let mirrored = PanelColumnLayout.frames(in: bounds, presented: true, rtl: true)
+      #expect(mirrored.panel.minX == 0)
+      #expect(mirrored.content.minX == width)
+      let alone = PanelColumnLayout.frames(in: bounds, presented: false, rtl: false)
+      #expect(alone.content == bounds)
+      #expect(alone.panel.isEmpty)
+      let empty = PanelColumnLayout.frames(in: .zero, presented: true, rtl: false)
+      #expect(empty.content.isEmpty && empty.panel.isEmpty)
     }
 
     @Test("Tab labels carry their counts, and only when there's something to count")

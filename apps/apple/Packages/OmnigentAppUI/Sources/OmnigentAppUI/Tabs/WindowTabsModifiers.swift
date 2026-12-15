@@ -1,120 +1,256 @@
+import Foundation
+import OmnigentPlatform
+import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
 
-#if os(iOS)
+#if os(macOS)
+  import AppKit
+#else
   import UIKit
 #endif
 
-// What a connected window does with its tabs besides showing them. Each reads the tabs in its
-// own body, so a tab's title or status that changes renders that modifier and not the window.
+/// Commands and presentation follow the window, independent of the selected tab's lifetime.
+final class WindowTabEffects: NSObject {
+  let anchor = NativeLayoutView(frame: .zero)
+  private let overview = NativeSlot(frame: .zero)
+  private let picker = NativeSlot(frame: .zero)
+  private let presenter = TabOverviewPresenter()
+  private let showingOverview = NativeValue.local(
+    ProcessInfo.processInfo.arguments.contains("-OmnigentShowTabOverview"))
+  private let choosingSession = NativeValue.local(false)
+  private let commands = NativeObservation()
+  private let relay = FocusedActionsRelay<TabCommandActions>()
+  private var published: TabCommandActions?
+  private var reportCommands: (@MainActor (TabCommandActions?) -> Void)?
+  private let viewed = ViewedSessionReport()
+  private let navigation = WindowPageNavigation()
+  private let closing = NativeObservation()
+  private var closeTarget: TabPageOwner?
+  private var closeTask: Task<Void, Never>?
+  private weak var owner: ServerSession?
+  private var restoration: Task<Void, Never>?
 
-/// Publishes the tab menu commands for the window.
-struct TabCommandsPublishing: ViewModifier {
-  let tabs: WindowTabs
-  let relay: FocusedActionsRelay<TabCommandActions>
-
-  func body(content: Content) -> some View {
-    let commands = relay.publish(tabs.commands)
-    content.focusedSceneValue(\.tabCommands, commands)
-      .onChange(of: commands?.menuSignature, initial: true) {
-        tabs.context.reportCommands?(commands)
-      }
-      .onDisappear { tabs.context.reportCommands?(nil) }
-  }
-}
-
-extension WindowTabs {
-  /// The tabs whose work can settle while another tab is shown.
-  var busyIDs: Set<String> {
-    guard let store else { return [] }
-    return Set(
-      store.tabs.lazy.filter {
-        TabAdapter.item($0, session: session, browser: browser).status.isBusy
-      }
-      .map(\.id))
-  }
-}
-
-/// A background tab whose work settles gets the unread dot until it is shown.
-struct BusyTabsReport: ViewModifier {
-  let tabs: WindowTabs
-
-  func body(content: Content) -> some View {
-    let busy = tabs.busyIDs
-    return content.onChange(of: busy, initial: true) { _, busy in
-      tabs.store?.noteBusy(busy)
-    }
-  }
-}
-
-/// Presents the window's tab overview.
-struct WindowTabOverview: ViewModifier {
-  let tabs: WindowTabs
-  @Binding var isPresented: Bool
-  /// Asks for a new title for a chat tab's session, as the strip's tab menu does.
-  let renameSession: @MainActor (String) -> Void
-
-  func body(content: Content) -> some View {
-    let strip = isPresented ? tabs.strip : nil
-    return content.tabOverview(
-      isPresented: $isPresented, state: strip?.state ?? TabsState(),
-      actions: strip.map { renaming($0.actions) } ?? TabActions()
-    )
+  override init() {
+    super.init()
+    anchor.addSubview(overview)
+    anchor.addSubview(picker)
+    presenter.open = { [weak self] in self?.showOverview() }
     #if os(iOS)
-      .environment(\.tabPreviewCapture, tabs.groups.previews)
-      .onReceive(
-        NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)
-      ) { _ in
-        tabs.groups.previews.removePictures()
-      }
-      .onDisappear { if !isPresented { tabs.groups.previews.clear() } }
+      NotificationCenter.default.addObserver(
+        self, selector: #selector(memoryWarning),
+        name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
     #endif
   }
 
-  /// Rename Session closes the overview first: the title prompt is the window's, under it.
-  private func renaming(_ actions: TabActions) -> TabActions {
-    var actions = actions
+  deinit {
+    closeTask?.cancel()
+    restoration?.cancel()
+    NotificationCenter.default.removeObserver(self)
+  }
+
+  func showOverview() { showingOverview.value = true }
+  func chooseNewTabSession() { choosingSession.value = true }
+
+  func newTabButton(in context: NativeViewContext) -> NativeView {
+    let button = ContentAction("New Tab", symbol: "plus", in: context) { [weak self] in
+      self?.chooseNewTabSession()
+    }
+    button.explain("New tab (Command-T)")
+    return button.named("tab-new-without-session")
+  }
+
+  struct Actions {
+    let restored: @MainActor (SidebarDestination?) -> Void
+    let report: @MainActor () -> Void
+    let rename: @MainActor (String) -> Void
+  }
+
+  func update(
+    tabs: WindowTabs, selection: NativeValue<SidebarDestination?>, focused: Bool,
+    context: inout NativeViewContext, actions: Actions
+  ) {
+    if owner != nil, owner !== tabs.session { stop() }
+    owner = tabs.session
+    syncNavigation(
+      tabs, selection: selection, focused: focused, owned: context.windowRestoresTabs,
+      actions: actions)
+    reportCommands = tabs.context.reportCommands
+    commands.observe { [weak self] in
+      guard let self else { return }
+      let fresh = self.relay.publish(tabs.commands)
+      if self.published?.menuSignature != fresh?.menuSignature {
+        self.published = fresh
+        self.reportCommands?(fresh)
+      }
+    }
+    context.tabCommands = published
+    context.tabOverviewPresenter = presenter
+    #if os(iOS)
+      context.tabPreviewCapture = tabs.groups.previews
+    #endif
+    let values = context
+    closing.observe { [weak self] in self?.confirmClosures(tabs, in: values) }
+    mount(
+      WindowTabOverview(tabs: tabs, isPresented: showingOverview, renameSession: actions.rename),
+      on: overview, in: values)
+    mount(SessionlessNewTab(tabs: tabs, isPresented: choosingSession), on: picker, in: values)
+  }
+
+  private func syncNavigation(
+    _ tabs: WindowTabs, selection: NativeValue<SidebarDestination?>, focused: Bool,
+    owned: Bool, actions: Actions
+  ) {
+    if owned {
+      navigation.stop()
+      restoration?.cancel()
+      restoration = nil
+    } else {
+      navigation.update(selection: selection, tabs: tabs.groups, report: actions.report)
+      if restoration == nil {
+        let binding = TabRestorationBinding(
+          session: tabs.session, context: tabs.context, restored: actions.restored)
+        restoration = Task { await binding.observe() }
+      }
+    }
+    let connection = tabs.session.connection
+    viewed.update(tabs: tabs.groups, focused: focused, initial: owned) { id, focused in
+      connection.setView(sessionID: id, focused: focused)
+    }
+  }
+
+  private func mount(
+    _ content: some PageContent, on host: NativeSlot, in context: NativeViewContext
+  ) {
+    if let view = host.content {
+      content.update(view, in: context)
+    } else {
+      host.content = content.makeView(in: context)
+    }
+  }
+
+  private func confirmClosures(_ tabs: WindowTabs, in context: NativeViewContext) {
+    if let failure = tabs.groups.sideChatStopFailure {
+      tabs.groups.sideChatStopFailure = nil
+      tabs.fail(failure)
+    }
+    let target = tabs.store?.closingShell.map { TabPageOwner(tabs.store, "", $0) }
+    guard target != closeTarget else { return }
+    closeTask?.cancel()
+    closeTarget = target
+    guard target != nil else { return }
+    let prompt = CloseShellConfirmation(session: tabs.session, fail: tabs.fail)
+    closeTask = Task { await prompt.present(in: context) }
+  }
+
+  #if os(iOS)
+    @objc private func memoryWarning() { owner?.tabs.previews.removePictures() }
+  #endif
+
+  func stop() {
+    commands.cancel()
+    _ = relay.publish(nil)
+    published = nil
+    reportCommands?(nil)
+    reportCommands = nil
+    closing.cancel()
+    closeTask?.cancel()
+    closeTask = nil
+    closeTarget = nil
+    viewed.stop()
+    navigation.stop()
+    restoration?.cancel()
+    restoration = nil
+    #if os(iOS)
+      if !showingOverview.value { owner?.tabs.previews.clear() }
+    #endif
+    owner = nil
+    overview.content = nil
+    picker.content = nil
+    showingOverview.value = false
+    choosingSession.value = false
+  }
+}
+
+extension TabOverviewPresentation: PageContent {}
+
+struct WindowTabOverview: PageAdapter {
+  let tabs: WindowTabs
+  let isPresented: NativeValue<Bool>
+  let renameSession: @MainActor (String) -> Void
+  var local: Void = ()
+  var identity: AnyHashable { ObjectIdentifier(tabs.groups) }
+
+  func render(in page: PageAdapterContent<Self>) {
+    let strip = isPresented.value ? tabs.strip : nil
+    var actions = strip?.actions ?? TabActions()
     actions.renameSession = { tabID in
-      isPresented = false
+      isPresented.value = false
       renameSession(tabID)
     }
-    return actions
+    page.show(
+      TabOverviewPresentation(
+        isPresented: isPresented, state: strip?.state ?? TabsState(), actions: actions))
   }
 }
 
-/// Reports the session whose chat is on screen, and whether its window has focus, when either
-/// changes: a tab switch then renders this and not the window.
-struct ViewedSessionReport: ViewModifier {
-  let tabs: SessionTabGroups
-  let isWindowFocused: Bool
-  let report: (String?, Bool) -> Void
+/// Reports only changes to the visible chat or to the window's focus.
+final class ViewedSessionReport {
+  private let observation = NativeObservation()
+  private var previous: Viewed?
 
-  func body(content: Content) -> some View {
-    content
-      .onChange(of: tabs.viewedSessionID) { _, viewed in report(viewed, isWindowFocused) }
-      .onChange(of: isWindowFocused) { _, focused in report(tabs.viewedSessionID, focused) }
+  private struct Viewed: Equatable {
+    let sessionID: String?
+    let focused: Bool
+  }
+
+  func update(
+    tabs: SessionTabGroups, focused: Bool, initial: Bool,
+    report: @escaping @MainActor (String?, Bool) -> Void
+  ) {
+    observation.bind {
+      Viewed(sessionID: tabs.viewedSessionID, focused: focused)
+    } update: { [weak self] current in
+      guard let self, previous != current else { return }
+      let shouldReport = initial || previous != nil
+      previous = current
+      if shouldReport { report(current.sessionID, current.focused) }
+    }
+  }
+
+  func stop() {
+    observation.cancel()
+    previous = nil
   }
 }
 
-/// Shows the page the host selects (the sidebar's list, a deep link). The selection is read
-/// here, so choosing a session renders this and not the window.
-struct SelectedPageShown: ViewModifier {
-  @Binding var selection: SidebarDestination?
-  let tabs: SessionTabGroups
+/// Standalone hosts supply their own selection without a native restoration owner.
+final class WindowPageNavigation {
+  private let observation = NativeObservation()
+  private var previous: WindowPages?
 
-  func body(content: Content) -> some View {
-    content.onChange(of: selection) { _, selected in tabs.show(selected) }
+  func update(
+    selection: NativeValue<SidebarDestination?>, tabs: SessionTabGroups,
+    report: @escaping @MainActor () -> Void
+  ) {
+    observation.bind {
+      WindowPages(selected: selection.value, shown: tabs.page)
+    } update: { [weak self] current in
+      guard let self else { return }
+      let prior = previous
+      previous = current
+      guard let prior, prior != current else { return }
+      current.reconcile(from: prior, tabs: tabs) { destination in
+        selection.value = destination
+        // A second tab change can arrive before the selection observer runs again.
+        previous = WindowPages(selected: selection.value, shown: current.shown)
+      }
+      if current.shown == tabs.page, current.shown != prior.shown { report() }
+    }
   }
-}
 
-/// Hands the host a page the model changed (a removed session, a tab opened in another session):
-/// showing another session then renders this and not the window.
-struct ShownPageReport: ViewModifier {
-  let tabs: SessionTabGroups
-  let changed: (SidebarDestination?) -> Void
-
-  func body(content: Content) -> some View {
-    content.onChange(of: tabs.page) { _, page in changed(page) }
+  func stop() {
+    observation.cancel()
+    previous = nil
   }
 }
 

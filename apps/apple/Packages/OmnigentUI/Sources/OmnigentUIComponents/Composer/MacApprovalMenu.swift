@@ -1,13 +1,15 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
-  extension NativeApprovalMenu: NSViewRepresentable {
-    func makeNSView(context: Context) -> MacApprovalMenuButton {
+  extension NativeApprovalMenu: NativeControlConfiguration {
+    typealias Coordinator = Void
+    typealias Control = MacApprovalMenuButton
+    func makeControl(context: Context) -> MacApprovalMenuButton {
       MacApprovalMenuButton(frame: .zero)
     }
 
-    func updateNSView(_ button: MacApprovalMenuButton, context: Context) {
+    func refresh(_ button: MacApprovalMenuButton, context: Context) {
       button.source = self
       button.locale = context.environment.locale
       let enabled = context.environment.isEnabled && select != nil
@@ -15,13 +17,15 @@
       button.show(Face(self, environment: context.environment))
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: MacApprovalMenuButton, context: Context)
+    func measure(
+      _ proposal: ControlSizeLimit, control nsView: MacApprovalMenuButton, context: Context
+    )
       -> CGSize?
     {
       nsView.face?.size(nsView.intrinsicContentSize, proposal: proposal)
     }
 
-    static func dismantleNSView(_ nsView: MacApprovalMenuButton, coordinator: ()) {
+    static func releaseControl(_ nsView: MacApprovalMenuButton, coordinator: ()) {
       nsView.source = nil
     }
   }
@@ -41,7 +45,8 @@
       target = self
       action = #selector(openMenu)
       setAccessibilityRole(.popUpButton)
-      setAccessibilityIdentifier("composer-approval-mode")
+      cell?.setAccessibilityRole(.popUpButton)
+      identify("composer-approval-mode")
     }
 
     @available(*, unavailable)

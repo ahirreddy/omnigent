@@ -1,5 +1,5 @@
 import Foundation
-public import SwiftUI
+public import OmnigentPlatform
 
 /// A session the account can tag in a question's typed answer.
 nonisolated public struct AnswerSession: Identifiable, Hashable, Sendable {
@@ -46,9 +46,16 @@ public struct AnswerSessionDirectory: Sendable {
   }
 }
 
-extension EnvironmentValues {
+extension NativeViewContext {
   /// The current conversation's session picker for question answers.
-  @Entry public var answerSessionDirectory: AnswerSessionDirectory?
+  public var answerSessionDirectory: AnswerSessionDirectory? {
+    get { self[AnswerSessionDirectoryOption.self] }
+    set { self[AnswerSessionDirectoryOption.self] = newValue }
+  }
+
+  private enum AnswerSessionDirectoryOption: NativeContextKey {
+    static let defaultValue: AnswerSessionDirectory? = nil
+  }
 }
 
 nonisolated struct AnswerSessionTag: Hashable {

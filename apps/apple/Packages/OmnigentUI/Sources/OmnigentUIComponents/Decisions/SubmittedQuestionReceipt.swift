@@ -1,4 +1,11 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 extension DecisionResponse {
   /// The card's local receipt until its confirmed transcript row arrives.
@@ -11,7 +18,7 @@ extension DecisionResponse {
   }
 }
 
-struct SubmittedQuestionReceipt: View {
+struct SubmittedQuestionReceipt {
   let card: DecisionCard
   let phase: DecisionPhase
   private let fields: [FormField]
@@ -27,22 +34,20 @@ struct SubmittedQuestionReceipt: View {
     self.values = values
   }
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      DecisionFooter(card: card, phase: phase, isReadOnly: true)
-      DecisionRequesterLine(card: card)
-      ForEach(fields) { field in
-        if let value = values[field.key] {
-          VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
-            Text(verbatim: field.title).font(.caption).foregroundStyle(.secondary)
-            SubmittedAnswerText(values: answerStrings(value))
-          }
-        }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let stack = NativeStack(
+      .vertical, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium))
+    stack.backdrop = ThemeBackdrop(.card(), in: context, radius: Theme.Radius.large)
+    stack.append(DecisionFooter(card: card, phase: phase, isReadOnly: true).makeView(in: context))
+    if card.isMirrored { stack.append(DecisionRequesterLine(card: card).makeView(in: context)) }
+    for field in fields {
+      if let value = values[field.key] {
+        stack.append(
+          contentLabel(field.title, font: context.font(.caption1), color: .secondaryText))
+        stack.append(SubmittedAnswerText(values: answerStrings(value)).makeView(in: context))
       }
     }
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .padding(Theme.Spacing.medium)
-    .cardSurface(cornerRadius: Theme.Radius.large)
+    return stack
   }
 
   private func answerStrings(_ value: ElicitationValue) -> [String] {
@@ -58,69 +63,56 @@ struct SubmittedQuestionReceipt: View {
 }
 
 /// An answer's surrounding text stays literal. Only the tagged session opens on click.
-struct SubmittedAnswerText: View {
+struct SubmittedAnswerText {
   let values: [String]
-  @Environment(\.conversationActions) private var actions
 
-  var body: some View {
+  func makeView(in context: NativeViewContext) -> NativeView {
     let parts = values.map(AnswerSessionTag.splitSubmitted).joined(separator: [.text(", ")])
-    if parts.contains(where: { if case .session = $0 { true } else { false } }) {
-      FlowLayout(spacing: 0) {
-        ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
-          switch part {
-          case .text(let text):
-            Text(verbatim: text).font(.callout).textSelection(.enabled)
-          case .session(let id, let title, let subagent):
-            let pill = Pill(
-              text: "@\(title)", systemImage: subagent ? "arrow.triangle.branch" : "bubble.left")
-            if let open = actions.openSession {
-              Button {
-                open(id)
-              } label: {
-                pill
-              }
-              .buttonStyle(.plain)
-              .help(subagent ? "Open subagent" : "Open session")
-              .accessibilityIdentifier("answered-session-\(id)")
-            } else {
-              pill
-            }
-          }
+    if !parts.contains(where: { if case .session = $0 { true } else { false } }) {
+      return contentLabel(
+        values.joined(separator: ", "), font: context.font(.callout), selectable: true)
+    }
+    let flow = FlowLayout(spacing: 0)
+    for part in parts {
+      switch part {
+      case .text(let text):
+        flow.addSubview(contentLabel(text, font: context.font(.callout), selectable: true))
+      case .session(let id, let title, let subagent):
+        let symbol = subagent ? "arrow.triangle.branch" : "bubble.left"
+        if let open = context.conversationActions.openSession {
+          let button = ContentAction("@\(title)", symbol: symbol, in: context) { open(id) }
+          button.explain(subagent ? "Open subagent" : "Open session")
+          flow.addSubview(button.named("answered-session-\(id)"))
+        } else {
+          flow.addSubview(contentCaption("@\(title)", symbol: symbol, in: context))
         }
       }
-    } else {
-      Text(verbatim: values.joined(separator: ", ")).font(.callout).textSelection(.enabled)
     }
+    return flow
   }
 }
 
-/// "✓ Approved · Run cargo test", waiting for the server to retire the card.
-struct AnsweredApprovalLine: View {
+struct AnsweredApprovalLine {
   let card: DecisionCard
   let phase: DecisionPhase
-  @Environment(\.decisionIDPrefix) private var idPrefix
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      HStack(spacing: Theme.Spacing.small) {
-        DecisionStateGlyph(card: card, phase: phase)
-        if case .answered(let summary, _) = phase {
-          Text("\(summary) \u{00B7} \(DecisionSummary(card).plain)")
-            .font(.callout)
-            .lineLimit(1)
-            .truncationMode(.middle)
-        }
-        Spacer(minLength: Theme.Spacing.small)
-        Text("Waiting for the server")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-      }
-      .accessibilityElement(children: .combine)
-      .accessibilityIdentifier("\(idPrefix)decision-status-\(card.id)")
-      DecisionRequesterLine(card: card)
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let stack = NativeStack(
+      .vertical, spacing: Theme.Spacing.small,
+      insets: .init(horizontal: Theme.Spacing.card, vertical: Theme.Spacing.medium))
+    stack.backdrop = ThemeBackdrop(.card(), in: context, radius: Theme.Radius.large)
+    let row = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
+    row.append(DecisionStateGlyph(card: card, phase: phase).makeView(in: context))
+    if case .answered(let summary, _) = phase {
+      let label = contentLabel(
+        "\(summary) · \(DecisionSummary(card).plain)", font: context.font(.callout), lines: 1)
+      label.lineBreakMode = .byTruncatingMiddle
+      row.append(label, share: 1)
     }
-    .padding(.horizontal, Theme.Spacing.card)
-    .padding(.vertical, Theme.Spacing.medium)
-    .cardSurface(cornerRadius: Theme.Radius.large)
+    row.append(
+      contentLabel("Waiting for the server", font: context.font(.caption1), color: .secondaryText))
+    stack.append(row.named("\(context.decisionIDPrefix)decision-status-\(card.id)"))
+    if card.isMirrored { stack.append(DecisionRequesterLine(card: card).makeView(in: context)) }
+    return stack
   }
 }

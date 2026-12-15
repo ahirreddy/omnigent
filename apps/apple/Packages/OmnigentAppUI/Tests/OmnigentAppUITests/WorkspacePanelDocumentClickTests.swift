@@ -1,11 +1,11 @@
 import AppKit
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentUIComponents
 import OmnigentViewTesting
 import OmnigentViewTextReading
 import OmnigentWorkspaceUI
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -13,20 +13,34 @@ import Testing
 
 /// The right panel as a conversation builds it: the app's slots over a workspace, in the
 /// component's panel.
-private struct DocumentPanel: View {
-  let workspace: WorkspaceBrowserModel
-  let composer: ComposerStore?
-  @State private var tab = InspectorTab.files
+@MainActor
+private final class DocumentPanel: NativeSlot {
+  private let tab = NativeValue.local(InspectorTab.files)
+  private let changes = NativeObservation()
 
-  var body: some View {
+  init(workspace: WorkspaceBrowserModel, composer: ComposerStore?) {
+    super.init(frame: .zero)
     let slots = WorkspacePanelSlots(
       workspace: workspace, panel: nil, terminals: nil, tabRoutes: nil,
       terminalNames: .names([]), permissionLevel: 4, composer: composer)
-    WorkspaceInspector(
-      state: ConversationViewState(
-        header: OmnigentUIComponents.SessionHeader(id: "conv", title: "")),
-      actions: ConversationActions(), slots: slots.slots, tab: $tab)
+    changes.observe { [weak self] in
+      guard let self else { return }
+      let panel = WorkspaceInspector(
+        state: ConversationViewState(
+          header: OmnigentUIComponents.SessionHeader(id: "conv", title: "")),
+        actions: ConversationActions(), slots: slots.slots, tab: tab)
+      var context = NativeViewContext()
+      context.presentationAnchor = self
+      if let content {
+        panel.update(content, in: context)
+      } else {
+        content = panel.makeView(in: context)
+      }
+    }
   }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
 }
 
 /// The open files' tabs and the file's review actions, pressed in the hosted panel, reach the

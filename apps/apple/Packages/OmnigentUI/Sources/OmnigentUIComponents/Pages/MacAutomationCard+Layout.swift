@@ -1,6 +1,5 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
   extension MacAutomationCard {
     static let titleFont = NSFont.preferredFont(forTextStyle: .headline, options: [:])
@@ -66,35 +65,6 @@
         roundedRect: bounds, xRadius: AutomationStyle.cardRadius,
         yRadius: AutomationStyle.cardRadius
       ).fill()
-    }
-  }
-
-  extension AutomationCardRegion {
-    @ViewBuilder func list(voiceOver: Bool) -> some View {
-      if voiceOver {
-        LazyVStack(spacing: Theme.Spacing.small) {
-          ForEach(rows) { row in
-            MacAccessibleAutomationCard(row: row, actions: actions(row))
-              .frame(height: MacAutomationCard.height)
-          }
-        }
-      } else {
-        self
-      }
-    }
-  }
-
-  /// VoiceOver's lazy list can discover every row, including cards outside the viewport.
-  struct MacAccessibleAutomationCard: NSViewRepresentable {
-    let row: AutomationRow
-    let actions: AutomationRowView.Actions
-
-    func makeNSView(context: Context) -> MacAutomationCard { MacAutomationCard(frame: .zero) }
-
-    func updateNSView(_ view: MacAutomationCard, context: Context) {
-      view.show(
-        row: row, actions: actions, rightToLeft: context.environment.layoutDirection == .rightToLeft
-      )
     }
   }
 #endif

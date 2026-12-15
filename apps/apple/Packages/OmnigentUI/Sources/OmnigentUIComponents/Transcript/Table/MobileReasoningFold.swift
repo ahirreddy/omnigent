@@ -1,8 +1,8 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
-  /// A thought inside an open Worked fold. Only the expanded Markdown needs a hosting view.
+  /// A thought inside an open Worked fold. Rich blocks keep their Markdown controls.
   final class MobileReasoningFold: UIView {
     private let style: TranscriptCollectionTextStyle
     private let showsLeadingRule: Bool
@@ -17,6 +17,7 @@
     private let live = LoopingLayerHost()
     let toggle = TouchPrimaryActionButton(type: .custom)
     private let detail = TranscriptCollectionHostedContent()
+    private let prose: TranscriptSecondaryProse
     private var row: Row? { state.row }
     private var detailSource: String?
     private var detailWidth: CGFloat?
@@ -32,6 +33,7 @@
     ) {
       self.showsLeadingRule = showsLeadingRule
       self.style = style
+      prose = TranscriptSecondaryProse(style: style)
       state = TranscriptReasoningState(disclosures: disclosures)
       super.init(frame: .zero)
       for view in [rule, icon, title, chevron, toggle] { addSubview(view) }
@@ -65,7 +67,7 @@
 
     private func render() {
       guard let row, let activity = row.activity else { return }
-      let values = style.environment.values ?? EnvironmentValues()
+      let values = style.environment.values ?? NativeViewContext()
       let source = ReasoningText.text(activity)
       let enabled = row.isStreaming || source != nil
       let open = enabled && state.isExpanded
@@ -75,7 +77,17 @@
       let inset = Theme.Spacing.small
       let bodyX = leadingInset + Theme.Spacing.section
       let bodyWidth = max(0, currentWidth - bodyX - inset)
-      if open, let source {
+      let origin = rect(bodyX, headerHeight, bodyWidth, 0).origin
+      let bodyHeight: CGFloat
+      if let measured = prose.show(
+        open ? source : nil, streaming: row.isStreaming, in: self, at: origin, width: bodyWidth)
+      {
+        if detailSource != nil {
+          detail.close()
+          detailSource = nil
+        }
+        bodyHeight = measured
+      } else if open, let source {
         if source != detailSource || detailWidth != bodyWidth || detailStreaming != row.isStreaming
         {
           detailSource = source
@@ -83,20 +95,23 @@
           detailStreaming = row.isStreaming
           detail.show(
             TranscriptReasoningDetail(
-              source: source, streaming: row.isStreaming, environment: style.environment),
-            in: self, width: bodyWidth
+              source: source, streaming: row.isStreaming, environment: style.environment,
+              width: bodyWidth),
+            in: self
           ) { [weak self] in
             guard let self else { return }
             self.render()
             self.changed?()
           }
         }
-        detail.place(at: rect(bodyX, headerHeight, bodyWidth, 0).origin, width: bodyWidth)
+        detail.place(at: origin, width: bodyWidth)
+        bodyHeight = detail.height
       } else {
         detail.close()
         detailSource = nil
+        bodyHeight = 0
       }
-      height = headerHeight + (open ? detail.height + inset : 0)
+      height = headerHeight + (open ? bodyHeight + inset : 0)
       rule.frame = rect(0, 0, min(1, currentWidth), height)
     }
 
@@ -108,12 +123,12 @@
     }
 
     private func configureHeader(
-      _ row: Row, activity: Activity, values: EnvironmentValues, enabled: Bool, open: Bool
+      _ row: Row, activity: Activity, values: NativeViewContext, enabled: Bool, open: Bool
     ) -> UIFont {
       let preview = ReasoningText.preview(activity, isStreaming: row.isStreaming)
       let heading =
         preview ?? ReasoningRowView.title(isStreaming: row.isStreaming, duration: state.duration)
-      let category = UIContentSizeCategory(values.dynamicTypeSize)
+      let category = values.dynamicTypeSize.category
       let traits = UITraitCollection(preferredContentSizeCategory: category)
       let pointSize = UIFont.preferredFont(forTextStyle: .callout, compatibleWith: traits).pointSize
       let font = UIFont.systemFont(ofSize: pointSize, weight: .medium)

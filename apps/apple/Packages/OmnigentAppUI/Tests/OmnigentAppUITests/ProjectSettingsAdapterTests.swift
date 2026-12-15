@@ -1,10 +1,10 @@
 import AppKit
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -158,13 +158,6 @@ struct ProjectSettingsAdapterTests {
     #expect(ProjectSettingsAdapter.modelHost(draft, catalog: catalog()) == "mac")
   }
 
-  private struct MountedSettings: View {
-    let view: ConnectedServerView
-    let flow: ProjectSettingsFlow
-
-    var body: some View { view.projectSettingsSheet(flow) }
-  }
-
   @Test("Project settings browses the selected host and saves only the confirmed folder")
   func projectFolderBrowser() async throws {
     let server = newSessionServer()
@@ -179,7 +172,8 @@ struct ProjectSettingsAdapterTests {
     view.openProjectSettings(
       SessionProject(id: "p1", name: "Alpha", sessionIds: [], projectID: "p1", icon: nil))
     let flow = try #require(view.sidebarModel.projectSettings)
-    let screen = OffscreenWindow(MountedSettings(view: view, flow: flow), width: 700, height: 700)
+    let screen = OffscreenWindow(
+      view.projectSettingsSheet(flow).makeView(in: .init()), width: 700, height: 700)
     defer { screen.close() }
     try await settle(screen, untilShowing: "Browse…")
 

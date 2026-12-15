@@ -1,19 +1,20 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
-  struct PullRequestFileOutline: UIViewControllerRepresentable {
+  struct PullRequestFileOutline: NativeControlConfiguration {
     let files: [PullRequestTreeFile]
     let activePath: String?
     let viewedPaths: Set<String>
-    @Binding var collapsed: Set<String>
+    @NativeValue var collapsed: Set<String>
     let jump: (@MainActor (String) -> Void)?
 
-    func makeUIViewController(context: Context) -> MobilePullRequestOutlineController {
+    typealias Coordinator = Void
+    typealias Control = MobilePullRequestOutlineController
+    func makeControl(context: Context) -> MobilePullRequestOutlineController {
       MobilePullRequestOutlineController(style: .plain)
     }
-    func updateUIViewController(_ controller: MobilePullRequestOutlineController, context: Context)
-    {
+    func refresh(_ controller: MobilePullRequestOutlineController, context: Context) {
       controller.update(self, environment: context.environment)
     }
   }
@@ -33,7 +34,7 @@
       tableView.register(MobilePullRequestOutlineCell.self, forCellReuseIdentifier: "path")
     }
 
-    func update(_ next: PullRequestFileOutline, environment: EnvironmentValues) {
+    func update(_ next: PullRequestFileOutline, environment: NativeViewContext) {
       loadViewIfNeeded()
       source = next
       style = .init(environment)

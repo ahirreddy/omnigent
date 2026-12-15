@@ -1,8 +1,7 @@
 #if os(macOS)
   import AppKit
 
-  /// A text cell's actions to VoiceOver, as a SwiftUI message row's `accessibilityActions`: each
-  /// action that applies, by its title.
+  /// Expose the message’s available actions to VoiceOver by title.
   extension TranscriptTableTextCell {
     // AppKit's signature makes them optional.
     // swiftlint:disable:next discouraged_optional_collection

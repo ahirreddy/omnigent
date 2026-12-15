@@ -1,5 +1,5 @@
 #if os(macOS) || os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
 
   /// A part of a settled message beside its text that a text cell draws beside the message.
   enum TranscriptTableAccessory: Hashable {
@@ -13,6 +13,7 @@
     case designSubject(DesignRequest)
     /// "Interrupted": under an answer's text, or under a prompt's bubble.
     case interrupted
+    case preparing
     case responding
     /// The server could not deliver the prompt.
     case startupDelivery(StartupDelivery)
@@ -35,11 +36,11 @@
 
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// One accessory at the width its stack offers it, sized as that stack sizes it: as wide as
   /// it lays out there, and as tall.
-  struct TranscriptTableAccessoryRoot: View {
+  struct TranscriptTableAccessoryRoot: TranscriptTablePieceContent {
     var accessory: TranscriptTableAccessory?
     /// The message it belongs to; a view reused for another message starts its state afresh.
     var rowID: String
@@ -48,50 +49,37 @@
     var action: (@MainActor () -> Void)?
     let environment: TranscriptTableEnvironment
 
-    var body: some View {
-      let values = environment.values
-      TranscriptTableOfferedWidth(width: max(0, width)) {
-        switch accessory {
-        case .attachments(let attachments): AttachmentStrip(attachments: attachments)
-        case .mentions(let mentions): AttachedPathChips(mentions: mentions)
-        case .promptToggle(let title, let collapses):
-          UserPromptToggle(title: title, collapses: collapses) { action?() }
-        case .designSubject(let request): DesignRequestSubject(request: request)
-        case .interrupted: InterruptedLabel(rowID: rowID)
-        case .responding: RespondingLabel()
-        case .startupDelivery(let outcome): StartupDeliveryLabel(outcome: outcome, rowID: rowID)
-        case .unsupported(let activity): UnsupportedContentView(activity: activity, rowID: rowID)
-        case .origin(let sessionID):
-          SessionOriginHeader(sessionID: sessionID) { action?() }
-        case .collapsedOrigin(let sessionID, let preview):
-          CollapsedSessionMessage(sessionID: sessionID, preview: preview) { action?() }
-        case nil: EmptyView()
-        }
-      }
-      .id(rowID)
-      .transformEnvironment(\.self) { own in
-        if let values { own = values }
-      }
-    }
-  }
-
-  /// Offers its content `width` and takes the size the content asks for there, as a stack
-  /// sizes a child it offers its width: a strip of chips is as wide as its widest line.
-  struct TranscriptTableOfferedWidth: Layout {
-    var width: CGFloat
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-      guard let content = subviews.first else { return .zero }
-      let size = content.sizeThatFits(ProposedViewSize(width: width, height: nil))
-      return CGSize(width: min(width, size.width), height: size.height)
+    func makeView(reusing previous: NativeView?) -> NativeView {
+      guard let accessory else { return NativeSlot(frame: .zero) }
+      return makeAccessory(accessory, in: environment.values ?? NativeViewContext())
     }
 
-    func placeSubviews(
-      in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
-    ) {
-      subviews.first?.place(
-        at: bounds.origin, anchor: .topLeading,
-        proposal: ProposedViewSize(width: bounds.width, height: nil))
+    private func makeAccessory(_ accessory: TranscriptTableAccessory, in context: NativeViewContext)
+      -> NativeView
+    {
+      switch accessory {
+      case .attachments(let attachments):
+        AttachmentStrip(attachments: attachments).makeView(in: context)
+      case .mentions(let mentions):
+        AttachedPathChips(mentions: mentions).makeView(in: context)
+      case .promptToggle(let title, let collapses):
+        UserPromptToggle(title: title, collapses: collapses) { action?() }.makeView(in: context)
+      case .designSubject(let request):
+        DesignRequestSubject(request: request).makeView(in: context)
+      case .interrupted:
+        InterruptedLabel(rowID: rowID).makeView(in: context)
+      case .preparing, .responding:
+        RespondingLabel(preparing: accessory == .preparing).makeView(in: context)
+      case .startupDelivery(let outcome):
+        StartupDeliveryLabel(outcome: outcome, rowID: rowID).makeView(in: context)
+      case .unsupported(let activity):
+        UnsupportedContentView(activity: activity, rowID: rowID).makeView(in: context)
+      case .origin(let sessionID):
+        SessionOriginHeader(sessionID: sessionID) { action?() }.makeView(in: context)
+      case .collapsedOrigin(let sessionID, let preview):
+        CollapsedSessionMessage(sessionID: sessionID, preview: preview) { action?() }
+          .makeView(in: context)
+      }
     }
   }
 
@@ -105,16 +93,14 @@
     func show(_ accessory: TranscriptTableAccessory, rowID: String, width: CGFloat)
   }
 
-  /// The hosting view for one accessory of a text cell's message.
+  /// A reusable AppKit container for one message accessory.
   final class TranscriptTableAccessoryView: TranscriptTablePieceView<TranscriptTableAccessoryRoot>,
     TranscriptTableAccessorySurface
   {
     static func make(environment: TranscriptTableEnvironment) -> TranscriptTableAccessoryView {
-      let view = TranscriptTableAccessoryView(
+      TranscriptTableAccessoryView(
         rootView: TranscriptTableAccessoryRoot(
           accessory: nil, rowID: "", width: 0, environment: environment))
-      view.configure()
-      return view
     }
 
     var accessory: TranscriptTableAccessory? { rootView.accessory }

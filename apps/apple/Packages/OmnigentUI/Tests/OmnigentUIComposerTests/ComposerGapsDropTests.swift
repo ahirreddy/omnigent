@@ -2,31 +2,11 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
-
-  /// A conversation as the app mounts it, with the chat-wide drop over its transcript.
-  private struct DropConversationHost: View {
-    let composer: ComposerViewState
-    let actions: ComposerActions
-    @State private var draft = ""
-    @State private var mode = SessionViewMode.chat
-    @State private var showsInspector = false
-
-    var body: some View {
-      ConversationScreen(
-        state: ConversationViewState(
-          header: TranscriptFixture.header, rows: [TranscriptFixture.answer("a")]),
-        composer: composer, draft: ComposerDraft($draft), showsInspector: $showsInspector,
-        mode: $mode, actions: ConversationActions(), composerActions: actions
-      ) {
-        EmptyView()
-      }
-    }
-  }
 
   /// Files and queued messages dropped on the composer and the chat. The drop goes to the view's
   /// own drop target with a scripted `NSDraggingInfo`; no system drag starts.
@@ -81,11 +61,12 @@
 
     // MARK: The whole chat
 
-    private func chat(isEnabled: Bool = true) -> OffscreenWindow<some View> {
+    private func chat(isEnabled: Bool = true) -> OffscreenWindow<NSView> {
       let log = log
-      let view = Color.gray
-        .chatDropTarget(isEnabled: isEnabled) { log.attachments.append(contentsOf: $0) }
-        .frame(width: 400, height: 300)
+      let view = ChatDropTarget(frame: .zero)
+      view.content = NSView()
+      view.configure(
+        isEnabled: isEnabled, in: .init(), add: { log.attachments.append(contentsOf: $0) })
       return OffscreenWindow(view, width: 400, height: 300)
     }
 
@@ -126,7 +107,7 @@
 
     // MARK: The queue
 
-    private func queue() -> OffscreenWindow<ComposerScreen> {
+    private func queue() -> OffscreenWindow<NSView> {
       var state = ComposerViewState()
       state.queue = [
         QueuedMessage(id: "one", text: "first"), QueuedMessage(id: "two", text: "second"),
@@ -135,7 +116,7 @@
     }
 
     /// The queue's rows are the composer's short drop targets, top to bottom.
-    private func queueRows(_ screen: OffscreenWindow<ComposerScreen>) -> [CGRect] {
+    private func queueRows(_ screen: OffscreenWindow<NSView>) -> [CGRect] {
       screen.allViews.filter { !$0.registeredDraggedTypes.isEmpty }
         .map { $0.convert($0.bounds, to: screen.host) }
         .filter { $0.height < 80 }
@@ -196,9 +177,14 @@
     /// A point in the transcript, well above the composer.
     private static var transcript: CGPoint { CGPoint(x: 450, y: 150) }
 
-    private func conversation(_ composer: ComposerViewState) -> OffscreenWindow<some View> {
-      let screen = OffscreenWindow(
-        DropConversationHost(composer: composer, actions: log.actions), width: 900, height: 600)
+    private func conversation(_ composer: ComposerViewState) -> OffscreenWindow<NSView> {
+      let conversation = ConversationScreen(
+        state: ConversationViewState(
+          header: TranscriptFixture.header, rows: [TranscriptFixture.answer("a")]),
+        composer: composer, draft: ComposerDraft(.local("")), showsInspector: .local(false),
+        mode: .local(.chat), actions: ConversationActions(), composerActions: log.actions
+      ) { _ in NSView() }
+      let screen = OffscreenWindow(conversation.makeView(), width: 900, height: 600)
       screen.settle(0.3)
       return screen
     }

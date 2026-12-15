@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   final class MacToolDiffLines: InnerScrollView {
     private let document = ToolDiffDocument()
@@ -34,8 +34,8 @@
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
     func show(
-      _ lines: ArraySlice<DiffSummary.Line>, font: Font, wraps: Bool,
-      environment: EnvironmentValues
+      _ lines: ArraySlice<DiffSummary.Line>, font: NativeFont, wraps: Bool,
+      environment: NativeViewContext
     ) {
       let changed = document.show(
         lines, font: font, in: environment, selection: text.selectedRange()

@@ -2,33 +2,36 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
-  private struct PresentationHarness: View {
+  private struct PresentationHarness {
     let host: WorkspaceHost
     var isActivePane = true
     var slots = WorkspaceSlots.filled
 
-    var body: some View {
-      Text("conversation")
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .workspaceInspector(
-          state: .inspectorSample, actions: ConversationActions(), slots: slots,
-          isPresented: host.presentedBinding, tab: host.tabBinding
-        )
-        .environment(\.isActiveTabPane, isActivePane)
+    var presentation: WorkspaceInspectorPresentation {
+      WorkspaceInspectorPresentation(
+        state: .inspectorSample, actions: ConversationActions(), slots: slots,
+        isPresented: host.presentedBinding, tab: host.tabBinding)
+    }
+
+    func makeView() -> NSView {
+      var context = NativeViewContext()
+      context.isActiveTabPane = isActivePane
+      return presentation.makeView(
+        content: NSTextField(labelWithString: "conversation"), in: context)
     }
   }
 
   @Suite("Inspector: presenting the right panel", .serialized)
   @MainActor
   struct InspectorPresentationTests {
-    private func screen(_ harness: PresentationHarness) -> OffscreenWindow<AnyView> {
-      OffscreenWindow(AnyView(harness), width: 1_000, height: 600)
+    private func screen(_ harness: PresentationHarness) -> OffscreenWindow<NSView> {
+      OffscreenWindow(harness.makeView(), width: 1_000, height: 600)
     }
 
     @Test("The panel shows beside the conversation only while it's presented")
@@ -49,11 +52,12 @@
       let first = WorkspaceHost()
       let second = WorkspaceHost()
       second.isPresented = false
-      let screen = screen(PresentationHarness(host: first))
+      let root = PresentationHarness(host: first).makeView()
+      let screen = OffscreenWindow(root, width: 1_000, height: 600)
       defer { screen.close() }
       #expect(!screen.sideColumnCollapsed)
 
-      screen.host.rootView = AnyView(PresentationHarness(host: second))
+      PresentationHarness(host: second).presentation.update(root, in: .init())
       await screen.settleTasks()
       #expect(screen.sideColumnCollapsed)
       #expect(first.isPresented)

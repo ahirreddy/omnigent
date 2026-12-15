@@ -1,5 +1,5 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
   final class MobileInboxApprovalCell: UITableViewCell {
@@ -13,7 +13,7 @@
     private var item: InboxItem?
     private var glyphColor: UIColor?
     private var respond: (@MainActor (DecisionCard, DecisionResponse) -> Void)?
-    private var environment = EnvironmentValues()
+    private var environment = NativeViewContext()
     var review: (() -> Void)?
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
@@ -65,11 +65,10 @@
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
     func show(
-      _ next: InboxItem, actions: InboxActions, environment: EnvironmentValues, width: CGFloat
+      _ next: InboxItem, actions: InboxActions, environment: NativeViewContext, width: CGFloat
     ) {
       guard let decision = next.decision else { return }
-      let tint = UIColor(
-        DecisionStateGlyph(card: decision, phase: next.phase).tint.resolve(in: environment))
+      let tint = DecisionStateGlyph(card: decision, phase: next.phase).tint.resolve(in: environment)
       let refresh = item != next || glyphColor != tint
       glyphColor = tint
       item = next
@@ -79,7 +78,7 @@
       let enabled = !next.isReadOnly && actions.respond != nil
       approve.isEnabled = enabled
       reject.isEnabled = enabled
-      approve.tintColor = UIColor(Theme.accent.resolve(in: environment))
+      approve.tintColor = Theme.accent.resolve(in: environment)
       accessibilityIdentifier = "inbox-detail-\(next.id)"
       column.accessibilityIdentifier = "inbox-decision-\(decision.id)"
       card.accessibilityIdentifier = "inbox-decision-row-\(decision.id)"
@@ -99,7 +98,7 @@
       let glyph = DecisionStateGlyph(card: decision, phase: item.phase)
       var label = UIButton.Configuration.plain()
       label.image = UIImage(systemName: glyph.symbol)?.withTintColor(
-        UIColor(glyph.tint.resolve(in: environment)), renderingMode: .alwaysOriginal)
+        glyph.tint.resolve(in: environment), renderingMode: .alwaysOriginal)
       label.imagePadding = Theme.Spacing.small
       label.baseForegroundColor = .label
       label.contentInsets = .zero
@@ -118,7 +117,7 @@
         subtitle.uiKit.font = UIFont.preferredFont(forTextStyle: .caption1)
         subtitle.uiKit.foregroundColor =
           if case .failed = item.phase {
-            UIColor(Theme.failure.resolve(in: environment))
+            Theme.failure.resolve(in: environment)
           } else { .secondaryLabel }
         label.attributedSubtitle = subtitle
       }

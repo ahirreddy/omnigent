@@ -1,4 +1,4 @@
-import SwiftUI
+import OmnigentPlatform
 import Synchronization
 
 /// Contrast-safe forms of the theme's brand colors. Each starts from the palette's color and
@@ -50,7 +50,7 @@ nonisolated enum ThemeContrast {
   }
 
   /// The roles for the environment's theme, scheme and contrast setting.
-  static func roles(in environment: EnvironmentValues) -> Roles {
+  @MainActor static func roles(in environment: NativeViewContext) -> Roles {
     let dark = environment.colorScheme == .dark
     return roles(
       Key(
@@ -192,8 +192,8 @@ nonisolated enum ThemeContrast {
   }
 
   /// `color` (which may be translucent) composited over `background`.
-  static func composite(_ color: Color, over background: SRGB) -> SRGB {
-    let resolved = color.resolve(in: EnvironmentValues())
+  static func composite(_ color: NativeColor, over background: SRGB) -> SRGB {
+    let resolved = color.components
     let opaque = SRGB(
       red: Double(resolved.red), green: Double(resolved.green), blue: Double(resolved.blue))
     return background.mixed(with: opaque, by: Double(resolved.opacity))

@@ -1,70 +1,71 @@
+import Foundation
+import Observation
 import OmnigentPlatform
-import SwiftUI
 
-/// Invite a member: mints a single-use register link and shows it once, as the web's Members.
-struct InviteMemberSheet: View {
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+/// An invite is a single-use register link shown only in this sheet.
+struct InviteMemberSheet: SettingsPane {
   let invite: @MainActor (Bool) async -> MemberInviteLink?
   let errorMessage: String?
-  @Environment(\.dismiss) private var dismiss
-  @State private var asAdmin = false
-  @State private var isCreating = false
-  @State private var link: MemberInviteLink?
-  @State private var failed = false
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.large) {
-      Text(link == nil ? "Invite a Member" : "Invite Link").font(.headline)
-      if let link {
-        Text(expiry(link))
-          .foregroundStyle(.secondary)
-        Text(link.url)
-          .font(.callout.monospaced())
-          .textSelection(.enabled)
-          .padding(Theme.Spacing.small)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .background(.quaternary, in: .rect(cornerRadius: 6))
-          .accessibilityIdentifier("settings.invite-link")
+  static func controls(_ input: NativeValue<Self>, in context: NativeViewContext) -> NativeView {
+    let link = NativeValue<MemberInviteLink?>.local(nil)
+    let admin = NativeValue.local(false)
+    let creating = NativeValue.local(false)
+    let failed = NativeValue.local(false)
+    return ObservedContent {
+      let column = NativeStack(spacing: 16, insets: ContentInsets(16))
+      if let invite = link.value {
+        column.append(context.formHeading("Invite Link"))
+        column.append(context.formDetail(expiry(invite)))
+        let font = NativeFont.monospacedSystemFont(
+          ofSize: context.font(.callout).pointSize, weight: .regular)
+        let url = contentLabel(invite.url, font: font, selectable: true)
+        url.identify("settings.invite-link")
+        column.append(settingsGroup(in: context, rows: [url]))
+        let copy = ContentAction("Copy Link", in: context) { Pasteboard.copy(invite.url) }
+        let done = SettingsSubmit(
+          "Done", primary: true, in: context, enabled: { true },
+          action: {
+            context.dismiss()
+          })
+        column.append(context.settingsActions([copy, done]))
       } else {
-        Text("A single-use link is created. Share it with the person you want to add.")
-          .foregroundStyle(.secondary)
-        Toggle("Make them an administrator", isOn: $asAdmin)
-        if failed {
-          Label(
-            errorMessage ?? "The invite could not be created.",
-            systemImage: "exclamationmark.triangle"
-          )
-          .foregroundStyle(Theme.warning)
+        column.append(context.formHeading("Invite a Member"))
+        column.append(
+          context.formDetail(
+            "A single-use link is created. Share it with the person you want to add."))
+        column.append(ContentToggle("Make them an administrator", isOn: admin, in: context))
+        let feedback = ObservedContent {
+          guard failed.value else { return nil }
+          return context.settingsError(
+            input.value.errorMessage ?? "The invite could not be created.")
         }
+        column.append(feedback)
+        let create = SettingsSubmit(
+          "Create Invite", identifier: "settings.create-invite",
+          primary: true, in: context, enabled: { !creating.value },
+          action: {
+            creating.value = true
+            failed.value = false
+            Task { [isAdmin = admin.value] in
+              link.value = await input.value.invite(isAdmin)
+              failed.value = link.value == nil
+              creating.value = false
+            }
+          })
+        column.append(context.settingsActions([context.settingsCancel(), create]))
       }
-      HStack {
-        Spacer()
-        if let link {
-          Button("Copy Link") { Pasteboard.copy(link.url) }
-          Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
-        } else {
-          Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-          Button("Create Invite") { create() }
-            .keyboardShortcut(.defaultAction)
-            .disabled(isCreating)
-            .accessibilityIdentifier("settings.create-invite")
-        }
-      }
-    }
-    .padding(Theme.Spacing.large)
-    .settingsSheetFrame(width: 440)
-  }
-
-  private func create() {
-    isCreating = true
-    failed = false
-    Task {
-      link = await invite(asAdmin)
-      failed = link == nil
-      isCreating = false
+      return NativeScrollPane(content: column)
     }
   }
 
-  private func expiry(_ link: MemberInviteLink) -> String {
+  private static func expiry(_ link: MemberInviteLink) -> String {
     guard let expiresAt = link.expiresAt else {
       return "Send this link to the new member. It works once."
     }
@@ -73,126 +74,134 @@ struct InviteMemberSheet: View {
   }
 }
 
-/// Add a global policy: pick a registry handler, name it and fill its parameters.
-struct AddPolicySheet: View {
+/// A registry template and the values submitted for its global policy.
+struct AddPolicySheet: SettingsPane {
   let templates: [PolicyTemplate]
   let add: @MainActor (PolicyTemplate, String, [String: String]) async -> Bool
   let errorMessage: String?
-  @Environment(\.dismiss) private var dismiss
-  @State private var filter = ""
-  @State private var selected: PolicyTemplate?
-  @State private var name = ""
-  @State private var values: [String: String] = [:]
-  @State private var isAdding = false
-  @State private var failed = false
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      Text("Add Global Policy").font(.headline).padding(Theme.Spacing.large)
-      Form {
-        if let selected { configure(selected) } else { picker }
-        if failed {
-          Label(
-            errorMessage ?? "The policy could not be added.",
-            systemImage: "exclamationmark.triangle"
-          )
-          .foregroundStyle(Theme.warning)
-        }
-      }
-      .formStyle(.grouped)
-      HStack {
-        if selected != nil { Button("Change Policy") { choose(nil) } }
-        Spacer()
-        Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-        Button("Add") { submit() }
-          .keyboardShortcut(.defaultAction)
-          .disabled(selected == nil || isAdding || trimmedName.isEmpty)
-          .accessibilityIdentifier("settings.add-policy-confirm")
-      }
-      .padding(Theme.Spacing.large)
+  static func controls(_ input: NativeValue<Self>, in context: NativeViewContext) -> NativeView {
+    let draft = PolicyDraft()
+    let column = NativeStack(spacing: 12, insets: ContentInsets(16))
+    column.append(context.formHeading("Add Global Policy"))
+    let editor = ObservedContent(
+      reading: { draft.selected },
+      render: { template in
+        guard let template else { return picker(input, draft: draft, in: context) }
+        return configuration(template, draft: draft, in: context)
+      })
+    let error = ObservedContent {
+      guard draft.failed else { return nil }
+      return context.settingsError(input.value.errorMessage ?? "The policy could not be added.")
     }
-    .settingsSheetFrame(width: 520, height: 520)
+    let form = NativeStack(spacing: 12, views: [editor, error])
+    column.append(NativeScrollPane(content: form), share: 1)
+    let change = ObservedContent(
+      reading: { draft.selected != nil },
+      render: { selected in
+        guard selected else { return nil }
+        return ContentAction("Change Policy", in: context) { draft.choose(nil) }
+      })
+    let add = SettingsSubmit(
+      "Add", identifier: "settings.add-policy-confirm", primary: true, in: context
+    ) {
+      draft.selected != nil && !draft.isAdding && !draft.trimmedName.isEmpty
+    } action: {
+      draft.submit(input.value, in: context)
+    }
+    column.append(context.settingsActions([context.settingsCancel(), add], leading: change))
+    return column
   }
 
-  private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
-
-  private var picker: some View {
-    Section {
-      TextField("Filter policies", text: $filter)
-      let listed = templates.filter { $0.matches(filter) }
+  private static func picker(
+    _ input: NativeValue<Self>, draft: PolicyDraft,
+    in context: NativeViewContext
+  ) -> NativeView {
+    let search = ContentField(
+      "Filter policies", text: NativeValue.constant(draft).filter, in: context)
+    let matches = ObservedContent {
+      let templates = input.value.templates
+      let listed = templates.filter { $0.matches(draft.filter) }
       if listed.isEmpty {
-        Text(templates.isEmpty ? "Loading policies\u{2026}" : "No policies match your filter.")
-          .foregroundStyle(.secondary)
+        return context.formDetail(
+          templates.isEmpty ? "Loading policies…" : "No policies match your filter.")
       }
-      ForEach(listed) { template in
-        Button {
-          choose(template)
-        } label: {
-          VStack(alignment: .leading, spacing: 2) {
-            Text(template.name).foregroundStyle(.primary)
-            if !template.detail.isEmpty {
-              Text(template.detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-            }
-          }
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
+      let rows = listed.map { template in
+        let row = context.settingsCaption(
+          template.name, detail: template.detail.isEmpty ? nil : template.detail)
+        return PressableContent(row, label: template.name, in: context) { draft.choose(template) }
       }
-    } footer: {
-      Text("Global policies apply to every new session on this server.")
+      return settingsGroup(in: context, rows: rows)
     }
+    return NativeStack(
+      spacing: 10,
+      views: [
+        search, matches,
+        context.formDetail("Global policies apply to every new session on this server."),
+      ])
   }
 
-  @ViewBuilder private func configure(_ template: PolicyTemplate) -> some View {
-    Section {
-      LabeledContent("Policy", value: template.name)
-      if !template.detail.isEmpty {
-        Text(template.detail).font(.callout).foregroundStyle(.secondary)
-      }
-      TextField("Name", text: $name)
-    }
+  private static func configuration(
+    _ template: PolicyTemplate, draft: PolicyDraft,
+    in context: NativeViewContext
+  ) -> NativeView {
+    let form = SettingsColumn(in: context)
+    let policy = ContentPair(
+      context.settingsCaption("Policy"), context.settingsCaption(template.name))
+    var rows: [NativeView] = [policy]
+    if !template.detail.isEmpty { rows.append(context.formDetail(template.detail)) }
+    rows.append(ContentField("Name", text: NativeValue.constant(draft).name, in: context))
+    form.stack.append(settingsGroup(in: context, rows: rows))
     if !template.params.isEmpty {
-      Section("Parameters") {
-        ForEach(template.params) { param in field(param) }
-      }
+      let fields = template.params.map { field($0, draft: draft, form: form, in: context) }
+      form.stack.append(settingsGroup("Parameters", in: context, rows: fields))
     }
+    form.apply(context)
+    return form
   }
 
-  @ViewBuilder private func field(_ param: PolicyTemplate.Param) -> some View {
-    let value = Binding(get: { values[param.id] ?? "" }, set: { values[param.id] = $0 })
-    VStack(alignment: .leading, spacing: 2) {
-      switch param.kind {
-      case .boolean:
-        Toggle(
-          param.id,
-          isOn: Binding(
-            get: { value.wrappedValue == "true" }, set: { value.wrappedValue = "\($0)" }))
-      case .choice:
-        Picker(param.id, selection: value) {
-          Text("Default").tag("")
-          ForEach(param.options, id: \.self) { Text($0).tag($0) }
-        }
-      case .multiChoice:
-        Text(param.id)
-        ForEach(param.options, id: \.self) { option in
-          Toggle(option, isOn: multiChoice(value, option))
-        }
-      case .list:
-        TextField(param.id, text: value, prompt: Text("Comma-separated"))
-      case .object:
-        TextField(param.id, text: value, prompt: Text("JSON object"))
-      case .text, .integer, .number:
-        TextField(param.id, text: value)
+  private static func field(
+    _ param: PolicyTemplate.Param, draft: PolicyDraft, form: SettingsColumn,
+    in context: NativeViewContext
+  ) -> NativeView {
+    let value = NativeValue(
+      get: { draft.values[param.id] ?? "" }, set: { draft.values[param.id] = $0 })
+    let rows = NativeStack(spacing: 3)
+    let identifier = "settings.policy.\(param.id)"
+    switch param.kind {
+    case .boolean:
+      let toggle = NativeValue(get: { value.value == "true" }, set: { value.value = "\($0)" })
+      rows.append(form.toggle("\(param.id)", identifier: identifier, isOn: toggle))
+    case .choice:
+      rows.append(
+        form.choice(
+          param.id, identifier: identifier, selection: value,
+          choices: [""] + param.options
+        ) { $0.isEmpty ? "Default" : $0 })
+    case .multiChoice:
+      rows.append(context.settingsCaption(param.id))
+      for option in param.options {
+        rows.append(
+          form.toggle(
+            "\(option)", identifier: identifier + "." + option,
+            isOn: multiChoice(value, option)))
       }
-      if let detail = param.detail {
-        Text(detail).font(.caption).foregroundStyle(.secondary)
-      }
+    case .list, .object, .text, .integer, .number:
+      let prompt =
+        param.kind == .list ? "Comma-separated" : param.kind == .object ? "JSON object" : param.id
+      let field = ContentField(prompt, text: value, in: context)
+      field.field.identify(identifier)
+      field.field.describeContent(param.id)
+      rows.append(ContentPair(context.settingsCaption(param.id), field))
     }
+    if let detail = param.detail { rows.append(context.formDetail(detail)) }
+    return rows
   }
 
-  private func multiChoice(_ value: Binding<String>, _ option: String) -> Binding<Bool> {
-    Binding(
+  private static func multiChoice(_ value: NativeValue<String>, _ option: String) -> NativeValue<
+    Bool
+  > {
+    NativeValue(
       get: { Self.items(value.wrappedValue).contains(option) },
       set: { isOn in
         var items = Self.items(value.wrappedValue).filter { $0 != option }
@@ -206,24 +215,35 @@ struct AddPolicySheet: View {
       .filter { !$0.isEmpty }
   }
 
-  private func choose(_ template: PolicyTemplate?) {
+}
+
+@Observable private final class PolicyDraft {
+  var filter = ""
+  var selected: PolicyTemplate?
+  var name = ""
+  var values: [String: String] = [:]
+  var isAdding = false
+  var failed = false
+
+  var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+  func choose(_ template: PolicyTemplate?) {
     selected = template
     name = template?.suggestedName ?? ""
-    // A registry can repeat a parameter's name; the first one wins rather than trapping.
     values = Dictionary(
       (template?.params ?? []).map { ($0.id, $0.defaultValue) },
       uniquingKeysWith: { first, _ in first })
     failed = false
   }
 
-  private func submit() {
+  func submit(_ input: AddPolicySheet, in context: NativeViewContext) {
     guard let selected else { return }
     isAdding = true
     failed = false
-    Task {
-      let added = await add(selected, trimmedName, values)
+    Task { [trimmedName, values] in
+      let added = await input.add(selected, trimmedName, values)
       isAdding = false
-      if added { dismiss() } else { failed = true }
+      if added { context.dismiss() } else { failed = true }
     }
   }
 }

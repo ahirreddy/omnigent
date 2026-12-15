@@ -1,381 +1,292 @@
-import OmnigentPlatform
-public import SwiftUI
+public import OmnigentPlatform
 
-/// A workflow's page, laid out as the web's `/workflows/:id`: the way back, the name with Edit
-/// plan, Delete, Share, Clone, Create automation and Run; the description, edited in place; the
-/// plan as a graph, with Save plan while the planning chat proposes changes; the automations that
-/// run it; and its runs. A shared one is read-only: its owner's actions show disabled with why.
-/// The planning chat sits beside the page, or covers it when expanded.
-public struct WorkflowDetailView<Planner: View>: View {
-  private let state: WorkflowDetailState
-  private let actions: WorkflowDetailActions
-  private let planner: Planner?
-  @Binding private var plannerExpanded: Bool
-  @State private var confirmingDelete = false
-  @Environment(\.layoutWidth) private var layoutWidth
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
-  /// Creates the page.
-  /// - Parameters:
-  ///   - state: The workflow.
-  ///   - actions: What the page can do.
-  ///   - plannerExpanded: The planning chat covers the page.
-  ///   - planner: The planning chat beside the page; `nil` while it is closed.
+/// The plan, automations and runs, with an optional planning chat.
+public struct WorkflowDetailView {
+  let state: WorkflowDetailState
+  let actions: WorkflowDetailActions
+  fileprivate let planner: NativeView?
+  fileprivate let plannerExpanded: NativeValue<Bool>
+
+  /// Pairs the workflow details with an optional planner and its expansion state.
   public init(
     state: WorkflowDetailState, actions: WorkflowDetailActions,
-    plannerExpanded: Binding<Bool> = .constant(false), planner: Planner?
+    plannerExpanded: NativeValue<Bool> = .constant(false), planner: NativeView?
   ) {
     self.state = state
     self.actions = actions
     self.planner = planner
-    _plannerExpanded = plannerExpanded
+    self.plannerExpanded = plannerExpanded
   }
 
-  /// The page.
-  public var body: some View {
+  /// Builds the workflow page and its planning area.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let page = WorkflowDetailSurface(frame: .zero)
+    update(page, in: context)
+    return page
+  }
+
+  /// Updates the workflow and the currently attached planner.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? WorkflowDetailSurface)?.show(self, in: context)
+  }
+}
+
+private final class WorkflowDetailSurface: NativeLayoutView {
+  private let page = WorkflowDetailPage(frame: .zero)
+  private let chat = NativeSlot()
+  #if os(macOS)
+    private let divider = contentDivider(vertical: true)
+    private let expansion = NativeObservation()
+    private var expanded = false
+  #else
+    private var sheet: NativeSheet?
+    private var context = NativeViewContext()
+  #endif
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    addSubview(page)
+    chat.identify("workflow-planner")
     #if os(macOS)
-      HStack(spacing: 0) {
-        if !(plannerExpanded && planner != nil) { page }
-        if let planner {
-          if !plannerExpanded { Divider() }
-          planner
-            .frame(
-              minWidth: 380, idealWidth: 460,
-              maxWidth: plannerExpanded ? .infinity : 560
-            )
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("workflow-planner")
-        }
-      }
+      addSubview(divider)
+      addSubview(chat)
     #else
-      page.sheet(
-        isPresented: Binding(get: { planner != nil }, set: { if !$0 { actions.closePlanner?() } })
-      ) {
-        planner
+      attachmentDidChange = { [weak self] attached in
+        if attached { self?.presentChat() }
       }
     #endif
   }
 
-  private var page: some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: 0) {
-        if let back = actions.back {
-          // A back button as the platform draws one: the chevron and the page it returns to.
-          Button(action: back) {
-            Label("Workflows", systemImage: "chevron.backward")
-          }
-          .buttonStyle(.borderless)
-          // Navigate › Back (Command-[) returns here first.
-          .focusedSceneValue(\.pageBack, PageBackAction(back))
-          .help("Back to Workflows")
-          .accessibilityIdentifier("workflow-detail-back")
-          .padding(.bottom, Theme.Spacing.large)
-        }
-        header
-        if let error = state.actionError {
-          AutomationErrorBanner(
-            message: error, actionTitle: actions.dismissError == nil ? nil : "Dismiss",
-            action: actions.dismissError
-          )
-          .padding(.top, Theme.Spacing.large)
-        }
-        WorkflowDescriptionSection(state: state, actions: actions)
-          .padding(.top, Theme.Spacing.extraLarge)
-        planSection.padding(.top, Theme.Spacing.extraLarge)
-        if let automations = state.automations { automationsSection(automations) }
-        if let runs = state.runs {
-          Divider().padding(.vertical, Theme.Spacing.extraLarge)
-          WorkflowRunsSection(
-            runs: runs, hasMore: state.hasMoreRuns, isLoadingMore: state.isLoadingMoreRuns,
-            actions: actions)
-        }
+  func show(_ source: WorkflowDetailView, in context: NativeViewContext) {
+    page.input = source
+    page.show(in: context)
+    chat.content = source.planner
+    #if os(macOS)
+      let value = source.plannerExpanded
+      expansion.bind {
+        value.value
+      } update: { [weak self] expanded in
+        self?.expanded = expanded
+        self?.requestLayout()
       }
-      .padding(.horizontal, AutomationStyle.gutter(layoutWidth))
-      .padding(.vertical, Theme.Spacing.extraLarge)
-      .frame(maxWidth: Theme.inboxWidth, alignment: .leading)
-      .frame(maxWidth: .infinity)
+      requestLayout()
+    #else
+      self.context = context
+      presentChat()
+    #endif
+  }
+
+  #if os(macOS)
+    override func arrange(in rect: CGRect) {
+      let active = chat.content != nil
+      page.isHidden = active && expanded
+      divider.isHidden = !active || expanded
+      chat.isHidden = !active
+      guard active && !expanded else {
+        (active ? chat : page).place(in: rect)
+        return
+      }
+      let width = min(rect.width * 0.65, min(560, max(380, floor(rect.width * 0.42))))
+      let rtl = isLayoutRightToLeft
+      let split = rect.divided(atDistance: width, from: rtl ? .minXEdge : .maxXEdge)
+      let content = split.remainder.divided(atDistance: 1, from: rtl ? .minXEdge : .maxXEdge)
+      chat.place(in: split.slice)
+      divider.place(in: content.slice)
+      page.place(in: content.remainder)
     }
-    .themeCanvas()
-    .navigationTitle(state.name)
-    .confirmationDialog("Delete workflow?", isPresented: $confirmingDelete) {
-      Button("Delete workflow", role: .destructive) { actions.delete?() }
-    } message: {
-      Text("\u{201C}\(state.name)\u{201D} will be deleted. This cannot be undone.")
+  #else
+    private func presentChat() {
+      guard chat.content != nil else {
+        sheet?.dismiss()
+        return
+      }
+      guard contentIsAttached, sheet == nil else { return }
+      context.presentationAnchor = self
+      sheet = context.presentSheet(
+        "", showsDone: false,
+        onDismiss: { [weak self] in
+          guard let self else { return }
+          self.sheet = nil
+          if self.chat.content != nil { self.page.input?.actions.closePlanner?() }
+        }, content: { _ in chat })
+    }
+  #endif
+}
+
+private final class WorkflowDetailPage: AdaptivePage {
+  var input: WorkflowDetailView?
+  override var narrowBelow: CGFloat { 740 }
+  private let page = PageColumn(spacing: Theme.Spacing.extraLarge)
+  private let back = NativeSlot()
+  private let heading = NativeSlot()
+  private let error = NativeSlot()
+  private let descriptionField = WorkflowDescriptionSection(frame: .zero)
+  private let plan = WorkflowPlan(frame: .zero)
+  private let automations = NativeSlot()
+  private let runs = NativeSlot()
+  private let divider = contentDivider()
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    addSubview(NativeScrollPane(content: page))
+    for part in [back, heading, error, descriptionField, plan, automations, divider, runs] {
+      page.fields.append(part)
     }
   }
 
-  /// The name with its actions beside it; on a phone Run goes under the name, the others in a
-  /// menu beside it.
-  @ViewBuilder private var header: some View {
-    if layoutWidth == .compact {
-      VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
-        titleBlock
-        HStack(spacing: Theme.Spacing.small) {
-          if let run = actions.run {
-            Button("Run", systemImage: "play.fill", action: run)
-              .buttonStyle(.borderedProminent)
-              .disabled(!state.canRun)
-              .accessibilityIdentifier("workflow-detail-run")
-          }
-          Menu("More", systemImage: "ellipsis.circle") { compactMenu }
-            .labelStyle(.iconOnly)
-            .accessibilityIdentifier("workflow-detail-more")
-        }
+  override func render() {
+    guard let input else { return }
+    let state = input.state
+    page.applyGutter(in: context)
+    page.fields.backdrop = ThemeBackdrop(.canvas, in: context)
+    back.content = input.actions.back.map { navigate in
+      let button = ContentAction(
+        "Workflows", symbol: "chevron.backward", in: context, action: navigate)
+      button.explain("Back to Workflows")
+      return NativeStack(.horizontal, views: [button.named("workflow-detail-back")])
+    }
+    back.isHidden = back.content == nil
+    heading.content = input.header(in: context)
+    error.content = state.actionError.map {
+      AutomationErrorBanner(message: $0, actionTitle: "Dismiss", action: input.actions.dismissError)
+        .makeView(in: context)
+    }
+    error.isHidden = error.content == nil
+    descriptionField.show(input, in: context)
+    plan.show(input, in: context)
+    automations.content = state.automations.map { automationRows($0, actions: input.actions) }
+    automations.isHidden = state.automations == nil
+    divider.isHidden = state.runs == nil
+    if let section = state.runs {
+      let model = WorkflowRunsSection(
+        runs: section, hasMore: state.hasMoreRuns,
+        isLoadingMore: state.isLoadingMoreRuns, actions: input.actions)
+      if let view = runs.content {
+        model.update(view, in: context)
+      } else {
+        runs.content = model.makeView(in: context)
       }
     } else {
-      HStack(alignment: .top, spacing: Theme.Spacing.large) {
-        titleBlock
-        Spacer(minLength: 0)
-        headerActions
-      }
+      runs.content = nil
     }
+    runs.isHidden = runs.content == nil
+    invalidateMeasurement()
   }
 
-  private var titleBlock: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      Text(state.name).font(AutomationStyle.pageTitle)
-        .fixedSize(horizontal: false, vertical: true)
-        .accessibilityAddTraits(.isHeader)
-        .accessibilityIdentifier("workflow-detail-title")
-      if state.isDraft {
-        Text("Draft").font(.caption.weight(.medium)).foregroundStyle(.secondary)
-          .padding(.horizontal, Theme.Spacing.small).padding(.vertical, Theme.Spacing.tiny)
-          .background(.quaternary, in: Capsule())
-          .accessibilityIdentifier("workflow-detail-draft")
+  private func automationRows(
+    _ section: WorkflowSectionLoad<WorkflowAutomationRowState>,
+    actions: WorkflowDetailActions
+  ) -> NativeView {
+    let body = NativeStack(
+      spacing: Theme.Spacing.small, views: [context.formHeading("Automations")])
+    switch section {
+    case .loading:
+      body.append(
+        AutomationLoadingRow(title: "Loading automations…", verticalPadding: Theme.Spacing.medium)
+          .makeView(in: context))
+    case .failed:
+      body.append(
+        context.formDetail("Couldn’t load automations.").named("workflow-automations-error"))
+    case .loaded(let rows) where rows.isEmpty:
+      body.append(context.formDetail("No automations yet.").named("workflow-automations-empty"))
+    case .loaded(let rows):
+      let list = NativeStack(spacing: Theme.Spacing.extraSmall)
+      for row in rows {
+        let action = WorkflowAutomationRow(row: row) { actions.openAutomation?(row.id) }
+        list.append(action.makeView(in: context))
       }
-      if let owner = state.sharedBy {
-        Text("Shared by \(owner)").font(AutomationStyle.detail).foregroundStyle(.secondary)
-          .accessibilityIdentifier("workflow-detail-owner")
-      }
+      body.append(list.named("workflow-automations"))
     }
+    return body
   }
-
-  private var headerActions: some View {
-    HStack(spacing: Theme.Spacing.small) {
-      if let edit = actions.editPlan {
-        iconButton("Edit plan with agent", systemImage: "pencil", action: edit)
-          .disabled(state.isReadOnly)
-          .help(state.isReadOnly ? WorkflowOwnerOnly.edit : "Edit plan with agent")
-          .accessibilityIdentifier("workflow-detail-edit")
-      }
-      if actions.delete != nil {
-        iconButton("Delete workflow", systemImage: "trash") { confirmingDelete = true }
-          .disabled(state.isReadOnly)
-          .help(state.isReadOnly ? WorkflowOwnerOnly.delete : "Delete workflow")
-          .accessibilityIdentifier("workflow-detail-delete")
-      }
-      shareButton
-      if let clone = actions.clone {
-        Button(action: clone) {
-          if state.isCloning {
-            Label {
-              Text("Clone")
-            } icon: {
-              ProgressView().controlSize(.small)
-            }
-          } else {
-            Label("Clone", systemImage: "doc.on.doc")
-          }
-        }
-        .buttonStyle(.bordered)
-        .fixedSize()
-        .disabled(state.isCloning)
-        .accessibilityIdentifier("workflow-detail-clone")
-      }
-      if let create = actions.createAutomation, state.offersAutomations, !state.isReadOnly {
-        Button("Create automation", systemImage: "clock", action: create)
-          .buttonStyle(.bordered)
-          .fixedSize()
-          .disabled(!state.canRun)
-          .accessibilityIdentifier("workflow-detail-create-automation")
-      }
-      if let run = actions.run {
-        Button("Run", systemImage: "play.fill", action: run)
-          .buttonStyle(.borderedProminent)
-          .fixedSize()
-          .disabled(!state.canRun)
-          .help(runHelp)
-          .accessibilityIdentifier("workflow-detail-run")
-      }
-    }
-  }
-
-  private var runHelp: String {
-    if state.isDraft { return "Save a plan before running it." }
-    if state.hasUnsavedPlan { return "Save the plan before running it." }
-    return "Run this workflow"
-  }
-
-  @ViewBuilder private var shareButton: some View {
-    if state.isReadOnly {
-      iconButton("Share workflow", systemImage: "square.and.arrow.up") {}
-        .disabled(true).help(WorkflowOwnerOnly.share)
-        .accessibilityIdentifier("workflow-detail-share")
-    } else if let share = state.share {
-      switch share {
-      case .disabled(let reason):
-        iconButton("Share workflow", systemImage: "square.and.arrow.up") {}
-          .disabled(true).help(reason)
-          .accessibilityIdentifier("workflow-detail-share")
-      case .enabled:
-        if let action = actions.share {
-          iconButton("Share workflow", systemImage: "square.and.arrow.up", action: action)
-            .accessibilityIdentifier("workflow-detail-share")
-        }
-      }
-    }
-  }
-
-  /// An icon-only button in the platform's bordered style, named by its tooltip.
-  private func iconButton(
-    _ title: String, systemImage: String, action: @escaping @MainActor () -> Void
-  ) -> some View {
-    Button(title, systemImage: systemImage, action: action)
-      .labelStyle(.iconOnly)
-      .buttonStyle(.bordered)
-      .help(title)
-  }
-
 }
 
-/// The page's plan and automations.
-extension WorkflowDetailView {
-  /// A phone's menu of the header's other actions; a viewer's show disabled.
-  @ViewBuilder private var compactMenu: some View {
-    if let edit = actions.editPlan {
-      Button("Edit plan with agent", systemImage: "pencil", action: edit)
-        .disabled(state.isReadOnly)
-    }
-    if let clone = actions.clone {
-      Button("Clone", systemImage: "doc.on.doc", action: clone).disabled(state.isCloning)
-    }
-    if let create = actions.createAutomation, state.offersAutomations, !state.isReadOnly {
-      Button("Create automation", systemImage: "clock", action: create).disabled(!state.canRun)
-    }
-    if state.isReadOnly || state.share != nil {
-      Button("Share workflow", systemImage: "square.and.arrow.up") { actions.share?() }
-        .disabled(state.isReadOnly || state.share != .enabled || actions.share == nil)
-    }
-    if actions.delete != nil {
-      Divider()
-      Button("Delete workflow", systemImage: "trash", role: .destructive) {
-        confirmingDelete = true
-      }
-      .disabled(state.isReadOnly)
-    }
-  }
+private final class WorkflowPlan: NativeSlot {
+  private let status = NativeSlot()
+  private let graph = NativeSlot()
+  private var stepsView: NativeView?
 
-  /// "Plan" with whether it is saved, Save plan, and the steps or how to make some.
-  private var planSection: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.small) {
-        VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
-          Text("Plan").font(AutomationStyle.sectionTitle).accessibilityAddTraits(.isHeader)
-          if state.hasUnsavedPlan || !state.isDraft {
-            Text(state.hasUnsavedPlan ? "Unsaved changes" : "Saved plan")
-              .font(.caption).foregroundStyle(.secondary)
-              .accessibilityIdentifier("workflow-plan-status")
-          }
-        }
-        Spacer(minLength: 0)
-        if state.hasUnsavedPlan, let save = actions.savePlan {
-          Button(action: save) {
-            if state.isSavingPlan {
-              Label {
-                Text("Save plan")
-              } icon: {
-                ProgressView().controlSize(.small)
-              }
-            } else {
-              Label("Save plan", systemImage: "square.and.arrow.down")
-            }
-          }
-          .buttonStyle(.borderedProminent)
-          .controlSize(.small)
-          .disabled(state.isSavingPlan)
-          .accessibilityIdentifier("workflow-save-plan")
-        }
-      }
-      if let error = state.planError {
-        Label(
-          "Couldn\u{2019}t save the plan. \(error)", systemImage: "exclamationmark.triangle.fill"
-        )
-        .foregroundStyle(Theme.failure).font(.callout)
-        .accessibilityIdentifier("workflow-plan-error")
-      }
-      if let error = state.proposalError {
-        HStack(spacing: Theme.Spacing.small) {
-          Text("Couldn\u{2019}t load the latest proposal.").foregroundStyle(Theme.failure)
-            .help(error)
-          if let retry = actions.retryProposal {
-            Button("Retry", action: retry).controlSize(.small)
-          }
-        }
-        .font(.callout)
-      }
-      if let graph = state.graph, !graph.steps.isEmpty {
-        WorkflowStepsGraph(graph: graph)
+  func show(_ source: WorkflowDetailView, in context: NativeViewContext) {
+    if content == nil {
+      content = NativeStack(spacing: Theme.Spacing.small, views: [status, graph])
+    }
+    let state = source.state
+    let body = NativeStack(spacing: Theme.Spacing.small, views: [header(source, in: context)])
+    if let error = state.planError {
+      body.append(
+        contentLabel(
+          "Couldn’t save the plan. \(error)", font: context.font(.callout),
+          color: .systemRed
+        ).named("workflow-plan-error"))
+    }
+    if let error = state.proposalError {
+      let retry = AutomationErrorBanner(
+        message: "Couldn’t load the latest proposal.",
+        actionTitle: "Retry", action: source.actions.retryProposal
+      ).makeView(in: context)
+      retry.explain(error)
+      body.append(retry)
+    }
+    status.content = body
+    if let model = state.graph, !model.steps.isEmpty {
+      let steps = WorkflowStepsGraph(graph: model)
+      if let view = stepsView {
+        steps.update(view, in: context)
       } else {
-        noPlan
+        stepsView = steps.makeView(in: context)
       }
+      graph.content = stepsView
+    } else {
+      stepsView = nil
+      graph.content = emptyPlan(source, in: context)
     }
   }
 
-  /// The empty plan's placeholder, in a card where the graph goes.
-  private var noPlan: some View {
-    VStack(spacing: Theme.Spacing.small) {
-      Image(systemName: "flowchart").font(.largeTitle).foregroundStyle(.tertiary)
-        .accessibilityHidden(true)
-      Text("No plan yet").font(.headline)
-      Text(
-        state.isReadOnly
-          ? "Its owner hasn\u{2019}t saved a plan yet."
-          : "Describe the workflow to an agent.\nYour proposed steps will appear here."
-      )
-      .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-      if !state.isReadOnly, planner == nil, let edit = actions.editPlan {
-        Button("Create plan", action: edit)
-          .padding(.top, Theme.Spacing.small)
-          .accessibilityIdentifier("workflow-create-plan")
-      }
+  private func header(_ source: WorkflowDetailView, in context: NativeViewContext) -> NativeView {
+    let state = source.state
+    let bar = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+    let title = NativeStack(spacing: Theme.Spacing.tiny, views: [context.formHeading("Plan")])
+    if state.hasUnsavedPlan || !state.isDraft {
+      title.append(
+        context.formDetail(state.hasUnsavedPlan ? "Unsaved changes" : "Saved plan")
+          .named("workflow-plan-status"))
     }
-    .frame(maxWidth: .infinity)
-    .padding(.vertical, Theme.Spacing.section)
-    .automationCard()
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("workflow-no-plan")
+    bar.append(title, share: 1)
+    if state.hasUnsavedPlan, let save = source.actions.savePlan {
+      if state.isSavingPlan { bar.append(inspectorSpinner()) }
+      let button = ContentAction(
+        "Save plan", symbol: "square.and.arrow.down", in: context, action: save)
+      button.isEnabled = context.isEnabled && !state.isSavingPlan
+      bar.append(button.pageButton(primary: true).named("workflow-save-plan"))
+    }
+    return bar
   }
 
-  @ViewBuilder private func automationsSection(
-    _ automations: WorkflowSectionLoad<WorkflowAutomationRowState>
-  ) -> some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      Text("Automations").font(AutomationStyle.sectionTitle).accessibilityAddTraits(.isHeader)
-      switch automations {
-      case .loading:
-        AutomationLoadingRow(
-          title: "Loading automations\u{2026}", verticalPadding: Theme.Spacing.medium)
-      case .failed:
-        Text("Couldn\u{2019}t load automations.").foregroundStyle(.secondary)
-          .accessibilityIdentifier("workflow-automations-error")
-      case .loaded(let rows) where rows.isEmpty:
-        Text("No automations yet.").foregroundStyle(.secondary)
-          .accessibilityIdentifier("workflow-automations-empty")
-      case .loaded(let rows):
-        VStack(alignment: .leading, spacing: Theme.Spacing.extraSmall) {
-          ForEach(rows) { row in
-            WorkflowAutomationRow(row: row) { actions.openAutomation?(row.id) }
-          }
-        }
-        .accessibilityIdentifier("workflow-automations")
-      }
+  private func emptyPlan(_ source: WorkflowDetailView, in context: NativeViewContext) -> NativeView
+  {
+    let text =
+      source.state.isReadOnly
+      ? "Its owner hasn’t saved a plan yet."
+      : "Describe the workflow to an agent.\nYour proposed steps will appear here."
+    let card = NativeStack(
+      spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.section),
+      alignment: .center,
+      views: [
+        contentIcon("flowchart", size: 34), context.formHeading("No plan yet"),
+        contentLabel(text, font: context.font(.callout), color: .secondaryText),
+      ])
+    card.backdrop = AutomationStyle.card(in: context)
+    if !source.state.isReadOnly, source.planner == nil, let edit = source.actions.editPlan {
+      card.append(
+        ContentAction("Create plan", in: context, action: edit).pageButton().named(
+          "workflow-create-plan"))
     }
-    .padding(.top, Theme.Spacing.extraLarge)
+    return card.named("workflow-no-plan")
   }
-}
-
-/// Why someone a workflow is shared with can't take each action only its owner takes.
-enum WorkflowOwnerOnly {
-  static let edit = "Only the workflow\u{2019}s owner can edit it."
-  static let share = "Only the workflow\u{2019}s owner can share it."
-  static let delete = "Only the workflow\u{2019}s owner can delete it."
 }

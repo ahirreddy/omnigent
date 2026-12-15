@@ -3,10 +3,8 @@ public import OmnigentCoreFFI
 
 /// `SettingsStorage` host implementation over `UserDefaults`.
 ///
-/// The core exchanges values as JSON text, but values are stored as native property-list
-/// objects. A string stored as `"https://…"` is therefore the same value `@AppStorage` reads, so
-/// settings written by the SwiftUI layer stay compatible. Dates and data have no JSON form and
-/// are rejected, not converted.
+/// The core exchanges JSON text. Storing native property-list values keeps existing app
+/// settings compatible. Dates and binary data are rejected because JSON cannot represent them.
 public final class UserDefaultsSettingsStorage: SettingsStorage, Sendable {
   private let store: DefaultsBox
 

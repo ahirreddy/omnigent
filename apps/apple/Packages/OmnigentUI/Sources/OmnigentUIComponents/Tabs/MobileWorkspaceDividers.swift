@@ -1,19 +1,21 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
-  struct MobileWorkspaceDividers: UIViewRepresentable {
+  struct MobileWorkspaceDividers: NativeControlConfiguration {
     let layout: WorkspaceDividerLayout
     let source: WorkspaceDividerLayout
     let drag: ([Int], Double) -> Void
     let commit: ([Int], Double) -> Void
     let cancel: () -> Void
 
-    func makeUIView(context: Context) -> MobileDividerOverlay { MobileDividerOverlay() }
+    typealias Coordinator = Void
+    typealias Control = MobileDividerOverlay
+    func makeControl(context: Context) -> MobileDividerOverlay { MobileDividerOverlay() }
 
-    func updateUIView(_ view: MobileDividerOverlay, context: Context) {
+    func refresh(_ view: MobileDividerOverlay, context: Context) {
       let values = context.environment
-      let color = ThemeColor.border.resolve(in: values).resolve(in: values)
+      let color = ThemeColor.border.resolve(in: values)
       view.update(self, color: UIColor(cgColor: color.cgColor))
     }
   }
@@ -153,7 +155,7 @@
     override func accessibilityIncrement() { adjust(.increment) }
     override func accessibilityDecrement() { adjust(.decrement) }
 
-    private func adjust(_ direction: AccessibilityAdjustmentDirection) {
+    private func adjust(_ direction: AdjustmentStep) {
       guard let placement, !placement.isLocked else { return }
       overlay?.configuration?.commit(placement.divider.path, placement.adjusted(direction))
     }

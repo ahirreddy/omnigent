@@ -1,6 +1,6 @@
 #if os(macOS)
+  public import OmnigentPlatform
   import AppKit
-  public import SwiftUI
 
   /// The editor that was active when a server window's content host was removed.
   public final class MacWorkspaceComposerFocus {
@@ -95,42 +95,42 @@
     }
   }
 
-  extension EnvironmentValues {
-    @Entry var workspaceComposerFocus: MacComposerFocusBinding?
-    @Entry var workspaceComposerOwner: AnyObject?
-  }
-
-  extension View {
-    /// Preserves a focused native draft editor while this server window replaces its content.
-    public func restoresWorkspaceComposer(
-      _ focus: MacWorkspaceComposerFocus, selectedTab: @escaping () -> String? = { nil }
-    ) -> some View {
-      modifier(WorkspaceComposerHost(focus: focus, selectedTab: selectedTab))
+  extension NativeViewContext {
+    var workspaceComposerFocus: MacComposerFocusBinding? {
+      get { self[WorkspaceComposerFocusOption.self] }
+      set { self[WorkspaceComposerFocusOption.self] = newValue }
     }
 
+    private enum WorkspaceComposerFocusOption: NativeContextKey {
+      static let defaultValue: MacComposerFocusBinding? = nil
+    }
     /// Identifies the live conversation whose native composer is displayed.
-    public func workspaceComposerOwner(_ owner: AnyObject) -> some View {
-      environment(\.workspaceComposerOwner, owner)
+    public var workspaceComposerOwner: AnyObject? {
+      get { self[WorkspaceComposerOwnerOption.self] }
+      set { self[WorkspaceComposerOwnerOption.self] = newValue }
+    }
+
+    private enum WorkspaceComposerOwnerOption: NativeContextKey {
+      static let defaultValue: AnyObject? = nil
     }
   }
 
-  private struct WorkspaceComposerHost: ViewModifier {
-    let focus: MacWorkspaceComposerFocus
-    let selectedTab: () -> String?
-    @State private var host = MacComposerHost()
+  /// A single mounted workspace. Its editor may be replaced without replacing the window.
+  @MainActor public final class MacWorkspaceComposerHost {
+    private let focus: MacWorkspaceComposerFocus
+    private let host = MacComposerHost()
 
-    func body(content: Content) -> some View {
-      let tab = selectedTab()
-      return
-        content
-        .environment(
-          \.workspaceComposerFocus, MacComposerFocusBinding(focus: focus, host: host, tab: tab)
-        )
-        .onChange(of: tab, initial: true) { _, tab in
-          if let saved = focus.saved, saved.tab != tab { focus.saved = nil }
-        }
-        .onAppear { host.disappeared = false }
-        .onDisappear { host.disappeared = true }
+    /// Uses the selection retained by the owning workspace.
+    public init(_ focus: MacWorkspaceComposerFocus) { self.focus = focus }
+
+    /// Marks editor removals during a whole-workspace replacement.
+    public func attached(_ attached: Bool) { host.disappeared = !attached }
+
+    /// Supplies this mount's identity to a pane, invalidating a previous tab's saved draft.
+    public func update(_ context: inout NativeViewContext, selectedTab: String?) {
+      if let saved = focus.saved, saved.tab != selectedTab { focus.saved = nil }
+      context.workspaceComposerFocus = MacComposerFocusBinding(
+        focus: focus, host: host, tab: selectedTab)
     }
   }
 #endif

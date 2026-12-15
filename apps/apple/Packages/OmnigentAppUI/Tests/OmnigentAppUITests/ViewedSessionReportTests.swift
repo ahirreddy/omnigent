@@ -1,8 +1,10 @@
 import AppKit
 import Foundation
+import Observation
+import OmnigentPlatform
+import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -27,102 +29,123 @@ struct ViewedSessionReportTests {
     var all: [Report] = []
   }
 
-  struct Harness: View {
-    let tabs: SessionTabGroups
-    let focus: WindowFocus
-    let reports: Reports
-
-    var body: some View {
-      Text("window \(focus.unrelated)")
-        .modifier(
-          ViewedSessionReport(tabs: tabs, isWindowFocused: focus.isFocused) {
-            reports.all.append(Report(sessionID: $0, isFocused: $1))
-          })
-    }
-  }
-
   @Test("Each change of the chat on screen, or of the window's focus, is reported once")
-  func reportsEachChange() throws {
+  func reportsEachChange() async throws {
     let tabs = SessionTabGroups()
     tabs.show(.session("a"))
     let chat = try #require(tabs.selected)
     let focus = WindowFocus()
     let reports = Reports()
-    let screen = OffscreenWindow(
-      Harness(tabs: tabs, focus: focus, reports: reports), width: 300, height: 200)
-    defer { screen.close() }
-    screen.settle(0.1)
+    let window = NativeObservation()
+    let viewer = ViewedSessionReport()
+    defer {
+      window.cancel()
+      viewer.stop()
+    }
+    window.observe {
+      _ = focus.unrelated
+      viewer.update(tabs: tabs, focused: focus.isFocused, initial: false) {
+        reports.all.append(Report(sessionID: $0, isFocused: $1))
+      }
+    }
     #expect(reports.all.isEmpty, "the window reports what it opens on itself")
 
     /// What `change` made the window report.
-    func reported(_ change: () -> Void) -> [Report] {
+    func reported(_ change: () -> Void) async -> [Report] {
       reports.all = []
       change()
-      screen.settle(0.2)
+      await Task.yield()
       return reports.all
     }
-    let shell = reported { tabs.open(.terminal(sessionID: "a", terminalID: "t")) }
+    let shell = await reported { tabs.open(.terminal(sessionID: "a", terminalID: "t")) }
     #expect(shell == [Report(sessionID: nil, isFocused: true)], "a terminal is no chat")
-    let secondShell = reported { tabs.open(.terminal(sessionID: "a", terminalID: "u")) }
+    let secondShell = await reported { tabs.open(.terminal(sessionID: "a", terminalID: "u")) }
     #expect(secondShell.isEmpty, "still no chat on screen")
-    #expect(reported { focus.unrelated += 1 }.isEmpty, "the window rendered for something else")
-    let back = reported { tabs.current?.select(chat.id) }
+    #expect(
+      await reported { focus.unrelated += 1 }.isEmpty, "the window rendered for something else")
+    let back = await reported { tabs.current?.select(chat.id) }
     #expect(back == [Report(sessionID: "a", isFocused: true)])
-    let switched = reported { tabs.show(.session("b")) }
+    let switched = await reported { tabs.show(.session("b")) }
     #expect(switched == [Report(sessionID: "b", isFocused: true)])
-    let unfocused = reported { focus.isFocused = false }
+    let unfocused = await reported { focus.isFocused = false }
     #expect(unfocused == [Report(sessionID: "b", isFocused: false)])
-    let inbox = reported { tabs.show(.inbox) }
+    let inbox = await reported { tabs.show(.inbox) }
     #expect(inbox == [Report(sessionID: nil, isFocused: false)], "a page without a chat")
   }
 
-  final class Pages {
-    var all: [SidebarDestination?] = []
+  @Observable final class Pages {
+    var selected: SidebarDestination? = .session("a")
+    @ObservationIgnored var all: [SidebarDestination?] = []
   }
 
-  struct PageHarness: View {
-    let tabs: SessionTabGroups
-    let focus: WindowFocus
-    let pages: Pages
-
-    var body: some View {
-      Text("window \(focus.unrelated)")
-        .modifier(ShownPageReport(tabs: tabs) { pages.all.append($0) })
+  private func observeNavigation(
+    _ tabs: SessionTabGroups, _ pages: Pages, focus: WindowFocus
+  ) -> NativeObservation {
+    let navigation = WindowPageNavigation()
+    let selection = NativeValue(get: { pages.selected }, set: { pages.selected = $0 })
+    let window = NativeObservation()
+    window.observe {
+      _ = focus.unrelated
+      navigation.update(selection: selection, tabs: tabs) { pages.all.append(tabs.page) }
     }
+    return window
   }
 
   @Test("A page the model changes is handed over once; the window's other renders hand nothing")
-  func handsOverEachPage() {
+  func handsOverEachPage() async {
     let tabs = SessionTabGroups()
     tabs.show(.session("a"))
     let focus = WindowFocus()
     let pages = Pages()
-    let screen = OffscreenWindow(
-      PageHarness(tabs: tabs, focus: focus, pages: pages), width: 300, height: 200)
-    defer { screen.close() }
-    screen.settle(0.1)
+    let window = observeNavigation(tabs, pages, focus: focus)
+    defer { window.cancel() }
     #expect(pages.all.isEmpty, "the page the window opened on is the host's already")
 
     /// The pages `change` handed over.
-    func handed(_ change: () -> Void) -> [SidebarDestination?] {
+    func handed(_ change: () -> Void) async -> [SidebarDestination?] {
       pages.all = []
       change()
-      screen.settle(0.2)
+      await Task.yield()
+      await Task.yield()
+      #expect(pages.selected == tabs.page)
       return pages.all
     }
-    let opened = handed { tabs.open(.terminal(sessionID: "b", terminalID: "t")) }
+    let opened = await handed { tabs.open(.terminal(sessionID: "b", terminalID: "t")) }
     #expect(opened == [.session("b")], "a tab opened in another session shows that session")
     let chat = tabs.current?.tabs.first?.id ?? ""
-    let selected = handed { tabs.current?.select(chat) }
+    let selected = await handed { tabs.current?.select(chat) }
     #expect(selected.isEmpty, "a tab of the same session")
-    let unrelated = handed { focus.unrelated += 1 }
+    let unrelated = await handed { focus.unrelated += 1 }
     #expect(unrelated.isEmpty, "the window rendered for something else")
-    let removed = handed { tabs.removeSessions(["b"]) }
+    let removed = await handed { tabs.removeSessions(["b"]) }
     #expect(removed == [.session("a")], "the session shown before the removed one")
-    let inbox = handed { tabs.show(.inbox) }
+    let inbox = await handed { tabs.show(.inbox) }
     #expect(inbox == [.inbox])
-    let reset = handed { tabs.reset() }
+    let reset = await handed { tabs.reset() }
     #expect(reset == [nil])
+  }
+
+  @Test("A sidebar selection and a different tab change in one frame settle on the selection")
+  func simultaneousNavigation() async throws {
+    let tabs = SessionTabGroups()
+    tabs.show(.session("a"))
+    let pages = Pages()
+    let window = observeNavigation(tabs, pages, focus: WindowFocus())
+    defer { window.cancel() }
+    pages.selected = .session("b")
+    tabs.show(.session("c"))
+    try await eventually("the sidebar route") { pages.all == [.session("b")] }
+    #expect(pages.selected == .session("b"))
+    #expect(tabs.page == pages.selected)
+    #expect(pages.all == [.session("b")])
+
+    tabs.goBack()
+    try await eventually("the history route") { pages.selected == .session("c") }
+    #expect(pages.selected == .session("c"))
+    pages.selected = nil
+    try await eventually("the cleared route") { pages.all.count == 3 }
+    #expect(tabs.page == nil)
+    #expect(pages.all == [.session("b"), .session("c"), nil])
   }
 
   #if DEBUG

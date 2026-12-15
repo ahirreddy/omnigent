@@ -6,11 +6,8 @@ import Foundation
   import UIKit
 #endif
 
-/// Builds a CLI block's text as the CLI views draw it (``CLIStyledMarkdown``, ``CLISourceText``,
-/// ``CLIUserText``, ``CLIFooterLine``): the monospaced font, the CLI palette, the gutter's
-/// markers aside. Each SwiftUI `Text` becomes a unit of paragraphs; ``CLITextLayout`` spaces
-/// them as SwiftUI's stacks do. Styled blocks are in `CLITextBuilder+Blocks.swift`. It runs
-/// off the main actor too.
+/// Builds a CLI block as paragraph units and markers, including off the main actor.
+/// CLITextLayout positions the units using the same spacing as the separate controls.
 nonisolated struct CLITextBuilder {
   let style: CLITextStyle
   let metrics: CLITextMetrics
@@ -60,6 +57,12 @@ nonisolated struct CLITextBuilder {
     case .styled(let markdown):
       root = builder.blocks(
         MarkdownCache.shared.blocks(for: markdown), in: Context(color: style.palette.body))
+    case .blocks(let blocks):
+      root = builder.blocks(blocks, in: Context(color: style.palette.body))
+    case .source(let text, let spans, let tint, let command):
+      root = builder.source(
+        text, color: tint, tintsMarkdown: false, indent: 0,
+        command: command, referenceSpans: spans)
     case .linkedPlain(let text, let links):
       root = builder.source(
         text, color: style.palette.body, tintsMarkdown: true, indent: 0, referenceSpans: links)
@@ -69,6 +72,8 @@ nonisolated struct CLITextBuilder {
       root = builder.prompt(text)
     case .footer(let text):
       root = builder.unit(builder.plain(text, color: style.palette.dim), indent: 0)
+    case .detail(let detail):
+      root = builder.detail(detail)
     case .work(let work):
       root = builder.work(work)
     }
@@ -146,8 +151,7 @@ nonisolated struct CLITextBuilder {
     return .text(units.count - 1)
   }
 
-  /// A paragraph style on SwiftUI's line pitch: TextKit's own line height, and the spacing that
-  /// makes up SwiftUI's taller line.
+  /// Adjusts TextKit's paragraph spacing to match the CLI line pitch.
   private func paragraphStyle(indent: CGFloat, tabs: [NSTextTab], lineBreak: NSLineBreakMode)
     -> NSMutableParagraphStyle
   {

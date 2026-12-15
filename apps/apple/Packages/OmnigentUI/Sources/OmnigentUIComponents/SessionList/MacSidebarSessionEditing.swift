@@ -1,6 +1,5 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
   /// Controls that appear while checking session rows or editing one title.
   struct MacSidebarSessionEditing {
@@ -50,18 +49,23 @@
       face.labels.isEditingTitle = false
     }
 
-    func placeCheck(at leading: CGFloat, middle: CGFloat) -> CGFloat {
+    func placeCheck(at leading: CGFloat, in bounds: CGRect, rtl: Bool) -> CGFloat {
       guard let check else { return leading }
       let size = SessionFamilyMetrics.markWidth
-      check.frame = CGRect(x: leading, y: middle - size / 2, width: size, height: size)
+      check.frame = CGRect(
+        x: rtl ? bounds.maxX - leading - size : leading, y: bounds.midY - size / 2, width: size,
+        height: size)
       return leading + size + Theme.Spacing.small
     }
 
-    func placeField(in frame: CGRect) {
+    func placeField(in labels: MacSessionRowTextView) {
       guard let field else { return }
-      let height = max(field.intrinsicContentSize.height, MacSessionRowTextView.titleHeight)
+      let frame = labels.frame
+      if field.font != labels.currentTitleFont { field.font = labels.currentTitleFont }
+      field.alignment = labels.userInterfaceLayoutDirection == .rightToLeft ? .right : .left
+      let height = max(field.intrinsicContentSize.height, labels.firstLineHeight)
       field.frame = CGRect(
-        x: frame.minX, y: frame.minY + (MacSessionRowTextView.titleHeight - height) / 2,
+        x: frame.minX, y: frame.minY + (labels.firstLineHeight - height) / 2,
         width: frame.width, height: height)
     }
   }

@@ -1,20 +1,14 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
-  struct MacBrowserHistorySheet: NSViewRepresentable {
+  struct MacBrowserHistorySheet {
     let list: MacBrowserHistoryList
-    @Binding var query: String
+    @NativeValue var query: String
     let error: String?
     let removeSelected: (Set<UUID>) -> Void
     let clearData: (() -> Void)?
     let done: () -> Void
-
-    func makeNSView(context: Context) -> HistoryPanel { HistoryPanel() }
-
-    func updateNSView(_ view: HistoryPanel, context: Context) {
-      view.update(self, environment: context.environment)
-    }
   }
 
   final class HistoryPanel: NSView, NSSearchFieldDelegate {
@@ -136,7 +130,7 @@
       emptyStack = empty
     }
 
-    func update(_ next: MacBrowserHistorySheet, environment: EnvironmentValues) {
+    func update(_ next: MacBrowserHistorySheet, environment: NativeViewContext) {
       model = next
       if locale != environment.locale {
         locale = environment.locale

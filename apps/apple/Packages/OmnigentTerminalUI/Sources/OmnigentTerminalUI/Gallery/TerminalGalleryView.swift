@@ -1,8 +1,14 @@
-public import SwiftUI
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// Every terminal surface state against fake connections, for previews, screenshots and manual
 /// testing. Nothing here talks to a server.
-public struct TerminalGalleryView: View {
+public final class TerminalGalleryView: NativeView {
   /// A gallery page.
   public enum Page: String, CaseIterable, Identifiable, Sendable {
     /// An interactive echo shell.
@@ -34,265 +40,225 @@ public struct TerminalGalleryView: View {
     }
   }
 
-  @State private var page: Page
-  /// Created once the view appears, not in `init`: SwiftUI re-runs `init` often, and each
-  /// model owns live surfaces.
-  @State private var model: TerminalGalleryModel?
+  private var page: Page
+  private var model: TerminalGalleryModel?
+  private var content: NativeView?
+  #if os(macOS)
+    private let picker = NSSegmentedControl()
+  #else
+    private let picker = TerminalPicker()
+  #endif
 
-  /// A gallery opened on `initialPage`.
+  /// Creates the gallery. The connections start only after attachment to a window.
   public init(initialPage: Page = .echo) {
-    _page = State(initialValue: initialPage)
+    page = initialPage
+    super.init(frame: .zero)
+    addSubview(picker)
+    let pages = Page.allCases
+    #if os(macOS)
+      picker.segmentCount = pages.count
+      picker.trackingMode = .selectOne
+      for (index, item) in pages.enumerated() { picker.setLabel(item.title, forSegment: index) }
+      picker.selectedSegment = pages.firstIndex(of: page) ?? 0
+      picker.setAccessibilityLabel("Page")
+      picker.target = self
+      picker.action = #selector(changePage)
+    #else
+      picker.accessibilityLabel = "Page"
+      picker.changed = { [weak self] index in self?.select(index) }
+      picker.display(pages.map(\.title), selection: pages.firstIndex(of: page) ?? 0)
+    #endif
   }
 
-  /// The view's content.
-  public var body: some View {
-    VStack(spacing: 0) {
-      Picker("Page", selection: $page) {
-        ForEach(Page.allCases) { page in Text(page.title).tag(page) }
-      }
-      .pickerStyle(.segmented)
-      .padding(8)
-      if let model {
-        content(model)
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
-      } else {
-        ProgressView()
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
-          .task { model = TerminalGalleryModel() }
-      }
-    }
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  private func select(_ index: Int) {
+    guard Page.allCases.indices.contains(index), page != Page.allCases[index] else { return }
+    page = Page.allCases[index]
+    #if os(iOS)
+      picker.display(Page.allCases.map(\.title), selection: index)
+    #endif
+    show()
   }
 
-  @ViewBuilder
-  private func content(_ model: TerminalGalleryModel) -> some View {
+  private func show() {
+    let current = model ?? TerminalGalleryModel()
+    model = current
+    content?.removeFromSuperview()
+    let next: NativeView
     switch page {
-    case .echo:
-      gallerySurface(model.echo)
-    case .harnessTUI:
-      gallerySurface(model.harness)
-    case .recordedTUI:
-      gallerySurface(model.recorded)
-    case .states:
-      TerminalStatesGrid(model: model)
-    case .list:
-      TerminalListDemo(model: model)
-    case .settings:
-      TerminalSettingsView()
+    case .echo: next = gallerySurface(current.echo)
+    case .harnessTUI: next = gallerySurface(current.harness)
+    case .recordedTUI: next = gallerySurface(current.recorded)
+    case .states: next = TerminalStatesGrid(model: current)
+    case .list: next = TerminalListDemo(model: current)
+    case .settings: next = TerminalSettingsView()
     }
+    content = next
+    addSubview(next)
+    arrange()
   }
 
-  @ViewBuilder
-  private func gallerySurface(_ result: Result<TerminalSurfaceController, GhosttyError>)
-    -> some View
-  {
-    switch result {
-    case .success(let controller): SessionTerminalView(controller: controller)
-    case .failure(let error): TerminalUnavailableView(message: error.description)
+  #if os(macOS)
+    public override var isFlipped: Bool { true }
+
+    @objc private func changePage() { select(picker.selectedSegment) }
+
+    public override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      if unsafe window != nil, content == nil { show() }
     }
+
+    public override func layout() {
+      super.layout()
+      arrange()
+    }
+  #else
+    public override func didMoveToWindow() {
+      super.didMoveToWindow()
+      if window != nil, content == nil { show() }
+    }
+
+    public override func layoutSubviews() {
+      super.layoutSubviews()
+      arrange()
+    }
+  #endif
+
+  private func arrange() {
+    let size = picker.intrinsicContentSize
+    let width = min(max(0, bounds.width - 16), size.width)
+    picker.frame = CGRect(x: (bounds.width - width) / 2, y: 8, width: width, height: size.height)
+    let top = picker.frame.maxY + 8
+    content?.frame = CGRect(x: 0, y: top, width: bounds.width, height: max(0, bounds.height - top))
   }
 }
 
-/// The gallery's fake connections and their surfaces, created once.
-@MainActor
-@Observable
-final class TerminalGalleryModel {
-  let echoConnection = EchoTerminalConnection()
-  let harnessConnection = EchoTerminalConnection(prompt: "$ ", banner: "harness")
-  // Every surface is created exactly once, here. A connection's output stream has a single
-  // consumer, so a second controller for the same connection would steal its bytes.
-  @ObservationIgnored private(set) var echo: Result<TerminalSurfaceController, GhosttyError>
-  @ObservationIgnored private(set) var harness: Result<TerminalSurfaceController, GhosttyError>
-  @ObservationIgnored private(set) var recorded: Result<TerminalSurfaceController, GhosttyError>
-  @ObservationIgnored private(set) var states:
-    [(String, Result<TerminalSurfaceController, GhosttyError>)]
-
-  init() {
-    echo = .failure(.surfaceCreationFailed)
-    harness = .failure(.surfaceCreationFailed)
-    recorded = .failure(.surfaceCreationFailed)
-    states = []
-    echo = make(echoConnection)
-    harness = makeHarness()
-    recorded = makeRecorded()
-    states = makeStates()
-    for item in listItems { listControllers[item.id] = makeListController(for: item) }
-  }
-
-  var listItems: [TerminalListItem] = [
-    TerminalListItem(
-      id: "terminal_claude_main", title: "claude · main", status: .active, isAgentTerminal: true),
-    TerminalListItem(
-      id: "terminal_zsh_u-4f2k9q", title: "zsh · u-4f2k9q", status: .idle, isAgentTerminal: false),
-    TerminalListItem(
-      id: "terminal_bash_u-0c1d2e", title: "bash · u-0c1d2e", status: .exited,
-      isAgentTerminal: false),
-  ]
-  var listSelection: TerminalListItem.ID? = "terminal_zsh_u-4f2k9q"
-  @ObservationIgnored private var listControllers:
-    [String: Result<TerminalSurfaceController, GhosttyError>] =
-      [:]
-
-  func listController(for id: String) -> Result<TerminalSurfaceController, GhosttyError> {
-    listControllers[id] ?? .failure(.surfaceCreationFailed)
-  }
-
-  private func makeListController(for item: TerminalListItem) -> Result<
-    TerminalSurfaceController, GhosttyError
-  > {
-    let connection = EchoTerminalConnection(
-      prompt: "\(item.title.split(separator: " ").first ?? "sh")$ ",
-      banner: "Attached to \(item.title)")
-    let controller = make(connection)
-    if item.status == .exited { connection.simulateExit() }
-    return controller
-  }
-
-  func create(_ shell: String) {
-    let digits = String(UInt64.random(in: 0..<2_176_782_336), radix: 36)
-    let key = "u-" + String(repeating: "0", count: max(0, 6 - digits.count)) + digits
-    let item = TerminalListItem(
-      id: "terminal_\(shell)_\(key)", title: "\(shell) · \(key)", status: .idle,
-      isAgentTerminal: false)
-    listItems.append(item)
-    listControllers[item.id] = makeListController(for: item)
-    listSelection = item.id
-  }
-
-  func close(_ id: String) {
-    listItems.removeAll { $0.id == id }
-    listControllers[id] = nil
-    if listSelection == id { listSelection = listItems.first?.id }
-  }
-
-  private func make(_ connection: any TerminalConnection) -> Result<
-    TerminalSurfaceController, GhosttyError
-  > {
-    do {
-      return .success(try TerminalSurfaceController(connection: connection))
-    } catch {
-      return .failure(error)
-    }
-  }
-
-  private func makeHarness() -> Result<TerminalSurfaceController, GhosttyError> {
-    let result = make(harnessConnection)
-    guard case .success(let controller) = result else { return result }
-    let connection = harnessConnection
-    // Draw the full-screen demo once the view has laid out, at the real grid size, as a TUI
-    // redraws on its first resize.
-    Task {
-      while controller.gridSize == nil {
-        do {
-          try await Task.sleep(for: .milliseconds(50))
-        } catch {
-          return
-        }
-      }
-      let grid = controller.gridSize
-      connection.emit(
-        Array(
-          TerminalDemoContent.harnessTUI(columns: grid?.columns ?? 80, rows: grid?.rows ?? 24)
-            .utf8))
-    }
-    return result
-  }
-
-  private func makeRecorded() -> Result<TerminalSurfaceController, GhosttyError> {
-    do {
-      return make(try ReplayTerminalConnection.recordedReplTUI())
-    } catch {
-      return .failure(.invalidConfiguration(["\(error)"]))
-    }
-  }
-
-  private func makeStates() -> [(String, Result<TerminalSurfaceController, GhosttyError>)] {
-    let reconnecting = EchoTerminalConnection()
-    let ended = EchoTerminalConnection()
-    let failed = EchoTerminalConnection()
-    let viewer = EchoTerminalConnection(readOnly: true)
-    let results = [
-      ("Reconnecting", make(reconnecting)),
-      ("Terminal ended", make(ended)),
-      ("Sign-in required", make(failed)),
-      ("Read-only viewer", make(viewer)),
-    ]
-    reconnecting.simulateDrop()
-    ended.simulateExit()
-    failed.simulateFailure(
-      TerminalFailure(
-        message: "Sign in again to attach to this terminal: the server answered HTTP 401",
-        requiresSignIn: true))
-    viewer.emit(Array("\r\nOnly the session owner can type here.\r\n".utf8))
-    return results
+private func gallerySurface(_ result: Result<TerminalSurfaceController, GhosttyError>) -> NativeView
+{
+  switch result {
+  case .success(let controller): SessionTerminalView(controller: controller)
+  case .failure(let error): TerminalUnavailableView(message: error.description)
   }
 }
 
-/// Four small terminals, one per non-happy state.
-private struct TerminalStatesGrid: View {
-  let model: TerminalGalleryModel
+/// Four small terminals, one for each connection state.
+private final class TerminalStatesGrid: NativeView {
+  private var cells: [(TerminalText, NativeView)] = []
 
-  var body: some View {
-    Grid(horizontalSpacing: 8, verticalSpacing: 8) {
-      let states = model.states
-      ForEach(0..<2, id: \.self) { row in
-        GridRow {
-          ForEach(0..<2, id: \.self) { column in
-            let index = row * 2 + column
-            if index < states.count {
-              VStack(alignment: .leading, spacing: 4) {
-                Text(states[index].0).font(.caption.weight(.semibold))
-                switch states[index].1 {
-                case .success(let controller): SessionTerminalView(controller: controller)
-                case .failure(let error): TerminalUnavailableView(message: error.description)
-                }
-              }
-            }
-          }
-        }
-      }
+  init(model: TerminalGalleryModel) {
+    super.init(frame: .zero)
+    for (name, result) in model.states {
+      let label = TerminalText.terminalLabel(name)
+      label.font = .preferredFont(forTextStyle: .caption1)
+      let terminal = gallerySurface(result)
+      addSubview(label)
+      addSubview(terminal)
+      cells.append((label, terminal))
     }
-    .padding(8)
   }
-}
 
-/// The terminal list beside the attached terminal.
-private struct TerminalListDemo: View {
-  @Bindable var model: TerminalGalleryModel
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
 
-  var body: some View {
-    NavigationSplitView {
-      TerminalListView(
-        items: model.listItems, shellChoices: ["zsh", "bash"], canEdit: true, errorMessage: nil,
-        selection: $model.listSelection, onCreate: { model.create($0) },
-        onClose: { model.close($0) }
-      )
-      .navigationTitle("Terminals")
-      .navigationSplitViewColumnWidth(min: 240, ideal: 280)
-    } detail: {
-      if let id = model.listSelection {
-        switch model.listController(for: id) {
-        case .success(let controller): SessionTerminalView(controller: controller).id(id)
-        case .failure(let error): TerminalUnavailableView(message: error.description)
-        }
-      } else {
-        ContentUnavailableView("No terminal selected", systemImage: "terminal")
-      }
+  #if os(macOS)
+    override var isFlipped: Bool { true }
+    override func layout() {
+      super.layout()
+      arrange()
+    }
+  #else
+    override func layoutSubviews() {
+      super.layoutSubviews()
+      arrange()
+    }
+  #endif
+
+  private func arrange() {
+    let width = max(0, bounds.width / 2 - 12)
+    let height = max(0, bounds.height / 2 - 12)
+    for (index, cell) in cells.enumerated() {
+      let left = 8 + CGFloat(index % 2) * (width + 8)
+      let top = 8 + CGFloat(index / 2) * (height + 8)
+      let labelHeight = cell.0.height(for: width)
+      cell.0.frame = CGRect(x: left, y: top, width: width, height: labelHeight)
+      cell.1.frame = CGRect(
+        x: left, y: cell.0.frame.maxY + 4, width: width, height: max(0, height - labelHeight - 4))
     }
   }
 }
 
-#Preview("Echo shell") {
-  TerminalGalleryView(initialPage: .echo).frame(width: 800, height: 520)
+private final class TerminalListDemo: NativeView {
+  private let model: TerminalGalleryModel
+  private let watch = NativeObservation()
+  private var current: String?
+  private var surface: NativeView?
+  private let empty = TerminalText.terminalLabel("No terminal selected")
+  private let shells = ["zsh", "bash"]
+  private lazy var list = TerminalListView(
+    items: model.listItems, shellChoices: shells, canEdit: true, errorMessage: nil,
+    selection: NativeValue(
+      get: { [model] in model.listSelection },
+      set: { [model] in model.listSelection = $0 }),
+    onCreate: { [model] in model.create($0) }, onClose: { [model] in model.close($0) })
+
+  init(model: TerminalGalleryModel) {
+    self.model = model
+    super.init(frame: .zero)
+    addSubview(list)
+    addSubview(empty)
+    watch.observe { [weak self] in self?.synchronize() }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  private func synchronize() {
+    list.update(items: model.listItems, shellChoices: shells, canEdit: true, errorMessage: nil)
+    let next = model.listSelection
+    guard current != next else { return }
+    current = next
+    surface?.removeFromSuperview()
+    surface = nil
+    empty.isHidden = next != nil
+    if let next {
+      let detail = gallerySurface(model.listController(for: next))
+      addSubview(detail)
+      surface = detail
+    }
+    arrange()
+  }
+
+  #if os(macOS)
+    override var isFlipped: Bool { true }
+    override func layout() {
+      super.layout()
+      arrange()
+    }
+  #else
+    override func layoutSubviews() {
+      super.layoutSubviews()
+      arrange()
+    }
+  #endif
+
+  private func arrange() {
+    let detail: CGRect
+    if bounds.width >= 650 {
+      list.frame = CGRect(x: 0, y: 0, width: 280, height: bounds.height)
+      detail = CGRect(x: 280, y: 0, width: bounds.width - 280, height: bounds.height)
+    } else {
+      let height = min(230, bounds.height * 0.4)
+      list.frame = CGRect(x: 0, y: 0, width: bounds.width, height: height)
+      detail = CGRect(x: 0, y: height, width: bounds.width, height: bounds.height - height)
+    }
+    surface?.frame = detail
+    empty.frame = detail
+  }
 }
 
-#Preview("Harness TUI") {
-  TerminalGalleryView(initialPage: .harnessTUI).frame(width: 900, height: 600)
-}
-
-#Preview("States") {
-  TerminalGalleryView(initialPage: .states).frame(width: 900, height: 600)
-}
-
-#Preview("Terminal list") {
-  TerminalGalleryView(initialPage: .list).frame(width: 1000, height: 600)
-}
+#Preview("Echo shell") { TerminalGalleryView(initialPage: .echo) }
+#Preview("Harness TUI") { TerminalGalleryView(initialPage: .harnessTUI) }
+#Preview("States") { TerminalGalleryView(initialPage: .states) }
+#Preview("Terminal list") { TerminalGalleryView(initialPage: .list) }

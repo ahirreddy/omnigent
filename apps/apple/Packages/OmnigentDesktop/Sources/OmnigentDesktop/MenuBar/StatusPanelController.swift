@@ -213,7 +213,7 @@ final class StatusPanelController: NSViewController {
   }
 }
 
-private final class PanelButton: NSButton {
+final class PanelButton: NSButton {
   var invoke: (() -> Void)?
 
   func configure(title: String, symbol: String, perform: @escaping () -> Void) {
@@ -231,7 +231,7 @@ private final class PanelButton: NSButton {
   @objc func pressed() { invoke?() }
 }
 
-private final class ServiceRow: NSStackView {
+final class ServiceRow: NSStackView {
   let button = PanelButton()
   private let dot = NSImageView()
   private let summary = NSTextField(wrappingLabelWithString: "")
@@ -265,12 +265,18 @@ private final class ServiceRow: NSStackView {
   @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
 
+  func height(at width: CGFloat) -> CGFloat {
+    let available = max(1, width - button.fittingSize.width - 24)
+    if summary.preferredMaxLayoutWidth != available { summary.preferredMaxLayoutWidth = available }
+    return fittingSize.height
+  }
+
   func apply(
-    tone: LocalStatusDot.Tone, summary: String, startTitle: String.LocalizationValue,
+    tone: LocalServiceTone, summary: String, startTitle: String.LocalizationValue,
     canStart: Bool, canStop: Bool
   ) {
     dot.contentTintColor = tone.color
-    self.summary.stringValue = summary
+    if self.summary.stringValue != summary { self.summary.stringValue = summary }
     self.summary.textColor = tone == .bad ? .systemRed : .secondaryLabelColor
     button.title = canStop ? String(localized: "Stop") : String(localized: startTitle)
     button.isEnabled = canStart || canStop

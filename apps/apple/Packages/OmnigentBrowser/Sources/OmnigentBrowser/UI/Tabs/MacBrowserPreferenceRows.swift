@@ -1,24 +1,10 @@
 #if os(macOS)
   import AppKit
   import OmnigentPlatform
-  import SwiftUI
-
-  /// The controls above the profile manager in the Browsing settings group.
-  struct MacBrowserPreferenceRows {
-    static let engineID = "settings.browser.searchEngine"
-    let settings: BrowserSettings
-
-    var formContent: AppKitSettingsContent {
-      AppKitSettingsContent(
-        reuseID: Self.engineID,
-        makeView: { MacBrowsingForm() },
-        update: { view, environment in view.configure(settings, environment: environment) },
-        height: { view, width in view.height(at: width) })
-    }
-
-  }
 
   final class MacBrowsingForm: NSView, NSTextFieldDelegate, NSMenuDelegate {
+    static let engineID = "settings.browser.searchEngine"
+    private let profile = MacBrowserProfileRow()
     private let popup = NSPopUpButton(frame: .zero, pullsDown: false)
     private struct CustomTemplate {
       let field = NSTextField()
@@ -30,7 +16,7 @@
     private let agents: BrowsingControlRow
     private let advanced: BrowsingControlRow
     private lazy var reveal = AppKitSettingsRow(
-      MacBrowserPreferenceRows.engineID, row: engine, control: popup)
+      Self.engineID, row: engine, control: popup)
     private var settings: BrowserSettings?
     private var labelsLocale: Locale?
     private var selectedEngine: String?
@@ -46,9 +32,9 @@
       agents = BrowsingControlRow(control: NSSwitch())
       advanced = BrowsingControlRow(control: NSSwitch())
       super.init(frame: .zero)
-      for row in [engine, bookmarks, agents, advanced] { addSubview(row) }
-      popup.setAccessibilityIdentifier(MacBrowserPreferenceRows.engineID)
-      popup.cell?.setAccessibilityIdentifier(MacBrowserPreferenceRows.engineID)
+      for row in [engine, bookmarks, agents, advanced, profile] as [NSView] { addSubview(row) }
+      popup.setAccessibilityIdentifier(Self.engineID)
+      popup.cell?.setAccessibilityIdentifier(Self.engineID)
       popup.menu?.delegate = self
       popup.target = self
       popup.action = #selector(changeEngine)
@@ -65,13 +51,15 @@
 
     required init?(coder: NSCoder) { nil }
 
-    func configure(_ settings: BrowserSettings, environment: EnvironmentValues) {
+    func configure(_ browser: BrowserEnvironment, context environment: NativeViewContext) {
+      let settings = browser.settings
+      profile.update(browser, context: environment)
       self.settings = settings
       let localeChanged = labelsLocale != environment.locale
       if localeChanged { setLabels(locale: environment.locale) }
       let custom = settings.searchEngineID == "custom"
       let invalid = custom && !BrowserSearchEngine.isValidTemplate(settings.customSearchTemplate)
-      let rtl = environment.layoutDirection == .rightToLeft
+      let rtl = environment.isRightToLeft
       if showsCustom != custom || showsWarning != invalid || rightToLeft != rtl || localeChanged {
         rightToLeft = rtl
         showsCustom = custom
@@ -120,10 +108,10 @@
       bookmarks.label(String(localized: "Show bookmarks bar", locale: locale))
       agents.label(
         String(localized: "Let agents use this browser", locale: locale),
-        detail: String(localized: BrowserSettingsView.agentDetail, locale: locale))
+        detail: String(localized: BrowserSettingsSections.agentDetail, locale: locale))
       advanced.label(String(localized: "Advanced browser tools for agents", locale: locale))
       advanced.control.toolTip = String(
-        localized: BrowserSettingsView.advancedHelp, locale: locale)
+        localized: BrowserSettingsSections.advancedHelp, locale: locale)
       advanced.control.setAccessibilityHelp(advanced.control.toolTip)
     }
 
@@ -144,7 +132,7 @@
       custom.field.setAccessibilityLabel(prompt)
       custom.field.cell?.setAccessibilityLabel(prompt)
       custom.warning.stringValue = String(
-        localized: BrowserSettingsView.invalidTemplate, locale: locale)
+        localized: BrowserSettingsSections.invalidTemplate, locale: locale)
       custom.field.isHidden = !isVisible
       custom.warning.isHidden = !invalid
     }
@@ -217,6 +205,8 @@
           }
         }
       }
+      offset += 20
+      positioned(profile, height: 28)
       return offset
     }
 
@@ -231,7 +221,7 @@
         NSBezierPath(roundedRect: engine.frame, xRadius: 5, yRadius: 5).fill()
       }
       NSColor.separatorColor.withAlphaComponent(0.35).setFill()
-      for row in [bookmarks, agents, advanced] {
+      for row in [bookmarks, agents, advanced, profile] as [NSView] {
         NSRect(x: 0, y: row.frame.minY - 10, width: bounds.width, height: 1).fill()
       }
     }
@@ -251,11 +241,13 @@
     }
     required init?(coder: NSCoder) { nil }
 
-    func label(_ title: String, detail: String = "") {
+    func label(
+      _ title: String, detail: String = "", font: NSFont = .preferredFont(forTextStyle: .body)
+    ) {
       let content = NSMutableAttributedString(
         string: title,
         attributes: [
-          .font: NSFont.preferredFont(forTextStyle: .body), .foregroundColor: NSColor.labelColor,
+          .font: font, .foregroundColor: NSColor.labelColor,
         ])
       if !detail.isEmpty {
         content.append(

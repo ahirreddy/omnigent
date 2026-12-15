@@ -1,5 +1,5 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
 import Testing
 
 @testable import OmnigentUIComponents
@@ -170,95 +170,100 @@ enum LookScreen: String, CaseIterable, CustomTestStringConvertible {
   /// Screens that fill the window rather than sit in a column.
   var fillsScreen: Bool { macHeight != nil }
 
-  @MainActor var view: AnyView {
+  @MainActor var makeView: @MainActor (NativeViewContext) -> NativeView {
     typealias Fixture = LookFixtures
     switch self {
     case .decisionsQuestion:
-      return AnyView(Fixture.card(PreviewData.claudeQuestion, draft: Fixture.questionDraft))
+      return { Fixture.card(PreviewData.claudeQuestion, draft: Fixture.questionDraft, in: $0) }
     case .decisionsQuestionThemeAccent, .decisionsQuestionSystemAccent:
-      // As `omnigentAppearance` sets a window's root.
-      return AnyView(
-        Fixture.card(PreviewData.claudeQuestion, draft: Fixture.questionDraft)
-          .tint(ThemeColor.controlTint)
-          .omnigentTheme(.omni, systemAccent: self == .decisionsQuestionSystemAccent))
-    case .decisionsForm: return AnyView(Fixture.card(PreviewData.form, draft: Fixture.formDraft))
-    case .decisionsDates: return AnyView(Fixture.card(Fixture.dates, draft: Fixture.datesDraft))
-    case .decisionsPage: return AnyView(Fixture.card(PreviewData.externalPage))
-    case .decisionsSuggestion: return AnyView(Fixture.card(PreviewData.claudeSuggestion))
-    case .decisionsPlanModes: return AnyView(Fixture.card(PreviewData.planReviewModes))
+      return { values in
+        var themed = values
+        themed.omnigentTheme =
+          self == .decisionsQuestionSystemAccent ? OmnigentTheme.omni.withSystemAccent() : .omni
+        return Fixture.card(PreviewData.claudeQuestion, draft: Fixture.questionDraft, in: themed)
+      }
+    case .decisionsForm: return { Fixture.card(PreviewData.form, draft: Fixture.formDraft, in: $0) }
+    case .decisionsDates: return { Fixture.card(Fixture.dates, draft: Fixture.datesDraft, in: $0) }
+    case .decisionsPage: return { Fixture.card(PreviewData.externalPage, in: $0) }
+    case .decisionsSuggestion: return { Fixture.card(PreviewData.claudeSuggestion, in: $0) }
+    case .decisionsPlanModes: return { Fixture.card(PreviewData.planReviewModes, in: $0) }
     case .decisionsCodexQuestion:
-      return AnyView(
-        Fixture.card(Fixture.codexQuestion, draft: Fixture.codexQuestionDraft, context: "Codex"))
-    case .decisionsOptionalFields:
-      return AnyView(
+      return {
         Fixture.card(
-          Fixture.optionalFields, draft: Fixture.optionalFieldsDraft, context: "Release notes"))
+          Fixture.codexQuestion, draft: Fixture.codexQuestionDraft, context: "Codex", in: $0)
+      }
+    case .decisionsOptionalFields:
+      return {
+        Fixture.card(
+          Fixture.optionalFields, draft: Fixture.optionalFieldsDraft, context: "Release notes",
+          in: $0)
+      }
     case .decisionsLongSelect:
-      return AnyView(
-        Fixture.card(Fixture.longSelect, draft: Fixture.longSelectDraft, context: "Pi"))
-    case .decisionsQuestionFallback: return AnyView(Fixture.card(Fixture.questionFallback))
+      return {
+        Fixture.card(
+          Fixture.longSelect, draft: Fixture.longSelectDraft, context: "Pi", in: $0)
+      }
+    case .decisionsQuestionFallback: return { Fixture.card(Fixture.questionFallback, in: $0) }
     case .decisionsWorkflowQuestion:
-      return AnyView(Fixture.card(Fixture.workflowQuestion, context: "Omnigent"))
-    case .markersChat: return AnyView(LookMarkers())
-    case .composerRewind: return AnyView(Fixture.rewind)
-    case .composerMcp: return AnyView(Fixture.mcpBar)
-    case .composerEditResend: return AnyView(LookEditResend())
+      return { Fixture.card(Fixture.workflowQuestion, context: "Omnigent", in: $0) }
+    case .markersChat: return { LookMarkers().makeView(in: $0) }
+    case .composerRewind: return Fixture.rewind(in:)
+    case .composerMcp: return Fixture.mcpBar(in:)
+    case .composerEditResend: return { LookEditResend().makeView(in: $0) }
     case .composerHostActions:
-      return AnyView(
+      return {
         ExecutionContextDetails(
           context: ComposerSamples.context,
           hostActions: ExecutionHostActions(reconnect: {}, switchHost: {})
-        )
-        .omnigentAppearance(.omni))
-    case .prChanges: return AnyView(Fixture.changes(find: false))
-    case .prFind: return AnyView(Fixture.changes(find: true))
-    case .prCommits: return AnyView(Fixture.commits)
-    case .prThreads: return AnyView(Fixture.threads)
-    case .prFileHeader: return AnyView(Fixture.fileHeader)
-    case .inboxSuggestion: return AnyView(Fixture.inbox([Fixture.suggestion, Fixture.failure]))
-    case .inboxFailure: return AnyView(Fixture.inbox([Fixture.failure]))
-    case .settingsAgents: return AnyView(Fixture.settings { Fixture.agents })
-    case .settingsSessions: return AnyView(Fixture.settings { Fixture.sessions })
-    case .settingsHarness: return AnyView(Fixture.settings { Fixture.harness })
-    case .settingsPlugin: return AnyView(Fixture.settings { Fixture.pluginPage })
-    case .settingsAdminGeneral: return AnyView(Fixture.settings { Fixture.adminGeneral })
-    case .sessionsDeleteAutomation: return AnyView(Fixture.deleteAutomationSource)
-    case .sessionsRecentSwitcher: return AnyView(Fixture.recentSwitcher)
-    case .sessionsProjectFolders: return AnyView(Fixture.projectFolders)
-    case .shareManaged: return AnyView(Fixture.shareManaged)
-    case .composerReconnectThisMac: return AnyView(Fixture.reconnectThisMac)
-    case .transcriptPresence: return AnyView(Fixture.presence)
-    case .tasksPlan: return AnyView(Fixture.tasks)
-    case .tasksStopping: return AnyView(Fixture.tasksStopping)
-    case .tasksHistory: return AnyView(Fixture.taskHistory)
-    case .automationsLegacyShare: return AnyView(Fixture.legacyShareDetail)
-    case .automationsNew: return AnyView(Fixture.newAutomation)
-    case .automationsRunTasks: return AnyView(Fixture.automationRunTasks())
-    case .automationsRunHighlight: return AnyView(Fixture.automationRunTasks(highlighted: "r1"))
-    case .automationsNewDefaults:
-      return AnyView(Fixture.newAutomationDefaults.omnigentAppearance(.omni))
-    case .automationsSandboxNotice:
-      return AnyView(Fixture.sandboxNotice.omnigentAppearance(.omni))
-    case .automationsTriggerWorkers:
-      return AnyView(Fixture.triggerWorkers.omnigentAppearance(.omni))
+        ).makeView(in: $0)
+      }
+    case .prChanges: return { Fixture.changes(find: false, in: $0) }
+    case .prFind: return { Fixture.changes(find: true, in: $0) }
+    case .prCommits: return Fixture.commits(in:)
+    case .prThreads: return Fixture.threads(in:)
+    case .prFileHeader: return Fixture.fileHeader(in:)
+    case .inboxSuggestion: return { Fixture.inbox([Fixture.suggestion, Fixture.failure], in: $0) }
+    case .inboxFailure: return { Fixture.inbox([Fixture.failure], in: $0) }
+    case .settingsAgents: return { Fixture.settings(Fixture.agents(in: $0)) }
+    case .settingsSessions: return { Fixture.settings(Fixture.sessions(in: $0)) }
+    case .settingsHarness: return { Fixture.settings(Fixture.harness(in: $0)) }
+    case .settingsPlugin: return { Fixture.settings(Fixture.pluginPage(in: $0)) }
+    case .settingsAdminGeneral: return { Fixture.settings(Fixture.adminGeneral(in: $0)) }
+    case .sessionsDeleteAutomation: return Fixture.deleteAutomationSource(in:)
+    case .sessionsRecentSwitcher: return Fixture.recentSwitcher(in:)
+    case .sessionsProjectFolders: return Fixture.projectFolders(in:)
+    case .shareManaged: return Fixture.shareManaged(in:)
+    case .composerReconnectThisMac: return Fixture.reconnectThisMac(in:)
+    case .transcriptPresence: return Fixture.presence(in:)
+    case .tasksPlan: return Fixture.tasks(in:)
+    case .tasksStopping: return Fixture.tasksStopping(in:)
+    case .tasksHistory: return Fixture.taskHistory(in:)
+    case .automationsLegacyShare: return Fixture.legacyShareDetail(in:)
+    case .automationsNew: return Fixture.newAutomation(in:)
+    case .automationsRunTasks: return { Fixture.automationRunTasks(in: $0) }
+    case .automationsRunHighlight: return { Fixture.automationRunTasks(highlighted: "r1", in: $0) }
+    case .automationsNewDefaults: return Fixture.newAutomationDefaults(in:)
+    case .automationsSandboxNotice: return Fixture.sandboxNotice(in:)
+    case .automationsTriggerWorkers: return Fixture.triggerWorkers(in:)
     case .automationsExamples:
-      return AnyView(AutomationExamplesView(back: {}, done: {}).omnigentAppearance(.omni))
-    case .automationsTriggerWorkflow: return AnyView(Fixture.triggerWorkflow)
-    case .viewersPDF: return AnyView(PDFPreviewView(data: Fixture.pdf, truncated: false))
-    case .viewersVideo: return AnyView(Fixture.video)
-    case .viewersChatVideo: return AnyView(Fixture.chatVideo)
-    case .projectsNewFolder: return AnyView(Fixture.newProjectFolder)
-    case .projectsNewRepository: return AnyView(Fixture.newProjectRepository)
-    case .viewersTable: return AnyView(Fixture.dataTableViewer)
-    case .viewersTableFiltered: return AnyView(Fixture.dataTableFiltered)
+      return { AutomationExamplesView(back: {}, done: {}).makeView(in: $0) }
+    case .automationsTriggerWorkflow: return Fixture.triggerWorkflow(in:)
+    case .viewersPDF:
+      return { PDFPreviewView(data: Fixture.pdf, truncated: false).makeView(in: $0) }
+    case .viewersVideo: return Fixture.video(in:)
+    case .viewersChatVideo: return Fixture.chatVideo(in:)
+    case .projectsNewFolder: return Fixture.newProjectFolder(in:)
+    case .projectsNewRepository: return Fixture.newProjectRepository(in:)
+    case .viewersTable: return Fixture.dataTableViewer(in:)
+    case .viewersTableFiltered: return Fixture.dataTableFiltered(in:)
     case .projectBoard, .projectBoardEmpty, .projectBoardQuickView, .projectBoardComposer:
-      return AnyView(LookFixtures.board(self))
+      return { LookFixtures.board(self, in: $0) }
     case .workflowsList, .workflowsEmpty, .workflowNew, .workflowDetail, .workflowDetailProposal,
       .workflowDetailDraft, .workflowDetailShared, .workflowRunSheet, .workflowTasks:
-      return LookFixtures.workflows(self)
+      return { LookFixtures.workflows(self, in: $0) }
     case .connectionReconnecting, .connectionUnreachable, .connectionReconnected,
       .connectionOffline:
-      return AnyView(LookFixtures.connection(self))
+      return { LookFixtures.connection(self, in: $0) }
     }
   }
 }
@@ -271,10 +276,10 @@ enum LookScreen: String, CaseIterable, CustomTestStringConvertible {
     @Test("draws the screen", arguments: LookScreen.allCases)
     func render(screen: LookScreen) throws {
       guard screen.isSelected else { return }
-      for scheme in [ColorScheme.light, .dark] {
+      for scheme in [InterfaceScheme.light, .dark] {
         let rendered = try RenderSupport.render(
-          screen.view, width: screen.macWidth, height: screen.macHeight, scheme: scheme,
-          layout: .regular)
+          width: screen.macWidth, height: screen.macHeight, scheme: scheme,
+          layout: .regular, content: screen.makeView)
         #expect(RenderSupport.inkCoverage(rendered) > 0.002, "\(screen) is blank")
         let suffix = scheme == .dark ? "-dark" : ""
         try RenderSupport.write(rendered, name: "\(screen.rawValue)-mac\(suffix)")
@@ -301,18 +306,13 @@ enum LookScreen: String, CaseIterable, CustomTestStringConvertible {
     func render(screen: LookScreen, device: Device) throws {
       guard screen.isSelected else { return }
       let size = device.size
-      let content =
-        screen.fillsScreen
-        ? AnyView(screen.view)
-        : AnyView(ScrollView { screen.view.frame(maxWidth: .infinity, alignment: .top) })
-      let root =
-        content
-        .environment(\.layoutWidth, device == .iphone ? .compact : .regular)
-        .environment(\.horizontalSizeClass, device == .iphone ? .compact : .regular)
-        .frame(width: size.width, height: size.height)
-        .background(Color(uiColor: .systemBackground))
-      let controller = UIHostingController(rootView: root)
+      let controller = UIViewController()
       controller.traitOverrides.horizontalSizeClass = device == .iphone ? .compact : .regular
+      var values = NativeViewContext(view: controller.view)
+      values.layoutWidth = device == .iphone ? .compact : .regular
+      let page = screen.makeView(values)
+      controller.view = screen.fillsScreen ? page : NativeScrollPane(content: page)
+      controller.view.backgroundColor = .systemBackground
       let bounds = CGRect(origin: .zero, size: size)
       let window = Self.window(bounds)
       window.rootViewController = controller

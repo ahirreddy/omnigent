@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import Foundation
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentWorkspaceUI
@@ -50,7 +50,7 @@
       unsafe coordinator.load(textView.textStorage)
       let storage = try #require(unsafe textView.textStorage)
       await coordinator.highlighter.backgroundScanned()
-      let keyword = NSColor(WorkspaceTheme.tokenColor(.keyword, .light))
+      let keyword = WorkspaceTheme.tokenColor(.keyword, .light)
       let lastLine = (Self.longFile as NSString).range(of: "  let value2000").location + 2
       #expect(color(storage, at: lastLine) == keyword, "the whole file is colored")
 
@@ -165,7 +165,7 @@
       #expect(storage.string == "let a = 1\n")
       coordinator.sync(storage, editor: editor, scheme: .dark)
       await coordinator.highlighter.backgroundScanned()
-      #expect(color(storage, at: 0) == NSColor(WorkspaceTheme.tokenColor(.keyword, .dark)))
+      #expect(color(storage, at: 0) == WorkspaceTheme.tokenColor(.keyword, .dark))
     }
   }
 // swiftlint:enable legacy_objc_type

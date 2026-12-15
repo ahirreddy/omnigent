@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -17,9 +17,9 @@
     private func open(
       _ card: DecisionCard, model: DecisionCardModel = DecisionCardModel(),
       responds: Bool = true
-    ) -> OffscreenWindow<DecisionCardScreen> {
+    ) -> OffscreenWindow<NSView> {
       let screen = OffscreenWindow(
-        DecisionCardScreen(card: card, model: model, log: log, responds: responds))
+        DecisionCardScreen(card: card, model: model, log: log, responds: responds).makeView())
       screen.settle()
       return screen
     }
@@ -107,7 +107,8 @@
       let card = DecisionCard.sample(
         permissions: PermissionOptions(allowAutoMode: true), acceptsFeedback: true)
       let screen = OffscreenWindow(
-        DecisionCardView(card: card, respond: log.respond), width: CGFloat(width), height: 500)
+        DecisionCardView(card: card, respond: log.respond).makeView(in: .init()),
+        width: CGFloat(width), height: 500)
       defer { screen.close() }
       try screen.withAccessibilityTree {
         for name in ["approve", "decline", "tell-agent", "more"] {

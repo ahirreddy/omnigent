@@ -1,4 +1,10 @@
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 struct DraftAttachmentStyle: Equatable {
   let textSize: CGFloat
@@ -9,19 +15,19 @@ struct DraftAttachmentStyle: Equatable {
   let highContrast: Bool
   let reduceMotion: Bool
   let locale: Locale
-  let foreground: Color.Resolved
-  let secondary: Color.Resolved
-  let border: Color.Resolved
-  let surface: Color.Resolved
-  let failure: Color.Resolved
+  let foreground: NativeColor
+  let secondary: NativeColor
+  let border: NativeColor
+  let surface: NativeColor
+  let failure: NativeColor
 
-  init(_ environment: EnvironmentValues) {
+  init(_ environment: NativeViewContext) {
     #if os(macOS)
       textSize = NSFont.preferredFont(forTextStyle: .caption1).pointSize
       detailSize = NSFont.preferredFont(forTextStyle: .caption2).pointSize
     #else
       let traits = UITraitCollection(
-        preferredContentSizeCategory: UIContentSizeCategory(environment.dynamicTypeSize))
+        preferredContentSizeCategory: environment.dynamicTypeSize.category)
       textSize = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traits).pointSize
       detailSize = UIFont.preferredFont(forTextStyle: .caption2, compatibleWith: traits).pointSize
     #endif
@@ -31,11 +37,11 @@ struct DraftAttachmentStyle: Equatable {
     highContrast = environment.colorSchemeContrast == .increased
     reduceMotion = environment.accessibilityReduceMotion
     locale = environment.locale
-    foreground = ThemeColor.primary.resolve(in: environment).resolve(in: environment)
-    secondary = ThemeColor.secondary.resolve(in: environment).resolve(in: environment)
-    border = ThemeColor.border.resolve(in: environment).resolve(in: environment)
-    surface = ThemeColor.surface.resolve(in: environment).resolve(in: environment)
-    failure = ThemeColor.failure.resolve(in: environment).resolve(in: environment)
+    foreground = ThemeColor.primary.resolve(in: environment)
+    secondary = ThemeColor.secondary.resolve(in: environment)
+    border = ThemeColor.border.resolve(in: environment)
+    surface = ThemeColor.surface.resolve(in: environment)
+    failure = ThemeColor.failure.resolve(in: environment)
   }
 
   var titleFont: PlatformFont { .systemFont(ofSize: textSize, weight: bold ? .semibold : .regular) }

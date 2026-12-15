@@ -41,15 +41,30 @@ final class WorkspaceVideoPlayback {
     let loader = WorkspaceVideoLoader(read: read)
     let asset = AVURLAsset(url: WorkspaceVideoLoader.assetURL())
     asset.resourceLoader.setDelegate(loader, queue: loader.queue)
-    let item = AVPlayerItem(asset: asset)
+    self.loader = loader
+    start(AVPlayerItem(asset: asset))
+  }
+
+  /// Direct links use AVFoundation's URL loading, only after an explicit play request.
+  func play(url: URL) {
+    guard phase == .idle else { return }
+    phase = .loading
+    start(AVPlayerItem(url: url))
+  }
+
+  private func start(_ item: AVPlayerItem) {
     let player = AVPlayer(playerItem: item)
+    let identity = ObjectIdentifier(item)
     // AVFoundation reports the status from its own threads.
-    status = item.observe(\.status, options: [.new]) { @Sendable [weak self] item, _ in
+    status = item.observe(\.status, options: [.initial, .new]) { @Sendable [weak self] item, _ in
       let ready = item.status == .readyToPlay
       let failed = item.status == .failed
       let length = item.duration.seconds
       Task { @MainActor [weak self] in
-        self?.statusChanged(ready: ready, failed: failed, length: length)
+        guard let self, let current = self.player?.currentItem,
+          ObjectIdentifier(current) == identity
+        else { return }
+        self.statusChanged(ready: ready, failed: failed, length: length)
       }
     }
     clock = player.addPeriodicTimeObserver(
@@ -58,7 +73,6 @@ final class WorkspaceVideoPlayback {
       let seconds = time.seconds
       MainActor.assumeIsolated { self?.time = seconds }
     }
-    self.loader = loader
     self.player = player
   }
 

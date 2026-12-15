@@ -1,55 +1,81 @@
-public import SwiftUI
+import DeveloperToolsSupport
+public import OmnigentPlatform
 
-/// A debug gallery of every component with sample data: the full app layout, the transcript
-/// with every row kind, every decision kind, the composer states, the session list, the
-/// new-session sheet, the inspector, markdown and a 3,000-row transcript. A toolbar toggle
-/// previews compact width.
-public struct UIGalleryView: View {
-  @State private var page: GalleryPage? = .app
-  @State private var compact = false
-  @State private var scheme: ColorScheme?
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
-  /// Creates the gallery.
+/// The debug gallery of app layouts, individual components and long conversations.
+public struct UIGalleryView {
+  /// Starts the gallery on its app preview.
   public init() {}
-
-  /// The gallery.
-  public var body: some View {
-    NavigationSplitView {
-      List(GalleryPage.allCases, selection: $page) { page in
-        Label(page.title, systemImage: page.systemImage).tag(page)
-      }
-      .navigationTitle("UI Gallery")
-      .navigationSplitViewColumnWidth(min: 180, ideal: 210)
-    } detail: {
-      Group {
-        if let page {
-          GalleryPageView(page: page, layout: compact ? .compact : .regular)
-            .frame(maxWidth: compact ? 390 : .infinity)
-            .environment(\.horizontalSizeClass, compact ? .compact : .regular)
-        } else {
-          ContentUnavailableView("Choose a Page", systemImage: "square.grid.2x2")
-        }
-      }
-      .toolbar {
-        ToolbarItemGroup(placement: .primaryAction) {
-          Toggle(isOn: $compact) {
-            Label("Compact Width", systemImage: "iphone")
-          }
-          .help("Preview compact width (iPhone, folded Duo)")
-          Picker("Appearance", selection: $scheme) {
-            Text("System").tag(ColorScheme?.none)
-            Text("Light").tag(ColorScheme?.some(.light))
-            Text("Dark").tag(ColorScheme?.some(.dark))
-          }
-          .pickerStyle(.menu)
-          .fixedSize()
-        }
-      }
-    }
-    .preferredColorScheme(scheme)
+  /// Builds the gallery browser and preview controls.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let root = GalleryBrowser(frame: .zero)
+    root.show(in: context)
+    return root
+  }
+  /// Refreshes the preview while keeping the selected page and appearance controls.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? GalleryBrowser)?.show(in: context)
   }
 }
 
+private final class GalleryBrowser: NativeSlot {
+  private let page = NativeValue.local(GalleryPage.app)
+  private let compact = NativeValue.local(false)
+  private let mode = NativeValue.local(AppearancePreference.system)
+
+  func show(in context: NativeViewContext) {
+    let row = NativeStack(.horizontal, alignment: .fill)
+    let column = NativeStack()
+    #if os(macOS)
+      let pages = NativeStack(
+        spacing: 8, insets: .init(12), views: [context.formHeading("UI Gallery")])
+      for item in GalleryPage.allCases {
+        let button = ContentAction(item.title, symbol: item.systemImage, in: context) { [page] in
+          page.value = item
+        }
+        button.alignment = .left
+        pages.append(button)
+      }
+      row.append(NativeScrollPane(content: pages), fixed: 210)
+      row.append(contentDivider(vertical: true))
+    #else
+      column.append(
+        context.formChoice(
+          "UI Gallery", selection: page, options: GalleryPage.allCases.map { ($0, $0.title) }))
+    #endif
+    let toggle = ContentToggle("Compact Width", isOn: compact, in: context)
+    toggle.explain("Preview compact width (iPhone, folded Duo)")
+    let options = context.formChoice(
+      "Appearance", selection: mode,
+      options: AppearancePreference.allCases.map { ($0, $0.title) })
+    column.append(NativeStack(insets: .init(8), views: [ContentPair(toggle, options)]))
+    column.append(contentDivider())
+    column.append(
+      ObservedContent { [page, compact, mode] in
+        let layout: LayoutWidth = compact.value ? .compact : .regular
+        var environment = context
+        if let scheme = mode.value.colorScheme { environment.colorScheme = scheme }
+        let view = GalleryPageView(page: page.value, layout: layout).makeView(in: environment)
+        #if os(macOS)
+          view.appearance = mode.value.colorScheme.flatMap {
+            NSAppearance(named: $0 == .dark ? .darkAqua : .aqua)
+          }
+        #else
+          view.overrideUserInterfaceStyle =
+            mode.value.colorScheme.map { $0 == .dark ? .dark : .light } ?? .unspecified
+          view.traitOverrides.horizontalSizeClass = compact.value ? .compact : .regular
+        #endif
+        return compact.value ? ContentColumn(view, maximum: 390) : view
+      }, share: 1)
+    row.append(column, share: 1)
+    content = row
+  }
+}
 /// The gallery's pages.
 enum GalleryPage: String, CaseIterable, Identifiable, Hashable {
   case app
@@ -93,77 +119,70 @@ enum GalleryPage: String, CaseIterable, Identifiable, Hashable {
   }
 }
 
-/// One gallery page, scrollable in the app.
-struct GalleryPageView: View {
+struct GalleryPageView {
   let page: GalleryPage
   let layout: LayoutWidth
-
-  var body: some View {
-    Group {
-      switch page {
-      case .app:
-        GalleryAppLayout()
-      case .sessionList:
-        GallerySessionList()
-      case .newSession:
-        GalleryNewSession()
-      case .large:
-        GalleryConversation(state: PreviewData.largeConversation(count: 3_000))
-      case .transcript, .decisions, .composer, .inspector, .markdown:
-        ScrollView {
-          GalleryPageContent(page: page)
-            .padding(layout == .compact ? 12 : 24)
-            .frame(maxWidth: 820)
-            .frame(maxWidth: .infinity)
-        }
-      }
-    }
-    .layoutWidth(layout)
-  }
-}
-
-/// The unscrolled content of the static pages, also rendered whole by the rendering tests.
-struct GalleryPageContent: View {
-  let page: GalleryPage
-
-  var body: some View {
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let environment = context.setting(\.layoutWidth, layout)
     switch page {
-    case .transcript: GalleryTranscript()
-    case .decisions: GalleryDecisions()
-    case .composer: GalleryComposer()
-    case .inspector:
-      SessionInspectorView(state: PreviewData.conversation, actions: GalleryActions.conversation)
-        .frame(height: 1_560)
-    case .markdown:
-      MarkdownView(PreviewData.assistantMarkdown)
-    case .app, .sessionList, .newSession, .large:
-      EmptyView()
+    case .app: return GalleryAppLayout().makeView(in: environment)
+    case .sessionList: return GallerySessionList().makeView(in: environment)
+    case .newSession: return GalleryNewSession().makeView(in: environment)
+    case .large:
+      return GalleryConversation(state: PreviewData.largeConversation(count: 3000)).makeView(
+        in: environment)
+    case .transcript, .decisions, .composer, .inspector, .markdown:
+      let page = GalleryPageContent(page: page).makeView(in: environment)
+      return NativeScrollPane(
+        content: ContentColumn(page, maximum: 820, insets: .init(layout == .compact ? 12 : 24)))
     }
   }
 }
 
-/// Every transcript item laid out eagerly with its folds open (the real ``TranscriptView`` is
-/// lazy and folds settled turns).
-struct GalleryTranscript: View {
+/// Unscrolled content for a component page and its rendering tests.
+struct GalleryPageContent {
+  let page: GalleryPage
+  func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    switch page {
+    case .transcript: return GalleryTranscript().makeView(in: context)
+    case .decisions: return GalleryDecisions().makeView(in: context)
+    case .composer: return GalleryComposer().makeView(in: context)
+    case .inspector:
+      let page = SessionInspectorView(
+        state: PreviewData.conversation, actions: GalleryActions.conversation)
+      return SizedContent(page.makeView(in: context), height: 1560)
+    case .markdown: return MarkdownView(PreviewData.assistantMarkdown).makeView(in: context)
+    case .app, .sessionList, .newSession, .large:
+      return GalleryPageView(page: page, layout: context.layoutWidth).makeView(in: context)
+    }
+  }
+}
+
+/// Every transcript item laid out eagerly with its folds open.
+struct GalleryTranscript {
   var state = PreviewData.shellConversation
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.row) {
-      if let todos = state.section("todos") { PlanCard(section: todos) }
-      ForEach(TranscriptView.segments(for: state)) { segment in
-        switch segment {
-        case .item(let item):
-          TranscriptItemView(item: item, decorations: decorations(item))
-        case .worked(_, _, let items, _):
-          WorkedFold(items: items, isLive: true, duration: 106, decorations: [:])
-        }
-      }
-      WorkingIndicator(isBlocked: false)
-      ErrorBanner(
-        message: "Lost connection to the server. Reconnecting in 4 seconds.", dismiss: {}, retry: {}
-      )
+  func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let environment = context.setting(\.conversationActions, GalleryActions.conversation)
+    let list = NativeStack(spacing: Theme.Spacing.row)
+    if let todos = state.section("todos") {
+      list.append(PlanCard(section: todos).makeView(in: environment))
     }
-    .environment(\.conversationActions, GalleryActions.conversation)
+    for segment in TranscriptView.segments(for: state) {
+      switch segment {
+      case .item(let item):
+        list.append(
+          TranscriptItemView(item: item, decorations: decorations(item)).makeView(in: environment))
+      case .worked(_, _, let items, _):
+        let fold = WorkedFold(items: items, isLive: true, duration: 106, decorations: [:])
+        list.append(fold.makeView(in: environment))
+      }
+    }
+    list.append(WorkingIndicator(isBlocked: false).makeView(in: environment))
+    let error = ErrorBanner(
+      message: "Lost connection to the server. Reconnecting in 4 seconds.", dismiss: {}, retry: {})
+    list.append(error.makeView(in: environment))
+    return list
   }
 
   private func decorations(_ item: TranscriptItem) -> [String: MessageDecoration] {
@@ -172,144 +191,105 @@ struct GalleryTranscript: View {
   }
 }
 
-struct GalleryDecisions: View {
-  var body: some View {
-    VStack(alignment: .leading, spacing: 18) {
-      ForEach(PreviewData.decisions) { card in
-        DecisionCardView(
-          card: card, phase: card.answered ? .answered(summary: "Approved") : .pending,
-          respond: { _ in }, validate: { PreviewData.validate(card, $0) })
-      }
-      GallerySection("Sending") {
-        DecisionCardView(card: PreviewData.choice, phase: .resolving, respond: { _ in })
-      }
-      GallerySection("Send failed") {
-        DecisionCardView(
-          card: PreviewData.approval,
-          phase: .failed(
-            message: "Could not send your response: the server returned 503. Try again."),
-          respond: { _ in })
-      }
-      GallerySection("Read only") {
-        DecisionCardView(card: PreviewData.codexCommand, isReadOnly: true, respond: nil)
-      }
+struct GalleryDecisions {
+  func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let list = NativeStack(spacing: 18)
+    for card in PreviewData.decisions {
+      let sample = DecisionCardView(
+        card: card, phase: card.answered ? .answered(summary: "Approved") : .pending,
+        respond: { _ in }, validate: { PreviewData.validate(card, $0) })
+      list.append(sample.makeView(in: context))
     }
+    let sending = DecisionCardView(card: PreviewData.choice, phase: .resolving, respond: { _ in })
+    let failed = DecisionCardView(
+      card: PreviewData.approval,
+      phase: .failed(message: "Could not send your response: the server returned 503. Try again."),
+      respond: { _ in })
+    let locked = DecisionCardView(card: PreviewData.codexCommand, isReadOnly: true, respond: nil)
+    for (name, card) in [("Sending", sending), ("Send failed", failed), ("Read only", locked)] {
+      list.append(catalogSample(name, view: card.makeView(in: context), in: context))
+    }
+    return list
   }
 }
 
-struct GalleryComposer: View {
-  var body: some View {
-    VStack(alignment: .leading, spacing: 18) {
-      ForEach(PreviewData.composerStates) { sample in
-        GallerySection(sample.title) {
-          ComposerView(
-            draft: .constant(sample.draft), state: sample.state, actions: GalleryActions.composer)
-        }
-      }
+struct GalleryComposer {
+  func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let list = NativeStack(spacing: 18)
+    for sample in PreviewData.composerStates {
+      let editor = ComposerView(
+        draft: .local(sample.draft), state: sample.state, actions: GalleryActions.composer)
+      list.append(catalogSample(sample.title, view: editor.makeView(in: context), in: context))
     }
+    return list
   }
 }
 
-private struct GallerySection<Content: View>: View {
-  let title: String
-  @ViewBuilder var content: Content
-
-  init(_ title: String, @ViewBuilder content: () -> Content) {
-    self.title = title
-    self.content = content()
-  }
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 6) {
-      Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary).textCase(.uppercase)
-      content
-    }
-  }
-}
-
-struct GallerySessionList: View {
-  @State private var selection: SidebarDestination? = .session(PreviewData.sessionID)
-  @State private var search = ""
-  @State private var sidebar = PreviewData.sidebar
-
-  var body: some View {
-    NavigationStack {
+struct GallerySessionList {
+  func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let selection = NativeValue<SidebarDestination?>.local(.session(PreviewData.sessionID))
+    let search = NativeValue.local("")
+    let state = NativeValue.local(PreviewData.sidebar)
+    return ObservedContent {
       SidebarView(
-        state: sidebar, selection: $selection, searchText: $search,
-        actions: GalleryActions.sidebar { sidebar.display = $0 })
+        state: state.value, selection: selection, searchText: search,
+        actions: GalleryActions.sidebar { state.value.display = $0 }
+      ).makeView(in: context)
     }
   }
 }
 
-struct GalleryNewSession: View {
-  @State private var draft = ""
-
-  var body: some View {
-    NavigationStack {
-      NewSessionPage(
-        draft: $draft, composer: PreviewData.startComposer, actions: GalleryActions.composer)
-    }
+struct GalleryNewSession {
+  func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    NewSessionPage(
+      draft: .local(""), composer: PreviewData.startComposer, actions: GalleryActions.composer
+    ).makeView(in: context)
   }
 }
 
-struct GalleryConversation: View {
+struct GalleryConversation {
   let state: ConversationViewState
   var composer = PreviewData.composerRunning
-  @State private var draft = ""
-  @State private var showsInspector = false
 
-  var body: some View {
-    NavigationStack {
-      ConversationScreen(
-        state: state, composer: composer, draft: $draft, showsInspector: $showsInspector,
-        actions: GalleryActions.conversation, composerActions: GalleryActions.composer)
-    }
+  func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    ConversationScreen(
+      state: state, composer: composer, draft: .local(""), showsInspector: .local(false),
+      actions: GalleryActions.conversation, composerActions: GalleryActions.composer
+    ).makeView(in: context)
   }
 }
 
-struct GalleryAppLayout: View {
-  /// Lays the right panel out as a plain column (for offscreen rendering, where the system
-  /// inspector presentation does not draw).
+struct GalleryAppLayout {
   var inlineInspector = false
-  @State private var selection: SidebarDestination? = .session(PreviewData.sessionID)
-  @State private var search = ""
-  @State private var draft = ""
-  @State private var showsInspector = true
-  @State private var tab: InspectorTab = .changes
-  @Environment(\.layoutWidth) private var layoutWidth
 
-  var body: some View {
-    if layoutWidth == .compact {
-      GalleryConversation(
-        state: PreviewData.shellConversation, composer: PreviewData.sessionComposer)
-    } else {
-      HStack(spacing: 0) {
-        SidebarView(
-          state: PreviewData.sidebar, selection: $selection, searchText: $search,
-          actions: GalleryActions.sidebar { _ in }
-        )
-        .frame(width: 300)
-        Divider()
-        NavigationStack {
-          ConversationScreen(
-            state: PreviewData.shellConversation, composer: PreviewData.sessionComposer,
-            draft: $draft,
-            showsInspector: inlineInspector ? .constant(false) : $showsInspector,
-            actions: GalleryActions.conversation, composerActions: GalleryActions.composer)
-        }
-        if inlineInspector {
-          Divider()
-          WorkspaceInspector(
-            state: PreviewData.shellConversation, actions: GalleryActions.conversation,
-            slots: WorkspaceSlots(), tab: $tab
-          )
-          .frame(width: 340)
-        }
-      }
+  func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let state = PreviewData.shellConversation
+    if context.layoutWidth == .compact {
+      return GalleryConversation(state: state, composer: PreviewData.sessionComposer).makeView(
+        in: context)
     }
+    let columns = NativeStack(.horizontal, alignment: .fill)
+    let sidebar = SidebarView(
+      state: PreviewData.sidebar, selection: .local(.session(PreviewData.sessionID)),
+      searchText: .local(""), actions: GalleryActions.sidebar { _ in })
+    columns.append(sidebar.makeView(in: context), fixed: 300)
+    columns.append(contentDivider(vertical: true))
+    let chat = ConversationScreen(
+      state: state, composer: PreviewData.sessionComposer, draft: .local(""),
+      showsInspector: inlineInspector ? .constant(false) : .local(true),
+      actions: GalleryActions.conversation,
+      composerActions: GalleryActions.composer)
+    columns.append(chat.makeView(in: context), share: 1)
+    if inlineInspector {
+      columns.append(contentDivider(vertical: true))
+      let panel = WorkspaceInspector(
+        state: state, actions: GalleryActions.conversation, slots: WorkspaceSlots(),
+        tab: .local(.changes))
+      columns.append(panel.makeView(in: context), fixed: 340)
+    }
+    return columns
   }
 }
-
 /// No-op actions for the gallery and previews.
 enum GalleryActions {
   static let conversation = ConversationActions(
@@ -338,31 +318,25 @@ enum GalleryActions {
   }
 }
 
-#Preview("Gallery") {
-  UIGalleryView()
+#Preview("Gallery") { UIGalleryView().makeView() }
+
+#Preview("Transcript", traits: .fixedLayout(width: 760, height: 900)) {
+  NativeScrollPane(content: catalogStack([GalleryTranscript().makeView()]))
 }
 
-#Preview("Transcript") {
-  ScrollView { GalleryTranscript().padding() }
-    .frame(width: 760, height: 900)
+#Preview("Decisions", traits: .fixedLayout(width: 700, height: 900)) {
+  NativeScrollPane(content: catalogStack([GalleryDecisions().makeView()]))
 }
 
-#Preview("Decisions") {
-  ScrollView { GalleryDecisions().padding() }
-    .frame(width: 700, height: 900)
+#Preview("Composer", traits: .fixedLayout(width: 700, height: 800)) {
+  NativeScrollPane(content: catalogStack([GalleryComposer().makeView()]))
 }
 
-#Preview("Composer") {
-  ScrollView { GalleryComposer().padding() }
-    .frame(width: 700, height: 800)
+#Preview("Session list", traits: .fixedLayout(width: 300, height: 700)) {
+  GallerySessionList().makeView()
 }
 
-#Preview("Session list") {
-  GallerySessionList().frame(width: 300, height: 700)
-}
-
-#Preview("Conversation, compact") {
-  GalleryConversation(state: PreviewData.conversation)
-    .layoutWidth(.compact)
-    .frame(width: 390, height: 844)
+#Preview("Conversation, compact", traits: .fixedLayout(width: 390, height: 844)) {
+  GalleryConversation(state: PreviewData.conversation).makeView(
+    in: NativeViewContext().setting(\.layoutWidth, .compact))
 }

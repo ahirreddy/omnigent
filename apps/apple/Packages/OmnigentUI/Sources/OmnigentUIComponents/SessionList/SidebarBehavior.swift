@@ -1,5 +1,5 @@
 import Observation
-import SwiftUI
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
@@ -82,12 +82,12 @@ nonisolated enum SidebarMarker: Hashable {
   static let disconnectedSymbol = "bolt.horizontal.circle"
 
   @MainActor
-  func disconnectedTint(contrast: ColorSchemeContrast) -> Color {
+  func disconnectedTint(contrast: InterfaceContrast) -> NativeColor {
     let quiet = self == .sandboxOff && contrast != .increased
     #if os(macOS)
-      return Color(nsColor: quiet ? .tertiaryLabelColor : .secondaryLabelColor)
+      return quiet ? .tertiaryLabelColor : .secondaryLabelColor
     #else
-      return Color(uiColor: quiet ? .tertiaryLabel : .secondaryLabel)
+      return quiet ? .tertiaryLabel : .secondaryLabel
     #endif
   }
 
@@ -129,61 +129,15 @@ nonisolated enum SidebarMarker: Hashable {
 
 /// The marker of a collapsed section's or folder's hidden rows. It reads those rows as they are
 /// now, so a hidden session's change draws the marker and not the list.
-struct SidebarHiddenMarker: View {
+@MainActor
+struct SidebarHiddenMarker {
   let sessions: [SessionSummary]
   let state: SidebarViewState
   let live: SidebarLive?
-  /// Drawn only, inside a button that takes its clicks and shows ``help`` and
-  /// ``accessibilityText`` itself.
-  var isInButton = false
-
-  var body: some View {
-    if let marker {
-      if isInButton {
-        SidebarMarkerView(marker: marker, isInButton: true)
-          .allowsHitTesting(false)
-          .accessibilityHidden(true)
-      } else {
-        SidebarMarkerView(marker: marker)
-      }
-    }
-  }
-
-  /// The marker's tooltip, for a button the marker sits in.
-  var help: String? {
-    guard case .needsYou(let requests) = marker else { return nil }
-    return NeedsYouCapsule.help(requests: requests)
-  }
-
-  /// What the marker says to VoiceOver, for a button the marker sits in.
-  var accessibilityText: String? { marker?.accessibilityText }
-
-  /// The same marker, drawn only, for a button it sits in.
-  func inButton() -> Self {
-    var marker = self
-    marker.isInButton = true
-    return marker
-  }
 
   var marker: SidebarMarker? {
     SidebarMarker.strongest(sessions.map { live?.row($0.id, false) ?? state.rowContent($0) })
   }
-}
-
-/// One session's row, drawn from the session as it is now. Only this view reads the session, so
-/// its new text, status or mark draws this row and leaves the list alone.
-struct SidebarLiveRow<Content: View>: View {
-  /// The row as the list's state has it, drawn when there is no live reader.
-  let snapshot: SidebarRowContent
-  let live: SidebarLive?
-  /// The open session's composer already shows its draft, so its row does not.
-  let showsDraft: Bool
-  @ViewBuilder let content: (SidebarRowContent) -> Content
-
-  var body: some View {
-    content(snapshot.current(live: live, showsDraft: showsDraft))
-  }
-
 }
 
 extension SidebarRowContent {
@@ -195,46 +149,44 @@ extension SidebarRowContent {
 }
 
 /// A ``SidebarMarker`` drawn as a row draws the same state.
-struct SidebarMarkerView: View {
+struct SidebarMarkerView: NativeControlConfiguration {
+  typealias Coordinator = Void
   let marker: SidebarMarker
   /// Inside a button: no tooltip of its own, and running drawn as a symbol, since a progress
   /// control would stand in for the button in accessibility.
   var isInButton = false
 
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @Environment(\.colorSchemeContrast) private var contrast
+  #if os(macOS)
+    typealias Control = MacSidebarSessionActivity
 
-  var body: some View {
-    let label = marker.accessibilityText
-    switch marker {
-    case .needsYou(let requests):
-      NeedsYouCapsule(requests: requests, showsHelp: !isInButton)
-    case .working:
-      if isInButton {
-        Image(systemName: "progress.indicator")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .symbolEffect(.variableColor.iterative, options: .repeating, isActive: !reduceMotion)
-          .accessibilityLabel(label)
-      } else {
-        ProgressView().controlSize(.mini)
-          .accessibilityLabel(label)
-      }
-    case .background:
-      Image(systemName: "terminal")
-        .font(.caption).foregroundStyle(.secondary).accessibilityLabel(label)
-    case .failed:
-      Image(systemName: "exclamationmark.circle")
-        .foregroundStyle(Theme.failure)
-        .accessibilityLabel(label)
-    case .disconnected, .sandboxOff:
-      Image(systemName: SidebarMarker.disconnectedSymbol)
-        .font(.caption)
-        .foregroundStyle(marker.disconnectedTint(contrast: contrast))
-        .accessibilityLabel(label)
-    case .unread:
-      Circle().fill(Theme.unread).frame(width: 6, height: 6)
-        .accessibilityLabel(label)
+    func makeControl(context: Context) -> Control { Control() }
+
+    func refresh(_ control: Control, context: Context) {
+      let label = marker.accessibilityText
+      var help = label
+      if case .needsYou(let requests) = marker { help = NeedsYouCapsule.help(requests: requests) }
+      control.show(marker, appearance: .init(marker, in: context.environment), help: help)
+      if isInButton { control.toolTip = nil }
+      control.setAccessibilityElement(!isInButton)
+      control.setAccessibilityRole(.image)
+      control.setAccessibilityLabel(label)
     }
-  }
+
+    func measure(_ limit: ControlSizeLimit, control: Control, context: Context) -> CGSize? {
+      control.idealSize
+    }
+  #else
+    typealias Control = MobileSessionIndicatorView
+
+    func makeControl(context: Context) -> Control { Control() }
+
+    func refresh(_ control: Control, context: Context) {
+      let environment = context.environment
+      control.show(
+        .init(marker: marker, in: environment), caption: environment.font(.caption1),
+        small: environment.font(.caption2), bold: environment.legibilityWeight == .bold)
+      control.isAccessibilityElement = !isInButton
+      control.accessibilityLabel = marker.accessibilityText
+    }
+  #endif
 }

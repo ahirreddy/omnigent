@@ -3,7 +3,6 @@
   import Foundation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentWorkspaceUI
@@ -19,7 +18,7 @@
       UserDefaults.standard.removeObject(forKey: "workspace.showsComments")
     }
 
-    private func shortcut<Content: View>(
+    private func shortcut<Content>(
       _ screen: OffscreenWindow<Content>, _ key: String, _ code: UInt16,
       _ modifiers: NSEvent.ModifierFlags
     ) throws -> Bool {
@@ -34,7 +33,7 @@
     @Test("the tabs switch between Files, Search and Changes")
     func tabs() async throws {
       let model = WorkspaceBrowserModel(source: SampleWorkspaceDataSource())
-      let screen = OffscreenWindow(WorkspacePanel(model: model), width: 340, height: 480)
+      let screen = OffscreenWindow(WorkspacePanel(model: model).makeView(), width: 340, height: 480)
       defer { screen.close() }
       let picker = try #require(screen.segmentedPickers.first)
       #expect(picker.segmentCount == WorkspaceTab.allCases.count)
@@ -57,7 +56,7 @@
     @Test("Command-Shift-F opens Search; Command-Option-1 to 3 pick tabs")
     func shortcuts() throws {
       let model = WorkspaceBrowserModel(source: SampleWorkspaceDataSource())
-      let screen = OffscreenWindow(WorkspacePanel(model: model), width: 340, height: 480)
+      let screen = OffscreenWindow(WorkspacePanel(model: model).makeView(), width: 340, height: 480)
       defer { screen.close() }
       #expect(try shortcut(screen, "f", 3, [.command, .shift]))
       #expect(model.tab == .search)
@@ -72,7 +71,7 @@
       let model = WorkspaceBrowserModel(source: SampleWorkspaceDataSource())
       model.tab = .changes
       let screen = OffscreenWindow(
-        WorkspaceBrowserView(model: model), width: 1_100, height: 500)
+        WorkspaceBrowserView(model: model).makeView(), width: 1_100, height: 500)
       defer { screen.close() }
       #expect(try screen.shows("No File Selected"))
       #expect(await settle(screen) { model.changes.state.value != nil })
@@ -89,7 +88,7 @@
     func compact() async throws {
       let model = WorkspaceBrowserModel(source: SampleWorkspaceDataSource())
       let screen = OffscreenWindow(
-        WorkspaceBrowserView(model: model).environment(\.horizontalSizeClass, .compact),
+        WorkspaceBrowserView(model: model).makeView(),
         width: 390, height: 500)
       defer { screen.close() }
       await flush(screen)
@@ -97,13 +96,54 @@
       await model.open(.file(path: WorkspaceSamples.readmeFile.path, line: nil))
       await flush(screen)
       #expect(model.document != nil)
+      let back = try #require(
+        screen.appKitButtons.first {
+          $0.accessibilityIdentifier() == "workspace.panel.back"
+        })
+      try screen.click(back)
+      #expect(await settle(screen) { model.document == nil && !screen.segmentedPickers.isEmpty })
+    }
+
+    @Test("the file rail docks and hides while a breadcrumb acts on its own folder")
+    func dockedTree() async throws {
+      let key = "workspace.filesTreeDocked"
+      let previous = UserDefaults.standard.object(forKey: key)
+      defer { UserDefaults.standard.set(previous, forKey: key) }
+      UserDefaults.standard.set(true, forKey: key)
+      let model = WorkspaceBrowserModel(source: SampleWorkspaceDataSource())
+      await model.open(.file(path: WorkspaceSamples.mainFile.path, line: nil))
+      let screen = OffscreenWindow(
+        WorkspaceDocumentView(model: model).makeView(), width: 1_100, height: 520)
+      defer { screen.close() }
+      await flush(screen)
+      let split = try #require(screen.allViews.compactMap { $0 as? NSSplitView }.first)
+      #expect(split.arrangedSubviews.count == 2)
+      let rail = try #require(split.arrangedSubviews.first)
+      #expect((175...390).contains(rail.frame.width))
+      let toggle = try #require(
+        screen.appKitButtons.first {
+          $0.accessibilityIdentifier() == "workspace.document.sidebar"
+        })
+      let crumb = try #require(
+        screen.appKitButtons.first {
+          $0.accessibilityIdentifier() == "workspace.breadcrumb.src"
+        })
+      let menu = try #require(crumb.menu)
+      try screen.choose("Copy Relative Path", in: menu)
+      #expect(NSPasteboard.general.string(forType: .string) == "src")
+      try screen.click(toggle)
+      #expect(split.arrangedSubviews.count == 1)
+      #expect(!UserDefaults.standard.bool(forKey: key))
+      try screen.click(toggle)
+      #expect(split.arrangedSubviews.first === rail)
+      #expect(screen.appKitButtons.contains(crumb))
     }
 
     private func document(
       _ model: WorkspaceBrowserModel, actions: WorkspaceActions = .none
-    ) -> OffscreenWindow<WorkspaceDocumentView> {
+    ) -> OffscreenWindow<NSView> {
       OffscreenWindow(
-        WorkspaceDocumentView(model: model, actions: actions), width: 760, height: 480)
+        WorkspaceDocumentView(model: model, actions: actions).makeView(), width: 760, height: 480)
     }
 
     @Test("a file that can't be read offers Try Again, which reads it again")

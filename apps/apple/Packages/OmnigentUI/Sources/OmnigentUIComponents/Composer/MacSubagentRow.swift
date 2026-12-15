@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   final class MacSubagentRow: NSTableCellView {
     let button = MacPressButton()
@@ -55,14 +55,14 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-    func show(_ child: SubagentChild, environment: EnvironmentValues, enabled: Bool) {
+    func show(_ child: SubagentChild, environment: NativeViewContext, enabled: Bool) {
       if childID != child.id { button.cancelPress() }
       childID = child.id
       name.stringValue = child.name
       subtitle.stringValue = child.composerSubtitle ?? ""
       subtitle.isHidden = child.composerSubtitle == nil
       status.stringValue = child.statusLabel
-      let tint = NSColor(child.composerStatusTint.resolve(in: environment))
+      let tint = child.composerStatusTint.resolve(in: environment)
       status.textColor = tint
       mark.layer?.backgroundColor = tint.cgColor
       rtl = environment.layoutDirection == .rightToLeft

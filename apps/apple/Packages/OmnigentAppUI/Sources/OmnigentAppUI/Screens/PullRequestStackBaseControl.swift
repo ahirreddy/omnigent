@@ -1,37 +1,48 @@
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// The previous-member comparison is available only for a confirmed, complete provider stack.
-struct PullRequestStackBaseControl: View {
+struct PullRequestStackBaseControl {
   let panel: SessionPanelStore
   let basis: PullRequestStackDiffBasis
 
-  var body: some View {
-    HStack {
-      Picker(
-        "Diff base", selection: Binding(get: { panel.stackDiffChoice }, set: panel.chooseStackDiff)
-      ) {
-        ForEach(PullRequestStackDiffChoice.allCases, id: \.self) { choice in
-          Text(choice.title).tag(choice)
-        }
-      }.pickerStyle(.menu).fixedSize()
-      if let notice = panel.stackDiffNotice {
-        Text(notice).font(.caption)
-        Button("Reload") { Task { await panel.loadStackDiff(reload: true) } }
-      } else if panel.activeStackPatch != nil {
-        Text("Changes after #\(basis.parentNumber)").font(.caption)
-        if let count = panel.reviewThreads.value?.threads.count, count > 0 {
-          Button(
-            count == 1 ? "1 conversation in All changes" : "\(count) conversations in All changes"
-          ) {
-            panel.chooseStackDiff(.all)
-          }.buttonStyle(.borderless)
-        }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let line = NativeStack(.horizontal, spacing: 8, insets: .init(horizontal: 8, vertical: 0))
+    line.append(contentLabel("Diff base", font: context.font(.body)))
+    let picker = contentMenu(
+      panel.stackDiffChoice.title, symbol: "chevron.up.chevron.down", iconOnly: false, in: context
+    ) {
+      PullRequestStackDiffChoice.allCases.map { choice in
+        .action(
+          .init(title: choice.title, symbol: choice == panel.stackDiffChoice ? "checkmark" : nil) {
+            panel.chooseStackDiff(choice)
+          })
       }
-      Spacer()
-    }.padding(.horizontal, 8)
+    }
+    line.append(picker)
+    if let notice = panel.stackDiffNotice {
+      line.append(contentLabel(notice, font: context.font(.caption1)), share: 1)
+      line.append(
+        ContentAction("Reload", in: context) { Task { await panel.loadStackDiff(reload: true) } })
+    } else if panel.activeStackPatch != nil {
+      line.append(
+        contentLabel("Changes after #\(basis.parentNumber)", font: context.font(.caption1)),
+        share: 1)
+      if let count = panel.reviewThreads.value?.threads.count, count > 0 {
+        let title =
+          count == 1 ? "1 conversation in All changes" : "\(count) conversations in All changes"
+        line.append(ContentAction(title, in: context) { panel.chooseStackDiff(.all) })
+      }
+    }
+    return line
   }
 }
 
@@ -64,14 +75,5 @@ struct StackDiffMenuCommand: Equatable {
 
   nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.panel === rhs.panel && lhs.basis == rhs.basis && lhs.selected == rhs.selected
-  }
-}
-
-struct PullRequestTabCommandsPreference: PreferenceKey {
-  static var defaultValue: [String: PullRequestTabCommands] { [:] }
-  static func reduce(
-    value: inout [String: PullRequestTabCommands], nextValue: () -> [String: PullRequestTabCommands]
-  ) {
-    value.merge(nextValue(), uniquingKeysWith: { _, current in current })
   }
 }

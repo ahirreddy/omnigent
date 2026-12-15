@@ -2,12 +2,12 @@ import AppKit
 import Foundation
 import Observation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
 import OmnigentViewTextReading
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -20,62 +20,28 @@ final class WindowSelection {
 
   init(_ page: SidebarDestination? = nil) { self.page = page }
 
-  var binding: Binding<SidebarDestination?> {
-    Binding(get: { self.page }, set: { self.page = $0 })
+  var binding: NativeValue<SidebarDestination?> {
+    NativeValue(get: { self.page }, set: { self.page = $0 })
   }
 }
 
-/// A window's root over `session`, the way the host mounts it: the page is the root's own
-/// state, which its body never reads.
-struct AppWindowRoot: View {
+/// The same root as a host window, with isolated preferences when the test needs them.
+@MainActor
+struct AppWindowRoot {
   let session: ServerSession
   let selection: WindowSelection
   var tabContext = TabWindowContext()
   var serverSwitching: ServerSwitching?
   var openInNewWindow: (@MainActor (String) -> Void)?
-  /// What `@AppStorage` reads in the window. The process's own defaults are one file shared by
-  /// every test process on the machine, so a write from any of them renders the views reading it.
   var preferences = UserDefaults.standard
-  @State private var page: SidebarDestination?
 
-  init(
-    session: ServerSession, selection: WindowSelection,
-    tabContext: TabWindowContext = TabWindowContext(), serverSwitching: ServerSwitching? = nil,
-    openInNewWindow: (@MainActor (String) -> Void)? = nil,
-    preferences: UserDefaults = .standard
-  ) {
-    self.session = session
-    self.selection = selection
-    self.tabContext = tabContext
-    self.serverSwitching = serverSwitching
-    self.openInNewWindow = openInNewWindow
-    self.preferences = preferences
-    _page = State(initialValue: selection.page)
-  }
-
-  var body: some View {
-    ServerRootView(
-      session: session, selection: $page, openInNewWindow: openInNewWindow,
+  func makeView(in context: NativeViewContext = .init()) -> NSView {
+    var values = context
+    values.settingsDefaults = preferences
+    return ServerRootView(
+      session: session, selection: selection.binding, openInNewWindow: openInNewWindow,
       tabContext: tabContext, serverSwitching: serverSwitching
-    )
-    .modifier(HostedSelection(selection: selection, page: $page))
-    .defaultAppStorage(preferences)
-  }
-}
-
-/// Keeps the root's page and the test's ``WindowSelection`` the same, in a body of its own.
-private struct HostedSelection: ViewModifier {
-  let selection: WindowSelection
-  @Binding var page: SidebarDestination?
-
-  func body(content: Content) -> some View {
-    content
-      .onChange(of: selection.page) { _, chosen in
-        if page != chosen { page = chosen }
-      }
-      .onChange(of: page) { _, shown in
-        if selection.page != shown { selection.page = shown }
-      }
+    ).makeView(in: values)
   }
 }
 
@@ -148,8 +114,8 @@ func storeWithFormRequest(_ server: AppServer) async throws -> ConnectionStore {
 /// Gives the keyboard to the editable field whose placeholder is `placeholder`, once it shows.
 @MainActor
 @discardableResult
-func focusField<Content: View>(
-  _ placeholder: String, in screen: OffscreenWindow<Content>
+func focusField(
+  _ placeholder: String, in screen: OffscreenWindow<NSView>
 ) async throws -> NSTextField {
   func shown() -> NSTextField? {
     screen.allViews.compactMap { $0 as? NSTextField }
@@ -163,19 +129,22 @@ func focusField<Content: View>(
 
 /// Answers `formRequestServer()`'s form on `screen`: a title over the limit, then one within
 /// it and Submit. The core's problem must show and keep Submit from being pressed, and only
-/// the second title be sent. In a list's row Submit is the control that comes to lead the
-/// form's actions; in the transcript's table, whose cells' SwiftUI controls at times have no
-/// focus proxy to find, it is found by `submitID`, its accessibility identifier.
+/// the second title be sent.
 @MainActor
-func answerFormRequest<Content: View>(
-  on screen: OffscreenWindow<Content>, server: AppServer, submitID: String? = nil
+func answerFormRequest(
+  on screen: OffscreenWindow<NSView>, server: AppServer,
+  submitID: String = "inbox-decision-form-submit-req"
 ) async throws {
   let problem = "Title allows at most 5 characters."
   var field = try await focusField("Title", in: screen)
   try screen.type("Too long")
   try await settle(screen, untilShowing: problem)
-  // Submit leads the form's actions once it can be pressed; until then Cancel stands alone.
-  let withoutSubmit = formActions(under: field, in: screen).count
+  func submit() -> NSButton? {
+    screen.allViews.compactMap { $0 as? NSButton }
+      .first { !$0.isHiddenOrHasHiddenAncestor && $0.accessibilityIdentifier() == submitID }
+  }
+  #expect(try #require(submit()).isEnabled == false)
+  #expect(server.requests("POST", formRequestResolvePath).isEmpty)
 
   field = try await focusField("Title", in: screen)
   field.currentEditor()?.selectAll(nil)
@@ -183,34 +152,14 @@ func answerFormRequest<Content: View>(
   try await settle(screen, until: "the problem to clear") {
     (try? screen.shows(problem)) == false
   }
-  if let submitID {
-    try screen.click(try center(of: submitID, in: screen))
-  } else {
-    try await settle(screen, until: "Submit to be offered") {
-      formActions(under: field, in: screen).count > withoutSubmit
-    }
-    let offered = formActions(under: field, in: screen)
-    let submit = try #require(offered.first, "\(screen.controlFrames)")
-    #expect(offered.count == withoutSubmit + 1, "only Submit was held back: \(offered)")
-    try screen.click(CGPoint(x: submit.midX, y: submit.midY))
-  }
+  try await settle(screen, until: "Submit to be enabled") { submit()?.isEnabled == true }
+  try screen.click(try #require(submit()))
   try await settle(screen, until: "the answer to reach the server") {
     !server.requests("POST", formRequestResolvePath).isEmpty
   }
   let answers = try server.posted(formRequestResolvePath)
   #expect(answers.count == 1, "the title over the limit was never sent: \(answers)")
   #expect("\(answers)".contains("Fix"))
-}
-
-/// The controls on the first line under a form's `field`: its actions. Controls further down
-/// (the composer's) come and go on their own.
-@MainActor
-private func formActions<Content: View>(
-  under field: NSView, in screen: OffscreenWindow<Content>
-) -> [CGRect] {
-  let below = controls(under: field, in: screen)
-  guard let first = below.first else { return [] }
-  return below.filter { abs($0.midY - first.midY) < 8 }
 }
 
 /// A signed-in session over `server` whose links are only recorded.
@@ -226,7 +175,7 @@ func signedInSession(_ server: AppServer) async throws -> ServerSession {
 @MainActor
 func connectedView(
   _ session: ServerSession, _ selection: WindowSelection,
-  opener: ExternalURLOpener = ExternalURLOpener { _ in true },
+  opener: OmnigentAppUI.ExternalURLOpener = .init { _ in true },
   serverSwitching: ServerSwitching? = nil, openInNewWindow: (@MainActor (String) -> Void)? = nil,
   sidebar: SidebarModel = SidebarModel()
 ) -> ConnectedServerView {

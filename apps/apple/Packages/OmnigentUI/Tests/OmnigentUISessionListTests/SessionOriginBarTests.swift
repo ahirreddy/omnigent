@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -16,12 +16,16 @@
         relation: .subagentOf, origin: CreatingSession(id: "o", title: "Parent"), open: { _ in })
       let width: CGFloat = 300
       let rendered = try RenderSupport.render(
-        ZStack(alignment: .top) {
-          // Pure red: the system's red is not.
-          Color(red: 1, green: 0, blue: 0)
-          bar
-        }
-        .omnigentTheme(.graphite), width: width, height: 120, scheme: .dark, layout: .regular)
+        width: width, height: 120, scheme: .dark, layout: .regular
+      ) { context in
+        var values = context
+        values.omnigentTheme = .graphite
+        let column = NativeStack(views: [bar.makeView(in: values)])
+        column.appendSpace()
+        column.wantsLayer = true
+        column.layer?.backgroundColor = NSColor(deviceRed: 1, green: 0, blue: 0, alpha: 1).cgColor
+        return column
+      }
       func color(at point: CGPoint) throws -> NSColor {
         let image = rendered.image
         let scale = CGFloat(image.pixelsWide) / width

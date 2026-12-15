@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -17,16 +17,18 @@
 
     /// The size each tab's content was laid out at.
     private final class Sizes {
-      var byID: [String: CGSize] = [:]
+      var views: [String: NSView] = [:]
+      var byID: [String: CGSize] {
+        views.compactMapValues { view in unsafe view.superview?.frame.size }
+      }
     }
 
-    private func tabs(_ ids: [String], shown: String = "shown", sizes: Sizes) -> some View {
+    private func tabs(_ ids: [String], shown: String = "shown", sizes: Sizes) -> KeptAliveTabs<Tab>
+    {
       KeptAliveTabs(ids.map(Tab.init(id:)), shownID: shown) { tab in
-        Color.clear.onGeometryChange(for: CGSize.self) {
-          $0.size
-        } action: { size in
-          sizes.byID[tab.id] = size
-        }
+        let view = NSView()
+        sizes.views[tab.id] = view
+        return view
       }
     }
 
@@ -44,11 +46,11 @@
       _ = NSApplication.shared
       let sizes = Sizes()
       let column = CGSize(width: 800, height: 600)
-      let view = NSHostingView(rootView: tabs(["shown"], sizes: sizes))
+      let view = tabs(["shown"], sizes: sizes).makeView()
       layOut(view, at: column)
       // Another session's tabs take over, one kept hidden ahead of the shown one, and the split
       // view lays the column out at its placeholder before its size again.
-      view.rootView = tabs(["hidden", "shown"], sizes: sizes)
+      tabs(["hidden", "shown"], sizes: sizes).update(view, in: .init())
       layOut(view, at: placeholder)
       layOut(view, at: column)
 
@@ -56,30 +58,17 @@
       #expect(sizes.byID["hidden"] == column)
     }
 
-    private struct ToolbarOwnerProbe: View {
-      @Environment(\.hostsConversationToolbar) private var tabHostsToolbar
-      let record: (Bool) -> Void
-
-      var body: some View {
-        Color.clear.onGeometryChange(for: Bool.self) { [tabHostsToolbar] _ in
-          tabHostsToolbar
-        } action: {
-          record($0)
-        }
-      }
-    }
-
     @Test(arguments: [false, true])
     func onlyStandaloneTabsHostTheConversationToolbar(windowHostsChrome: Bool) {
       _ = NSApplication.shared
       var toolbarOwners: [Bool] = []
-      let tabs = KeptAliveTabs([Tab(id: "shown")], shownID: "shown") { _ in
-        ToolbarOwnerProbe { toolbarOwners.append($0) }
+      let tabs = KeptAliveTabs([Tab(id: "shown")], shownID: "shown") { _, context in
+        toolbarOwners.append(context.hostsConversationToolbar)
+        return NSView()
       }
-      let view = NSHostingView(
-        rootView: Group {
-          if windowHostsChrome { tabs.sessionChrome(nil) } else { tabs }
-        })
+      var context = NativeViewContext()
+      context.hostsSessionChrome = windowHostsChrome
+      let view = tabs.makeView(in: context)
       layOut(view, at: CGSize(width: 800, height: 600))
 
       #expect(toolbarOwners.last == !windowHostsChrome)
@@ -93,7 +82,7 @@
       _ = NSApplication.shared
       let sizes = Sizes()
       let column = CGSize(width: 800, height: 600)
-      let view = NSHostingView(rootView: tabs(["hidden", "shown"], sizes: sizes))
+      let view = tabs(["hidden", "shown"], sizes: sizes).makeView()
       layOut(view, at: placeholder)
       #expect(sizes.byID.isEmpty)
       layOut(view, at: column)
@@ -110,7 +99,7 @@
     func tabsAreBuiltInAColumnThatOpensAtItsSize(column: CGSize) {
       _ = NSApplication.shared
       let sizes = Sizes()
-      let view = NSHostingView(rootView: tabs(["hidden", "shown"], sizes: sizes))
+      let view = tabs(["hidden", "shown"], sizes: sizes).makeView()
       layOut(view, at: column)
 
       #expect(sizes.byID["shown"] == column)
@@ -121,7 +110,7 @@
     @Test func aTabMountedHiddenFollowsTheColumnUntilItShows() {
       _ = NSApplication.shared
       let sizes = Sizes()
-      let view = NSHostingView(rootView: tabs(["hidden", "shown"], sizes: sizes))
+      let view = tabs(["hidden", "shown"], sizes: sizes).makeView()
       layOut(view, at: CGSize(width: 600, height: 252))
       layOut(view, at: CGSize(width: 768, height: 716))
 
@@ -132,9 +121,9 @@
     @Test func aHiddenTabFollowsTheColumn() {
       _ = NSApplication.shared
       let sizes = Sizes()
-      let view = NSHostingView(rootView: tabs(["a", "b"], shown: "a", sizes: sizes))
+      let view = tabs(["a", "b"], shown: "a", sizes: sizes).makeView()
       layOut(view, at: CGSize(width: 600, height: 304))
-      view.rootView = tabs(["a", "b"], shown: "b", sizes: sizes)
+      tabs(["a", "b"], shown: "b", sizes: sizes).update(view, in: .init())
       layOut(view, at: CGSize(width: 588, height: 665))
 
       #expect(sizes.byID["b"] == CGSize(width: 588, height: 665))
@@ -143,14 +132,8 @@
 
     /// Content that holds its size while its tab is hidden, as a conversation beside its right
     /// panel does.
-    private func held(isHidden: Bool, sizes: Sizes) -> some View {
-      Color.clear.onGeometryChange(for: CGSize.self) {
-        $0.size
-      } action: { size in
-        sizes.byID["held"] = size
-      }
-      .holdsSizeWhileTabHidden()
-      .environment(\.isTabContentHidden, isHidden)
+    private func held(isHidden: Bool, sizes: Sizes) -> KeptAliveTabs<Tab> {
+      tabs(["held", "other"], shown: isHidden ? "other" : "held", sizes: sizes)
     }
 
     /// The tab's own size still follows the column, so nothing around the content waits for it.
@@ -159,20 +142,20 @@
       let sizes = Sizes()
       let shown = CGSize(width: 800, height: 600)
       let resized = CGSize(width: 700, height: 500)
-      let view = NSHostingView(rootView: held(isHidden: false, sizes: sizes))
+      let view = held(isHidden: false, sizes: sizes).makeView()
       layOut(view, at: shown)
-      #expect(sizes.byID["held"] == shown)
+      #expect(sizes.views["held"]?.frame.size == shown)
       // A pass at the split view's placeholder is not a size to keep.
       layOut(view, at: UnmeasuredMinimum.column)
-      #expect(sizes.byID["held"] == UnmeasuredMinimum.column)
+      #expect(sizes.views["held"]?.frame.size == UnmeasuredMinimum.column)
 
-      view.rootView = held(isHidden: true, sizes: sizes)
+      held(isHidden: true, sizes: sizes).update(view, in: .init())
       layOut(view, at: resized)
-      #expect(sizes.byID["held"] == shown)
+      #expect(sizes.views["held"]?.frame.size == shown)
 
-      view.rootView = held(isHidden: false, sizes: sizes)
+      held(isHidden: false, sizes: sizes).update(view, in: .init())
       layOut(view, at: resized)
-      #expect(sizes.byID["held"] == resized)
+      #expect(sizes.views["held"]?.frame.size == resized)
     }
 
     /// The width class each tab's content reads, and how often it rendered.
@@ -181,23 +164,18 @@
       var renders: [String: Int] = [:]
     }
 
-    private struct WidthClassReader: View {
-      let id: String
-      let classes: WidthClasses
-      @Environment(\.layoutWidth) private var layoutWidth
-
-      var body: some View {
-        classes.byID[id] = layoutWidth
-        classes.renders[id, default: 0] += 1
-        return Color.clear
+    private func tabs(shown: String, classes: WidthClasses) -> KeptAliveTabs<Tab> {
+      func record(_ tab: Tab, _ context: NativeViewContext) {
+        classes.byID[tab.id] = context.layoutWidth
+        classes.renders[tab.id, default: 0] += 1
       }
-    }
-
-    private func tabs(shown: String, classes: WidthClasses) -> some View {
-      KeptAliveTabs(["a", "b"].map(Tab.init(id:)), shownID: shown) { tab in
-        WidthClassReader(id: tab.id, classes: classes)
-      }
-      .adaptiveLayoutWidth()
+      return KeptAliveTabs(
+        ["a", "b"].map(Tab.init(id:)), shownID: shown,
+        updateContent: { _, tab, context in record(tab, context) },
+        content: { tab, context in
+          record(tab, context)
+          return NSView()
+        })
     }
 
     /// The window crosses the compact width while one tab is kept behind the other.
@@ -206,18 +184,21 @@
       let classes = WidthClasses()
       let regular = CGSize(width: 800, height: 600)
       let compact = CGSize(width: 500, height: 600)
-      let view = NSHostingView(rootView: tabs(shown: "a", classes: classes))
+      let view = tabs(shown: "a", classes: classes).makeView()
       layOut(view, at: regular)
-      view.rootView = tabs(shown: "b", classes: classes)
+      tabs(shown: "b", classes: classes).update(view, in: .init())
       layOut(view, at: regular)
       #expect(classes.byID == ["a": .regular, "b": .regular])
 
       classes.renders = [:]
+      var context = NativeViewContext()
+      context.layoutWidth = .compact
+      tabs(shown: "b", classes: classes).update(view, in: context)
       layOut(view, at: compact)
       #expect(classes.byID == ["a": .regular, "b": .compact])
       #expect(classes.renders == ["b": 1])
 
-      view.rootView = tabs(shown: "a", classes: classes)
+      tabs(shown: "a", classes: classes).update(view, in: context)
       layOut(view, at: compact)
       #expect(classes.byID == ["a": .compact, "b": .compact])
     }
@@ -226,8 +207,11 @@
     @Test func aTabThatNeverShowedFollowsTheColumnsWidthClass() {
       _ = NSApplication.shared
       let classes = WidthClasses()
-      let view = NSHostingView(rootView: tabs(shown: "a", classes: classes))
+      let view = tabs(shown: "a", classes: classes).makeView()
       layOut(view, at: CGSize(width: 800, height: 600))
+      var context = NativeViewContext()
+      context.layoutWidth = .compact
+      tabs(shown: "a", classes: classes).update(view, in: context)
       layOut(view, at: CGSize(width: 500, height: 600))
 
       #expect(classes.byID == ["a": .compact, "b": .compact])
@@ -237,11 +221,11 @@
     @Test func heldContentThatNeverShowedFollowsTheColumn() {
       _ = NSApplication.shared
       let sizes = Sizes()
-      let view = NSHostingView(rootView: held(isHidden: true, sizes: sizes))
+      let view = held(isHidden: true, sizes: sizes).makeView()
       layOut(view, at: CGSize(width: 600, height: 400))
       layOut(view, at: CGSize(width: 500, height: 300))
 
-      #expect(sizes.byID["held"] == CGSize(width: 500, height: 300))
+      #expect(sizes.views["held"]?.frame.size == CGSize(width: 500, height: 300))
     }
   }
 #endif

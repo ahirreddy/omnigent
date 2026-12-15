@@ -2,18 +2,23 @@ import OmnigentCoreFFI
 import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 // MARK: Workflows
 
 extension ConnectedServerView {
   /// The Workflows page and a workflow's page.
-  var workflowsPage: some View {
+  var workflowsPage: WorkflowsAdapter {
     WorkflowsAdapter(connection: connection, routes: workflowRoutes)
   }
 
   /// The Automations page; a run that follows a workflow opens it on the Workflows page.
-  var automationsPage: some View {
+  var automationsPage: AutomationsAdapter {
     let selection = selectionBinding
     let connection = connection
     return AutomationsAdapter(
@@ -56,13 +61,20 @@ extension ConnectedServerView {
         selection.wrappedValue = .newSession
       },
       chat: { id in
-        AnyView(
-          plannerChat(id).onAppear { tabs.quickViewSessionID = id }
-            .onDisappear { if tabs.quickViewSessionID == id { tabs.quickViewSessionID = nil } })
+        let host = NativeSlot(frame: .zero)
+        host.content =
+          chat(id)?.makeView(in: context) ?? LoadingCaptionView(title: "Opening the session…")
+        host.attachmentDidChange = { attached in
+          if attached {
+            tabs.quickViewSessionID = id
+          } else if tabs.quickViewSessionID == id {
+            tabs.quickViewSessionID = nil
+          }
+        }
+        return host
       })
   }
 
-  /// The saved workflows a chat's Run a workflow offers, where the server keeps them.
   var workflowsReach: TasksAdapter.Workflows? {
     let offered = connection.pages?.offered
     guard offered?.workflows == true, let store = connection.workflows else { return nil }
@@ -70,14 +82,5 @@ extension ConnectedServerView {
     return TasksAdapter.Workflows(
       store: store, sharing: offered?.workflowSharing == true,
       openSession: { destination.wrappedValue = .session($0) })
-  }
-
-  /// The planning session's chat beside a workflow, once its conversation is open.
-  @ViewBuilder private func plannerChat(_ id: String) -> some View {
-    if let chat = chat(id) {
-      chat.id(id)
-    } else {
-      LoadingCaption(title: "Opening the session\u{2026}")
-    }
   }
 }

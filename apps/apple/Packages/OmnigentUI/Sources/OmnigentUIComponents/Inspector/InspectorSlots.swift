@@ -1,5 +1,11 @@
+public import OmnigentPlatform
 public import OmnigentWorkspaceUI
-public import SwiftUI
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// The right panel's fixed tabs: the web's Files, Changes, Pull Requests, Tasks and Agents, the
 /// native Info tab with the session facts, and content Search when the server offers it.
@@ -47,7 +53,7 @@ nonisolated public enum InspectorTab: String, Hashable, Sendable, CaseIterable, 
   @MainActor
   static func shown(_ slots: WorkspaceSlots) -> [Self] {
     shown(
-      hasSearch: slots.search != nil, hasTasks: slots.tasks?.isShown() == true,
+      hasSearch: slots.hasSearch, hasTasks: slots.tasks?.isShown() == true,
       showsWorkspaceFiles: slots.showsWorkspaceFiles)
   }
 
@@ -127,7 +133,7 @@ public struct InspectorDocuments {
   /// Shows the fixed tab again, keeping the open tabs.
   public var showPanel: @MainActor () -> Void
   /// The shown tab's viewer.
-  public var content: AnyView
+  public var content: NativeView
 
   /// Creates the open tabs.
   /// - Parameters:
@@ -142,7 +148,7 @@ public struct InspectorDocuments {
     tabs: [InspectorDocumentTab], selected: String?, select: @escaping @MainActor (String) -> Void,
     close: @escaping @MainActor (String) -> Void, closeGroup: (@MainActor (String?) -> Void)? = nil,
     showPanel: @escaping @MainActor () -> Void,
-    content: AnyView
+    content: NativeView
   ) {
     self.tabs = tabs
     self.selected = selected
@@ -228,24 +234,48 @@ public struct WorkspaceSlots {
   /// The viewer may browse this session’s workspace and it has not been confirmed absent.
   public var showsWorkspaceFiles = true
   /// The Files tab.
-  public var files: AnyView?
+  public var files: NativeView?
   /// The Changes tab.
-  public var changes: AnyView?
+  public var changes: NativeView?
   /// The Search tab; `nil` hides it.
-  public var search: AnyView? {
-    didSet {
+  public var search: NativeView? {
+    get {
       #if os(macOS)
-        contentSearch = nil
+        if let searchPanel { return searchPanel.view }
+      #endif
+      return customSearch
+    }
+    set {
+      customSearch = newValue
+      #if os(macOS)
+        searchPanel = nil
       #endif
     }
   }
-  #if os(macOS)
-    private(set) var contentSearch: ContentSearchPanel?
 
-    /// Supplies the workspace search tab and its AppKit presentation.
+  private var customSearch: NativeView?
+  var hasSearch: Bool {
+    #if os(macOS)
+      if searchPanel != nil { return true }
+    #endif
+    return customSearch != nil
+  }
+
+  #if os(macOS)
+    /// Construct a search field only once its tab opens.
+    private final class SearchSlot {
+      let panel: ContentSearchPanel
+      lazy var view = panel.makeView()
+      init(_ panel: ContentSearchPanel) { self.panel = panel }
+    }
+
+    private var searchPanel: SearchSlot?
+    var contentSearch: ContentSearchPanel? { searchPanel?.panel }
+
+    /// Uses the supplied search panel in place of custom content search.
     public mutating func setContentSearch(_ panel: ContentSearchPanel) {
-      search = AnyView(panel)
-      contentSearch = panel
+      customSearch = nil
+      searchPanel = SearchSlot(panel)
     }
   #endif
   /// The open file and diff tabs.
@@ -261,7 +291,7 @@ public struct WorkspaceSlots {
   /// Re-reads the pull requests; called when the tab shows.
   public var refreshPullRequests: (@MainActor () -> Void)?
   /// The Agents tab; `nil` lists the conversation's own sub-agents.
-  public var agents: AnyView?
+  public var agents: NativeView?
   /// The Tasks tab; `nil` hides it.
   public var tasks: TasksSlot?
   /// The "Open new" menu, read when the panel draws so its sources are observed there; `nil`
@@ -281,9 +311,9 @@ public struct WorkspaceSlots {
   ///   - agents: The Agents tab.
   ///   - openNew: The "Open new" menu.
   public init(
-    files: AnyView? = nil, changes: AnyView? = nil, search: AnyView? = nil,
+    files: NativeView? = nil, changes: NativeView? = nil, search: NativeView? = nil,
     documents: InspectorDocuments? = nil, pullRequests: PullRequestsPanelState? = nil,
-    refreshPullRequests: (@MainActor () -> Void)? = nil, agents: AnyView? = nil,
+    refreshPullRequests: (@MainActor () -> Void)? = nil, agents: NativeView? = nil,
     openNew: (@MainActor () -> [InspectorMenuSection])? = nil
   ) {
     self.files = files
@@ -314,23 +344,23 @@ public struct PullRequestPanelExtras {
   /// The PR shown in detail; `nil` shows the list.
   public var detail: PullRequestDetailContent?
   /// Host-backed branch picker, lookup and list sort.
-  public var discovery: AnyView?
+  public var discovery: NativeView?
   /// Searches allowed people and teams in the active repository.
   public var markdownSearch: PullRequestMarkdownSearch?
   /// Search the provider for a typed reviewer.
   public var searchReviewers: (@MainActor (String) async -> Void)?
   /// Host-backed lifecycle and stack controls.
-  public var lifecycle: AnyView?
+  public var lifecycle: NativeView?
   /// Queue controls replacing direct merge on provider-managed branches.
-  public var mergeQueue: AnyView?
+  public var mergeQueue: NativeView?
   /// An optional control for enabling automatic merge beside the ordinary merge section.
-  public var autoMerge: AnyView?
+  public var autoMerge: NativeView?
   /// Host-provided controls for a top-level comment at its provider URL.
-  public var commentTools: (@MainActor (String) -> AnyView?)?
+  public var commentTools: (@MainActor (String) -> NativeView?)?
   /// The private review menu for the current host account.
-  public var pendingReview: AnyView?
+  public var pendingReview: NativeView?
   /// The Changes tab: the PR's files as a stacked diff.
-  public var changes: AnyView?
+  public var changes: (@MainActor (_ reusable: NativeView?, NativeViewContext) -> NativeView)?
   /// Switch the detail to its Changes tab (a composer chip opened a local comment).
   public var opensChanges = false
   /// Labels the repository offers.

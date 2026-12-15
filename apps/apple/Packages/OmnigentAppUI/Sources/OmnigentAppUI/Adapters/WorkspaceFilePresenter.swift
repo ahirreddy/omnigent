@@ -4,10 +4,8 @@
   import QuickLook
   import UIKit
 
-  /// Shares or previews a workspace file on iPhone and iPad: reads it through the workspace
-  /// source, copies it locally (``WorkspaceFileExport``), then shows the share sheet or Quick
-  /// Look over the foreground window. Context menus cannot present SwiftUI sheets, so this
-  /// presents from UIKit.
+  /// Copies a workspace file locally, then presents the share sheet or Quick Look from the
+  /// foreground window's view controller.
   enum WorkspaceFilePresenter {
     /// What to show once the file is local.
     enum Presentation {

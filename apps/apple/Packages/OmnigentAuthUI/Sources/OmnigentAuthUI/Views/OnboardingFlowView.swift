@@ -1,11 +1,15 @@
-public import SwiftUI
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// What a window shows before it has a server, as the web's first-run selector: the landing
 /// ("Get started locally" or "Join your team"), the local setup, and the server list.
 ///
 /// The steps are local to the view. Once a connect starts, the flow leaves for the connecting and
 /// sign-in screens; a failed connect comes back on the server list with the failure.
-public struct OnboardingFlowView: View {
+public struct OnboardingFlowView: AuthContent {
   private let directory: ServerDirectory
   private let prefill: String
   private let banner: AuthBanner?
@@ -13,7 +17,7 @@ public struct OnboardingFlowView: View {
   private let validator: ServerURLValidator
   private let actions: AuthActions
 
-  @State private var step: OnboardingStep
+  private var initialStep: OnboardingStep
 
   /// Creates the flow.
   /// - Parameters:
@@ -33,10 +37,9 @@ public struct OnboardingFlowView: View {
     self.localSetup = localSetup
     self.validator = validator
     self.actions = actions
-    _step = State(
-      initialValue: OnboardingStep.initial(
-        directory: directory, banner: banner,
-        offersLocalSetup: localSetup != nil && actions.localSetup != nil))
+    initialStep = OnboardingStep.initial(
+      directory: directory, banner: banner,
+      offersLocalSetup: localSetup != nil && actions.localSetup != nil)
   }
 
   /// Opens on `step`, for previews and snapshots.
@@ -47,89 +50,100 @@ public struct OnboardingFlowView: View {
     self.init(
       directory: directory, prefill: "", banner: nil, localSetup: localSetup, validator: .preview,
       actions: actions)
-    _step = State(initialValue: step)
+    initialStep = step
   }
 
   /// The current step.
-  public var body: some View {
-    // A container, so the identifier names the flow without replacing its controls' own.
-    ZStack {
-      switch step {
-      case .landing:
-        LandingView(
-          directory: directory, offersLocalSetup: setup != nil,
-          getStarted: { step = .localIntro }, joinTeam: { step = .servers }, join: join)
-      case .localIntro:
-        if let setup, let state = localSetup {
-          LocalIntroView(
-            state: state, back: { step = .landing },
-            proceed: {
-              if state.needsCLI {
-                step = .installCLI
-              } else {
-                step = .localProgress
-                setup.start()
-              }
-            })
-        }
-      case .localProgress:
-        if let setup, let state = localSetup {
-          LocalProgressView(
-            state: state, actions: setup, back: { step = backFromLocal },
-            retry: { setup.start() })
-        }
-      case .installCLI:
-        if let setup, let state = localSetup {
-          InstallCLIView(
-            state: state, actions: setup, back: { step = backFromLocal },
-            start: {
-              step = .localProgress
-              setup.start()
-            })
-        }
-      case .servers:
-        ServerPickerView(
-          directory: directory, prefill: prefill, banner: banner, validator: validator,
-          actions: actions, localSetup: localSetup,
-          back: offersLanding ? { step = .landing } : nil,
-          join: join,
-          startLocal: setup.map { setup in
-            {
-              step = .localProgress
-              setup.start()
-            }
-          })
-      case .runner(let serverUrl):
-        RunnerChoiceView(
-          serverUrl: serverUrl, directory: directory, localSetup: localSetup,
-          canInstall: setup?.installCLI != nil,
-          back: { step = offersLanding ? .landing : .servers },
-          proceed: { choice in
-            switch choice {
-            case .join: actions.connect(serverUrl)
-            case .host:
-              setup?.hostAfterSignIn(serverUrl)
-              actions.connect(serverUrl)
-            case .installFirst:
-              step = .runnerInstall(serverUrl: serverUrl)
-              setup?.installCLI?()
-            }
-          })
-      case .runnerInstall(let serverUrl):
-        if let setup, let state = localSetup {
-          RunnerInstallView(
-            state: state, back: { step = .runner(serverUrl: serverUrl) },
-            retry: { setup.installCLI?() },
-            join: { actions.connect(serverUrl) },
-            installed: {
-              setup.hostAfterSignIn(serverUrl)
-              actions.connect(serverUrl)
-            })
-        }
+  public func render(in view: AuthView) {
+    let session = view.state(OnboardingSession(step: initialStep))
+    let advance: (OnboardingStep) -> Void = { [weak view, weak session] next in
+      session?.step = next
+      view?.refresh()
+    }
+    let join: (String) -> Void = { server in joinServer(server, advance: advance) }
+    let start: () -> Void = {
+      advance(.localProgress)
+      setup?.start()
+    }
+    switch session.step {
+    case .landing:
+      LandingView(
+        directory: directory, offersLocalSetup: setup != nil,
+        getStarted: { advance(.localIntro) }, joinTeam: { advance(.servers) }, join: join
+      )
+      .render(in: view)
+    case .localIntro, .localProgress, .installCLI:
+      if let state = localSetup, let setup {
+        showSetup(session.step, state: state, setup: setup, advance: advance, start: start).render(
+          in: view)
+      }
+    case .servers:
+      ServerPickerView(
+        directory: directory, prefill: prefill, banner: banner,
+        validator: validator, actions: actions, localSetup: localSetup,
+        back: offersLanding ? { advance(.landing) } : nil, join: join,
+        startLocal: setup == nil ? nil : start
+      ).render(in: view)
+    case .runner(let serverUrl):
+      runnerChoice(serverUrl, advance: advance).render(in: view)
+    case .runnerInstall(let serverUrl):
+      if let setup, let state = localSetup {
+        RunnerInstallView(
+          state: state, back: { advance(.runner(serverUrl: serverUrl)) },
+          retry: { setup.installCLI?() }, join: { actions.connect(serverUrl) },
+          installed: {
+            setup.hostAfterSignIn(serverUrl)
+            actions.connect(serverUrl)
+          }
+        ).render(in: view)
       }
     }
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("auth.onboarding")
+    view.identify("auth.onboarding")
+  }
+
+  private func joinServer(_ server: String, advance: (OnboardingStep) -> Void) {
+    if OnboardingStep.asksForRunner(joining: server, directory: directory, localSetup: localSetup) {
+      advance(.runner(serverUrl: server))
+    } else {
+      actions.connect(server)
+    }
+  }
+
+  private func showSetup(
+    _ step: OnboardingStep, state: LocalSetupState, setup: LocalSetupActions,
+    advance: @escaping (OnboardingStep) -> Void, start: @escaping () -> Void
+  ) -> any AuthContent {
+    switch step {
+    case .installCLI:
+      InstallCLIView(state: state, actions: setup, back: { advance(backFromLocal) }, start: start)
+    case .localProgress:
+      LocalProgressView(
+        state: state, actions: setup, back: { advance(backFromLocal) }, retry: setup.start)
+    default:
+      LocalIntroView(
+        state: state, back: { advance(.landing) },
+        proceed: { state.needsCLI ? advance(.installCLI) : start() })
+    }
+  }
+
+  private func runnerChoice(_ serverUrl: String, advance: @escaping (OnboardingStep) -> Void)
+    -> RunnerChoiceView
+  {
+    RunnerChoiceView(
+      serverUrl: serverUrl, directory: directory, localSetup: localSetup,
+      canInstall: setup?.installCLI != nil,
+      back: { advance(offersLanding ? .landing : .servers) },
+      proceed: { choice in
+        switch choice {
+        case .join: actions.connect(serverUrl)
+        case .host:
+          setup?.hostAfterSignIn(serverUrl)
+          actions.connect(serverUrl)
+        case .installFirst:
+          advance(.runnerInstall(serverUrl: serverUrl))
+          setup?.installCLI?()
+        }
+      })
   }
 
   private var setup: LocalSetupActions? {
@@ -144,97 +158,41 @@ public struct OnboardingFlowView: View {
     offersLanding ? .localIntro : .servers
   }
 
-  /// Joins `serverUrl`, first asking where agents run when that applies.
-  private func join(_ serverUrl: String) {
-    if OnboardingStep.asksForRunner(
-      joining: serverUrl, directory: directory, localSetup: localSetup)
-    {
-      step = .runner(serverUrl: serverUrl)
-    } else {
-      actions.connect(serverUrl)
-    }
-  }
+}
+
+private final class OnboardingSession {
+  var step: OnboardingStep
+  init(step: OnboardingStep) { self.step = step }
 }
 
 /// "Meet Omnigent": the two first-run paths, or the organization's servers.
-struct LandingView: View {
+struct LandingView: AuthContent {
   let directory: ServerDirectory
   let offersLocalSetup: Bool
   let getStarted: () -> Void
   let joinTeam: () -> Void
   let join: (String) -> Void
 
-  var body: some View {
-    AuthCard(
-      systemImage: "sparkles", title: "Meet Omnigent",
-      subtitle: "One interface for all your coding agents."
-    ) {
-      VStack(spacing: 10) {
-        if let preset = directory.managed.first {
-          presetButton(preset)
-        }
-        if offersLocalSetup {
-          LandingButton(
-            title: "Get started locally", systemImage: "laptopcomputer",
-            prominent: directory.managed.isEmpty, identifier: "auth.get-started-locally",
-            action: getStarted)
-        }
-        LandingButton(
-          title: directory.managed.isEmpty ? "Join your team" : "Other server\u{2026}",
-          systemImage: "person.2", prominent: false, identifier: "auth.join-team",
-          action: joinTeam)
-      }
-      LandingFooter().padding(.top, 8)
-    } buttons: {
-      EmptyView()
+  func render(in view: AuthView) {
+    view.heading(
+      "Meet Omnigent", icon: "sparkles",
+      subtitle: "One interface for all your coding agents.")
+    if let preset = directory.managed.first {
+      let row = view.row(
+        "preset", make: { OrganizationServerMenu() }, height: { $0.height(at: $1) })
+      row.show(preset, servers: directory.managed, join: join, host: view)
     }
-  }
-
-  /// The organization's first server, with the others in its menu.
-  @ViewBuilder
-  private func presetButton(_ preset: ManagedServerEntry) -> some View {
-    HStack(spacing: 6) {
-      LandingButton(
-        title: joinTitle(preset), systemImage: "person.2.fill", prominent: true,
-        identifier: "auth.join-preset", action: { join(preset.url) })
-      if directory.managed.count > 1 {
-        OrganizationServerMenu(servers: directory.managed, join: join)
-      }
+    if offersLocalSetup {
+      view.action(
+        AuthButton(
+          title: "Get started locally", kind: directory.managed.isEmpty ? .primary : .secondary,
+          icon: "laptopcomputer", identifier: "auth.get-started-locally", action: getStarted),
+        gap: directory.managed.isEmpty ? AuthMetrics.sectionSpacing : 10)
     }
-  }
-
-  private func joinTitle(_ preset: ManagedServerEntry) -> String {
-    "Join your team (\(ServerText.escaped(preset.displayName, limit: 40)))"
-  }
-}
-
-/// A full-width landing button.
-struct LandingButton: View {
-  let title: String
-  let systemImage: String
-  let prominent: Bool
-  let identifier: String
-  let action: () -> Void
-
-  var body: some View {
-    Button(action: action) {
-      Label(title, systemImage: systemImage)
-        .frame(maxWidth: .infinity)
-    }
-    .controlSize(.large)
-    .modifier(LandingButtonStyle(prominent: prominent))
-    .accessibilityIdentifier(identifier)
-  }
-}
-
-private struct LandingButtonStyle: ViewModifier {
-  let prominent: Bool
-
-  func body(content: Content) -> some View {
-    if prominent {
-      content.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
-    } else {
-      content.buttonStyle(.bordered)
-    }
+    view.action(
+      AuthButton(
+        title: directory.managed.isEmpty ? "Join your team" : "Other server\u{2026}",
+        icon: "person.2", identifier: "auth.join-team", action: joinTeam), gap: 10)
+    LandingFooter().render(in: view)
   }
 }

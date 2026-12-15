@@ -1,21 +1,23 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// The Summary scroll view owns scrolling; the outline supplies disclosure, selection and reusable rows.
-  struct PullRequestCheckOutline: NSViewRepresentable {
+  struct PullRequestCheckOutline: NativeControlConfiguration {
     let groups: [PullRequestCheckGroup]
-    @Binding var expanded: Set<PullRequestCheckGroup.Bucket>
+    @NativeValue var expanded: Set<PullRequestCheckGroup.Bucket>
     let open: (@MainActor (URL) -> Void)?
 
+    typealias Coordinator = CheckOutlineController
     func makeCoordinator() -> CheckOutlineController { CheckOutlineController() }
-    func makeNSView(context: Context) -> NSOutlineView { context.coordinator.outline }
+    typealias Control = NSOutlineView
+    func makeControl(context: Context) -> NSOutlineView { context.coordinator.outline }
 
-    func updateNSView(_ outline: NSOutlineView, context: Context) {
+    func refresh(_ outline: NSOutlineView, context: Context) {
       context.coordinator.update(self, environment: context.environment)
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSOutlineView, context: Context)
+    func measure(_ proposal: ControlSizeLimit, control nsView: NSOutlineView, context: Context)
       -> CGSize?
     {
       let rows = groups.reduce(0) { $0 + 1 + (expanded.contains($1.bucket) ? $1.runs.count : 0) }
@@ -74,10 +76,10 @@
       outline.activate = { [weak self] row in self?.activate(row) }
     }
 
-    func update(_ model: PullRequestCheckOutline, environment: EnvironmentValues) {
+    func update(_ model: PullRequestCheckOutline, environment: NativeViewContext) {
       let previous = shown
       let palette = model.groups.reduce(into: [PullRequestCheckGroup.Bucket: NSColor]()) {
-        $0[$1.bucket] = NSColor(PullRequestChecksSection.color($1.bucket).resolve(in: environment))
+        $0[$1.bucket] = PullRequestChecksSection.color($1.bucket).resolve(in: environment)
       }
       let recolor = palette != colors
       shown = model

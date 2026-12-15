@@ -1,6 +1,5 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
   /// What the table keeps for CLI text cells: their style, each row's CLI text by content
   /// version, and the texts handed to the prewarm.
@@ -9,7 +8,7 @@
     let style: TranscriptTableCLIStyle
     /// The tool work the reader opened, closed or collapsed.
     let expansions = CLIWorkExpansions()
-    /// Each row's CLI text, `nil` for a row hosted in SwiftUI.
+    /// Cache each row’s CLI text, including a nil result for rows that need another renderer.
     var texts: [String: Known] = [:]
 
     /// A row's CLI text, for its content version and the work opened when it was worked out.
@@ -40,8 +39,7 @@
   }
 
   extension TranscriptTableController {
-    /// The CLI text row `index` shows, or `nil` when the row stays hosted in SwiftUI; worked
-    /// out once per content version.
+    /// Returns the cached CLI text for this content version and disclosure state, if supported.
     func cliText(at index: Int) -> TranscriptTableCLIText? {
       guard isCLI, cli.style.isEnabled else { return nil }
       let row = model.rows[index]

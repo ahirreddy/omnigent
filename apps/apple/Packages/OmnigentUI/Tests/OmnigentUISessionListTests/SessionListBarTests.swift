@@ -3,11 +3,25 @@
   import OmnigentAuthUI
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
+
+  extension OffscreenWindow {
+    var sidebarBarButtons: [SidebarBarButton] {
+      allViews.compactMap { $0 as? SidebarBarButton }.filter { !$0.isHiddenOrHasHiddenAncestor }
+    }
+
+    func sidebarBarButton(_ identifier: String) throws -> SidebarBarButton {
+      try #require(sidebarBarButtons.first { $0.accessibilityIdentifier() == identifier })
+    }
+
+    func clickSidebarBarButton(_ identifier: String) throws {
+      try click(try sidebarBarButton(identifier))
+    }
+  }
 
   @Suite("Sidebar: the bars under the list", .serialized)
   @MainActor
@@ -19,13 +33,13 @@
 
     private func bar(
       _ selected: [SessionSummary], spy: SidebarSpy, actions: SidebarActions? = nil
-    ) -> some View {
+    ) -> NSView {
       BulkActionBar(
         selected: selected, state: spy.state, actions: actions ?? spy.actions,
         exit: { spy.calls.append("exit") }, clear: { spy.calls.append("clear") },
         confirmDelete: { spy.calls.append("confirm \($0.map(\.id).joined(separator: ","))") }
       )
-      .frame(width: 320, height: 60)
+      .bar.makeView()
     }
 
     @Test("Exit selection, and a session count")
@@ -34,8 +48,9 @@
       let screen = OffscreenWindow(bar([one, two], spy: spy), width: 320, height: 60)
       defer { screen.close() }
       // Exit, Mark as unread, Archive, Delete.
-      #expect(screen.controlFrames.count == 4)
-      try screen.clickControl(at: 0)
+      #expect(screen.sidebarBarButtons.count == 4)
+      #expect(try screen.shows("2 selected"))
+      try screen.clickSidebarBarButton("bulk-exit")
       #expect(spy.calls == ["exit"])
     }
 
@@ -46,7 +61,7 @@
       let spy = SidebarSpy(state)
       let screen = OffscreenWindow(bar([one, two], spy: spy), width: 320, height: 60)
       defer { screen.close() }
-      try screen.clickControl(at: 1)
+      try screen.clickSidebarBarButton("bulk-mark-read")
       #expect(spy.calls == ["unread one false", "exit"])
     }
 
@@ -55,7 +70,7 @@
       let spy = SidebarSpy(SidebarFixture.state)
       let screen = OffscreenWindow(bar([one, two], spy: spy), width: 320, height: 60)
       defer { screen.close() }
-      try screen.clickControl(at: 1)
+      try screen.clickSidebarBarButton("bulk-mark-unread")
       #expect(spy.calls == ["unread one true", "unread two true", "exit"])
     }
 
@@ -68,12 +83,13 @@
       let spy = SidebarSpy(SidebarFixture.state)
       let mixed = OffscreenWindow(bar([mutedOne, two], spy: spy), width: 320, height: 60)
       defer { mixed.close() }
-      try mixed.clickControl(at: 1)
+      try mixed.clickSidebarBarButton("bulk-mark-unread")
       #expect(spy.calls == ["unread two true", "exit"])
       spy.calls = []
       let muted = OffscreenWindow(bar([mutedOne, mutedTwo], spy: spy), width: 320, height: 60)
       defer { muted.close() }
-      try muted.clickControl(at: 1)
+      let unread = try muted.sidebarBarButton("bulk-mark-unread")
+      #expect(!unread.isEnabled && !unread.accessibilityPerformPress())
       #expect(!spy.calls.contains { $0.hasPrefix("unread") })
     }
 
@@ -82,20 +98,20 @@
       let spy = SidebarSpy(SidebarFixture.state)
       let active = OffscreenWindow(bar([one, two], spy: spy), width: 320, height: 60)
       defer { active.close() }
-      try active.clickControl(at: 2)
+      try active.clickSidebarBarButton("bulk-archive")
       #expect(spy.calls == ["archive many one,two true", "clear"])
 
       spy.calls = []
       let archived = OffscreenWindow(bar([done], spy: spy), width: 320, height: 60)
       defer { archived.close() }
-      try archived.clickControl(at: 2)
+      try archived.clickSidebarBarButton("bulk-unarchive")
       #expect(spy.calls == ["archive many done false", "clear"])
 
       let mixed = OffscreenWindow(bar([one, done], spy: spy), width: 320, height: 60)
       defer { mixed.close() }
       // Exit, Mark as unread, Delete: neither way would suit all of them.
-      #expect(mixed.controlFrames.count == 3)
-      try mixed.clickControl(at: 2)
+      #expect(mixed.sidebarBarButtons.count == 3)
+      try mixed.clickSidebarBarButton("bulk-delete")
       #expect(spy.calls.last == "confirm one,done")
     }
 
@@ -106,14 +122,15 @@
       let spy = SidebarSpy(state)
       let screen = OffscreenWindow(bar([one, two], spy: spy), width: 320, height: 60)
       defer { screen.close() }
-      try screen.clickControl(at: 3)
+      #expect(try screen.sidebarBarButton("bulk-delete").accessibilityLabel() == "Delete 1")
+      try screen.clickSidebarBarButton("bulk-delete")
       #expect(spy.calls == ["confirm one"])
 
       let everyone = OffscreenWindow(bar([two], spy: spy), width: 320, height: 60)
       defer { everyone.close() }
       // Read state is per viewer, so it still applies to a session someone shared; nothing else.
-      #expect(everyone.controlFrames.count == 2)
-      try everyone.clickControl(at: 1)
+      #expect(everyone.sidebarBarButtons.count == 2)
+      try everyone.clickSidebarBarButton("bulk-mark-unread")
       #expect(spy.calls.suffix(2) == ["unread two true", "exit"])
     }
 
@@ -124,8 +141,7 @@
       let spy = SidebarSpy(state)
       let screen = OffscreenWindow(bar([one, two], spy: spy), width: 320, height: 60)
       defer { screen.close() }
-      #expect(screen.popUps.count == 1)
-      let menu = try screen.openMenu(try #require(screen.popUps.first))
+      let menu = try screen.openMenu(try screen.sidebarBarButton("bulk-move-to-project"))
       #expect(menu.titles == ["Work", "Remove from project"])
       try screen.choose("Work", in: menu)
       #expect(spy.calls == ["move many one,two p", "exit"])
@@ -140,7 +156,7 @@
       let none = SidebarActions(sessions: SessionListActions())
       let screen = OffscreenWindow(bar([], spy: spy, actions: none), width: 320, height: 60)
       defer { screen.close() }
-      #expect(screen.controlFrames.count == 1)
+      #expect(screen.sidebarBarButtons.count == 1)
     }
 
     @Test("a shift click checks the range from the last row; a plain click toggles one")
@@ -167,9 +183,9 @@
       #expect(!bulk.isActive && bulk.ids.isEmpty)
     }
 
-    private func undo(_ kind: UndoBanner.Kind, note: String? = nil, spy: SidebarSpy) -> some View {
+    private func undo(_ kind: UndoBanner.Kind, note: String? = nil, spy: SidebarSpy) -> NSView {
       UndoBar(banner: UndoBanner(id: "u", kind: kind, note: note), actions: spy.actions)
-        .frame(width: 320, height: 90)
+        .bar.makeView()
     }
 
     @Test("the undo bar offers Undo, Dismiss, and View archived after an archive")
@@ -178,9 +194,10 @@
       let screen = OffscreenWindow(
         undo(.archived(count: 1), note: "Keeps the worktree", spy: spy), width: 320, height: 90)
       defer { screen.close() }
-      try screen.clickControl(at: 0)
-      try screen.clickControl(at: 1)
-      try screen.clickControl(at: 2)
+      #expect(try screen.shows("Keeps the worktree"))
+      try screen.clickSidebarBarButton("undo-view-archived")
+      try screen.clickSidebarBarButton("undo-action")
+      try screen.clickSidebarBarButton("undo-dismiss")
       #expect(spy.calls == ["view archived", "undo u", "dismiss undo"])
       spy.calls = []
       // Undo keeps the system's shortcut while the bar is up.
@@ -193,26 +210,29 @@
       let spy = SidebarSpy(SidebarFixture.state)
       let screen = OffscreenWindow(undo(.pinned, spy: spy), width: 320, height: 90)
       defer { screen.close() }
-      #expect(screen.controlFrames.count == 2)
-      try screen.clickControl(at: 0)
+      #expect(screen.sidebarBarButtons.count == 2)
+      try screen.clickSidebarBarButton("undo-action")
       #expect(spy.calls == ["undo u"])
       let none = OffscreenWindow(
         UndoBar(
           banner: UndoBanner(id: "u", kind: .archived(count: 2)),
-          actions: SidebarActions(sessions: SessionListActions())),
+          actions: SidebarActions(sessions: SessionListActions())
+        ).bar.makeView(),
         width: 320, height: 90)
       defer { none.close() }
-      #expect(none.controlFrames.isEmpty)
+      #expect(none.sidebarBarButtons.isEmpty)
     }
 
-    private func sidebar(account: SignedInAccount?, spy: SidebarSpy) -> OffscreenWindow<AnyView> {
+    private func sidebar(account: SignedInAccount?, spy: SidebarSpy) -> OffscreenWindow<NSView> {
       spy.state.account = account
-      return OffscreenWindow(AnyView(SidebarHarness(spy: spy)), width: 300, height: 600)
+      return OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 600)
     }
 
     /// How far the list's rows stay clear of the sidebar's foot.
-    private func listBottomInset(_ screen: OffscreenWindow<AnyView>) throws -> CGFloat {
-      try #require(screen.list?.enclosingScrollView).contentInsets.bottom
+    private func listBottomInset(_ screen: OffscreenWindow<NSView>) throws -> CGFloat {
+      let scroll = try #require(screen.list?.enclosingScrollView)
+      let clip = scroll.contentView
+      return clip.convert(clip.bounds, to: nil).minY + scroll.contentInsets.bottom
     }
 
     @Test("the account sits at the sidebar's foot across its width, and its menu signs out")

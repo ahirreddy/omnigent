@@ -1,9 +1,14 @@
 #if os(iOS)
   import OmnigentPlatform
-  import SwiftUI
   import UIKit
 
-  /// The history action or progress at the top of a collection transcript.
+  extension TranscriptTableHeader {
+    var usesNativeCollectionHeader: Bool {
+      usesNativeHistoryCell || (isCLI && plan != nil && superseded == nil && empty == nil)
+    }
+  }
+
+  /// The history action, progress and inline CLI plan at the top of a collection transcript.
   final class TranscriptCollectionHistoryView: UIView, TranscriptCollectionRowView {
     private typealias History = TranscriptTableHeader.History
     private var hydration: TranscriptCollectionLoadingCaption?
@@ -12,6 +17,8 @@
     private var history = History.none
     private var styleSerial = -1
     private var height: CGFloat = 0
+    private var plan: MobilePlanCardView?
+    var sizeChanged: ((TranscriptCollectionHistoryView) -> Void)?
     private(set) var shown: TranscriptTableShown?
     var kind: TranscriptTableCellKind? { .native(.header) }
     var rowView: UIView { self }
@@ -66,28 +73,82 @@
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
+      guard case .header(let header) = row.content, header.usesNativeCollectionHeader else {
+        return
+      }
       let next = TranscriptTableShown(id: row.id, version: version, width: width)
-      guard next != shown || styleSerial != style.serial,
-        case .header(let header) = row.content, header.usesNativeHistoryCell
-      else { return }
+      let expanded = header.plan.map {
+        style.disclosures.madeChoice(PlanCard.disclosureKey($0)) ?? false
+      }
+      guard next != shown || styleSerial != style.serial || expanded != plan?.expanded else {
+        return
+      }
       shown = next
       styleSerial = style.serial
       setHistory(header.history)
       height = TranscriptTableHeaderView.topPadding(isCLI: header.isCLI, hasHinge: style.hasHinge)
-      let hydrating = header.empty != nil
-      if !hydrating {
+      if header.plan == nil {
+        plan?.removeFromSuperview()
+        plan = nil
+      }
+      if header.empty == nil {
         hydration?.removeFromSuperview()
-        guard history != .none else { return }
+        guard history != .none || header.plan != nil else { return }
       }
       let available = header.isCLI ? max(0, width) : style.metrics(width: width).columnWidth
       let category =
-        style.environment.values.map { UIContentSizeCategory($0.dynamicTypeSize) }
+        style.environment.values.map { $0.dynamicTypeSize.category }
         ?? traitCollection.preferredContentSizeCategory
       let traits = UITraitCollection(preferredContentSizeCategory: category)
-      if hydrating {
+      if header.empty != nil {
         showHydration(width: width, available: available, traits: traits)
         return
       }
+      if history != .none {
+        showHistory(width: width, available: available, traits: traits, isCLI: header.isCLI)
+      }
+      if let section = header.plan, let expanded {
+        showPlan(section, expanded: expanded, at: height, width: width, traits: traits)
+      }
+    }
+
+    private func showPlan(
+      _ section: EventSection, expanded: Bool, at top: CGFloat, width: CGFloat,
+      traits: UITraitCollection
+    ) {
+      let card = plan ?? MobilePlanCardView(frame: .zero)
+      if plan == nil {
+        plan = card
+        addSubview(card)
+      }
+      let values = style.environment.unobservedValues ?? NativeViewContext()
+      let key = PlanCard.disclosureKey(section)
+      card.update(section, expanded: expanded, environment: values) { [weak self, weak card] open in
+        guard let self, let card, self.plan === card,
+          self.style.environment.unobservedValues?.isEnabled != false
+        else { return }
+        self.style.disclosures.choice(key).isExpanded = open
+        self.style.disclosures.changed()
+        self.showPlan(section, expanded: open, at: top, width: width, traits: traits)
+        self.sizeChanged?(self)
+      }
+      let points =
+        style.cli?.text.points
+        ?? UIFontMetrics(forTextStyle: .body).scaledValue(
+          for: CGFloat(values.transcriptAppearance.fontSize), compatibleWith: traits)
+      let column = TranscriptTableCLIColumn(
+        rowWidth: width, points: points, layoutWidth: style.layoutWidth,
+        maxWidth: style.maxWidth, scale: style.scale, hasHinge: style.hasHinge)
+      let left =
+        style.layoutDirection == .rightToLeft
+        ? width - column.leading - column.width : column.leading
+      card.frame = CGRect(origin: CGPoint(x: left, y: top), size: card.size(at: column.width))
+      height = card.frame.maxY + TranscriptTableHeaderView.rowGap(isCLI: true)
+    }
+
+    private func showHistory(
+      width: CGFloat, available: CGFloat, traits: UITraitCollection, isCLI: Bool
+    ) {
       let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)
       let view: UIView
       let size: CGSize
@@ -111,14 +172,16 @@
       if view.superview == nil { addSubview(view) }
       view.frame = CGRect(
         x: floor((width - size.width) / 2), y: height, width: size.width, height: ceil(size.height))
-      height = view.frame.maxY + TranscriptTableHeaderView.rowGap(isCLI: header.isCLI)
+      height = view.frame.maxY + TranscriptTableHeaderView.rowGap(isCLI: isCLI)
       updateAnimation()
     }
 
     private func showHydration(width: CGFloat, available: CGFloat, traits: UITraitCollection) {
-      let caption = hydration ?? TranscriptCollectionLoadingCaption()
+      let category = traits.preferredContentSizeCategory
+      let caption = hydration ?? TranscriptCollectionLoadingCaption(category: category)
       hydration = caption
-      let size = caption.arrange(width: available, traits: traits)
+      caption.category = category
+      let size = caption.contentSizeThatFits(width: available).height
       if caption.superview == nil { addSubview(caption) }
       caption.frame = CGRect(
         x: floor((width - available) / 2), y: height + EmptyTranscriptView.loadingPadding,

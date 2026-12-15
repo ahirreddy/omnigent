@@ -1,12 +1,12 @@
 import AppKit
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
 import OmnigentViewTextReading
 import OmnigentWorkspaceUI
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -22,7 +22,7 @@ struct CanvasScreenTests {
   }
 
   private struct OpenPage {
-    let screen: OffscreenWindow<CanvasAdapter>
+    let screen: OffscreenWindow<NSView>
     let calls: Calls
     let connection: ConnectionStore
   }
@@ -40,7 +40,7 @@ struct CanvasScreenTests {
     let adapter = CanvasAdapter(
       connection: connection, open: { calls.opened.append($0) },
       newSession: { _ in calls.newSessions += 1 })
-    let screen = OffscreenWindow(adapter, width: 1000, height: 700)
+    let screen = OffscreenWindow(adapter.makeView(in: .init()), width: 1000, height: 700)
     return OpenPage(screen: screen, calls: calls, connection: connection)
   }
 
@@ -156,7 +156,8 @@ struct CanvasScreenTests {
     final class Opened { var ids: [String] = [] }
     let opened = Opened()
     let screen = OffscreenWindow(
-      AgentTreePanelHost(conversation: store, open: { opened.ids.append($0) }), width: 400,
+      AgentTreePanelHost(conversation: store, open: { opened.ids.append($0) }).makeView(
+        in: .init()), width: 400,
       height: 400)
     defer { screen.close() }
     try await settle(screen, until: "the read to end") { store.tools.agentTreeError != nil }

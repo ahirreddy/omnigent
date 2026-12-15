@@ -4,7 +4,6 @@ import OmnigentServices
 import OmnigentStores
 import OmnigentUIComponents
 import OmnigentWorkspaceUI
-import SwiftUI
 
 /// The Pull Requests tab's detail, choices and actions over ``SessionPanelStore``: the open PR
 /// read live from the session's host, its files as a stacked diff, and the web panel's changes
@@ -41,11 +40,12 @@ enum PullRequestPanelSlots {
   ///   - sandbox: The session's managed sandbox, for the offline wording.
   ///   - openCommitInTab: Opens a commit in its own native tab when the window supports it.
   ///   - openStackMember: Opens a related PR in the current session.
+  ///   - context: The presentation context for the tab’s native controls.
   /// - Returns: The extras.
   static func extras(
     _ panel: SessionPanelStore, canEdit: Bool, sandbox: PullRequestSandbox = .awake,
     openCommitInTab: (@MainActor (String) -> Void)? = nil,
-    openStackMember: (@MainActor (String) -> Void)? = nil
+    openStackMember: (@MainActor (String) -> Void)? = nil, in context: NativeViewContext = .init()
   ) -> PullRequestPanelExtras {
     var extras = PullRequestPanelExtras()
     extras.detail = PullRequestDetailAdapter.content(panel, canEdit: canEdit, sandbox: sandbox)
@@ -62,7 +62,8 @@ enum PullRequestPanelSlots {
       extras.changes = PullRequestChangesAdapter.view(
         panel, canEdit: canEdit, openCommitInTab: openCommitInTab)
     }
-    addHostControls(to: &extras, panel: panel, canEdit: canEdit, openStackMember: openStackMember)
+    addHostControls(
+      to: &extras, panel: panel, canEdit: canEdit, openStackMember: openStackMember, in: context)
     extras.opensChanges = panel.opensChangesTab
     extras.labelChoices = choices(panel.repositoryLabels) {
       $0.labels.map(PullRequestDetailAdapter.label)
@@ -115,19 +116,19 @@ enum PullRequestPanelSlots {
 
   private static func addHostControls(
     to extras: inout PullRequestPanelExtras, panel: SessionPanelStore, canEdit: Bool,
-    openStackMember: (@MainActor (String) -> Void)?
+    openStackMember: (@MainActor (String) -> Void)?, in context: NativeViewContext
   ) {
     if panel.offersPullRequestStack || (canEdit && !panel.offeredLifecycleChanges.isEmpty) {
-      extras.lifecycle = AnyView(
-        PullRequestLifecycleMenu(
-          panel: panel, canEdit: canEdit,
-          open: openStackMember ?? { url in Task { await panel.showPullRequest(url) } }))
+      extras.lifecycle = PullRequestLifecycleMenu(
+        panel: panel, canEdit: canEdit,
+        open: openStackMember ?? { url in Task { await panel.showPullRequest(url) } }
+      ).makeView(in: context)
     }
     if panel.usesHostPullRequests {
-      extras.discovery = AnyView(
-        PullRequestDiscoveryControl(
-          panel: panel,
-          open: openStackMember ?? { url in Task { await panel.showPullRequest(url) } }))
+      extras.discovery = PullRequestDiscoveryControl(
+        panel: panel,
+        open: openStackMember ?? { url in Task { await panel.showPullRequest(url) } }
+      ).makeView(in: context)
       if canEdit, panel.servesPullRequestMethod("SearchReviewers") {
         extras.searchReviewers = { await panel.searchReviewers($0) }
       }
@@ -140,17 +141,21 @@ enum PullRequestPanelSlots {
         return rows.map { PullRequestMarkdownChoice(insert: $0.insert, title: $0.title) }
       }
     }
+    var environment = context
+    environment.pullRequestMarkdownSearch = extras.markdownSearch
     extras.commentTools = { id in
-      PublishedCommentControl.view(panel, canEdit: canEdit, thread: nil, id: id)
+      PublishedCommentControl.view(panel, canEdit: canEdit, thread: nil, id: id, in: environment)
     }
     if canEdit, panel.offersEnableAutoMerge {
-      extras.autoMerge = AnyView(EnableAutoMergeControl(panel: panel))
+      extras.autoMerge = EnableAutoMergeControl(panel: panel).makeView(in: environment)
     }
     if panel.offersPendingReview || !panel.immediateReviewEvents.isEmpty {
-      extras.pendingReview = AnyView(PendingReviewMenu(panel: panel, canEdit: canEdit))
+      extras.pendingReview = PendingReviewMenu(panel: panel, canEdit: canEdit).makeView(
+        in: environment)
     }
     if panel.replacesDirectMerge {
-      extras.mergeQueue = AnyView(PullRequestMergeQueueControl(panel: panel, canEdit: canEdit))
+      extras.mergeQueue = PullRequestMergeQueueControl(panel: panel, canEdit: canEdit).makeView(
+        in: environment)
     }
   }
 

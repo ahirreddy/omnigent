@@ -145,9 +145,9 @@ class BusyTests(unittest.TestCase):
 
 class VariantTests(unittest.TestCase):
     def test_a_variant_is_a_name_and_its_launch_arguments(self):
-        variant = perf.Variant.parse("textkit=-omnigent:message-text textkit")
+        variant = perf.Variant.parse("textkit=-omnigent:message-text-surface textkit")
         self.assertEqual(variant.name, "textkit")
-        self.assertEqual(variant.args, ["-omnigent:message-text", "textkit"])
+        self.assertEqual(variant.args, ["-omnigent:message-text-surface", "textkit"])
         self.assertEqual(perf.Variant.parse("base=").args, [])
 
     def test_a_variant_needs_a_name_and_an_equals_sign(self):
@@ -201,55 +201,89 @@ class SampleTests(unittest.TestCase):
 class ScrollBenchTests(unittest.TestCase):
     def test_each_run_launches_every_list_in_turn(self):
         self.assertEqual(
-            perf.bench_order(["a", "b"], 2, ["stack", "table"]),
+            perf.bench_order(["a", "b"], 2, ["table+raster", "table+textkit"]),
             [
-                ("a", "stack"),
-                ("a", "table"),
-                ("a", "stack"),
-                ("a", "table"),
-                ("b", "stack"),
-                ("b", "table"),
-                ("b", "stack"),
-                ("b", "table"),
+                ("a", "table+raster"),
+                ("a", "table+textkit"),
+                ("a", "table+raster"),
+                ("a", "table+textkit"),
+                ("b", "table+raster"),
+                ("b", "table+textkit"),
+                ("b", "table+raster"),
+                ("b", "table+textkit"),
             ],
         )
 
-    def test_a_list_is_a_launch_argument_and_the_default_none(self):
-        self.assertEqual(perf.list_args("table"), ["-omnigent:transcript-list", "table"])
+    def test_fresh_state_overrides_the_native_server_window_frame(self):
+        args = perf.FRESH_STATE_ARGS
+        frames = [arg for arg in args if arg.startswith("-NSWindow Frame ")]
+        self.assertEqual(frames, ["-NSWindow Frame OmnigentServerWindow"])
+        self.assertEqual(args[args.index(frames[0]) + 1], "0 0 1440 900 0 0 1440 900 ")
+
+    def test_default_table_keeps_the_apps_settings(self):
+        self.assertEqual(perf.list_args("table"), [])
         self.assertEqual(perf.list_args(None), [])
 
-    def test_a_list_plus_textkit_also_draws_messages_with_textkit(self):
-        self.assertEqual(
-            perf.list_args("table+textkit"),
-            ["-omnigent:transcript-list", "table", "-omnigent:message-text", "textkit"],
-        )
-        with self.assertRaises(ValueError):
-            perf.list_args("table+unknown")
+    def test_rich_chat_surfaces_override_stored_rendering(self):
+        for surface in ("raster", "textkit"):
+            self.assertEqual(
+                perf.list_args(f"table+{surface}"),
+                [
+                    "-omnigent:transcript-style",
+                    "chat",
+                    "-omnigent:chat-output-rendering",
+                    "rich",
+                    "-omnigent:message-text-surface",
+                    surface,
+                ],
+            )
 
-    def test_a_list_plus_hosted_and_fitted_compares_the_swiftui_rows(self):
+    def test_table_extras_select_the_surface_they_apply_to(self):
         self.assertEqual(
-            perf.list_args("table+hosted+fitted"),
+            perf.list_args("table+full+oneworker", "chat"),
             [
-                "-omnigent:transcript-list",
-                "table",
-                "-omnigent:transcript-cells",
-                "hosted",
-                "-omnigent:transcript-hosting",
-                "fitted",
+                *perf.list_args("table+textkit", "chat"),
+                "-omnigent:message-text-viewport",
+                "full",
+                "-omnigent:message-text-prewarm-workers",
+                "1",
             ],
         )
+        self.assertEqual(
+            perf.list_args("table+chromeviews"),
+            [*perf.list_args("table+raster"), "-omnigent:message-text-chrome", "views"],
+        )
+
+    def test_removed_and_incompatible_choices_fail_before_the_bench(self):
+        for preset in (
+            "stack",
+            "table+hosted",
+            "table+fitted",
+            "table+clihosted",
+            "table+unknown",
+        ):
+            with self.subTest(preset=preset), self.assertRaisesRegex(ValueError, "removed"):
+                perf.list_args(preset)
+        for preset in ("table+raster+textkit", "table+raster+full", "table+textkit+chromeviews"):
+            with self.subTest(preset=preset), self.assertRaisesRegex(ValueError, "incompatible"):
+                perf.list_args(preset)
+        with self.assertRaisesRegex(ValueError, "--style chat"):
+            perf.bench_variants(["table+textkit"], [], "cli")
 
     def test_every_list_runs_with_every_variant(self):
         launched = perf.bench_variants(
-            ["stack", "table"], [perf.Variant("base", []), perf.Variant("big", ["-a", "b"])]
+            ["table+raster", "table+textkit"],
+            [perf.Variant("base", []), perf.Variant("big", ["-a", "b"])],
         )
+        raster = perf.list_args("table+raster")
+        textkit = perf.list_args("table+textkit")
         self.assertEqual(
             [(variant.name, variant.args) for variant in launched],
             [
-                ("stack-base", ["-omnigent:transcript-list", "stack"]),
-                ("stack-big", ["-omnigent:transcript-list", "stack", "-a", "b"]),
-                ("table-base", ["-omnigent:transcript-list", "table"]),
-                ("table-big", ["-omnigent:transcript-list", "table", "-a", "b"]),
+                ("table+raster-base", raster),
+                ("table+raster-big", [*raster, "-a", "b"]),
+                ("table+textkit-base", textkit),
+                ("table+textkit-big", [*textkit, "-a", "b"]),
             ],
         )
         self.assertEqual(perf.bench_variants([], []), [perf.Variant("", [])])

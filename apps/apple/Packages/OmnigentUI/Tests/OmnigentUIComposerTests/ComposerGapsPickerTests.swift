@@ -2,8 +2,9 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
+  import Observation
   import PhotosUI
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   import UniformTypeIdentifiers
 
@@ -39,15 +40,13 @@
     var results: [AttachmentLoading.Result] = []
   }
 
-  private struct PickerHost: View {
-    @Bindable var model: PickerModel
-
-    var body: some View {
-      Color.clear.modifier(
-        ComposerAttachmentPickers(
-          isImporting: $model.files, isPickingPhotos: $model.photos,
-          loaded: { model.results.append($0) }))
-    }
+  @MainActor
+  private func pickerHost(_ model: PickerModel) -> NSView {
+    let state = NativeValue.constant(model)
+    return ComposerAttachmentPickers(
+      isImporting: state.files, isPickingPhotos: state.photos,
+      loaded: { model.results.append($0) }
+    ).makeView(in: .init())
   }
 
   @Suite("Composer: pickers", .serialized)
@@ -111,14 +110,15 @@
     @Test("Both composers open without creating an attachment picker", arguments: [false, true])
     func idle(_ cli: Bool) {
       let actions = ComposerActions(send: {})
-      let screen = OffscreenWindow(
-        Group {
-          if cli {
-            CLIComposer(draft: .constant(""), state: ComposerSamples.idle, actions: actions)
-          } else {
-            ComposerView(draft: .constant(""), state: ComposerSamples.idle, actions: actions)
-          }
-        }, width: 700, height: 400)
+      let view =
+        if cli {
+          CLIComposer(draft: .constant(""), state: ComposerSamples.idle, actions: actions)
+            .makeView()
+        } else {
+          ComposerView(draft: .constant(""), state: ComposerSamples.idle, actions: actions)
+            .makeView()
+        }
+      let screen = OffscreenWindow(view, width: 700, height: 400)
       defer { screen.close() }
       #expect(!screen.allViews.contains { $0 is ComposerAttachmentPickerPresenter.Anchor })
       #expect(screen.window.attachedSheet == nil)
@@ -127,7 +127,7 @@
     @Test("The file panel uses its composer's window and leaves a cancelled draft alone")
     func filePanel() async throws {
       let model = PickerModel()
-      let screen = OffscreenWindow(PickerHost(model: model), width: 500, height: 400)
+      let screen = OffscreenWindow(pickerHost(model), width: 500, height: 400)
       defer {
         screen.close()
         SystemSideEffects.reset()
@@ -147,7 +147,7 @@
     @Test("A photo sheet accepts multiple images and movies, cancels cleanly and can reopen")
     func photoSelection() async throws {
       let model = PickerModel()
-      let screen = OffscreenWindow(PickerHost(model: model), width: 700, height: 480)
+      let screen = OffscreenWindow(pickerHost(model), width: 700, height: 480)
       defer { screen.close() }
       func open() async throws -> PHPickerViewController {
         model.photos = true

@@ -1,85 +1,129 @@
-import SwiftUI
+import OmnigentPlatform
 
-/// An Excel workbook or a Parquet file on the data table, as the web's `SpreadsheetPreview`
-/// shows it: a picker of the visible sheets when a workbook has several, each on the CSV table,
-/// and what keeps a sheet or the file from showing.
-struct SpreadsheetView: View {
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+struct SpreadsheetView: WorkspaceScreen {
   let preview: SpreadsheetPreview
-  /// Downloads the whole file, which the messages offer; `nil` hides it.
   let download: (() -> Void)?
-  @State private var selection = 0
-  @Environment(\.horizontalSizeClass) private var sizeClass
 
-  var body: some View {
-    switch preview {
-    case .unreadable(let message):
-      unavailable("Can\u{2019}t Preview File", symbol: "tablecells.badge.ellipsis", message)
-    case .sheets(let sheets) where sheets.isEmpty:
-      unavailable("No Sheets", symbol: "tablecells", "This workbook has no sheets.")
-    case .sheets(let sheets):
-      let shown = sheets[min(max(selection, 0), sheets.count - 1)]
-      VStack(spacing: 0) {
-        if sheets.count > 1 {
-          SheetPicker(sheets: sheets, selection: $selection, compact: sizeClass == .compact)
-          Divider()
-        }
-        if let table = shown.table {
-          // A sheet keeps its own sort and filters only while it is shown, as on the web.
-          DataTableView(table: table).id(shown.id)
-        } else if let message = shown.message {
-          unavailable("Can\u{2019}t Preview Sheet", symbol: "tablecells.badge.ellipsis", message)
-        } else {
-          unavailable("Empty Sheet", symbol: "tablecells", "This sheet is empty.")
-        }
-      }
-    }
+  func makeView() -> NativeView {
+    let pane = SpreadsheetPane(frame: .zero)
+    update(pane)
+    return pane
   }
 
-  private func unavailable(_ title: String, symbol: String, _ message: String) -> some View {
-    ContentUnavailableView {
-      Label(title, systemImage: symbol)
-    } description: {
-      Text(message)
-    } actions: {
-      if let download {
-        Button("Download", systemImage: "arrow.down.circle", action: download)
-          .accessibilityIdentifier("workspace.spreadsheet.download")
-      }
-    }
-    .accessibilityIdentifier("workspace.spreadsheet.message")
+  func update(_ view: NativeView, context: NativeViewContext?) {
+    guard let pane = view as? SpreadsheetPane else { return }
+    pane.bind(context) { [weak pane] in pane?.show(preview, download: download) }
   }
 }
 
-/// The workbook's sheets: a segmented control while they fit, else a pop-up menu, as a phone's
-/// narrow bar always uses.
-private struct SheetPicker: View {
-  let sheets: [SpreadsheetSheet]
-  @Binding var selection: Int
-  let compact: Bool
+private final class SpreadsheetPane: WorkspaceSurface {
+  private let segments = WorkspaceSegments(label: "Sheet", id: "workspace.spreadsheet.sheets")
+  private let picker = WorkspaceMenuButton()
+  private let status = WorkspaceStatus(frame: .zero)
+  private var grid: DataTablePane?
+  private var selection = 0
+  private var sheets: [SpreadsheetSheet] = []
+  private var download: (() -> Void)?
 
-  /// The most sheets a segmented control holds before it turns into a menu.
-  private static let segmentLimit = 6
-
-  var body: some View {
-    HStack {
-      if compact || sheets.count > Self.segmentLimit {
-        picker.pickerStyle(.menu).fixedSize()
-        Spacer(minLength: 0)
-      } else {
-        picker.pickerStyle(.segmented).labelsHidden().fixedSize()
-        Spacer(minLength: 0)
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    picker.identify("workspace.spreadsheet.sheets")
+    status.identify("workspace.spreadsheet.message")
+    segments.choose = { [weak self] in self?.select($0) }
+    picker.commands = { [weak self] in
+      guard let self else { return [] }
+      return sheets.enumerated().map { index, sheet in
+        WorkspaceCommand(title: sheet.name, selected: index == selection) { [weak self] in
+          self?.select(index)
+        }
       }
     }
-    .padding(.horizontal, 10)
-    .padding(.vertical, 6)
-    .accessibilityIdentifier("workspace.spreadsheet.sheets")
   }
 
-  private var picker: some View {
-    Picker("Sheet", selection: $selection) {
-      ForEach(sheets) { sheet in
-        Text(sheet.name).tag(sheet.id)
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+  func show(_ preview: SpreadsheetPreview, download: (() -> Void)?) {
+    self.download = download
+    switch preview {
+    case .unreadable(let message):
+      sheets = []
+      unavailable("Can\u{2019}t Preview File", message)
+    case .sheets(let sheets):
+      self.sheets = sheets
+      if sheets.isEmpty {
+        unavailable("No Sheets", "This workbook has no sheets.", symbol: "tablecells")
+      } else {
+        select(min(selection, sheets.count - 1))
       }
     }
+  }
+
+  private func select(_ index: Int) {
+    guard sheets.indices.contains(index) else { return }
+    if index != selection {
+      grid?.removeFromSuperview()
+      grid = nil
+    }
+    selection = index
+    let sheet = sheets[index]
+    if sheets.count > 1 {
+      if sheets.count <= 6 { segments.show(sheets.map(\.name), selected: selection) }
+      picker.show(sheet.name, symbol: "tablecells", help: "Sheet")
+      picker.isEnabled = context.isEnabled
+      segments.isEnabled = context.isEnabled
+    }
+    if let table = sheet.table {
+      let pane = grid ?? DataTablePane(frame: .zero)
+      grid = pane
+      display(pane, when: true)
+      status.removeFromSuperview()
+      DataTableView(table: table).update(pane, context: context)
+    } else if let message = sheet.message {
+      unavailable("Can\u{2019}t Preview Sheet", message)
+    } else {
+      unavailable("Empty Sheet", "This sheet is empty.", symbol: "tablecells")
+    }
+    requestLayout()
+  }
+
+  private func unavailable(
+    _ title: String, _ detail: String, symbol: String = "tablecells.badge.ellipsis"
+  ) {
+    grid?.removeFromSuperview()
+    grid = nil
+    display(status, when: true)
+    status.use(context)
+    status.show(
+      title, symbol: symbol, detail: detail, button: "Download",
+      buttonID: "workspace.spreadsheet.download", perform: download)
+  }
+
+  override func placeContents() {
+    let available = max(0, bounds.width - 20)
+    #if os(macOS)
+      let compact = false
+    #else
+      let compact = traitCollection.horizontalSizeClass == .compact
+    #endif
+    let menu = compact || sheets.count > 6 || segments.intrinsicContentSize.width > available
+    display(segments, when: sheets.count > 1 && !menu)
+    display(picker, when: sheets.count > 1 && menu)
+    var top: CGFloat = 0
+    if sheets.count > 1 {
+      let selector: NativeView = menu ? picker : segments
+      let size = selector.intrinsicContentSize
+      let height = max(24, size.height)
+      position(selector, leading: 10, top: 6, width: min(available, size.width), height: height)
+      top = height + 12
+    }
+    let content: NativeView = grid ?? status
+    content.place(x: 0, y: top, width: bounds.width, height: bounds.height - top)
   }
 }

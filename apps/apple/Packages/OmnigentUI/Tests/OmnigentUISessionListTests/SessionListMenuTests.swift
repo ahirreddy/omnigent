@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -11,14 +11,14 @@
   @MainActor
   struct SessionListMenuTests {
     private func sidebar(_ state: SidebarViewState = SidebarFixture.state) -> (
-      SidebarSpy, OffscreenWindow<SidebarHarness>
+      SidebarSpy, OffscreenWindow<NSView>
     ) {
       let spy = SidebarSpy(state)
       return (spy, OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 700))
     }
 
     private func choose(
-      _ title: String, row: Int, _ screen: OffscreenWindow<SidebarHarness>
+      _ title: String, row: Int, _ screen: OffscreenWindow<NSView>
     ) throws {
       try screen.choose(title, in: try #require(try screen.menu(ofRow: row)))
     }
@@ -280,7 +280,7 @@
       state.pinLimit = 1
       let spy = SidebarSpy(state)
       let screen = OffscreenWindow(
-        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, true), width: 320,
+        SidebarHarness(spy: spy), width: 320,
         height: 700)
       defer { screen.close() }
       let table = try #require(screen.list as? MacSidebarListView)

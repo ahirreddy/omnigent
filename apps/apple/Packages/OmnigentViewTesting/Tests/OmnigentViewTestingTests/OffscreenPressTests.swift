@@ -1,6 +1,5 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
   import Testing
 
   @testable import OmnigentViewTesting
@@ -27,13 +26,6 @@
     }
   }
 
-  private struct PressRecorderView: NSViewRepresentable {
-    let recorder: PressRecorder
-
-    func makeNSView(context: Context) -> PressRecorder { recorder }
-    func updateNSView(_ view: PressRecorder, context: Context) {}
-  }
-
   @MainActor
   @Suite("Offscreen presses", .serialized)
   struct OffscreenPressTests {
@@ -43,7 +35,7 @@
     func untrackedPress(downDuration: TimeInterval) throws {
       let recorder = PressRecorder()
       recorder.downDuration = downDuration
-      let screen = OffscreenWindow(PressRecorderView(recorder: recorder), width: 200, height: 200)
+      let screen = OffscreenWindow(recorder, width: 200, height: 200)
       defer { screen.close() }
       try screen.click(CGPoint(x: 100, y: 100))
       #expect(recorder.events == ["down", "up"])

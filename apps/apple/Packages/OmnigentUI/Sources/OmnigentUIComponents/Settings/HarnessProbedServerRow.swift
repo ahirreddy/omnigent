@@ -1,90 +1,121 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
 
-/// An MCP server that opens to its tools: its connection status and tool count on the row, and
-/// the tools, or why there are none, inside, as the web's `McpRow`. Opening it probes.
-struct HarnessProbedServerRow: View {
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+/// Only opening a server starts a probe. A refreshed result keeps the disclosure open.
+struct HarnessProbedServerRow: SettingsContent {
   let server: HarnessCatalogState.Server
   let probe: @MainActor (String) -> Void
+  var expanded: NativeValue<Bool> = .local(false)
 
-  @State private var expanded = false
-
-  var body: some View {
-    DisclosureGroup(isExpanded: $expanded) {
-      content
-    } label: {
-      label
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let line = NativeStack(.horizontal, spacing: 8)
+    line.append(contentIcon("server.rack"))
+    let title = server.title + (server.status?.toolCount.map { " · \($0)" } ?? "")
+    line.append(context.settingsCaption(title, detail: server.detail), share: 1)
+    if let status = server.status {
+      let color: NativeColor =
+        switch status.tone {
+        case .connected: .systemGreen
+        case .attention: .systemOrange
+        case .failed: .systemRed
+        }
+      let badge = NativeStack(
+        .horizontal, spacing: 4,
+        views: [
+          contentIcon("circle.fill", size: 8, color: color), context.formDetail(status.label),
+        ])
+      badge.identify("harness-mcp-status")
+      line.append(badge)
     }
-    .onChange(of: expanded) { _, open in
-      if open { probe(server.id) }
+    line.append(
+      ObservedContent(
+        reading: { expanded.value },
+        render: { visible in
+          contentIcon(visible ? "chevron.down" : "chevron.forward", size: 12)
+        }))
+    let toggle = PressableContent(line, label: title, in: context) {
+      expanded.value.toggle()
+      if expanded.value { probe(server.id) }
     }
-    .accessibilityIdentifier("harness-mcp-\(server.id)")
+    toggle.button.identify("harness-mcp-\(server.id)")
+    let body = ObservedContent(
+      reading: { expanded.value },
+      render: { [weak button = toggle.button] visible in
+        #if os(macOS)
+          button?.setAccessibilityValue(visible ? "Expanded" : "Collapsed")
+        #else
+          button?.accessibilityValue = visible ? "Expanded" : "Collapsed"
+        #endif
+        return visible ? tools(in: context) : nil
+      })
+    return NativeStack(spacing: 6, views: [toggle, body])
   }
 
-  private var label: some View {
-    HStack(spacing: Theme.Spacing.medium) {
-      Image(systemName: "server.rack").foregroundStyle(.secondary).accessibilityHidden(true)
-      VStack(alignment: .leading, spacing: 2) {
-        HStack(spacing: Theme.Spacing.extraSmall) {
-          Text(server.title)
-          if let count = server.status?.toolCount {
-            Text("\u{00B7} \(count)").foregroundStyle(.secondary)
-          }
-        }
-        if let detail = server.detail {
-          Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-        }
-      }
-      Spacer(minLength: 0)
-      if let status = server.status {
-        Label {
-          Text(status.label)
-        } icon: {
-          Circle().fill(color(status.tone)).frame(width: 8, height: 8)
-        }
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .accessibilityIdentifier("harness-mcp-status")
-      }
-    }
-    .contentShape(Rectangle())
-  }
-
-  @ViewBuilder private var content: some View {
+  private func tools(in context: NativeViewContext) -> NativeView {
     switch server.probe {
-    case nil, .loading:
-      HStack(spacing: Theme.Spacing.small) {
-        ProgressView().controlSize(.small)
-        Text("Loading tools\u{2026}").foregroundStyle(.secondary)
-      }
-    case .notice(let text):
-      Text(text).foregroundStyle(.secondary)
+    case nil, .loading: return LoadingCaptionView(title: "Loading tools…")
+    case .notice(let text): return context.formDetail(text)
     case .tools(let tools, let truncated):
-      if tools.isEmpty {
-        Text("No tools reported.").foregroundStyle(.secondary)
-      }
-      if truncated {
-        Text("Showing the first 500 tools.").foregroundStyle(.secondary)
-      }
-      ForEach(Array(tools.enumerated()), id: \.offset) { _, tool in
+      let list = NativeStack(spacing: 6, insets: ContentInsets(leading: 18))
+      if tools.isEmpty { list.append(context.formDetail("No tools reported.")) }
+      if truncated { list.append(context.formDetail("Showing the first 500 tools.")) }
+      let font = NativeFont.monospacedSystemFont(
+        ofSize: context.font(.caption1).pointSize, weight: .regular)
+      for tool in tools {
         if let description = tool.description {
-          DisclosureGroup {
-            Text(description).font(.caption).foregroundStyle(.secondary)
-              .textSelection(.enabled)
-          } label: {
-            Text(tool.name).font(.caption.monospaced())
-          }
+          list.append(
+            contentDisclosure(tool.name, expanded: .local(false), in: context) {
+              contentLabel(
+                description, font: context.font(.caption1), color: .secondaryText, selectable: true)
+            })
         } else {
-          Text(tool.name).font(.caption.monospaced())
+          list.append(contentLabel(tool.name, font: font))
         }
       }
+      return list
     }
   }
+}
 
-  private func color(_ tone: HarnessMcpStatus.Tone) -> ThemeColor {
-    switch tone {
-    case .connected: Theme.success
-    case .attention: Theme.warning
-    case .failed: Theme.failure
-    }
+/// A managed server's switch remains visible but cannot be changed.
+final class HarnessMcpSwitchView: NativeSlot {
+  private let control = SettingsToggle(frame: .zero)
+  private let change: @MainActor (Bool) -> Void
+
+  init(
+    server: HarnessCatalogState.Server, current: HarnessMcpSwitch,
+    toggle: (@MainActor (String, Bool) -> Void)?, in context: NativeViewContext
+  ) {
+    change = { toggle?(server.id, $0) }
+    super.init(frame: .zero)
+    content = control
+    control.identify("harness-mcp-switch-\(server.id)")
+    control.describeContent("Enable \(server.title)")
+    control.explain(current.isLocked ? "Managed by your organization" : "Omnigent sessions only")
+    control.isEnabled = context.isEnabled && !current.isLocked && !current.isSaving && toggle != nil
+    #if os(macOS)
+      control.controlSize = .small
+      control.state = current.isOn ? .on : .off
+      control.target = self
+      control.action = #selector(changed)
+    #else
+      control.isOn = current.isOn
+      control.addTarget(self, action: #selector(changed), for: .valueChanged)
+    #endif
+  }
+
+  @objc private func changed() {
+    guard control.isEnabled else { return }
+    #if os(macOS)
+      change(control.state == .on)
+    #else
+      change(control.isOn)
+    #endif
   }
 }

@@ -1,62 +1,56 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
 
-struct ComposerDraftInput: View {
-  @Binding var draft: String
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+struct ComposerDraftInput {
+  @NativeValue var draft: String
   let source: ComposerTokenSource
-  let focus: ComposerEditorFocus.Bindings
+  let focus: NativeValue<Bool>
   let pasted: ComposerPasteReferences
   let state: ComposerViewState
   let actions: ComposerActions
   let keyboard: () -> ComposerKeyboard
-  let placeholder: String
+  let prompts: (full: String, compact: String?)
   let minLines: Int
   let maxLines: Int
   let style: ComposerDraftStyle
-  var expansion: Binding<Bool>?
+  var expansion: NativeValue<Bool>?
+  var pasteProviders: @MainActor ([NSItemProvider]) -> Void
+
   #if os(macOS)
-    @Environment(\.usesAppKitComposer) private var usesAppKitComposer
-  #elseif os(iOS)
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    typealias Editor = MacComposerTextEditor
+  #else
+    typealias Editor = TouchComposerTextEditor
   #endif
 
-  @ViewBuilder var body: some View {
+  func editor() -> Editor {
     #if os(macOS)
-      if usesAppKitComposer {
-        MacComposerTextEditor(
-          text: $draft, source: source, style: style, placeholder: placeholder,
-          minLines: minLines, maxLines: maxLines,
-          focus: focus.binding, expansion: expansion,
-          paste: { pasted.host?.handlePaste(from: $0) == true },
-          shortcut: shortcut
-        )
-        .frame(maxWidth: .infinity)
-      } else {
-        growingInput.focused(focus.framework)
-      }
-    #elseif os(iOS)
-      TouchComposerTextEditor(
-        text: $draft, source: source, style: style, placeholder: placeholder,
-        minLines: minLines, maxLines: maxLines,
-        focus: focus.binding,
-        shortcut: shortcut
-      )
-      .frame(maxWidth: .infinity)
-      .focused(focus.framework)
-      .animation(
-        reduceMotion ? nil : Theme.Motion.feedback,
-        value: reduceMotion || style.cli != nil ? 0 : Theme.lineCount(draft, upTo: maxLines))
+      pasted.pasteOwner = actions.extras.pasteTarget?.owner
+      pasted.retainFiles(state.attachments.map(\.id))
+      return MacComposerTextEditor(
+        text: $draft, source: source, style: style, placeholder: prompts.full,
+        compactPlaceholder: prompts.compact,
+        minLines: minLines, maxLines: maxLines, focus: focus, expansion: expansion,
+        paste: paste, shortcut: shortcut, references: pasted)
     #else
-      growingInput.focused(focus.framework)
+      return TouchComposerTextEditor(
+        text: $draft, source: source, style: style, placeholder: prompts.full,
+        minLines: minLines, maxLines: maxLines, focus: focus, shortcut: shortcut)
     #endif
   }
 
   private func shortcut(
-    _ key: KeyEquivalent, _ modifiers: EventModifiers,
+    _ key: ShortcutKey, _ modifiers: ShortcutModifiers,
     _ atBoundary: Bool, _ undoManager: UndoManager?
-  ) -> KeyPress.Result {
+  ) -> ShortcutResult {
     switch key {
     case .return: keyboard().handleReturn(modifiers)
-    case .tab: keyboard().handleTab(key, modifiers: modifiers)
+    case .tab: keyboard().handleTab(modifiers)
     case .upArrow, .downArrow:
       keyboard().handleArrow(
         key, modifiers: modifiers, atBoundary: atBoundary, editor: pasted)
@@ -65,37 +59,6 @@ struct ComposerDraftInput: View {
       actions.deleteLastMention(
         draft: draft, state: state, modifiers: modifiers, undoManager: undoManager)
     default: .ignored
-    }
-  }
-
-  private var growingInput: some View {
-    GrowingTextEditor(
-      text: draft, style: style, placeholder: placeholder, minLines: minLines, maxLines: maxLines
-    ) {
-      styledInput
-        .accessibilityIdentifier("composer-input")
-        .deletesLastMention(draft: draft, state: state, actions: actions)
-        .shiftTabKey(isActive: focus.binding.wrappedValue) { keyboard().cycleApprovalMode() }
-        .onKeyPress(.return, phases: .down) { keyboard().handleReturn($0.modifiers) }
-        .onKeyPress(keys: ComposerKeyboard.tabKeys, phases: .down) {
-          keyboard().handleTab($0.key, modifiers: $0.modifiers)
-        }
-        .onKeyPress(.escape, phases: .down) { _ in keyboard().handleEscape() }
-    }
-  }
-
-  @ViewBuilder private var styledInput: some View {
-    let color = style.cli?.text.color ?? TintedTextEditor.systemText
-    let editor = TintedTextEditor(text: $draft, source: source, textColor: color) {
-      keyboard().handleArrow($0.key, modifiers: $0.modifiers, atBoundary: $1, editor: pasted)
-    }
-    .font(style.font)
-    .lineSpacing(style.leading)
-    .scrollContentBackground(.hidden)
-    if style.cli != nil {
-      editor.foregroundStyle(color).textEditorStyle(.plain)
-    } else {
-      editor
     }
   }
 }

@@ -1,5 +1,4 @@
 import Foundation
-import SwiftUI
 
 /// A harness's MCP servers, skills and plugins on a host, as its Settings page's tabs list them
 /// (the web's `HarnessCatalog`).
@@ -199,26 +198,5 @@ public struct HarnessMcpSwitch: Equatable, Sendable {
     self.isOn = isOn
     self.isLocked = isLocked
     self.isSaving = isSaving
-  }
-}
-
-/// The trailing switch of an MCP server's row.
-struct HarnessMcpSwitchView: View {
-  let server: HarnessCatalogState.Server
-  let toggle: (@MainActor (String, Bool) -> Void)?
-
-  var body: some View {
-    if let omnigentSwitch = server.omnigentSwitch {
-      Toggle(
-        "Enable \(server.title)",
-        isOn: Binding(get: { omnigentSwitch.isOn }, set: { toggle?(server.id, $0) })
-      )
-      .labelsHidden()
-      .toggleStyle(.switch)
-      .controlSize(.small)
-      .disabled(omnigentSwitch.isLocked || omnigentSwitch.isSaving || toggle == nil)
-      .help(omnigentSwitch.isLocked ? "Managed by your organization" : "Omnigent sessions only")
-      .accessibilityIdentifier("harness-mcp-switch-\(server.id)")
-    }
   }
 }

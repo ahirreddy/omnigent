@@ -206,3 +206,42 @@ nonisolated enum WorkspacePathIsExplicitAttribute: AttributedStringKey {
   typealias Value = Bool
   static let name = "omnigent.workspacePathIsExplicit"
 }
+
+/// A path a message cites, as found in the markdown.
+nonisolated struct CitedPath: Hashable, Sendable {
+  var text: String
+  var explicit: Bool
+}
+
+nonisolated extension MarkdownBlock {
+  /// Every path the blocks cite, in order, without repeats.
+  static func citedPaths(in blocks: [MarkdownBlock]) -> [CitedPath] {
+    var seen = Set<CitedPath>()
+    var result: [CitedPath] = []
+    func add(_ text: AttributedString) {
+      for run in text.runs {
+        guard let cited = run[WorkspacePathAttribute.self] else { continue }
+        let path = CitedPath(
+          text: cited, explicit: run[WorkspacePathIsExplicitAttribute.self] ?? false)
+        if seen.insert(path).inserted { result.append(path) }
+      }
+    }
+    visitInlineText(in: blocks, add)
+    return result
+  }
+
+  /// Visits all rendered inline text in document order, including nested containers and tables.
+  static func visitInlineText(in blocks: [MarkdownBlock], _ visit: (AttributedString) -> Void) {
+    for block in blocks {
+      switch block {
+      case .paragraph(let text), .heading(_, let text): visit(text)
+      case .quote(let inner): visitInlineText(in: inner, visit)
+      case .list(_, _, let items): for item in items { visitInlineText(in: item.blocks, visit) }
+      case .table(let table):
+        for cell in table.header { visit(cell) }
+        for row in table.rows { for cell in row { visit(cell) } }
+      case .code, .rule, .html, .image, .math, .videos: break
+      }
+    }
+  }
+}

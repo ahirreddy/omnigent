@@ -1,8 +1,6 @@
 #if os(macOS)
   import Foundation
   import OmnigentCoreFFI
-  import OmnigentViewTesting
-  import SwiftUI
   import Testing
 
   @testable import OmnigentAppUI
@@ -260,21 +258,18 @@
     }
 
     @Test("A window posts what arrives, and a host going offline")
-    func theModifier() async throws {
+    func mountedWindow() async throws {
       let connection = try await connectedDemo().connection
       let notifications = try #require(connection.notifications)
       let (desktop, issues) = try desktop()
       let url = try #require(connection.supervisedServerURL.flatMap(URL.init(string:)))
-      let screen = OffscreenWindow(
-        Color.clear.desktopAttention(connection, serverURL: url, desktop: desktop), width: 100,
-        height: 100)
-      defer { screen.close() }
-      try await pause(screen)
+      let monitor = DesktopAttentionMonitor(connection, serverURL: { url }, desktop: desktop)
+      defer { monitor.stop() }
       #expect(SupervisionConnections.shared.connection(for: url.absoluteString) === connection)
       #expect(!notifications.isAllowed, "no permission yet")
 
       notifications.notify(notification(.failed))
-      try await settle(screen, until: "the post") { issues.failedPosts == 1 }
+      try await eventually("the post") { issues.failedPosts == 1 }
 
       let online = CreationHost(
         hostId: "h1", name: "Mac", status: "online", sandboxProvider: nil,
@@ -283,7 +278,7 @@
       var offline = online
       offline.status = "offline"
       notifications.offlineHosts.observe([offline])
-      try await settle(screen, until: "the offline post") { issues.failedPosts == 2 }
+      try await eventually("the offline post") { issues.failedPosts == 2 }
       #expect(notifications.offlineHosts.pending.isEmpty)
     }
   }

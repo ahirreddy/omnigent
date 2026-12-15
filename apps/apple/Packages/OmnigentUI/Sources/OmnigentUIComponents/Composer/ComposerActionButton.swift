@@ -1,4 +1,4 @@
-import SwiftUI
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
@@ -39,7 +39,7 @@ final class ComposerActionButton: ComposerPlatformButton {
   required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
   func update(
-    _ next: ComposerActionFace, environment: EnvironmentValues,
+    _ next: ComposerActionFace, environment: NativeViewContext,
     press: @escaping () -> Void, choose: @escaping (ComposerSendIntent) -> Void
   ) {
     self.press = press
@@ -97,13 +97,13 @@ final class ComposerActionButton: ComposerPlatformButton {
         showsSymbol
         ? NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(
           config) : nil
-      contentTintColor = NSColor(Color(style.ink))
+      contentTintColor = style.ink
     #else
       let config = UIImage.SymbolConfiguration(
         pointSize: style.pointSize, weight: face.isStop ? .bold : .semibold)
       setImage(
         showsSymbol ? UIImage(systemName: name, withConfiguration: config) : nil, for: .normal)
-      tintColor = UIColor(Color(style.ink))
+      tintColor = style.ink
     #endif
   }
 
@@ -156,7 +156,7 @@ final class ComposerActionButton: ComposerPlatformButton {
   #if os(macOS)
     override func draw(_ dirtyRect: NSRect) {
       if let faceStyle {
-        NSColor(Color(faceStyle.fill)).setFill()
+        faceStyle.fill.setFill()
         NSBezierPath(
           roundedRect: faceStyle.rect(in: bounds), xRadius: faceStyle.radius,
           yRadius: faceStyle.radius
@@ -204,7 +204,7 @@ final class ComposerActionButton: ComposerPlatformButton {
   #else
     override func draw(_ rect: CGRect) {
       if let faceStyle {
-        UIColor(Color(faceStyle.fill)).setFill()
+        faceStyle.fill.setFill()
         UIBezierPath(roundedRect: faceStyle.rect(in: bounds), cornerRadius: faceStyle.radius)
           .fill()
       }

@@ -1,12 +1,13 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
-  struct MacPullRequestActivityList: NSViewRepresentable {
+  struct MacPullRequestActivityList: NativeControlConfiguration {
     let feed: PullRequestActivityFeed
     func makeCoordinator() -> Coordinator { Coordinator() }
-    func makeNSView(context: Context) -> NSScrollView { context.coordinator.scroll }
-    func updateNSView(_ view: NSScrollView, context: Context) {
+    typealias Control = NSScrollView
+    func makeControl(context: Context) -> NSScrollView { context.coordinator.scroll }
+    func refresh(_ view: NSScrollView, context: Context) {
       context.coordinator.update(feed, environment: context.environment)
     }
 
@@ -14,7 +15,7 @@
       let table = MacPRActivityTable()
       private let clip = MacPRActivityClip()
       private var feed: PullRequestActivityFeed?
-      private var environment = EnvironmentValues()
+      private var environment = NativeViewContext()
       private var style: PullRequestActivityStyle?
       private var ids: [String] = []
       private var insetsPending = false
@@ -49,7 +50,7 @@
         return scroll
       }()
 
-      func update(_ next: PullRequestActivityFeed, environment: EnvironmentValues) {
+      func update(_ next: PullRequestActivityFeed, environment: NativeViewContext) {
         let previous = ids
         let switched = feed?.pullRequestURL != next.pullRequestURL
         let atBottom = switched || table.visibleRect.maxY >= table.bounds.maxY - 2
@@ -129,6 +130,10 @@
           cell = cached
         } else {
           cell = MacPRCommentCell()
+          cell.comment.heightChanged = { [weak self, weak cell] in
+            guard let self, cell?.isDescendant(of: self.table) == true else { return }
+            self.scheduleInsets()
+          }
         }
         recentComments[id] = cell
         recentIDs.removeAll { $0 == id }
@@ -150,16 +155,31 @@
           guard cell.revision != revision || cell.rowID != row.id else { return }
           cell.revision = revision
           cell.rowID = row.id
-          cell.host.rootView = AnyView(
-            feed.hosted(row).fixedSize(horizontal: false, vertical: true).id(row.id).environment(
-              \.self, environment))
+          let card = feed.commentCard(for: row)
+          let revision = revision
+          let render = { [weak self, weak cell] in
+            guard let self, let cell, self.revision == revision, cell.rowID == row.id else {
+              return
+            }
+            cell.comment.display(
+              (row.id, card), feed: feed, style: style, values: self.environment,
+              cellWidth: self.table.tableColumns.first?.width ?? 0)
+          }
+          // Refresh the Markdown renderer after the current block environment update.
+          if cell.comment.readsBlockEnvironment {
+            DispatchQueue.main.async { render() }
+          } else {
+            render()
+          }
         }
       }
 
       func tableViewColumnDidResize(_ notification: Notification) {
         table.enumerateAvailableRowViews { row, _ in
-          (row.view(atColumn: 0) as? MacPREventCell)?.measure(
-            self.table.tableColumns.first?.width ?? 0)
+          let width = self.table.tableColumns.first?.width ?? 0
+          let cell = row.view(atColumn: 0)
+          (cell as? MacPREventCell)?.measure(width)
+          (cell as? MacPRCommentCell)?.comment.measure(width)
         }
       }
     }
@@ -192,7 +212,11 @@
     override func validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?)
       -> Bool
     {
-      if let button = responder as? NSButton, button.isDescendant(of: self) { return true }
+      if let control = responder as? NSView, control is NSButton || control is MessageTextKitView,
+        control.isDescendant(of: self)
+      {
+        return true
+      }
       return super.validateProposedFirstResponder(responder, for: event)
     }
   }
@@ -225,20 +249,6 @@
   final class MacPRCommentCell: NSTableCellView {
     var rowID: String?
     var revision: Int?
-    let host = NSHostingView(rootView: AnyView(EmptyView()))
-    override init(frame: NSRect) {
-      super.init(frame: frame)
-      host.sizingOptions = [.intrinsicContentSize]
-      host.translatesAutoresizingMaskIntoConstraints = false
-      addSubview(host)
-      NSLayoutConstraint.activate([
-        host.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Theme.Spacing.medium),
-        host.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Theme.Spacing.medium),
-        host.topAnchor.constraint(equalTo: topAnchor),
-        host.bottomAnchor.constraint(equalTo: bottomAnchor),
-      ])
-    }
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+    lazy var comment = PullRequestCommentView(in: self)
   }
 #endif

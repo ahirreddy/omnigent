@@ -110,7 +110,6 @@ struct WorkspaceMarkdownTableTests {
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
 
   extension WorkspaceMarkdownTableTests {
     @Test(
@@ -120,12 +119,13 @@ struct WorkspaceMarkdownTableTests {
       let text = "| Name | Status | Team |\n|---|---|---|\n| A | open | blue |"
       let doc = MarkdownEditingDocument(text)
       let block = try #require(doc.blocks.first)
-      let editor = FileEditor(path: "table.md", text: text, lineEnding: .lf) { _, _ in .saved }
-      editor.autosaveDelay = nil
+      let editor = ReviewFixtures.editor(path: "table.md", text: text)
       let screen = OffscreenWindow(
         WorkspaceMarkdownTable(
           document: doc, block: block, editor: editor,
-          renderer: .init(id: "test") { AnyView(Text($0)) }, onSelection: { _ in }, onRemove: {}),
+          renderer: .init(id: "test") { source, _ in WorkspaceLabel(source) },
+          onSelection: { _ in }, onRemove: {}
+        ).makeView(),
         width: 320, height: 170)
       defer { screen.close() }
       screen.settle()
@@ -139,9 +139,10 @@ struct WorkspaceMarkdownTableTests {
       scroll.contentView.scroll(to: .zero)
       scroll.reflectScrolledClipView(scroll.contentView)
       screen.settle()
+      let identifier = "workspace.editor.table.0.0"
       let first = try #require(
-        screen.controlFrames.first { $0.width >= 130 && $0.width < 180 && $0.height >= 25 })
-      try screen.click(.init(x: first.midX, y: first.midY))
+        screen.appKitButtons.first { $0.accessibilityIdentifier() == identifier })
+      try screen.click(first)
       let field = try #require(
         screen.allViews.compactMap { $0 as? NSTextField }.first { $0.isEditable })
       try screen.click(field)

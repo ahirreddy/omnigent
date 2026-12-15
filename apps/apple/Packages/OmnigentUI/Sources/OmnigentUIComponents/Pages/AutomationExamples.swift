@@ -1,4 +1,10 @@
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// One example the Automations guide shows (the web's `EXAMPLES`).
 struct AutomationExample: Hashable, Identifiable {
@@ -37,59 +43,50 @@ struct AutomationExample: Hashable, Identifiable {
 
 /// The guide's examples (web `ExamplesView`): what a few practical automations run and need.
 /// Back returns to the steps; Done closes the guide.
-struct AutomationExamplesView: View {
-  let back: () -> Void
-  let done: () -> Void
-  @Environment(\.layoutWidth) private var layoutWidth
+struct AutomationExamplesView {
+  let back: @MainActor () -> Void
+  let done: @MainActor () -> Void
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
-      Text("Example Automations").font(.title.weight(.semibold))
-        .accessibilityAddTraits(.isHeader)
-      Text("Practical examples of what you can automate.").foregroundStyle(.secondary)
-      ScrollView {
-        let columns = Array(
-          repeating: GridItem(.flexible(), spacing: Theme.Spacing.medium, alignment: .top),
-          count: layoutWidth == .compact ? 1 : 3)
-        LazyVGrid(columns: columns, alignment: .leading, spacing: Theme.Spacing.medium) {
-          ForEach(AutomationExample.all) { card($0) }
-        }
-      }
-      HStack {
-        Button("Back", action: back)
-          .accessibilityIdentifier("automations-examples-back")
-        Spacer()
-        Button("Done", action: done)
-          .buttonStyle(.borderedProminent)
-          .keyboardShortcut(.defaultAction)
-          .accessibilityIdentifier("automations-examples-done")
-      }
-    }
-    .padding(Theme.Spacing.extraLarge)
-    .accessibilityIdentifier("automations-examples")
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let stack = NativeStack(spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.extraLarge))
+    stack.append(context.pageHeading("Example Automations"))
+    stack.append(
+      contentLabel(
+        "Practical examples of what you can automate.",
+        font: context.font(.body), color: .secondaryText))
+    let grid = context.pageGrid(AutomationExample.all, columns: 3) { card($0, in: context) }
+    stack.append(NativeScrollPane(content: grid), share: 1)
+    let bar = NativeStack(.horizontal)
+    bar.append(
+      ContentAction("Back", in: context, action: back).pageButton().named(
+        "automations-examples-back"))
+    bar.appendSpace()
+    bar.append(
+      InspectorFormSheet.action(
+        "Done", id: "automations-examples-done",
+        primary: true, in: context, perform: done))
+    stack.append(bar)
+    return stack.named("automations-examples")
   }
 
-  private func card(_ example: AutomationExample) -> some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      Label(example.title, systemImage: example.systemImage)
-        .font(.headline)
-        .labelStyle(.titleAndIcon)
-      Text(example.summary).font(.callout).foregroundStyle(.secondary)
-      Label(example.schedule, systemImage: "clock").font(.caption).foregroundStyle(.secondary)
-      Text("Prompt").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-      Text(example.prompt)
-        .font(.callout)
-        .textSelection(.enabled)
-        .padding(Theme.Spacing.small)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
-      Text("Needs \(example.needs).").font(.caption).foregroundStyle(.secondary)
-    }
-    .padding(Theme.Spacing.medium)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
-    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.separator))
-    .accessibilityElement(children: .combine)
-    .accessibilityIdentifier("automations-example-\(example.id)")
+  private func card(_ example: AutomationExample, in context: NativeViewContext) -> NativeView {
+    let body = NativeStack(spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium))
+    body.backdrop = AutomationStyle.card(in: context)
+    let name = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+    name.append(contentIcon(example.systemImage, color: context.controlAccent))
+    name.append(context.formHeading(example.title), share: 1)
+    body.append(name)
+    body.append(contentLabel(example.summary, font: context.font(.callout), color: .secondaryText))
+    body.append(contentCaption(example.schedule, symbol: "clock", in: context))
+    body.append(
+      contentLabel(
+        "Prompt", font: context.font(.caption1, weight: .semibold), color: .secondaryText))
+    let text = NativeStack(
+      insets: .init(Theme.Spacing.small),
+      views: [reviewText(example.prompt, font: context.font(.callout))])
+    text.backdrop = ThemeBackdrop(.card(tint: .hover), in: context, radius: 8)
+    body.append(text)
+    body.append(context.formDetail("Needs \(example.needs)."))
+    return body.named("automations-example-\(example.id)")
   }
 }

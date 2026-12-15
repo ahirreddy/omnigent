@@ -1,34 +1,12 @@
 #if os(macOS)
   import AppKit
-  import Observation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
-
-  /// The transcript's width, which a test changes as a window resize does.
-  @MainActor
-  @Observable
-  private final class TranscriptColumn {
-    var width: CGFloat
-
-    init(width: CGFloat) {
-      self.width = width
-    }
-  }
-
-  private struct ResizingTranscriptHost: View {
-    let conversation: LiveConversation
-    let column: TranscriptColumn
-
-    var body: some View {
-      LiveTranscriptHost(conversation: conversation, actions: ConversationActions())
-        .frame(width: column.width)
-    }
-  }
 
   @Suite("Transcript resizing", .serialized)
   @MainActor
@@ -49,9 +27,11 @@
 
     @Test("A narrower window keeps an earlier reader in the same place in the conversation")
     func readerKeepsPlace() async throws {
-      let column = TranscriptColumn(width: Self.wide)
+      let column = TranscriptPane(width: Self.wide, dock: 0)
       let window = transcriptScreen(
-        ResizingTranscriptHost(conversation: longAnswers(), column: column), width: Self.wide,
+        { context in
+          DockedTranscriptHost(conversation: longAnswers(), pane: column).makeView(in: context)
+        }, width: Self.wide,
         height: 500)
       defer { window.close() }
       try await letTasksRun(window, milliseconds: 200)
@@ -77,9 +57,11 @@
 
     @Test("A narrower window keeps a reader at the latest message at the bottom")
     func followerStaysAtBottom() async throws {
-      let column = TranscriptColumn(width: Self.wide)
+      let column = TranscriptPane(width: Self.wide, dock: 0)
       let window = transcriptScreen(
-        ResizingTranscriptHost(conversation: longAnswers(), column: column), width: Self.wide,
+        { context in
+          DockedTranscriptHost(conversation: longAnswers(), pane: column).makeView(in: context)
+        }, width: Self.wide,
         height: 500)
       defer { window.close() }
       try await letTasksRun(window, milliseconds: 200)

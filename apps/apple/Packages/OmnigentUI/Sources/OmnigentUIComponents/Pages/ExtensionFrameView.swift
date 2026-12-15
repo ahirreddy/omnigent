@@ -1,5 +1,5 @@
 public import Foundation
-import SwiftUI
+import OmnigentPlatform
 import WebKit
 
 /// The relay between an extension page's frame and its host: the host page reports the frame
@@ -84,6 +84,7 @@ struct ExtensionFrameView {
   let title: String
   let channel: ExtensionFrameChannel
 
+  typealias Coordinator = ExtensionFrameCoordinator
   func makeCoordinator() -> ExtensionFrameCoordinator {
     ExtensionFrameCoordinator(channel: channel)
   }
@@ -118,18 +119,20 @@ struct ExtensionFrameView {
 }
 
 #if os(macOS)
-  extension ExtensionFrameView: NSViewRepresentable {
-    func makeNSView(context: Context) -> WKWebView { makeWebView(context.coordinator) }
-    func updateNSView(_ view: WKWebView, context: Context) {}
-    static func dismantleNSView(_ view: WKWebView, coordinator: ExtensionFrameCoordinator) {
+  extension ExtensionFrameView: NativeControlConfiguration {
+    typealias Control = WKWebView
+    func makeControl(context: Context) -> WKWebView { makeWebView(context.coordinator) }
+    func refresh(_ view: WKWebView, context: Context) {}
+    static func releaseControl(_ view: WKWebView, coordinator: ExtensionFrameCoordinator) {
       dismantle(view)
     }
   }
 #else
-  extension ExtensionFrameView: UIViewRepresentable {
-    func makeUIView(context: Context) -> WKWebView { makeWebView(context.coordinator) }
-    func updateUIView(_ view: WKWebView, context: Context) {}
-    static func dismantleUIView(_ view: WKWebView, coordinator: ExtensionFrameCoordinator) {
+  extension ExtensionFrameView: NativeControlConfiguration {
+    typealias Control = WKWebView
+    func makeControl(context: Context) -> WKWebView { makeWebView(context.coordinator) }
+    func refresh(_ view: WKWebView, context: Context) {}
+    static func releaseControl(_ view: WKWebView, coordinator: ExtensionFrameCoordinator) {
       dismantle(view)
     }
   }

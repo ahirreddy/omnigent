@@ -5,7 +5,7 @@ import Testing
 
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 #endif
 
 @Suite("Message actions")
@@ -20,21 +20,7 @@ struct MessageActionRowTests {
   }
 
   #if os(macOS)
-    private struct PendingActions: View {
-      let row: Row
-      let width: CGFloat
-      let revealed: Bool
-      @FocusState private var focused: Bool
-
-      var body: some View {
-        MessageActionRow(row: row, actions: ConversationActions(), focus: $focused)
-          .environment(\.messageActionsRevealed, revealed)
-          .frame(width: width)
-          .fixedSize(horizontal: false, vertical: true)
-      }
-    }
-
-    @Test("both transcript styles host unread prompts and reuse text cells for read prompts")
+    @Test("only chat cells providing a pending caption accept unread prompts")
     func unreadCellSelection() {
       var row = Row(id: "prompt", role: .user, text: "Follow up")
       for pending in [true, false] {
@@ -45,6 +31,9 @@ struct MessageActionRowTests {
         let cli = TranscriptTableRow(
           .block(CLIBlockEntry(block: .segment(segment), decorations: [:])))
         #expect((TranscriptTableTextMessage.make(chat, ramp: TypeRamp(body: 14)) == nil) == pending)
+        #expect(
+          TranscriptTableTextMessage.make(chat, ramp: TypeRamp(body: 14), awaitingPrompts: true)
+            != nil)
         #expect(
           (TranscriptTableCLIText.make(
             cli, rendering: .styled, palette: .fallback, expansions: CLIWorkExpansions()) == nil)
@@ -57,8 +46,9 @@ struct MessageActionRowTests {
       var row = Row(id: "pending", role: .user, text: "Follow up")
       row.awaitingAgentSince = Date()
       func height(_ width: CGFloat, revealed: Bool) -> CGFloat {
-        NSHostingView(rootView: PendingActions(row: row, width: width, revealed: revealed))
-          .fittingSize.height
+        MessageActionRow(row: row, actions: ConversationActions(), focus: .constant(false))
+          .makeView(in: NativeViewContext().setting(\.messageActionsRevealed, revealed))
+          .contentSizeThatFits(width: width).height
       }
       let narrow = height(144, revealed: true)
       let wide = height(450, revealed: true)

@@ -1,21 +1,42 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
 
-extension EnvironmentValues {
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+extension NativeViewContext {
   /// A tab host places the shown conversation's toolbar items itself (``KeptAliveTabs``), so
   /// switching between conversations updates the same items instead of replacing them.
-  @Entry var hostsConversationToolbar = false
+  var hostsConversationToolbar: Bool {
+    get { self[HostsConversationToolbarOption.self] }
+    set { self[HostsConversationToolbarOption.self] = newValue }
+  }
+
+  private enum HostsConversationToolbarOption: NativeContextKey {
+    static let defaultValue: Bool = false
+  }
 }
 
-extension EnvironmentValues {
+extension NativeViewContext {
   /// The session's chat tab in the titlebar's strip carries the Chat / Terminal switch, as on
   /// a Mac; elsewhere the switch leads the toolbar's trailing items.
-  @Entry var tabCarriesViewSwitch: Bool = {
-    #if os(macOS)
-      return true
-    #else
-      return false
-    #endif
-  }()
+  var tabCarriesViewSwitch: Bool {
+    get { self[TabCarriesViewSwitchOption.self] }
+    set { self[TabCarriesViewSwitchOption.self] = newValue }
+  }
+
+  private enum TabCarriesViewSwitchOption: NativeContextKey {
+    static let defaultValue: Bool = {
+      #if os(macOS)
+        return true
+      #else
+        return false
+      #endif
+    }()
+  }
 }
 
 /// The conversation's toolbar items and what they act on: Agent info, the session menu, Share
@@ -31,21 +52,22 @@ final class ConversationToolbarItems {
   let harnessMenus: SessionHarnessMenus?
   /// The session's chat tab carries the Chat / Terminal switch, so the toolbar has none.
   let tabCarriesViewSwitch: Bool
-  let mode: Binding<SessionViewMode>
-  let showsInspector: Binding<Bool>
-  let dockedOverview: Binding<Bool>?
-  let showsInfo: Binding<Bool>
-  let showShare: () -> Void
-  let titleMenu: AnyView
+  let mode: NativeValue<SessionViewMode>
+  let showsInspector: NativeValue<Bool>
+  let dockedOverview: NativeValue<Bool>?
+  let showsInfo: NativeValue<Bool>
+  let showShare: @MainActor () -> Void
+  let titleMenu: @MainActor () -> [TabMenuEntry]
 
   // Reducing toolbar preferences through restored tabs should pass just one reference per frame.
   init(
     state: ConversationViewState, extras: ConversationExtras, offersTerminal: Bool,
     tabsInTitlebar: Bool, isRegular: Bool, hasHinge: Bool = false,
     usesVerticalSessionToolbar: Bool = false, harnessMenus: SessionHarnessMenus? = nil,
-    tabCarriesViewSwitch: Bool = false, mode: Binding<SessionViewMode>,
-    showsInspector: Binding<Bool>, dockedOverview: Binding<Bool>? = nil,
-    showsInfo: Binding<Bool>, showShare: @escaping () -> Void, titleMenu: AnyView
+    tabCarriesViewSwitch: Bool = false, mode: NativeValue<SessionViewMode>,
+    showsInspector: NativeValue<Bool>, dockedOverview: NativeValue<Bool>? = nil,
+    showsInfo: NativeValue<Bool>, showShare: @escaping @MainActor () -> Void,
+    titleMenu: @escaping @MainActor () -> [TabMenuEntry]
   ) {
     self.state = state
     self.extras = extras
@@ -80,238 +102,249 @@ final class ConversationToolbarItems {
   }
 }
 
-/// The shown conversation's toolbar items, for the tab host to place.
-struct ConversationToolbarKey: PreferenceKey {
-  static let defaultValue: ConversationToolbarItems? = nil
+struct ConversationToolbar {
+  let items: ConversationToolbarItems
 
-  static func reduce(
-    value: inout ConversationToolbarItems?, nextValue: () -> ConversationToolbarItems?
-  ) {
-    value = value ?? nextValue()
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let toolbar = ConversationControls(frame: .zero)
+    toolbar.show(items, in: context)
+    return toolbar
+  }
+
+  func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? ConversationControls)?.show(items, in: context)
   }
 }
 
-/// The conversation's toolbar items.
-struct ConversationToolbar: ToolbarContent {
-  let items: ConversationToolbarItems
+/// Keep the sandbox control and any open popover mounted across status changes.
+private final class ConversationControls: NativeSlot {
+  private let line = NativeStack(.horizontal, spacing: 6, alignment: .center)
+  private let infoPopover = PullRequestPopover()
+  private var sandboxView: NativeView?
 
-  var body: some ToolbarContent {
+  func show(_ items: ConversationToolbarItems, in context: NativeViewContext) {
+    content = line
+    var views = [NativeView]()
     #if os(iOS)
       if items.hasHinge {
-        ToolbarItem(placement: .topBarTrailing) { PhoneSessionMenu(items: items) { EmptyView() } }
-        if #available(iOS 27.1, *), items.usesVerticalSessionToolbar {
-          ToolbarItem(placement: .topBarTrailing) {
-            PhoneInspectorToggle(isPresented: items.showsInspector)
-          }
-          .axisBehavior(.verticalPreferred)
-          .visibilityPriority(.low)
-          if let menus = items.harnessMenus {
-            SessionHarnessToolbar(menus: menus, sessionID: items.state.header.id)
-          }
+        if !context.usesPhoneTabMenu {
+          views.append(PhoneSessionMenu(items: items).makeView(in: context))
         }
-      } else {
-        standardItems
+        line.setViews(views)
+        return
       }
+    #endif
+    appendTools(to: &views, for: items, in: context)
+    appendSessionActions(to: &views, for: items, in: context)
+    let panel = ContentAction(
+      "Right panel", symbol: "sidebar.trailing", iconOnly: true, in: context
+    ) {
+      items.showsInspector.value.toggle()
+    }
+    #if os(macOS)
+      panel.keyEquivalent = AppShortcuts.rightPanel.key.input
+      panel.keyEquivalentModifierMask = AppShortcuts.rightPanel.modifiers
+    #endif
+    panel.explain(
+      items.showsInspector.value
+        ? "Hide the right panel (Option-Command-])" : "Show the right panel (Option-Command-])")
+    views.append(panel.named("toggle-inspector"))
+    #if os(macOS)
+      line.spacing = WorkspaceToolbarIcon.gap
+      line.setViews(views.map(WorkspaceToolbarIcon.slot))
     #else
-      standardItems
+      line.setViews(views)
     #endif
   }
 
-  @ToolbarContentBuilder
-  private var standardItems: some ToolbarContent {
-    // The tabs hold the titlebar's middle, so the switch leads the trailing items there; at
-    // compact width it leads the title menu, so the title stays.
+  private func appendTools(
+    to views: inout [NativeView], for items: ConversationToolbarItems, in context: NativeViewContext
+  ) {
+    let state = items.state
     if items.offersTerminal, items.isRegular, !items.tabCarriesViewSwitch {
-      ToolbarItem(placement: items.tabsInTitlebar ? .primaryAction : .principal) {
-        ViewModePicker(mode: items.mode, status: items.state.terminal)
-      }
+      views.append(ViewModePicker(mode: items.mode, status: state.terminal).makeView(in: context))
     }
     if let split = items.terminalSplit {
-      ToolbarItemGroup(placement: .primaryAction) { TerminalSplitToolbarItems(controls: split) }
+      views.append(TerminalSplitToolbarItems(controls: split).makeView(in: context))
     }
-    ToolbarItemGroup(placement: .primaryAction) {
-      let state = items.state
-      let others = Self.otherViewers(state)
-      if items.isRegular, !others.isEmpty { PresenceAvatars(viewers: others) }
-      #if os(macOS)
-        if let sandbox = state.sandbox {
-          SandboxStatusControl(state: sandbox, actions: items.extras.sandbox)
+    let others = ConversationToolbar.otherViewers(state)
+    if items.isRegular, !others.isEmpty {
+      views.append(PresenceAvatars(viewers: others).makeView(in: context))
+    }
+    #if os(macOS)
+      if let sandbox = state.sandbox {
+        let config = SandboxStatusControl(state: sandbox, actions: items.extras.sandbox)
+        if let sandboxView {
+          config.update(sandboxView, in: context)
+        } else {
+          sandboxView = config.makeView(in: context)
         }
-        if let browser = items.browserTarget {
-          BrowserTargetChip(state: browser.state, choose: browser.choose)
+        if let sandboxView { views.append(sandboxView) }
+      } else {
+        sandboxView = nil
+      }
+      if let browser = items.browserTarget {
+        views.append(
+          BrowserTargetChip(state: browser.state, choose: browser.choose).makeView(in: context))
+      }
+    #endif
+  }
+
+  private func appendSessionActions(
+    to views: inout [NativeView], for items: ConversationToolbarItems, in context: NativeViewContext
+  ) {
+    let state = items.state
+    if let info = state.agentInfo, !(info.tools.isEmpty && info.policies.isEmpty) {
+      let button = ContentAction("Agent info", symbol: "info.circle", iconOnly: true, in: context) {
+      }
+      button.invoke = { [weak button, infoPopover] in
+        guard let button else { return }
+        if infoPopover.isShown {
+          infoPopover.close()
+          return
         }
-      #endif
-      if let info = state.agentInfo, !(info.tools.isEmpty && info.policies.isEmpty) {
-        Button("Agent info", systemImage: "info.circle") { items.showsInfo.wrappedValue.toggle() }
-          .popover(isPresented: items.showsInfo) { AgentInfoPopover(info: info) }
-          .help("Agent info")
-          .accessibilityIdentifier("header-agent-info")
+        let body = AgentInfoPopover(info: info).makeView(in: context)
+        let size = CGSize(
+          width: 300, height: min(520, max(100, body.contentSizeThatFits(width: 300).height)))
+        infoPopover.present(body, size: size, from: button, in: context)
       }
-      // The title menu's commands, Move session and Share among them, when the titlebar holds
-      // the tabs.
-      if items.tabsInTitlebar {
-        SessionActionsButton { items.titleMenu }
-      }
-      // At compact width Share lives in the title menu; the top corner is out of thumb reach.
-      if items.extras.share != nil, items.isRegular {
-        Button("Share", systemImage: "person.badge.plus", action: items.showShare)
-          .disabled(state.shareUnavailableReason != nil)
-          .help(state.shareUnavailableReason ?? "Share this session")
-          .accessibilityIdentifier("header-share")
-      }
-      // The web hides its cost chip on narrow screens.
-      if items.isRegular {
+      views.append(button.named("header-agent-info"))
+    }
+    if items.tabsInTitlebar {
+      views.append(SessionActionsButton(actions: items.titleMenu).makeView(in: context))
+    }
+    if items.extras.share != nil, items.isRegular {
+      let share = ContentAction(
+        "Share", symbol: "person.badge.plus", iconOnly: true, in: context, action: items.showShare)
+      share.isEnabled = state.shareUnavailableReason == nil
+      share.explain(state.shareUnavailableReason ?? "Share this session")
+      views.append(share.named("header-share"))
+    }
+    if items.isRegular, context.offersSessionOverview {
+      views.append(
         SessionCostChip(
-          state: state, costs: items.extras.agentCosts, changes: items.extras.overviewChanges,
-          docked: items.dockedOverview)
-      }
-      Button {
-        items.showsInspector.wrappedValue.toggle()
-      } label: {
-        Label("Right panel", systemImage: "sidebar.trailing")
-      }
-      .keyboardShortcut(AppShortcuts.rightPanel)
-      .help(
-        items.showsInspector.wrappedValue
-          ? "Hide the right panel (Option-Command-])" : "Show the right panel (Option-Command-])"
-      )
-      .accessibilityIdentifier("toggle-inspector")
+          state: state, costs: items.extras.agentCosts,
+          changes: items.extras.overviewChanges, docked: items.dockedOverview
+        ).makeView(in: context))
     }
   }
 }
 
 #if os(iOS)
-  extension EnvironmentValues {
-    @Entry var usesPhoneTabMenu = false
-  }
+  extension NativeViewContext {
+    var usesPhoneTabMenu: Bool {
+      get { self[UsesPhoneTabMenuOption.self] }
+      set { self[UsesPhoneTabMenuOption.self] = newValue }
+    }
 
-  enum PhoneTabSessionKey: PreferenceKey {
-    static let defaultValue: ConversationToolbarItems? = nil
-    static func reduce(
-      value: inout ConversationToolbarItems?, nextValue: () -> ConversationToolbarItems?
-    ) {
-      value = value ?? nextValue()
+    private enum UsesPhoneTabMenuOption: NativeContextKey {
+      static let defaultValue: Bool = false
     }
   }
 
-  struct PhoneSessionMenu<WorkspaceActions: View>: View {
+  struct PhoneSessionMenu {
     let items: ConversationToolbarItems?
-    @ViewBuilder var workspaceActions: () -> WorkspaceActions
-    @Environment(\.offersSessionOverview) private var offersOverview
-    @State private var showsOverview = false
 
-    var body: some View {
-      Menu {
-        workspaceActions()
-        if let items { sessionActions(items) }
-      } label: {
-        Label("More", systemImage: "ellipsis")
-      }
-      .menuIndicator(.hidden)
-      .imageScale(.small)
-      .tint(.primary)
-      .accessibilityIdentifier("header-session-menu")
-      .accessibilityValue(Text(items?.state.header.title ?? ""))
-      .popover(isPresented: items?.showsInfo ?? .constant(false)) {
-        if let info = items?.state.agentInfo { AgentInfoPopover(info: info) }
-      }
-      .popover(isPresented: $showsOverview) {
+    func makeView(
+      in context: NativeViewContext, additional: @escaping () -> [TabMenuEntry] = { [] }
+    ) -> NativeView {
+      let menu = contentMenu("More", in: context) {
+        var entries = additional()
         if let items {
-          SessionOverviewView(
-            state: items.state, costs: items.extras.agentCosts,
-            changes: items.extras.overviewChanges
-          ) { showsOverview = false }
+          if !entries.isEmpty { entries.append(.divider) }
+          entries += sessionActions(items, in: context)
         }
+        return entries
       }
+      menu.tintColor = .label
+      menu.accessibilityValue = items?.state.header.title
+      return menu.named("header-session-menu")
     }
 
-    @ViewBuilder private func sessionActions(_ items: ConversationToolbarItems) -> some View {
-      Section {
-        if !items.usesVerticalSessionToolbar {
-          PhoneInspectorToggle(isPresented: items.showsInspector)
-          if let approval = items.harnessMenus?.approval { approval.toolbarButton }
-          if items.mode.wrappedValue == .terminal,
-            let configuration = items.harnessMenus?.configuration
-          {
-            Menu("Agent, model and effort", systemImage: "cpu") { configuration.menuContent }
-          }
-        }
-        items.titleMenu
-      } header: {
-        Text("\(items.state.header.title) · \(SessionStatusLine(items.state).text)")
+    private func toolbarEntries(_ items: ConversationToolbarItems) -> [TabMenuEntry] {
+      var entries: [TabMenuEntry] = []
+      entries.append(PhoneInspectorToggle(isPresented: items.showsInspector).menuEntry)
+      if let approval = items.harnessMenus?.approval {
+        entries.append(
+          .submenu(
+            "Approval mode", approval.toolbarEntries,
+            symbol: approval.modes.selected?.risk.systemImage ?? "shield",
+            identifier: "session-toolbar-approvals"))
       }
-      Section {
-        if let split = items.terminalSplit { TerminalSplitToolbarItems(controls: split) }
-        if items.extras.share != nil, items.state.summary == nil {
-          Button("Share", systemImage: "person.badge.plus", action: items.showShare)
-            .disabled(items.state.shareUnavailableReason != nil)
-        }
-        if let info = items.state.agentInfo, !(info.tools.isEmpty && info.policies.isEmpty) {
-          Button("Agent info", systemImage: "info.circle") { items.showsInfo.wrappedValue = true }
-        }
-        if offersOverview {
-          Button("Session overview", systemImage: "chart.bar") { showsOverview = true }
-        }
+      if items.mode.value == .terminal, let configuration = items.harnessMenus?.configuration {
+        entries.append(
+          .submenu("Agent, model and effort", configuration.menuContent, symbol: "cpu"))
+      }
+      return entries
+    }
+
+    private func sessionActions(_ items: ConversationToolbarItems, in context: NativeViewContext)
+      -> [TabMenuEntry]
+    {
+      let title = "\(items.state.header.title) · \(SessionStatusLine(items.state).text)"
+      var entries: [TabMenuEntry] = [.action(.init(title: title, enabled: false) {})]
+      if !items.usesVerticalSessionToolbar { entries += toolbarEntries(items) }
+      entries += items.titleMenu()
+      entries.append(.divider)
+      if let split = items.terminalSplit { entries += split.phoneMenu }
+      if items.extras.share != nil, items.state.summary == nil {
+        entries.append(
+          .action(
+            .init(
+              title: "Share", symbol: "person.badge.plus",
+              enabled: items.state.shareUnavailableReason == nil, run: items.showShare)))
+      }
+      if let info = items.state.agentInfo, !(info.tools.isEmpty && info.policies.isEmpty) {
+        entries.append(
+          .action(
+            .init(title: "Agent info", symbol: "info.circle") {
+              context.presentSheet("Agent info", size: CGSize(width: 320, height: 440)) { sheet in
+                AgentInfoPopover(info: info).makeView(in: sheet)
+              }
+            }))
+      }
+      if context.offersSessionOverview {
+        entries.append(
+          .action(
+            .init(title: "Session overview", symbol: "chart.bar") {
+              context.presentSheet(
+                "Session overview", size: CGSize(width: 320, height: 440), showsDone: false
+              ) { sheet in
+                SessionOverviewView(
+                  state: items.state, costs: items.extras.agentCosts,
+                  changes: items.extras.overviewChanges, close: { sheet.dismiss() }
+                ).makeView(in: sheet)
+              }
+            }))
       }
       let others = ConversationToolbar.otherViewers(items.state)
       if !others.isEmpty {
-        Section("Also viewing") {
-          ForEach(others) { Text($0.isIdle ? "\($0.name) (idle)" : $0.name) }
+        let viewers: [TabMenuEntry] = others.map { viewer in
+          .action(
+            .init(title: viewer.isIdle ? "\(viewer.name) (idle)" : viewer.name, enabled: false) {})
+        }
+        entries.append(.submenu("Also viewing", viewers, symbol: "person.2"))
+      }
+      return entries
+    }
+  }
+
+  extension TerminalSplitControls {
+    fileprivate var phoneMenu: [TabMenuEntry] {
+      var menu: [TabMenuEntry] = []
+      if !isBusy && !shells.isEmpty {
+        for axis in [TerminalSplitAxis.columns, .rows] {
+          let options: [TabMenuEntry] = shells.enumerated().map { index, shell in
+            .action(.init(title: index == 0 ? "\(shell) (default)" : shell) { split(axis, shell) })
+          }
+          menu.append(.submenu(axis == .columns ? "Split Right" : "Split Down", options))
         }
       }
+      if let focused = panes.state?.focused, focused != .agent {
+        menu.append(
+          .action(.init(title: "Close Pane", symbol: "xmark.rectangle") { close(focused) }))
+      }
+      return menu
     }
   }
 #endif
-
-extension View {
-  /// Shows the conversation's toolbar items, or hands them to the tab host that places them.
-  /// - Parameter items: The items; `nil` shows none (a hidden tab, or a split's other pane).
-  /// - Returns: The view.
-  func conversationToolbar(_ items: ConversationToolbarItems?) -> some View {
-    modifier(ConversationToolbarPlacement(items: items))
-  }
-
-  /// Places the toolbar items of the conversation its content shows, in one place for every
-  /// tab, so switching tabs updates the items instead of removing and adding them.
-  /// - Returns: The view.
-  func hostsConversationToolbar() -> some View {
-    environment(\.hostsConversationToolbar, true)
-      .backgroundPreferenceValue(ConversationToolbarKey.self) { items in
-        Color.clear
-          .toolbar {
-            if let items { ConversationToolbar(items: items) }
-          }
-          .accessibilityHidden(true)
-      }
-  }
-}
-
-private struct ConversationToolbarPlacement: ViewModifier {
-  let items: ConversationToolbarItems?
-  @Environment(\.hostsConversationToolbar) private var isHosted
-
-  #if os(iOS)
-    @Environment(\.usesPhoneTabMenu) private var sharedMenu
-  #endif
-
-  func body(content: Content) -> some View {
-    #if os(iOS)
-      placed(content, items: sharedMenu ? nil : items)
-        .preference(key: PhoneTabSessionKey.self, value: sharedMenu ? items : nil)
-    #else
-      placed(content, items: items)
-    #endif
-  }
-
-  @ViewBuilder private func placed(_ content: Content, items: ConversationToolbarItems?)
-    -> some View
-  {
-    if isHosted {
-      content.preference(key: ConversationToolbarKey.self, value: items)
-    } else {
-      content.toolbar {
-        if let items { ConversationToolbar(items: items) }
-      }
-    }
-  }
-}

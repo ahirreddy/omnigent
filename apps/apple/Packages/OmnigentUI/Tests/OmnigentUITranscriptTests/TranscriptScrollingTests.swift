@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -21,9 +21,11 @@
 
     private func screen(
       _ conversation: LiveConversation, actions: ConversationActions = ConversationActions()
-    ) async throws -> (OffscreenWindow<AnyView>, TranscriptScrollDriver) {
+    ) async throws -> (OffscreenWindow<NSView>, TranscriptScrollDriver) {
       let window = transcriptScreen(
-        LiveTranscriptHost(conversation: conversation, actions: actions), width: Self.width,
+        { context in
+          LiveTranscriptHost(conversation: conversation, actions: actions).makeView(in: context)
+        }, width: Self.width,
         height: Self.height)
       try await letTasksRun(window, milliseconds: 200)
       return (window, TranscriptScrollDriver(screen: window))
@@ -39,7 +41,7 @@
 
     /// The pill shows once the transcript has framed the latest question. The test stops without
     /// it: what follows would only report a click on nothing.
-    private func clickJumpPill(on window: OffscreenWindow<AnyView>) async throws {
+    private func clickJumpPill(on window: OffscreenWindow<NSView>) async throws {
       let viewport = TranscriptScrollDriver(screen: window)
       try #require(
         try await window.waitUntil { try window.shows("Jump to latest") },
@@ -50,7 +52,7 @@
     /// Whether an animated scroll from `start` left it and stopped: the offset has stayed put
     /// for 50 ms, however often it is read.
     private func scrollRests(
-      from start: CGFloat, _ viewport: TranscriptScrollDriver, on window: OffscreenWindow<AnyView>
+      from start: CGFloat, _ viewport: TranscriptScrollDriver, on window: OffscreenWindow<NSView>
     ) async throws -> Bool {
       let clock = ContinuousClock()
       var last = viewport.offset
@@ -68,7 +70,7 @@
     /// Whether a jump from `start` ended at the newest row, with only the list's bottom padding
     /// past it.
     private func jumpReachesEnd(
-      from start: CGFloat, _ viewport: TranscriptScrollDriver, on window: OffscreenWindow<AnyView>
+      from start: CGFloat, _ viewport: TranscriptScrollDriver, on window: OffscreenWindow<NSView>
     ) async throws -> Bool {
       let stopped = try await scrollRests(from: start, viewport, on: window)
       return stopped && viewport.distanceToEnd() <= Theme.Spacing.extraLarge + 1
@@ -76,7 +78,7 @@
 
     /// Whether output that arrived below the reader shows the New output pill; then one more
     /// pass runs, in which a layout that moved the reader would have run.
-    private func newOutputShows(on window: OffscreenWindow<AnyView>) async throws -> Bool {
+    private func newOutputShows(on window: OffscreenWindow<NSView>) async throws -> Bool {
       let shown = try await window.waitUntil { try window.shows("New output") }
       try await letTasksRun(window)
       return shown
@@ -84,7 +86,7 @@
 
     /// Clicks the pill and waits for the jump to come to rest at the newest row.
     private func jumpToLatest(
-      _ viewport: TranscriptScrollDriver, on window: OffscreenWindow<AnyView>
+      _ viewport: TranscriptScrollDriver, on window: OffscreenWindow<NSView>
     ) async throws -> Bool {
       let start = viewport.offset
       try await clickJumpPill(on: window)
@@ -108,10 +110,13 @@
       state.viewerName = "Me"
       let conversation = LiveConversation(state)
       let window = transcriptScreen(
-        LiveTranscriptHost(conversation: conversation, actions: ConversationActions()),
+        { context in
+          LiveTranscriptHost(conversation: conversation, actions: ConversationActions()).makeView(
+            in: context)
+        },
         width: Self.width, height: Self.height)
       defer { window.close() }
-      // The view's task resumes once this test suspends, with SwiftUI's update held back.
+      // The view's task resumes once this test suspends, with the reference update held back.
       let busyLoop = BusyMainRunLoop()
       busyLoop.start()
       try await Task.sleep(for: .milliseconds(200))
@@ -301,7 +306,7 @@
     /// Sends "My new question" from the top of `conversation` and waits to be taken to it.
     private func sendFromTheTop(
       _ conversation: LiveConversation, _ viewport: TranscriptScrollDriver,
-      on window: OffscreenWindow<AnyView>
+      on window: OffscreenWindow<NSView>
     ) async throws {
       viewport.move(to: 0)
       conversation.send(TranscriptFixture.sending("sending-1", "My new question"))

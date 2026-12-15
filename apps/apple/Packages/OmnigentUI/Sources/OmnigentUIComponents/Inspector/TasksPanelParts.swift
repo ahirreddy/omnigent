@@ -1,5 +1,11 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 extension TaskDetailLine {
   struct Words {
@@ -22,148 +28,64 @@ extension TaskDetailLine {
   }
 }
 
-/// A task's statuses, oldest first, after what it waits on and its goal; a line marks each new
-/// attempt.
-struct TaskHistoryView: View {
-  let row: TaskRowState
-  #if os(macOS)
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.legibilityWeight) private var weight
-    @Environment(\.layoutDirection) private var direction
-    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
-  #endif
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      if !row.dependsOn.isEmpty {
-        Text("After \(Text(TaskTimes.names(row.dependsOn)).foregroundStyle(ThemeColor.primary))")
-          .foregroundStyle(Theme.secondary)
-      }
-      // The whole goal, whose start alone is the row's line.
-      if let goal = row.goal {
-        StepDescription(text: goal)
-      }
-      if row.history.isEmpty {
-        Text("Nothing recorded yet.").foregroundStyle(Theme.secondary)
-      } else {
-        #if os(macOS)
-          if direction == .leftToRight, typeSize == .large, weight != .bold, !voiceOver {
-            MacTaskHistoryEvents(entries: row.history)
-          } else {
-            TaskHistoryEventRows(entries: row.history)
-          }
-        #else
-          MobileTaskHistoryEvents(entries: row.history)
-        #endif
-      }
-    }
-    .font(.caption)
-    .padding(Theme.Spacing.medium)
-    .background(.quinary, in: RoundedRectangle(cornerRadius: Theme.Radius.small))
-    .accessibilityElement(children: .contain)
-    .accessibilityLabel("\(row.name) history")
-  }
-
-}
-
-struct TaskHistoryEventRows: View {
-  let entries: [TaskHistoryLine]
-
-  var body: some View {
-    ForEach(entries) { entry in
-      if entry.restarted {
-        HStack(spacing: Theme.Spacing.small) {
-          Rectangle().fill(.separator).frame(height: 1)
-          Text("Restarted").font(.caption2).foregroundStyle(Theme.secondary)
-          Rectangle().fill(.separator).frame(height: 1)
-        }
-      }
-      HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.small) {
-        Circle()
-          .fill(TaskStyle.segment(entry.state))
-          .frame(width: 6, height: 6)
-          .accessibilityHidden(true)
-        Text(
-          "\(Text(entry.label).foregroundStyle(ThemeColor.primary))\(entry.detailSuffix)"
-        )
-        .foregroundStyle(Theme.secondary)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        Text(entry.timeText)
-          .monospacedDigit()
-          .foregroundStyle(Theme.secondary)
-      }
-    }
-  }
-}
-
 /// A workflow step's whole description as Markdown (web `StepDescription`): what it reads, does
 /// and produces, then the details a run needs, at about the size of the history around it.
-struct StepDescription: View {
+struct StepDescription {
   let text: String
-  @Environment(\.transcriptAppearance) private var appearance
 
-  #if os(macOS)
-    private static let size = 11.0
-  #else
-    private static let size = 13.0
-  #endif
+  private func compact(_ context: NativeViewContext) -> NativeViewContext {
+    var reading = context
+    #if os(macOS)
+      reading.typeRamp = TypeRamp(body: 11)
+    #else
+      let traits = UITraitCollection(preferredContentSizeCategory: context.dynamicTypeSize.category)
+      let size = UIFontMetrics(forTextStyle: .body).scaledValue(for: 13, compatibleWith: traits)
+      reading.typeRamp = TypeRamp(body: size, usesCompactLeading: context.hasDeviceHinge)
+    #endif
+    reading.markdownOutputRendering = .rich
+    return reading
+  }
 
-  var body: some View {
-    var compact = appearance
-    compact.chatFontSize = Self.size
-    return MarkdownView(text)
-      .environment(\.transcriptAppearance, compact)
-      .environment(\.markdownOutputRendering, .rich)
-      .foregroundStyle(Theme.secondary)
-      .accessibilityIdentifier("tasks-step-description")
+  func makeView(in context: NativeViewContext) -> NativeLayoutView {
+    let slot = NativeSlot(content: MarkdownView(text).makeView(in: compact(context)))
+    return slot.named("tasks-step-description")
+  }
+
+  func update(_ view: NativeView, in context: NativeViewContext) {
+    guard let content = (view as? NativeSlot)?.content else { return }
+    MarkdownView(text).update(content, in: compact(context))
   }
 }
 
-/// A task's state as a small circle: numbered while it waits, filled once it ends.
-struct TaskGlyph: View {
+struct TaskGlyph {
   let state: TaskState
   let number: Int
 
-  var body: some View {
-    ZStack {
-      switch state {
-      case .running:
-        ProgressView().controlSize(.mini)
-      case .needsInput:
-        Image(systemName: "questionmark.bubble.fill").foregroundStyle(Theme.brandAccent)
-      case .done:
-        Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.success)
-      case .failed:
-        Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.failure)
-      case .stopped:
-        Circle().strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
-          .foregroundStyle(Theme.secondary)
-      case .waiting, .ready:
-        numbered
-          .foregroundStyle(
-            state == .ready ? AnyShapeStyle(ThemeColor.controlTint) : AnyShapeStyle(Theme.secondary)
-          )
-      }
-    }
-    .frame(width: 18, height: 18)
-    .accessibilityHidden(true)
-  }
-
-  /// The task's number in a circle: the system's numbered symbol up to 50, then the digits in a
-  /// ring drawn to match.
-  @ViewBuilder private var numbered: some View {
-    if (0...50).contains(number) {
-      Image(systemName: "\(number).circle").accessibilityHidden(true)
-    } else {
-      Circle()
-        .strokeBorder(.secondary)
-        .overlay {
-          Text("\(number)")
-            .font(.caption2.weight(.medium).monospacedDigit())
-            .minimumScaleFactor(0.5)
-            .padding(2)
-        }
-    }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    if state == .running { return inspectorSpinner(compact: true) }
+    let style = state.glyph(number: number)
+    let tint = style.tint.resolve(in: context)
+    if let symbol = style.symbol { return contentIcon(symbol, size: 18, color: tint) }
+    let text = String(number)
+    let size = max(5, min(10, 21 / CGFloat(text.count)))
+    let label = contentLabel(
+      text,
+      font: .monospacedDigitSystemFont(ofSize: size, weight: .medium), color: tint, lines: 1)
+    let center = NativeStack(alignment: .center)
+    center.appendSpace()
+    center.append(label)
+    center.appendSpace()
+    #if os(macOS)
+      center.wantsLayer = true
+      center.layer?.cornerRadius = 9
+      center.layer?.borderWidth = 1
+      center.layer?.borderColor = tint.cgColor
+    #else
+      center.layer.cornerRadius = 9
+      center.layer.borderWidth = 1
+      center.layer.borderColor = tint.cgColor
+    #endif
+    return SizedContent(center, width: 18, height: 18)
   }
 }
 
@@ -172,22 +94,22 @@ struct TaskGlyph: View {
 nonisolated enum TaskStyle {
   static func segment(_ state: TaskState) -> ThemeColor {
     switch state {
-    case .waiting: .system(Color.primary.opacity(0.1))
+    case .waiting: .primary.opacity(0.1)
     case .ready: ThemeColor.controlTint.opacity(0.25)
     case .running: .controlTint
-    case .stopped: .system(.gray)
-    case .needsInput: .system(.pink)
-    case .done: .system(.green)
-    case .failed: .system(.red)
+    case .stopped: .system(.systemGray)
+    case .needsInput: .system(.systemPink)
+    case .done: .system(.systemGreen)
+    case .failed: .system(.systemRed)
     }
   }
 
   static func tint(_ state: TaskState) -> ThemeColor {
     switch state {
-    case .needsInput: .system(.pink)
+    case .needsInput: .system(.systemPink)
     case .running, .ready: .controlTint
-    case .failed: .system(.red)
-    default: .system(.secondary)
+    case .failed: .system(.systemRed)
+    default: .secondary
     }
   }
 

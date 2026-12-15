@@ -2,14 +2,14 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   import UniformTypeIdentifiers
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
-  /// Edit > Paste, which reaches SwiftUI through the hosting view, and the error it can report.
+  /// Edit > Paste, which reaches the focused text view, and the error it can report.
   @Suite("Composer: the Paste command", .serialized)
   @MainActor
   struct ComposerGapsPasteTests {
@@ -38,12 +38,8 @@
     }
 
     private func pasteFile<Content>(
-      in screen: OffscreenWindow<Content>, editor: NSTextView, appKit: Bool
+      in screen: OffscreenWindow<Content>, editor: NSTextView
     ) async throws {
-      guard appKit else {
-        await paste(screen)
-        return
-      }
       let input = try #require(editor as? MacComposerTextEditor.Input)
       let menu = NSMenu(title: "Edit")
       let item = menu.addItem(
@@ -67,8 +63,8 @@
       #expect(model.draft.isEmpty)
     }
 
-    @Test("Pasting a file at the caret keeps the tray as its owner", arguments: [false, true])
-    func pastedReferences(appKit: Bool) async throws {
+    @Test("Pasting a file at the caret keeps the tray as its owner")
+    func pastedReferences() async throws {
       let folder = FileManager.default.temporaryDirectory.appendingPathComponent(
         UUID().uuidString, isDirectory: true)
       try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -83,23 +79,19 @@
         model.state.attachments.append(DraftAttachment(id: "first", title: name, kind: .file))
         return "first"
       }
-      let screen = OffscreenWindow(
-        ComposerScreen(model: model, actions: actions).environment(\.usesAppKitComposer, appKit))
-      screen.focusEditor()
+      let screen = openComposer(model, actions)
       defer { screen.close() }
       let editor = try #require(screen.window.firstResponder as? NSTextView)
       editor.setSelectedRange(NSRange(location: 3, length: 0))
       let clipboard = SystemSideEffects.pasteboard
       clipboard.clearContents()
       clipboard.setString(file.absoluteString, forType: .fileURL)
-      try await pasteFile(in: screen, editor: editor, appKit: appKit)
+      try await pasteFile(in: screen, editor: editor)
       let expected = "see @sample (2).txt @sample.txt today"
       #expect(try await screen.eventually { model.draft == expected })
       #expect(model.state.attachments.map(\.title) == ["sample (2).txt"])
-      let watcher = try #require(
-        screen.allViews.compactMap { $0 as? ImagePasteWatcher.WatcherView }.first)
       screen.settle()
-      #expect(watcher.isActive)
+      #expect(screen.window.firstResponder === editor)
       func isReference() -> Bool {
         let storage = NSAttributedString(attributedString: editor.attributedString())
         return unsafe storage.attribute(.backgroundColor, at: 5, effectiveRange: nil) != nil
@@ -107,7 +99,7 @@
       #expect(try await screen.eventually { isReference() })
       #expect(
         editor.selectedRange() == NSRange(location: "see @sample (2).txt".utf16.count, length: 0))
-      #expect(watcher.backspace?() == true)
+      editor.deleteBackward(nil)
       #expect(try await screen.eventually { model.draft == "see  @sample.txt today" })
       #expect(model.state.attachments.count == 1)
       editor.undoManager?.undo()
@@ -116,13 +108,13 @@
       model.state.attachments = []
       #expect(try await screen.eventually { !isReference() })
       #expect(model.draft == expected)
-      #expect(watcher.backspace?() == false)
+      editor.setSelectedRange(NSRange(location: "see @sample (2).txt".utf16.count, length: 0))
+      editor.deleteBackward(nil)
+      #expect(try await screen.eventually { model.draft == "see @sample (2).tx @sample.txt today" })
     }
 
-    @Test(
-      "A large paste references its staged file and a refusal keeps the ordinary paste",
-      arguments: [false, true])
-    func pastedTextReference(appKit: Bool) async throws {
+    @Test("A large paste references its staged file and a refusal keeps the ordinary paste")
+    func pastedTextReference() async throws {
       let model = ComposerScreenModel(state: ComposerSamples.idle)
       var actions = log.actions
       actions.extras.pasteTarget = ComposerPasteTarget(owner: model) { name, type, bytes, text in
@@ -131,30 +123,18 @@
         model.state.attachments.append(DraftAttachment(id: "text", title: name, kind: .file))
         return "text"
       }
-      let screen = OffscreenWindow(
-        ComposerScreen(model: model, actions: actions).environment(\.usesAppKitComposer, appKit))
-      screen.focusEditor()
+      let screen = openComposer(model, actions)
       defer { screen.close() }
-      let watcher = try #require(
-        screen.allViews.compactMap { $0 as? ImagePasteWatcher.WatcherView }.first)
       let text = String(repeating: "a", count: 4_000)
-      let editor = try #require(screen.window.firstResponder as? NSTextView)
+      let editor = try #require(screen.window.firstResponder as? MacComposerTextEditor.Input)
       let board = SystemSideEffects.pasteboard
-      if appKit {
-        board.clearContents()
-        #expect(board.setString(text, forType: .string))
-        editor.paste(nil)
-      } else {
-        #expect(watcher.pasteText?(text) == true)
-      }
+      board.clearContents()
+      #expect(board.setString(text, forType: .string))
+      editor.paste(nil)
       #expect(try await screen.eventually { model.draft == "@pasted-text.txt " })
-      if appKit {
-        editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
-        editor.paste(nil)
-        #expect(try await screen.eventually { model.draft == "@pasted-text.txt " + text })
-      } else {
-        #expect(watcher.pasteText?(text) == false)
-      }
+      editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
+      editor.paste(nil)
+      #expect(try await screen.eventually { model.draft == "@pasted-text.txt " + text })
       #expect(model.state.attachments.count == 1)
     }
 
@@ -274,7 +254,7 @@
       DictationStub.count = 0
     }
 
-    private func composer() -> (OffscreenWindow<ComposerScreen>, ComposerActions) {
+    private func composer() -> (OffscreenWindow<NSView>, ComposerActions) {
       let actions = log.actions
       return (openComposer(ComposerScreenModel(state: ComposerViewState()), actions), actions)
     }

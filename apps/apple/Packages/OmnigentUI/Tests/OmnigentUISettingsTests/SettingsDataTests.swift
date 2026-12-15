@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -56,14 +56,13 @@
       #expect(store.dictionaryRepresentation().keys.allSatisfy { !$0.hasPrefix("omnigent:") })
     }
 
-    private func screen() -> OffscreenWindow<some View> {
+    private func screen() -> OffscreenWindow<NSView> {
       let store = store
       return settingsForm(store: store) {
         SettingsDataSection(theme: ThemePreferences(defaults: store))
       }
     }
 
-    // The panels themselves belong to the VM flows; off screen SwiftUI presents none.
     @Test("clicking Export and Import reports no failure")
     func exportAndImport() throws {
       let screen = screen()
@@ -71,24 +70,26 @@
       try screen.clickButton(at: 0)
       try screen.clickButton(at: 1)
       screen.settle(0.3)
+      #expect(SystemSideEffects.record.panelCount == 2)
       #expect(try !screen.shows("Could not"))
     }
 
     @Test("Reset asks first, then puts appearance back on the app's store")
-    func reset() throws {
+    func reset() async throws {
       let key = "omnigent:ui-font-size"
       let saved = UserDefaults.standard.object(forKey: key)
       defer { UserDefaults.standard.set(saved, forKey: key) }
       UserDefaults.standard.set("19", forKey: key)
       let screen = screen()
       defer { screen.close() }
-      SystemSideEffects.answer(alert: .alertSecondButtonReturn)
+      SystemSideEffects.answer(alert: .alertFirstButtonReturn)
       try screen.clickButton(at: 2)
       #expect(SystemSideEffects.record.alertMessages.first == "Reset appearance?")
       #expect(UserDefaults.standard.string(forKey: key) == "19", "declined")
-      SystemSideEffects.answer(alert: .alertFirstButtonReturn)
+      SystemSideEffects.answer(alert: .alertSecondButtonReturn)
       try screen.clickButton(at: 2)
       #expect(UserDefaults.standard.object(forKey: key) == nil)
+      try await screen.letTasksRun()
       #expect(try screen.shows("Appearance reset."))
     }
 
@@ -112,9 +113,11 @@
       let source = PickerVisibilitySource(server: "one") {
         .loaded([PickerVisibilityEntry(name: "codex", title: "Codex", group: .harnesses)])
       }
-      let screen = settingsForm(store: store) {
-        InterfaceAppearanceSections().environment(\.pickerVisibilitySource, source)
-      }
+      var context = NativeViewContext()
+      context.settingsDefaults = store
+      context.pickerVisibilitySource = source
+      let screen = OffscreenWindow(
+        InterfaceAppearanceSections().makeView(in: context), width: 800, height: 1500)
       defer { screen.close() }
       #expect(try screen.shows("Default transcript view"))
       #expect(try screen.shows("Show in agent pickers"))

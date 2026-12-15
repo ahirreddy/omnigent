@@ -1,13 +1,8 @@
 import Observation
+import OmnigentPlatform
 import OmnigentUIComponents
-import SwiftUI
 
-/// A conversation's Chat/Terminal choice, for a key-path binding (`$route.mode`). With tabs,
-/// the window keeps the choice, so it outlasts the chat's view.
-///
-/// A closure binding compares unequal on every update, so each navigation-bar update re-rendered
-/// the conversation, which re-vended its bar items: a loop that held iPhone's main thread for
-/// half a minute when a long session opened.
+/// A chat with tabs remembers its Chat/Terminal choice in the window.
 @Observable
 final class ConversationModeRoute {
   private var stored: SessionViewMode = .chat
@@ -29,11 +24,11 @@ final class ConversationModeRoute {
   /// The screen's binding.
   /// - Parameters:
   ///   - remembered: The window's memory of the choice; `nil` without tabs.
-  ///   - source: This object's `@State` binding, whose `mode` projection compares equal.
+  ///   - source: This object’s binding, whose `mode` projection compares equal.
   /// - Returns: The binding.
   func mode(
-    _ remembered: SessionViewChoice?, _ source: Binding<ConversationModeRoute>
-  ) -> Binding<SessionViewMode> {
+    _ remembered: SessionViewChoice?, _ source: NativeValue<ConversationModeRoute>
+  ) -> NativeValue<SessionViewMode> {
     self.remembered = remembered
     return source.mode
   }
@@ -63,12 +58,12 @@ final class ConversationPanelRoute {
   /// - Parameters:
   ///   - preference: The stored default (Settings).
   ///   - isSheet: The panel is a sheet (compact width), where it starts closed.
-  ///   - source: This object's `@State` binding, whose `isShown` projection compares equal.
+  ///   - source: This object’s binding, whose `isShown` projection compares equal.
   /// - Returns: The binding.
   func isShown(
     default preference: WorkspacePanelDefault, isSheet: Bool,
-    _ source: Binding<ConversationPanelRoute>
-  ) -> Binding<Bool> {
+    _ source: NativeValue<ConversationPanelRoute>
+  ) -> NativeValue<Bool> {
     startsShown(preference.showsPanel(isSheet: isSheet))
     return source.isShown
   }

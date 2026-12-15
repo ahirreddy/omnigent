@@ -2,7 +2,6 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentUIComponents
@@ -46,7 +45,7 @@
     private func palette(
       _ spy: PaletteSpy, findsSessions: Bool = false, searches: Bool = false,
       initialQuery: String = ""
-    ) -> OffscreenWindow<CommandPalette> {
+    ) -> OffscreenWindow<NSView> {
       let search: (@MainActor @Sendable (String, Int) async -> PaletteSearchResults)?
       if searches {
         search = { query, limit in
@@ -64,7 +63,7 @@
       return OffscreenWindow(view, width: 640, height: 520)
     }
 
-    private func field<V: View>(_ screen: OffscreenWindow<V>) throws -> NSTextField {
+    private func field<V>(_ screen: OffscreenWindow<V>) throws -> NSTextField {
       let fields = screen.allViews.compactMap { $0 as? NSTextField }.filter(\.isEditable)
       return try #require(fields.first)
     }
@@ -252,7 +251,7 @@
     /// Whether `condition` comes true while the palette runs, checked about every 40 ms for up to
     /// five seconds. A search answers once typing has paused and the main actor gets to it, which
     /// a busy machine can put off well past the debounce.
-    private func comesTrue<V: View>(_ screen: OffscreenWindow<V>, _ condition: () throws -> Bool)
+    private func comesTrue<V>(_ screen: OffscreenWindow<V>, _ condition: () throws -> Bool)
       async throws -> Bool
     {
       let deadline = ContinuousClock.now + .seconds(5)
@@ -265,7 +264,7 @@
     }
 
     /// Whether the palette comes to show `text`.
-    private func comesToShow<V: View>(_ text: String, _ screen: OffscreenWindow<V>) async throws
+    private func comesToShow<V>(_ text: String, _ screen: OffscreenWindow<V>) async throws
       -> Bool
     {
       try await comesTrue(screen) { try screen.shows(text) }

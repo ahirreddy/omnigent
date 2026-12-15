@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -23,15 +23,17 @@
     private func row(
       _ item: InboxItem, expanded: Bool = true, draft: EditedValue<String> = EditedValue(""),
       actions: InboxActions? = nil
-    ) -> OffscreenWindow<some View> {
+    ) -> OffscreenWindow<NSView> {
       SystemSideEffects.reset()
       let isExpanded = EditedValue(expanded)
       let log = log
-      return OffscreenWindow(
-        ObservedRow(
-          item: item, actions: actions ?? bed.actions, expanded: isExpanded, draft: draft,
-          select: { log.record("selected") }
-        ).defaultAppStorage(bed.store), width: 800, height: 500)
+      var context = NativeViewContext()
+      context.settingsDefaults = bed.store
+      let row = InboxRow(
+        item: item, now: PreviewData.now, actions: actions ?? bed.actions,
+        isSelected: true, select: { log.record("selected") },
+        isExpanded: isExpanded.binding, reply: draft.binding)
+      return OffscreenWindow(row.makeView(in: context), width: 800, height: 500)
     }
 
     private func repliable(_ id: String = "a", reply: InboxReplyPhase = .idle) -> InboxItem {
@@ -222,12 +224,7 @@
       item.waitingSince = bed.now.addingTimeInterval(-120)
       item.agentName = "Codex"
       item.executionContext = "Build Mac"
-      SystemSideEffects.reset()
-      let screen = OffscreenWindow(
-        InboxRow(
-          item: item, now: bed.now, actions: bed.actions, isSelected: true, select: {},
-          isExpanded: .constant(false), reply: .constant("")
-        ).defaultAppStorage(bed.store), width: 800, height: 300)
+      let screen = row(item, expanded: false)
       defer { screen.close() }
       let shown = try screen.shownText()
       #expect(shown.contains("Pinned"))
@@ -266,8 +263,7 @@
         bed.item("o", kind: .comment),
       ]
       for item in items {
-        SystemSideEffects.reset()
-        let screen = OffscreenWindow(InboxKindTile(item: item), width: 80, height: 80)
+        let screen = row(item, expanded: false)
         defer { screen.close() }
         if item.comment != nil { #expect(try screen.shows("RF")) }
       }
@@ -315,14 +311,14 @@
     }
 
     @Test("the Command-Return setting turned on under a shown row is the row's from then on")
-    func commandReturnSettingChanges() throws {
+    func commandReturnSettingChanges() async throws {
       let draft = EditedValue("")
       let screen = row(repliable(), draft: draft)
       defer { screen.close() }
       let field = try #require(screen.textFields.first)
       try screen.replaceText(in: field, with: "One")
       bed.store.set(true, forKey: ComposerPreferences.submitWithCommandReturnKey)
-      screen.settle()
+      await screen.settleTasks()
       try screen.press(keyCode: 36, characters: "\r")
       #expect(log.entries.isEmpty)
       try screen.press(keyCode: 36, characters: "\r", modifiers: .command)
@@ -343,18 +339,4 @@
     }
   }
 
-  /// A row whose expansion and draft live in `EditedValue`s, as the list keeps them.
-  private struct ObservedRow: View {
-    let item: InboxItem
-    let actions: InboxActions
-    let expanded: EditedValue<Bool>
-    let draft: EditedValue<String>
-    let select: () -> Void
-
-    var body: some View {
-      InboxRow(
-        item: item, now: PreviewData.now, actions: actions, isSelected: true, select: select,
-        isExpanded: expanded.binding, reply: draft.binding)
-    }
-  }
 #endif

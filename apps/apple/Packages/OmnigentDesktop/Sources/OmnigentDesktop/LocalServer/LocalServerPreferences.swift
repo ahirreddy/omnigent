@@ -62,8 +62,7 @@ public final class LocalServerPreferences {
     showsMenuBarExtra = defaults.object(forKey: Key.showsMenuBarExtra) as? Bool ?? true
   }
 
-  /// Writes a changed value (`nil` removes it). Writing an unchanged one still posts
-  /// `UserDefaults.didChangeNotification`, which re-renders every `@AppStorage` view.
+  /// A nil value removes the key. Skip unchanged writes to avoid waking defaults observers.
   private func persist<Value: Equatable>(_ value: Value?, _ oldValue: Value?, forKey key: String) {
     guard value != oldValue else { return }
     defaults.set(value, forKey: key)

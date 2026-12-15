@@ -1,7 +1,6 @@
 #if os(iOS)
-  import Observation
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
   import UIKit
 
@@ -10,82 +9,78 @@
   @MainActor
   @Suite("Workspace navigation across phone displays", .serialized)
   struct PhoneWorkspaceShellTests {
-    @MainActor @Observable final class Display {
-      var posture: HingePosture = .closed
-      var size = CGSize(width: 375, height: 680)
+    private final class Display: NativeLayoutView {
       let toggle = SidebarToggle()
-    }
+      var posture = HingePosture.closed { didSet { show() } }
+      var size = CGSize(width: 375, height: 680) { didSet { requestLayout() } }
+      private let direction: InterfaceDirection
+      private let workspace = NativeSlot(frame: .zero)
 
-    private struct DraftField: UIViewRepresentable {
-      func makeUIView(context: Context) -> UITextField {
-        let field = UITextField()
-        field.accessibilityIdentifier = "workspace-draft"
-        return field
+      init(_ direction: InterfaceDirection) {
+        self.direction = direction
+        super.init(frame: .zero)
+        addSubview(workspace)
+        show()
       }
 
-      func updateUIView(_ field: UITextField, context: Context) {}
+      @available(*, unavailable)
+      required init?(coder: NSCoder) { nil }
 
-      func sizeThatFits(
-        _ proposal: ProposedViewSize, uiView: UITextField, context: Context
-      ) -> CGSize? {
-        proposal.width.map { CGSize(width: $0, height: 44) }
-      }
-    }
-
-    private struct Workspace: View {
-      let display: Display
-
-      var body: some View {
-        AppShell(
+      private func show() {
+        let input = AppShell(
           sidebar: SidebarSamples.empty, selection: .constant(.session("example")),
           searchText: .constant(""), actions: SidebarActions(sessions: SessionListActions())
-        ) { _ in
-          DraftField()
+        ) { _, _ in
+          let field = UITextField()
+          field.accessibilityIdentifier = "workspace-draft"
+          return field
         }
-        .environment(\.sidebarToggle, display.toggle)
-        .environment(\.hingePosture, display.posture)
-        .transaction { $0.disablesAnimations = true }
-        .frame(width: display.size.width, height: display.size.height)
+        var context = NativeViewContext(view: self)
+        context.sidebarToggle = toggle
+        context.layoutDirection = direction
+        context.hingePosture = posture
+        if let current = workspace.content {
+          input.update(current, in: context)
+        } else {
+          workspace.content = input.makeView(in: context)
+        }
+      }
+
+      override func arrange(in rect: CGRect) {
+        workspace.place(in: CGRect(origin: .zero, size: size))
       }
     }
 
-    @MainActor @Observable final class RestoredChats {
+    private func chatWorkspace(_ id: String) -> AppShell {
       let tabs = ["first", "second"].map { TabItemState(id: $0, kind: .chat, title: $0) }
-      var selected = "second"
-    }
-
-    private struct ChatWorkspace: View {
-      let chats: RestoredChats
-
-      var body: some View {
-        AppShell(
-          sidebar: SidebarSamples.empty, selection: .constant(.session(chats.selected)),
-          searchText: .constant(""), actions: SidebarActions(sessions: SessionListActions()),
-          tabs: (TabsState(tabs: chats.tabs, selectedID: chats.selected), TabActions())
-        ) { _ in
-          KeptAliveTabs(chats.tabs, shownID: chats.selected) { tab in
-            ConversationScreen(
-              state: ConversationViewState(header: SessionHeader(id: tab.id, title: tab.title)),
-              composer: ComposerViewState(), draft: ComposerDraft(.constant(tab.title)),
-              showsInspector: .constant(false), mode: .constant(.chat),
-              actions: ConversationActions(), composerActions: ComposerActions(send: {})
-            ) { EmptyView() }
-          }
-        }
-        .environment(\.hingePosture, .fullyOpen)
+      let pages = KeptAliveTabs(tabs, shownID: id) { tab, context in
+        ConversationScreen(
+          state: ConversationViewState(header: SessionHeader(id: tab.id, title: tab.title)),
+          composer: ComposerViewState(), draft: ComposerDraft(.constant(tab.title)),
+          showsInspector: .constant(false), mode: .constant(.chat),
+          actions: ConversationActions(), composerActions: ComposerActions(send: {})
+        ) { _ in UIView() }.makeView(in: context)
       }
+      return AppShell(
+        sidebar: SidebarSamples.empty, selection: .constant(.session(id)),
+        searchText: .constant(""), actions: SidebarActions(sessions: SessionListActions()),
+        tabs: (TabsState(tabs: tabs, selectedID: id), TabActions()),
+        updateDetail: { view, _, context in pages.update(view, in: context) },
+        detail: { _, context in pages.makeView(in: context) })
     }
 
     @Test("Restoring the workspace mounts the selected chat and can switch to another draft")
     func restoredChatEditors() async throws {
-      let chats = RestoredChats()
-      let window = try InProcessWindow(ChatWorkspace(chats: chats), width: 669, height: 951)
+      var context = NativeViewContext()
+      context.hingePosture = .fullyOpen
+      let workspace = chatWorkspace("second").makeView(in: context)
+      let window = try InProcessWindow(view: workspace, width: 669, height: 951)
       defer { window.close() }
       window.window.windowScene = try #require(
         UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
       window.window.makeKeyAndVisible()
       for id in ["second", "first", "second"] {
-        chats.selected = id
+        chatWorkspace(id).update(workspace, in: context)
         await window.settle(.milliseconds(350))
         let editor = try #require(
           window.views(UITextView.self).first {
@@ -100,12 +95,10 @@
 
     @Test(
       "The native draft survives folded, portrait, and landscape workspace layouts",
-      arguments: [LayoutDirection.leftToRight, .rightToLeft])
-    func draftSurvivesLayoutChanges(direction: LayoutDirection) async throws {
-      let display = Display()
-      let window = try InProcessWindow(
-        Workspace(display: display).environment(\.layoutDirection, direction),
-        width: 960, height: 960)
+      arguments: [InterfaceDirection.leftToRight, .rightToLeft])
+    func draftSurvivesLayoutChanges(direction: InterfaceDirection) async throws {
+      let display = Display(direction)
+      let window = try InProcessWindow(view: display, width: 960, height: 960)
       defer { window.close() }
       window.window.windowScene = try #require(
         UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)

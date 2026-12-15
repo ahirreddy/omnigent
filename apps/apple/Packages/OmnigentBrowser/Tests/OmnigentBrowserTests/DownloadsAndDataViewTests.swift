@@ -1,8 +1,8 @@
 #if os(macOS)
   import AppKit
+  import OmnigentPlatform
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentBrowser
@@ -109,40 +109,68 @@
       #expect(screen.controlFrames.count == stopped - 1)
     }
 
-    @Test("the folder can be changed by panel, and asking first can be turned on")
+    @Test("General and the popover share the folder chooser and ask-first setting")
     func settings() async throws {
       SystemSideEffects.install()
       SystemSideEffects.reset()
-      let settings = BrowserDownloadSettings(defaults: try isolatedDefaults())
+      let defaults = try isolatedDefaults()
+      let settings = BrowserDownloadSettings(defaults: defaults)
       settings.askBeforeDownload = false
       let original = settings.directory
-      let screen = OffscreenWindow(
-        BrowserDownloadSettingsView(settings: settings), width: 420, height: 90)
-      defer { screen.close() }
+      let downloads = BrowserSettingsHost(
+        NativeSettingsContent(
+          makeView: { DownloadSettingsControls(inForm: false) },
+          update: { view, context in view.show(settings, in: context) },
+          height: { view, width in view.height(at: width) }))
+      let screen = OffscreenWindow(downloads, width: 360, height: 90)
+      let form = OffscreenWindow(
+        BrowserSettingsHost(BrowserSettingsSections.downloads(settings: settings), rtl: true),
+        width: 230, height: 130)
+      defer {
+        screen.close()
+        form.close()
+      }
       await screen.catchUp()
+      await form.catchUp()
       #expect(try screen.shows("Save to \(original.lastPathComponent)"))
 
-      let change = try #require(screen.controlFrames.first)
-      try screen.click(CGPoint(x: change.midX, y: change.midY))
+      let toggle = try #require(form.allViews.compactMap { $0 as? NSSwitch }.first)
+      #expect(toggle.accessibilityIdentifier() == "browser.downloads.ask")
+      #expect(toggle.accessibilityLabel() == "Ask where to save each download")
+      #expect(toggle.convert(toggle.bounds, to: form.host).midX < form.host.bounds.midX)
+      let formChange = try #require(form.buttons.first { $0.title == "Change…" })
+      try form.click(formChange)
       #expect(SystemSideEffects.record.panelCount == 1)
       #expect(settings.directory == original)
 
       let chosen = try temporaryDirectory()
       SystemSideEffects.answer(panel: .OK, panelURL: chosen)
       defer { SystemSideEffects.reset() }
-      try screen.click(CGPoint(x: change.midX, y: change.midY))
+      let change = try #require(screen.buttons.first { $0.title == "Change…" })
+      #expect(form.window.makeFirstResponder(toggle))
+      try screen.click(change)
+      await screen.catchUp()
       #expect(settings.directory == chosen)
+      #expect(try screen.shows("Save to \(chosen.lastPathComponent)"))
 
-      let ask = try #require(screen.controlFrames.last)
-      try screen.click(CGPoint(x: ask.midX, y: ask.midY))
-      #expect(settings.askBeforeDownload)
+      #expect(try form.shows("Save to \(chosen.lastPathComponent)"))
+      #expect(form.window.firstResponder === toggle)
+      let ask = try #require(
+        screen.buttons.first { $0.accessibilityIdentifier() == "browser.downloads.ask" })
+      try form.click(toggle)
+      await screen.catchUp()
+      #expect(ask.state == .on)
+      #expect(BrowserDownloadSettings(defaults: defaults).askBeforeDownload)
+      try screen.click(ask)
+      await form.catchUp()
+      #expect(toggle.state == .off)
     }
 
     @Test("the toolbar's button opens the list in a popover that can't be seen")
     func popovers() async throws {
       let fixture = try TabFixture()
       let screen = OffscreenWindow(
-        BrowserTabDownloadsButton(
+        BrowserDownloadsButton(
           presenter: fixture.environment.presenter,
           profileIdentifier: fixture.model.browserProfile.identifier), width: 200, height: 60)
       defer { screen.close() }
@@ -185,10 +213,12 @@
       // Picker, six toggles, Cancel, Clear Data.
       #expect(screen.controlFrames.count == 9)
 
-      // Toggling the cookies, cache and storage off leaves history and the two extras' opposite.
-      for index in 2...4 { try screen.clickControl(at: index) }
-      try screen.clickControl(at: 5)
-      try screen.clickControl(at: 6)
+      // Turn off all engine data but keep history, site permissions and the downloads list.
+      for index in 1...5 {
+        let checkbox = screen.buttons[index]
+        try screen.click(checkbox)
+        #expect(checkbox.state == (index > 3 ? .on : .off), "Checkbox: \(checkbox.title)")
+      }
       try screen.clickControl(at: 8)
       await screen.letSheetSettle()
 
@@ -256,19 +286,15 @@
   @MainActor
   @Suite("Browser menu commands", .serialized)
   struct TabCommandViewTests {
-    private func menu(_ fixture: TabFixture?, sheet: Binding<BrowserTabSheet?>?, find: Bool = true)
-      -> some View
-    {
-      Menu("Browser") {
-        BrowserTabCommandItems(tab: fixture?.model, sheet: sheet, includesFindAndZoom: find)
-      }
-      .menuStyle(.borderlessButton)
-    }
-
     @Test("the Browser menu can go in an app's menu bar")
     func menuBarCommands() {
-      let commands = BrowserTabCommands(includesFindAndZoom: false)
-      #expect(String(describing: type(of: commands.body)).contains("CommandMenu"))
+      let commands = BrowserTabMenu(includesFindAndZoom: false) { nil }
+      let bar = NSMenu()
+      let item = NSMenuItem()
+      bar.addItem(item)
+      item.submenu = commands
+      #expect(bar.items.first?.submenu === commands)
+      #expect(commands.title == "Browser")
     }
 
     @Test("every item reaches the focused tab")
@@ -277,10 +303,11 @@
       fixture.environment.onOpenTab = { _, _ in }
       let tab = try fixture.tab
       let model = fixture.model
-      let screen = OffscreenWindow(menu(fixture, sheet: nil), width: 200, height: 40)
+      let controller = fixture.controller()
+      let screen = OffscreenWindow(controller: controller, width: 820, height: 480)
       defer { screen.close() }
       await screen.catchUp()
-      let items = try screen.popupMenu()
+      let items = BrowserTabMenu { controller }
 
       let focus = model.omniboxFocusRequest
       try screen.choose("Open Location", in: items)
@@ -322,42 +349,37 @@
     @Test("the sheet items ask the focused tab to show them")
     func sheetItems() async throws {
       let fixture = try TabFixture()
-      let recorder = SheetRecorder()
-      let screen = OffscreenWindow(
-        menu(fixture, sheet: Binding(get: { recorder.value }, set: { recorder.value = $0 })),
-        width: 200, height: 40)
+      let controller = fixture.controller()
+      let screen = OffscreenWindow(controller: controller, width: 820, height: 480)
       defer { screen.close() }
-      await screen.catchUp()
-      let items = try screen.popupMenu()
+      let items = BrowserTabMenu { controller }
       for (title, target) in [
-        ("Show History", BrowserTabSheet.history), ("Show Bookmarks", .bookmarks),
-        ("Clear Browsing Data…", .clearData),
+        ("Show History", "browser.history"), ("Show Bookmarks", "browser.bookmarks"),
+        ("Clear Browsing Data…", "browser.clearData"),
       ] {
         try screen.choose(title, in: items)
-        #expect(recorder.value == target)
+        await screen.letSheetSettle()
+        let sheet = try #require(screen.window.attachedSheet)
+        #expect(screen.allViews.contains { $0.accessibilityIdentifier() == target })
+        screen.window.endSheet(sheet)
+        await screen.letSheetSettle()
       }
     }
 
     @Test("an app that routes Find and Zoom itself doesn't get them twice")
-    func withoutFindAndZoom() async throws {
+    func withoutFindAndZoom() throws {
       let fixture = try TabFixture()
-      let screen = OffscreenWindow(
-        menu(fixture, sheet: nil, find: false), width: 200, height: 40)
-      defer { screen.close() }
-      await screen.catchUp()
-      let items = try screen.popupMenu()
+      let controller = fixture.controller()
+      let items = BrowserTabMenu(includesFindAndZoom: false) { controller }
       #expect(!items.items.contains { $0.title == "Find…" })
       #expect(!items.items.contains { $0.title == "Zoom In" })
       #expect(items.items.contains { $0.title == "Reload Page" })
     }
 
     @Test("with no browser tab focused every item is off")
-    func noTab() async throws {
+    func noTab() throws {
       SystemSideEffects.install()
-      let screen = OffscreenWindow(menu(nil, sheet: nil), width: 200, height: 40)
-      defer { screen.close() }
-      await screen.catchUp()
-      let items = try screen.popupMenu()
+      let items = BrowserTabMenu { nil }
       #expect(items.items.filter { !$0.isSeparatorItem }.allSatisfy { !$0.isEnabled })
     }
   }

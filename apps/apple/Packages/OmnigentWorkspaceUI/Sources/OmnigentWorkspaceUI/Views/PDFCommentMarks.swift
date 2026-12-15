@@ -1,5 +1,10 @@
 import PDFKit
-import SwiftUI
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// A saved comment's place on a PDF, as a highlight over the text it is on.
 struct PDFCommentMark: Hashable {
@@ -20,6 +25,10 @@ final class PDFCommentCoordinator {
   var path = ""
   private var drawn: [PDFCommentMark: [PDFAnnotation]] = [:]
   private var observers: [any NSObjectProtocol] = []
+
+  isolated deinit {
+    for observer in observers { NotificationCenter.default.removeObserver(observer) }
+  }
 
   /// Watches `view` for selections and highlight clicks.
   func observe(_ view: PDFView) {

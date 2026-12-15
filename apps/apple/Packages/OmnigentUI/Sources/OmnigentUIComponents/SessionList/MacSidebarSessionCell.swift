@@ -1,29 +1,27 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
   import UniformTypeIdentifiers
 
-  /// The table mounts the session's native face until editing or interaction calls for its full controls.
   final class MacSidebarSessionCell: NSTableCellView {
-    private var creatorLookup: MacSidebarCreatorTooltip?
-    private let observation = MacSidebarCellObservation()
-    private let feed = MacSidebarSessionFeed()
+    private var creatorLookup: SidebarCreatorTooltip?
+    private let feed = SidebarSessionFeed()
     let face = MacSidebarSessionFace()
-    private(set) var hosted: MacSidebarCell?
-    private var source: MacSidebarSessionSource?
-    private var rich: MacSidebarTable.Row?
-    private var environment = EnvironmentValues()
+    private var source: SidebarSessionSource?
+    private var rowID: MacSidebarTable.RowID?
+    private var environment = NativeViewContext()
     private var current: SessionRow?
     var bindBeforeInteraction: (() -> Void)?
     var canDeferBinding: Bool {
-      current != nil && hosted == nil && !hovered && face.editing.field == nil
+      current != nil && !hovered && face.editing.field == nil
         && face.dropTarget == nil
     }
     /// A standalone row outside a project keeps its position in its group when a family folds.
     func retainsStandaloneSession(_ id: MacSidebarTable.RowID) -> Bool {
-      guard case .session = id, rich?.id == id, let source else { return false }
+      guard case .session = id, rowID == id, let source else { return false }
       return source.snapshot.session.family == nil
     }
+    weak var table: NSTableView?
     var quickActions = true
     private var hovered = false
     private var area: NSTrackingArea?
@@ -32,6 +30,15 @@
       super.init(frame: frame)
       mount(face)
       face.willReadActions = { [weak self] in self?.bindIfNeeded() }
+      face.selectSession = { [weak self] in
+        guard let self, current != nil, environment.isEnabled, let table, table.isEnabled else {
+          return false
+        }
+        let index = table.row(for: self)
+        guard index >= 0 else { return false }
+        table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
+        return true
+      }
       registerForDraggedTypes([.string])
     }
 
@@ -39,23 +46,15 @@
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     func show(
-      _ source: MacSidebarSessionSource, rich: MacSidebarTable.Row, environment: EnvironmentValues
+      _ source: SidebarSessionSource, id: MacSidebarTable.RowID, environment: NativeViewContext
     ) {
       bindBeforeInteraction = nil
-      let reusing = self.rich?.id != rich.id
+      let reusing = rowID != id
       self.source = source
-      self.rich = rich
+      rowID = id
       self.environment = environment
-      if reusing || current == nil {
-        face.dropTarget = nil
-        current = source.row(source.snapshot)
-        refresh()
-      }
-      feed.follow(source)
-      let feed = feed
-      observation.observe {
-        source.row(feed.latest ?? source.snapshot)
-      } apply: { [weak self] row in
+      if reusing { face.dropTarget = nil }
+      feed.follow(source) { [weak self] row in
         self?.current = row
         self?.refresh()
       }
@@ -63,54 +62,33 @@
 
     override func viewWillDraw() {
       feed.startIfNeeded()
-      observation.startIfNeeded()
       super.viewWillDraw()
     }
 
     override func prepareForReuse() {
       super.prepareForReuse()
+      table = nil
       bindBeforeInteraction = nil
-      observation.cancel()
       feed.cancel()
       clearCreatorTooltip()
       face.editing.closeField(in: face)
       face.dropTarget = nil
       current = nil
       source = nil
-      rich = nil
+      rowID = nil
       hovered = false
     }
 
     private func refresh() {
-      guard let source, let rich, let row = current else { return }
-      if face.supports(environment) {
-        if let hosted {
-          hosted.removeFromSuperview()
-          self.hosted = nil
-          registerForDraggedTypes([.string])
-          mount(face)
-        }
-        face.projectBox = source.box
-        face.hasNestTarget = source.drag.joinsNest
-        face.show(row, in: environment)
-        updateFaceInteraction()
-      } else {
-        let host = hosted ?? MacSidebarCell()
-        if hosted == nil {
-          clearCreatorTooltip()
-          face.editing.closeField(in: face)
-          face.dropTarget = nil
-          face.removeFromSuperview()
-          unregisterDraggedTypes()
-          hosted = host
-          mount(host)
-        }
-        host.show(rich, environment: environment, hovered: hovered)
-      }
+      guard let source, let row = current else { return }
+      face.projectBox = source.box
+      face.hasNestTarget = source.drag.joinsNest
+      face.show(row, in: environment)
+      updateFaceInteraction()
     }
 
     func tick() {
-      if hosted == nil, let current { face.updateAge(current) }
+      if let current { face.updateAge(current) }
     }
 
     private func mount(_ child: NSView) {
@@ -137,23 +115,14 @@
     override func mouseEntered(with event: NSEvent) {
       guard !hovered else { return }
       hovered = true
-      updateHover()
+      bindIfNeeded()
+      updateFaceInteraction()
     }
 
     override func mouseExited(with event: NSEvent) {
       guard hovered else { return }
       hovered = false
-      if hosted == nil {
-        updateFaceInteraction()
-        return
-      }
-      // Keep the menu's owner alive through AppKit's tracking loop.
-      RunLoop.main.perform(inModes: [.default]) { [weak self] in
-        MainActor.assumeIsolated {
-          guard let self, !self.hovered else { return }
-          self.updateHover()
-        }
-      }
+      updateFaceInteraction()
     }
 
     private func bindIfNeeded() {
@@ -161,16 +130,6 @@
       bindBeforeInteraction = nil
       update()
       feed.startIfNeeded()
-      observation.startIfNeeded()
-    }
-
-    private func updateHover() {
-      bindIfNeeded()
-      if let hosted, let rich {
-        hosted.show(rich, environment: environment, hovered: hovered)
-      } else {
-        updateFaceInteraction()
-      }
     }
 
     private func updateFaceInteraction() {
@@ -191,7 +150,7 @@
       if creatorLookup?.request == request { return }
       face.creatorTitle = "…"
       face.updateAge(row)
-      creatorLookup = MacSidebarCreatorTooltip(request, lookup: lookup) { [weak self] title in
+      creatorLookup = SidebarCreatorTooltip(request, lookup: lookup) { [weak self] title in
         guard let self, self.creatorLookup?.request == request, let current = self.current else {
           return
         }
@@ -209,13 +168,13 @@
 
     override func menu(for event: NSEvent) -> NSMenu? {
       bindIfNeeded()
-      guard hosted == nil, let current else { return super.menu(for: event) }
+      guard let current else { return super.menu(for: event) }
       return current.menu.nativeMenu(in: environment)
     }
 
     func dragWriter() -> NSPasteboardItem? {
       bindIfNeeded()
-      guard hosted == nil, let drag = source?.drag, let payload = drag.payload else { return nil }
+      guard let drag = source?.drag, let payload = drag.payload else { return nil }
       let item = NSPasteboardItem()
       item.setString(payload, forType: .string)
       if let account = drag.gridAccount,
@@ -228,13 +187,13 @@
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
       bindIfNeeded()
-      guard hosted == nil, droppedItem(sender) != nil else { return [] }
+      guard droppedItem(sender) != nil else { return [] }
       let mask = sender.draggingSourceOperationMask
       let operation: NSDragOperation = mask.contains(.move) ? .move : mask.intersection(.copy)
       if !operation.isEmpty {
         face.dropTarget =
           face.hasNestTarget
-          ? NSColor(Color.accentColor) : NSColor(ThemeColor.border.resolve(in: environment))
+          ? NativeColor.systemAccent : ThemeColor.border.resolve(in: environment)
       }
       return operation
     }
@@ -251,7 +210,7 @@
 
     func drop(_ item: SidebarDragItem, at offset: CGFloat) -> Bool {
       bindIfNeeded()
-      guard hosted == nil, let source else { return false }
+      guard let source else { return false }
       let zone =
         source.drag.joinsNest
         ? SidebarRowDropZone.at(offset, height: Theme.Control.sidebarRow) : .row

@@ -1,4 +1,5 @@
-public import SwiftUI
+public import Foundation
+public import OmnigentPlatform
 
 /// Opens the Settings screen on iPhone and iPad, and the window's Settings page on the Mac. Like
 /// ``OpenNotificationSettingsAction`` it holds no closure, so it stays equal across updates.
@@ -28,39 +29,45 @@ public final class SettingsScreenPresenter {
   public init() {}
 }
 
-extension EnvironmentValues {
+extension NativeViewContext {
   /// Opens the Settings screen; `nil` keeps the server menu's separate Appearance and
   /// Notifications items.
-  @Entry public var openSettingsScreen: OpenSettingsScreenAction?
+  public var openSettingsScreen: OpenSettingsScreenAction? {
+    get { self[OpenSettingsScreenOption.self] }
+    set { self[OpenSettingsScreenOption.self] = newValue }
+  }
+
+  private enum OpenSettingsScreenOption: NativeContextKey {
+    static let defaultValue: OpenSettingsScreenAction? = nil
+  }
   #if os(macOS)
     /// Opens the window's Settings page; `nil` hides the sidebar's Settings button.
-    @Entry public var openSettingsPage: OpenSettingsScreenAction?
+    public var openSettingsPage: OpenSettingsScreenAction? {
+      get { self[OpenSettingsPageOption.self] }
+      set { self[OpenSettingsPageOption.self] = newValue }
+    }
+
+    private enum OpenSettingsPageOption: NativeContextKey {
+      static let defaultValue: OpenSettingsScreenAction? = nil
+    }
   #endif
 }
 
-extension View {
-  /// A button inside a settings row: borderless on iPhone and iPad, where a row with plain
-  /// buttons fires all of them on any tap; the platform style on the Mac.
-  /// - Returns: The view.
-  func settingsRowButton() -> some View {
-    #if os(iOS)
-      buttonStyle(.borderless)
-    #else
-      self
-    #endif
+/// A native section that can be embedded in Settings or presented on its own.
+@MainActor public protocol SettingsContent {
+  /// Creates the section's controls for the current window.
+  func makeView(in context: NativeViewContext) -> NativeView
+}
+
+extension NativeViewContext {
+  private enum SettingsDefaults: NativeContextKey {
+    static var defaultValue: UserDefaults { .standard }
   }
 
-  /// A settings sheet's fixed size on the Mac; iPhone and iPad sheets size themselves.
-  /// - Parameters:
-  ///   - width: The width.
-  ///   - height: The height, or `nil` to fit.
-  /// - Returns: The view.
-  func settingsSheetFrame(width: CGFloat, height: CGFloat? = nil) -> some View {
-    #if os(macOS)
-      frame(width: width, height: height)
-    #else
-      self
-    #endif
+  /// The preferences shared by settings controls in this window.
+  public var settingsDefaults: UserDefaults {
+    get { self[SettingsDefaults.self] }
+    set { self[SettingsDefaults.self] = newValue }
   }
 }
 

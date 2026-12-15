@@ -3,7 +3,6 @@
   import Foundation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentWorkspaceUI
@@ -47,14 +46,15 @@
     private func hosted(
       _ editor: FileEditor, markdown: Bool = false, review: FileReviewContext? = nil,
       comment: @escaping (FileTextSpan) -> Void = { _ in }
-    ) -> OffscreenWindow<FileEditorView> {
+    ) -> OffscreenWindow<NSView> {
       OffscreenWindow(
         FileEditorView(
-          editor: editor, language: .swift, isMarkdown: markdown, review: review, comment: comment),
+          editor: editor, language: .swift, isMarkdown: markdown, review: review, comment: comment
+        ).makeView(),
         width: 760, height: 360)
     }
 
-    private func textView<Content: View>(_ screen: OffscreenWindow<Content>) throws -> NSTextView {
+    private func textView<Content>(_ screen: OffscreenWindow<Content>) throws -> NSTextView {
       try #require(screen.allViews.compactMap { $0 as? NSTextView }.first)
     }
 
@@ -102,6 +102,7 @@
       #expect(await settle(screen) { text.string == button.expected }, "\(text.string)")
       #expect(await settle(screen) { editor.text == button.expected })
       #expect(editor.isDirty)
+      #expect(await settle(screen) { screen.appKitButtons[0].isEnabled })
       try screen.click(screen.appKitButtons[0])
       #expect(await settle(screen) { text.string == button.source }, "\(text.string)")
       #expect(editor.text == button.source)
@@ -151,12 +152,12 @@
     @Test("the editor follows a replaced file and a dark appearance")
     func followsChanges() async throws {
       let editor = ReviewFixtures.editor()
-      let screen = OffscreenWindow(
-        CodeEditorTextView(
-          editor: editor, language: .swift, controller: CodeEditorController(),
-          onSelection: { _ in }
-        )
-        .environment(\.colorScheme, .dark), width: 400, height: 200)
+      let source = CodeEditorTextView(
+        editor: editor, language: .swift, controller: CodeEditorController(),
+        onSelection: { _ in })
+      let view = source.makeView()
+      view.appearance = NSAppearance(named: .darkAqua)
+      let screen = OffscreenWindow(view, width: 400, height: 200)
       defer { screen.close() }
       let text = try textView(screen)
       #expect(text.isEditable)

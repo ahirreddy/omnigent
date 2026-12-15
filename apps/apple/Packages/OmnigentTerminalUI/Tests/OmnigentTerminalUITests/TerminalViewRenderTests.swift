@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
+  import OmnigentPlatform
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
 
   @testable import OmnigentTerminalUI
@@ -36,7 +36,7 @@
         ]
       }
       for state in states {
-        #expect(OffscreenRender.draw(TerminalStatusFixture(state: state) {}, settle: 0) > 0)
+        #expect(OffscreenRender.draw(statusFixture(state: state) {}, settle: 0) > 0)
       }
     }
 
@@ -45,7 +45,7 @@
     func hugeRetryDelay() {
       let state = TerminalConnectionState.reconnecting(
         failures: 1, retryInMilliseconds: .max, reason: "lost")
-      #expect(OffscreenRender.draw(TerminalStatusFixture(state: state) {}, settle: 0) > 0)
+      #expect(OffscreenRender.draw(statusFixture(state: state) {}, settle: 0) > 0)
     }
 
     @Test("banners, badges and the unavailable view draw hostile text")
@@ -55,7 +55,7 @@
       for text in hostileText {
         controller.lastError = text
         controller.pendingClipboard = PendingClipboardWrite(id: UUID(), text: text)
-        #expect(OffscreenRender.draw(MacAttachedTerminal(controller: controller), settle: 0) > 0)
+        #expect(OffscreenRender.draw(SessionTerminalView(controller: controller), settle: 0) > 0)
         #expect(OffscreenRender.draw(TerminalUnavailableView(message: text), settle: 0) > 0)
       }
       for status in [TerminalListStatus.active, .idle, .exited, .unknown] {
@@ -90,7 +90,7 @@
           items: state.rows, shellChoices: state.shells, canEdit: state.canEdit,
           errorMessage: state.error, selection: .constant("missing"), onCreate: { _ in },
           onClose: { _ in })
-        #expect(OffscreenRender.draw(NavigationStack { view }) > 0)
+        #expect(OffscreenRender.draw(view) > 0)
       }
     }
 
@@ -107,10 +107,10 @@
       ]
       for search in searches {
         controller.search = search
-        #expect(OffscreenRender.draw(MacAttachedTerminal(controller: controller), settle: 0) > 0)
+        #expect(OffscreenRender.draw(SessionTerminalView(controller: controller), settle: 0) > 0)
       }
       controller.search = TerminalSearch(needle: hostileText[3])
-      #expect(OffscreenRender.draw(MacAttachedTerminal(controller: controller)) > 0)
+      #expect(OffscreenRender.draw(SessionTerminalView(controller: controller)) > 0)
       #expect(controller.search?.needle == hostileText[3])
     }
 
@@ -120,7 +120,7 @@
       SystemSideEffects.install()
       let controller = try TerminalSurfaceController(connection: EchoTerminalConnection())
       controller.search = TerminalSearch(needle: "", total: .max, selected: .max)
-      #expect(OffscreenRender.draw(MacAttachedTerminal(controller: controller), settle: 0) > 0)
+      #expect(OffscreenRender.draw(SessionTerminalView(controller: controller), settle: 0) > 0)
     }
 
     @Test("a session terminal draws with each overlay at once, in both color schemes")
@@ -134,8 +134,9 @@
       controller.remoteCopied(hostileText[3], policy: .ask)
       controller.report(hostileText[3])
       surface.window.contentView = nil
-      for scheme in [ColorScheme.dark, .light] {
-        let view = SessionTerminalView(controller: controller).environment(\.colorScheme, scheme)
+      for scheme in TerminalColorScheme.allCases {
+        let view = SessionTerminalView(controller: controller)
+        view.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
         #expect(OffscreenRender.draw(view) > 0)
         #expect(controller.runtime.appearance.colorScheme == (scheme == .dark ? .dark : .light))
       }

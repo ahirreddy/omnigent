@@ -1,16 +1,16 @@
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentTerminalStores
 import OmnigentTerminalUI
 import OmnigentUIComponents
-import SwiftUI
 
 /// The session's Terminal view, split where its owner split it (`splittable_terminal_view_ui`):
 /// Split Right and Split Down with a declared shell, Close Pane, kept per session on this device.
 extension ConversationContainer {
   /// The harness's terminal, and the shells split off beside it.
-  var harnessTerminal: some View {
+  var harnessTerminal: ConversationHarnessTerminal {
     ConversationHarnessTerminal(
       surface: harnessSurface, harness: conversation.header?.settings?.harness,
       error: terminals?.lastError, terminals: terminals,
@@ -21,9 +21,8 @@ extension ConversationContainer {
           for: id, permissionLevel: conversation.header?.permissionLevel,
           hostID: conversation.header?.settings?.hostId)
       },
-      report: { failures.append($0) }
+      report: { failures.append($0) }, opener: TerminalLinkOpener(opener.open)
     )
-    .environment(\.openTerminalURL, TerminalLinkOpener(opener.open))
   }
 
   /// Attaches the harness TUI once ready (the store keeps it), applying the default view.
@@ -43,7 +42,7 @@ extension ConversationContainer {
   /// Wide enough for a split Terminal view: always on a Mac.
   var isRegularWidth: Bool {
     #if os(iOS)
-      sizeClass != .compact
+      context.layoutWidth != .compact
     #else
       true
     #endif

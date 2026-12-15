@@ -1,17 +1,22 @@
-import OmnigentWorkspaceUI
-public import SwiftUI
+import Foundation
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// Renders markdown text: paragraphs, headings, lists and task lists, block quotes, GFM tables,
 /// syntax-highlighted fenced code with a copy button, rules, math, and workspace and `data:`
 /// images. Text is selectable; links open only for `http(s)`, `mailto` and, with
 /// ``WorkspaceFileLinks`` in the environment, workspace files that exist.
-public struct MarkdownView: View {
+@MainActor public struct MarkdownView {
   private let text: String
   private let isStreaming: Bool
   private let linkedText: LinkedChatText?
   private var findQuery: String?
-  @Environment(\.markdownOutputRendering) private var rendering
-  @State private var memo = MarkdownRenderMemo()
+  var sharesCodeWrapPreference = false
 
   /// Creates the view.
   /// - Parameters:
@@ -29,289 +34,211 @@ public struct MarkdownView: View {
     self.isStreaming = isStreaming
   }
 
-  /// The rendered blocks, or agent output in its Plain or Styled rendering.
-  public var body: some View {
-    rendered.countsRenders("markdown")
+  /// Creates a selectable document that can be updated in place as the answer streams.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let view = NativeMarkdownContent(frame: .zero)
+    update(view, in: context)
+    return view
   }
 
-  @ViewBuilder private var rendered: some View {
+  /// Updates the retained document with the newest text, appearance and link destinations.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    guard let view = view as? NativeMarkdownContent else { return }
     let markdown = linkedText?.markdown ?? text
-    switch findQuery == nil ? rendering : .rich {
+    switch findQuery == nil ? context.markdownOutputRendering : .rich {
     case .plain:
-      CLISourceText(text: text, isStreaming: isStreaming, referenceSpans: linkedText?.spans ?? [])
-    case .styled: CLIStyledMarkdown(text: markdown, isStreaming: isStreaming)
+      let spans = linkedText?.spans ?? []
+      view.showCLI(spans.isEmpty ? .plain(text) : .linkedPlain(text, spans), in: context)
+    case .styled:
+      if isStreaming {
+        let blocks = view.memo.blocks(for: markdown, isStreaming: true)
+        view.showCLI(.blocks(CLIStyledMarkdown.withCursor(blocks)), in: context)
+      } else {
+        view.showCLI(.styled(markdown), in: context)
+      }
     case .rich:
-      let blocks = memo.blocks(for: markdown, isStreaming: isStreaming)
+      let blocks = view.memo.blocks(for: markdown, isStreaming: isStreaming)
       let marked = findQuery.map { query in blocks.map { $0.highlighting(query) } } ?? blocks
-      MarkdownBlocksView(blocks: marked, lastIsOpen: isStreaming)
-        .readingProseStyle()
-        .tint(Theme.link)
-        .modifier(WorkspacePathLinking(paths: isStreaming ? [] : memo.citedPaths(for: markdown)))
+      view.show(
+        blocks: marked, source: findQuery == nil ? markdown : nil, previous: nil,
+        isStreaming: isStreaming, sharesCodeWrapPreference: sharesCodeWrapPreference, in: context)
     }
   }
 }
 
-/// Checks the workspace paths a message cites and routes in-app file links, when the host
-/// provided ``WorkspaceFileLinks``.
-struct WorkspacePathLinking: ViewModifier {
-  private struct Check: Equatable {
-    let paths: [CitedPath]
-    let scope: WorkspaceFileLinks.Scope
+extension NativeViewContext {
+  var markdownFillsWidth: Bool {
+    get { self[MarkdownFillsWidthOption.self] }
+    set { self[MarkdownFillsWidthOption.self] = newValue }
   }
-  let paths: [CitedPath]
-  @Environment(\.workspaceFileLinks) private var links
-  @Environment(\.openURL) private var openURL
 
-  func body(content: Content) -> some View {
-    if let links {
-      content
-        .environment(\.openURL, links.openURLAction(fallback: openURL))
-        .task(id: Check(paths: paths, scope: links.scope)) { await links.check(paths) }
-    } else {
-      content
-    }
+  private enum MarkdownFillsWidthOption: NativeContextKey {
+    static let defaultValue: Bool = true
   }
-}
-
-extension EnvironmentValues {
-  @Entry var markdownFillsWidth = true
   /// The block below is the one a stream is still writing.
-  @Entry var markdownBlockIsOpen = false
+  var markdownBlockIsOpen: Bool {
+    get { self[MarkdownBlockIsOpenOption.self] }
+    set { self[MarkdownBlockIsOpenOption.self] = newValue }
+  }
+
+  private enum MarkdownBlockIsOpenOption: NativeContextKey {
+    static let defaultValue: Bool = false
+  }
 }
 
-struct MarkdownBlocksView: View {
+struct MarkdownBlocksView {
   let blocks: [MarkdownBlock]
   /// The preceding block when rendering a group from a longer document.
   var precedingBlock: MarkdownBlock?
   /// The last block is still being streamed.
   var lastIsOpen = false
-  @Environment(\.typeRamp) private var ramp
-  @Environment(\.markdownFillsWidth) private var fillsWidth
-
-  var body: some View {
-    let openIndex = lastIsOpen ? blocks.lastSourceIndex : nil
-    VStack(alignment: .leading, spacing: 0) {
-      ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
-        let previous = index > 0 ? blocks[index - 1] : precedingBlock
-        MarkdownBlockView(block: block)
-          .transformEnvironment(\.markdownBlockIsOpen) { isOpen in
-            if index == openIndex { isOpen = true }
-          }
-          .padding(.top, ramp.spacing(above: block, after: previous))
-      }
-    }
-    .frame(maxWidth: fillsWidth ? .infinity : nil, alignment: .leading)
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let view = NativeMarkdownContent(frame: .zero)
+    view.show(
+      blocks: blocks, source: nil, previous: precedingBlock,
+      isStreaming: lastIsOpen || context.markdownBlockIsOpen, in: context)
+    return view
   }
 }
 
-/// One block of markdown, as ``MarkdownBlocksView`` stacks them.
-struct MarkdownBlockView: View {
+struct MarkdownBlockView {
   let block: MarkdownBlock
-  @Environment(\.markdownFillsWidth) private var fillsWidth
-  @Environment(\.typeRamp) private var ramp
-  @Environment(\.workspaceFileLinks) private var links
 
-  var body: some View {
+  func makeView(in context: NativeViewContext, reusing previous: NativeView? = nil) -> NativeView {
     switch block {
-    case .paragraph(let text) where text.isQuestionReplyQuote:
-      QuestionReplyQuoteLine(line: String(text.characters))
-        .frame(maxWidth: fillsWidth ? .infinity : nil, alignment: .leading)
-    case .paragraph(let text):
-      MarkdownParagraphText(
-        text: ramp.sizingMath(
-          in: ramp.sizingCode(in: linked(text), size: ramp.code), size: ramp.body)
-      )
-      .textSelection(.enabled)
-      .fixedSize(horizontal: false, vertical: true)
-      .frame(maxWidth: fillsWidth ? .infinity : nil, alignment: .leading)
-    case .heading(let level, let text):
-      let size = ramp.heading(level)
-      let sized = ramp.sizingCode(
-        in: linked(text), size: size * TypeRamp.codeScale)
-      Text(sized)
-        .font(.system(size: size, weight: .semibold))
-        .lineHeight(.exact(points: ramp.headingLineHeight(level)))
-        .linkPointer(LinkGeometry.spans(in: sized))
-        .fileCitationMenu(LinkGeometry.fileCitations(in: sized))
-        .textSelection(.enabled)
-        .fixedSize(horizontal: false, vertical: true)
-        .accessibilityAddTraits(.isHeader)
     case .code(let language, let code):
       if CodeHighlighting.fenceName(language) == "mermaid" {
-        MermaidBlockView(source: code)
-      } else {
-        CodeBlockView(code: code, language: language)
+        return MermaidBlockView(source: code).makeView(in: context)
       }
+      let configuration = CodeBlockView(code: code, language: language)
+      if let panel = previous as? MarkdownCodePanel {
+        configuration.update(panel, in: context)
+        return panel
+      }
+      return configuration.makeView(in: context)
     case .quote(let blocks):
-      MarkdownGutterLayout(gutter: .fullHeightRule, spacing: Theme.Spacing.medium) {
-        RoundedRectangle(cornerRadius: 1.5)
-          .fill(.tertiary)
-          .frame(width: 3)
-        MarkdownBlocksView(blocks: blocks)
-          .foregroundStyle(.secondary)
-      }
+      return MarkdownGutterLayout(
+        gutter: .fullHeightRule, spacing: 10,
+        marker: ThemeBackdrop(.card(tint: .border), in: context, radius: 1),
+        content: MarkdownBlocksView(blocks: blocks).makeView(in: context))
     case .list(let ordered, let start, let items):
-      MarkdownListView(ordered: ordered, start: start, items: items)
+      return list(ordered: ordered, start: start, items: items, in: context)
     case .table(let table):
-      MarkdownTableBlock(table: table)
-    case .rule:
-      Divider().padding(.vertical, Theme.Spacing.extraSmall)
-    case .html(let raw):
-      Text(verbatim: raw)
-        .font(CodeTypography.shared.font(size: ramp.code))
-        .foregroundStyle(.secondary)
-        .textSelection(.enabled)
-        .fixedSize(horizontal: false, vertical: true)
+      return MarkdownTableBlock(table: table).makeView(in: context, reusing: previous)
     case .image(let source, let alt):
-      MarkdownImageView(source: source, alt: alt)
-        .frame(maxWidth: fillsWidth ? .infinity : nil, alignment: .leading)
+      return MarkdownImageView(source: source, alt: alt).makeView(in: context, reusing: previous)
     case .math(let tex):
-      MathBlockView(tex: tex)
+      return MathBlockView(tex: tex).makeView(in: context)
     case .videos(let videos):
-      MarkdownVideoRow(videos: videos)
+      return MarkdownVideoRow(videos: videos).makeView(in: context)
+    case .paragraph, .heading, .rule, .html:
+      return MarkdownBlocksView(blocks: [block]).makeView(in: context)
     }
   }
-
-  /// `text` with the workspace files it cites linked, once they are known to exist.
-  private func linked(_ text: AttributedString) -> AttributedString {
-    links?.linking(text) ?? text
-  }
-}
-
-private struct MarkdownListView: View {
-  let ordered: Bool
-  let start: Int
-  let items: [MarkdownListItem]
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: TypeRamp.listSpacing) {
-      ForEach(Array(items.enumerated()), id: \.offset) { index, item in
-        MarkdownGutterLayout(gutter: .baselineMarker, spacing: Theme.Spacing.small) {
-          marker(index: index, item: item)
-            .frame(minWidth: ordered ? 22 : 12, alignment: .trailing)
-          MarkdownBlocksView(blocks: item.blocks)
-        }
+  private func list(
+    ordered: Bool, start: Int, items: [MarkdownListItem], in context: NativeViewContext
+  ) -> NativeView {
+    let list = NativeStack(spacing: 4)
+    for (index, item) in items.enumerated() {
+      let task = item.task != .none
+      let mark = task ? (item.task == .checked ? "☑" : "☐") : ordered ? "\(start + index)." : "•"
+      let font = NativeFont.monospacedDigitSystemFont(
+        ofSize: context.typeRamp.body, weight: .regular)
+      let marker = contentLabel(mark, font: font, color: .secondaryText, lines: 1)
+      if task {
+        let description = item.task == .checked ? "Done" : "Not done"
+        #if os(macOS)
+          marker.setAccessibilityLabel(description)
+        #else
+          marker.accessibilityLabel = description
+        #endif
       }
+      var itemContext = context
+      itemContext.markdownBlockIsOpen = context.markdownBlockIsOpen && index == items.count - 1
+      list.append(
+        MarkdownGutterLayout(
+          gutter: .baselineMarker, spacing: 6, marker: marker,
+          content: MarkdownBlocksView(blocks: item.blocks).makeView(in: itemContext),
+          baseline: (context.typeRamp.bodyLineHeight - font.ascender + font.descender) / 2
+            + font.ascender))
     }
-  }
-
-  @ViewBuilder
-  private func marker(index: Int, item: MarkdownListItem) -> some View {
-    if item.task != .none {
-      let checked = item.task == .checked
-      Image(systemName: checked ? "checkmark.square.fill" : "square")
-        .foregroundStyle(checked ? ThemeColor.primary : ThemeColor.secondary)
-        .accessibilityLabel(checked ? "Done" : "Not done")
-    } else if ordered {
-      Text(verbatim: "\(start + index).")
-        .monospacedDigit()
-        .foregroundStyle(.secondary)
-    } else {
-      Text(verbatim: "\u{2022}")
-        .foregroundStyle(.secondary)
-        .accessibilityHidden(true)
-    }
+    return list
   }
 }
 
-/// Where the choice to wrap long code lines is kept (the web's key).
 let codeBlockWordWrapKey = "omnigent:code-block-word-wrap"
 
-/// Selectable code with a language header, wrap control and copy confirmation.
-struct CodeBlockView: View {
+struct CodeBlockView {
   let code: String
   let language: String?
   var maxLines: Int?
-  /// One choice for every block, kept across sessions and launches, as the web's
-  /// `codeWrapPreferences`.
-  @AppStorage(codeBlockWordWrapKey) private var wrapsLines = true
-  @Environment(\.typeRamp) private var ramp
-  @Environment(\.colorScheme) private var scheme
-  @Environment(\.markdownBlockIsOpen) private var isOpen
 
-  var body: some View {
-    #if os(macOS)
-      MacCodeBlock(
-        code: code, language: language, maxLines: maxLines, wraps: $wrapsLines,
-        isOpen: isOpen, codeFont: MessageCodeFont())
-    #elseif os(iOS)
-      mobileBlock(wraps: $wrapsLines, isOpen: isOpen) { codeBlock }
-    #else
-      codeBlock
-    #endif
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let panel = MarkdownCodePanel(frame: .zero)
+    update(panel, in: context)
+    return panel
   }
 
-  #if !os(macOS)
-    private var codeBlock: some View {
-      VStack(alignment: .leading, spacing: 0) {
-        HStack(spacing: Theme.Spacing.small) {
-          Text(verbatim: CodeLanguageName.label(for: language))
-            .font(Theme.Typography.section)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .layoutPriority(1)
-          Spacer(minLength: Theme.Spacing.small)
-          #if os(iOS)
-            CodeWrapControl(wraps: $wrapsLines)
-              .frame(width: Theme.Control.target, height: Theme.Control.target)
-          #else
-            Toggle(isOn: $wrapsLines) {
-              Image(systemName: "text.word.spacing")
-            }
-            .toggleStyle(.button)
-            .buttonStyle(.borderless)
-            .frame(minWidth: Theme.Control.target, minHeight: Theme.Control.target)
-            .foregroundStyle(.secondary)
-            .help(wrapsLines ? "Scroll long lines" : "Wrap long lines")
-            .accessibilityLabel("Wrap code lines")
-          #endif
-          CodeBlockDownloadButton(code: code, language: language)
-          CopyButton(text: code, label: "Copy code", showsLabel: true)
-        }
-        .padding(.horizontal, Theme.Spacing.medium)
-        .padding(.vertical, Theme.Spacing.extraSmall)
-        .background(ThemeColor.hover)
-        Divider()
-        if let maxLines {
-          BoundedScrollView(
-            maxHeight: ramp.codeLineHeight * CGFloat(maxLines) + Theme.Spacing.extraLarge
-          ) {
-            codeBody
-          }
-        } else {
-          codeBody
-        }
-      }
-      .background(ThemeColor.codeSurface)
-      .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.large))
-      .overlay {
-        RoundedRectangle(cornerRadius: Theme.Radius.large).strokeBorder(ThemeColor.border)
-      }
-      .accessibilityElement(children: .contain)
-      .accessibilityLabel("Code block, \(CodeLanguageName.label(for: language))")
-    }
+  func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? MarkdownCodePanel)?.show(self, context)
+  }
+}
 
-    @ViewBuilder private var codeBody: some View {
-      if wrapsLines {
-        codeText.frame(maxWidth: .infinity, alignment: .leading)
-      } else {
-        SidewaysScrollView {
-          codeText.fixedSize(horizontal: true, vertical: true)
-        }
-      }
-    }
-
-    /// The code, colored unless its block is still streaming (it colors once, when it closes).
-    private var codeText: some View {
-      let highlighted =
-        isOpen
-        ? nil : CodeHighlightCache.shared.attributed(code, language: language, scheme: scheme)
-      return Text(highlighted ?? AttributedString(code))
-        .font(CodeTypography.shared.font(size: ramp.code))
-        .lineHeight(.exact(points: ramp.codeLineHeight))
-        .textSelection(.enabled)
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(Theme.Spacing.large)
-    }
+private final class MarkdownCodePanel: NativeLayoutView {
+  #if os(macOS)
+    private typealias Panel = MacCodeBlock
+  #else
+    private typealias Panel = MobileBoundedCodeBlock
   #endif
+  private var control: BoundControl<Panel>?
+  private var defaults = UserDefaults.standard
+  private var observer: NativeDefaultsObservation?
+  private var applyWrap: (() -> Void)?
+  private var wraps: Bool {
+    get { defaults.object(forKey: codeBlockWordWrapKey) as? Bool ?? true }
+    set { defaults.set(newValue, forKey: codeBlockWordWrapKey) }
+  }
+
+  func show(_ block: CodeBlockView, _ context: NativeViewContext) {
+    if defaults !== context.settingsDefaults {
+      observer = nil
+      defaults = context.settingsDefaults
+    }
+    var current = wraps
+    render(block, in: context)
+    applyWrap = { [weak self] in
+      guard let self, current != self.wraps else { return }
+      current = self.wraps
+      self.render(block, in: context)
+    }
+    guard observer == nil else { return }
+    observer = NativeDefaultsObservation(defaults) { [weak self] in
+      self?.applyWrap?()
+    }
+  }
+
+  private func render(_ block: CodeBlockView, in context: NativeViewContext) {
+    let binding = NativeValue(
+      get: { [weak self] in self?.wraps ?? true }, set: { [weak self] in self?.wraps = $0 })
+    #if os(macOS)
+      let cap = block.maxLines
+    #else
+      let cap = block.maxLines ?? Int.max
+    #endif
+    let panel = Panel(
+      code: block.code, language: block.language, maxLines: cap, wraps: binding,
+      isOpen: context.markdownBlockIsOpen, codeFont: MessageCodeFont())
+    if let control {
+      control.apply(panel, in: context)
+    } else {
+      let content = panel.makeView(in: context)
+      control = content
+      addSubview(content)
+    }
+    invalidateMeasurement()
+  }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    control?.preferredSize(in: limit) ?? .zero
+  }
 }

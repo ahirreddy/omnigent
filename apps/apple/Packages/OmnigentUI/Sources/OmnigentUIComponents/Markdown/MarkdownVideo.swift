@@ -1,6 +1,12 @@
 import Foundation
+import OmnigentPlatform
 import OmnigentWorkspaceUI
-import SwiftUI
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Where a recording a message links to plays from (the web's `isVideoFile` and
 /// `isRemoteVideoUrl`): a workspace file, or a direct `http(s)` link to a video file.
@@ -53,24 +59,13 @@ nonisolated extension MarkdownBlock {
 }
 
 /// Plays recordings side by side beneath the message that linked them.
-struct MarkdownVideoRow: View {
+struct MarkdownVideoRow {
   let videos: [MarkdownVideoLink]
-  @Environment(\.workspaceFileLinks) private var links
 
-  var body: some View {
-    let playable = Self.playable(videos, with: links)
-    if !playable.isEmpty {
-      ScrollView(.horizontal) {
-        LazyHStack(alignment: .top, spacing: Theme.Spacing.medium) {
-          ForEach(playable, id: \.source) { video in
-            player(video)
-              .containerRelativeFrame(.horizontal) { width, _ in min(width, 320) }
-          }
-        }
-      }
-      .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-      .accessibilityIdentifier("markdown.videos")
-    }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let view = VideoStrip(frame: .zero)
+    view.observe(videos, in: context)
+    return view
   }
 
   /// The workspace listing must identify a file. Resolved aliases share its first preview.
@@ -91,17 +86,86 @@ struct MarkdownVideoRow: View {
     }
   }
 
-  @ViewBuilder private func player(_ video: MarkdownVideoLink) -> some View {
-    switch video.source {
-    case .remote(let url):
-      RemoteVideoView(url: url, title: video.title.isEmpty ? "Video recording" : video.title)
-    case .workspace(let path):
-      if let links, let source = links.videoSource {
-        WorkspaceVideoView(
-          path: path, source: source, download: links.downloadVideo, compact: true,
-          title: video.title
-        ) { links.open(WorkspaceFileTarget(path: path)) }
+}
+
+private final class VideoStrip: NativeSlot {
+  private let observation = NativeObservation()
+  private var row: VideoPlayers?
+
+  func observe(_ videos: [MarkdownVideoLink], in context: NativeViewContext) {
+    identify("markdown.videos")
+    let links = context.workspaceFileLinks
+    observation.bind {
+      MarkdownVideoRow.playable(videos, with: links)
+    } update: { [weak self] resolved in
+      guard let self else { return }
+      let players: [NativeView] = resolved.compactMap { video in
+        switch video.source {
+        case .remote(let url):
+          return RemoteVideoView(
+            url: url, title: video.title.isEmpty ? "Video recording" : video.title
+          )
+          .makeView(in: context)
+        case .workspace(let path):
+          guard let links, let source = links.videoSource else { return nil }
+          return WorkspaceVideoView(
+            path: path, source: source, download: links.downloadVideo, compact: true,
+            title: video.title
+          ) { links.open(WorkspaceFileTarget(path: path)) }.makeView(in: context)
+        }
       }
+      guard !players.isEmpty else {
+        self.row = nil
+        self.content = nil
+        return
+      }
+      let row = VideoPlayers(players: players) { [weak self] in self?.bounds.width }
+      self.row = row
+      self.content = NativeScrollPane(content: row, axis: .horizontal)
+    }
+  }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    let size = row?.playerSize(for: limit.width) ?? .zero
+    return CGSize(width: limit.width ?? size.width, height: size.height)
+  }
+}
+
+/// The horizontal scroll pane measures its document without a width limit. Each player
+/// follows the viewport so a resize preserves playback and the reader's scroll position.
+private final class VideoPlayers: NativeLayoutView {
+  private let players: [NativeView]
+  private let viewport: () -> CGFloat?
+  private let spacing = Theme.Spacing.medium
+
+  init(players: [NativeView], viewport: @escaping () -> CGFloat?) {
+    self.players = players
+    self.viewport = viewport
+    super.init(frame: .zero)
+    for player in players { addSubview(player) }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  func playerSize(for available: CGFloat?) -> CGSize {
+    let width = min(320, max(1, available ?? 320))
+    let height = players.map { $0.contentSizeThatFits(width: width).height }.max() ?? 0
+    return CGSize(width: width, height: height)
+  }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    let size = playerSize(for: viewport())
+    return CGSize(
+      width: size.width * CGFloat(players.count) + spacing * CGFloat(players.count - 1),
+      height: size.height)
+  }
+
+  override func arrange(in rect: CGRect) {
+    let width = min(320, max(1, viewport() ?? rect.width))
+    for (index, player) in players.enumerated() {
+      player.place(
+        in: CGRect(x: CGFloat(index) * (width + spacing), y: 0, width: width, height: rect.height))
     }
   }
 }

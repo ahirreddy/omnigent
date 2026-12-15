@@ -2,7 +2,6 @@ internal import AppKit
 internal import Foundation
 internal import OmnigentBrowser
 internal import OmnigentWebLayer
-internal import SwiftUI
 
 /// Protocol 1.1 proofs through the shared UI: native sheets, panels, interstitials and popup
 /// windows, on the engine `--engine` picks.
@@ -169,9 +168,8 @@ extension Proofs {
     list.title = "Downloads"
     list.isReleasedWhenClosed = false
     list.level = .floating
-    list.contentView = NSHostingView(
-      rootView: BrowserDownloadsView(
-        center: harness.downloads, settings: harness.presenter.downloadSettings))
+    list.contentViewController = BrowserDownloadsController(
+      center: harness.downloads, settings: harness.presenter.downloadSettings)
     list.makeKeyAndOrderFront(nil)
     defer { list.close() }
     try await settle(0.6)

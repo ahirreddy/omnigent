@@ -68,6 +68,8 @@ let package = Package(
     .target(
       name: "OmnigentAppBrowser",
       dependencies: [
+        .product(name: "OmnigentTerminalUI", package: "OmnigentTerminalUI"),
+        .product(name: "OmnigentPlatform", package: "OmnigentPlatform"),
         "OmnigentAppUI",
         .product(name: "OmnigentBrowser", package: "OmnigentBrowser"),
         .product(name: "OmnigentStores", package: "OmnigentStores"),
@@ -78,6 +80,7 @@ let package = Package(
     .testTarget(
       name: "OmnigentAppUITests",
       dependencies: [
+        .product(name: "OmnigentPlatform", package: "OmnigentPlatform"),
         .product(name: "OmnigentViewTesting", package: "OmnigentViewTesting"),
         .product(name: "OmnigentViewTextReading", package: "OmnigentViewTesting"),
         "OmnigentAppUI",
@@ -95,6 +98,7 @@ let package = Package(
     .testTarget(
       name: "OmnigentAppBrowserTests",
       dependencies: [
+        .product(name: "OmnigentPlatform", package: "OmnigentPlatform"),
         .product(name: "OmnigentViewTesting", package: "OmnigentViewTesting"),
         .product(name: "OmnigentViewTextReading", package: "OmnigentViewTesting"),
         "OmnigentAppBrowser",

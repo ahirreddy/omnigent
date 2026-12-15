@@ -1,6 +1,5 @@
-import Observation
+import Foundation
 import QuartzCore
-import SwiftUI
 
 struct TurnRailContent {
   let turns: [TranscriptTurn]
@@ -88,7 +87,6 @@ final class TurnRailFade {
 
 /// Keeps the preview under a stationary pointer as the native viewport scrolls.
 @MainActor
-@Observable
 final class TurnRailPointer {
   struct Hit: Equatable {
     let index: Int
@@ -96,9 +94,10 @@ final class TurnRailPointer {
   }
 
   private(set) var hit: Hit?
-  @ObservationIgnored private var pointerY: CGFloat?
-  @ObservationIgnored private var offset: CGFloat = 0
-  @ObservationIgnored private var pending = false
+  var changed: (() -> Void)?
+  private var pointerY: CGFloat?
+  private var offset: CGFloat = 0
+  private var pending = false
 
   func move(to locationY: CGFloat?) {
     pointerY = locationY
@@ -123,6 +122,8 @@ final class TurnRailPointer {
       return Hit(
         index: index, centerY: TurnRail.fade + (CGFloat(index) + 0.5) * TurnRail.pitch - offset)
     }
-    if hit != next { hit = next }
+    guard hit != next else { return }
+    hit = next
+    changed?()
   }
 }

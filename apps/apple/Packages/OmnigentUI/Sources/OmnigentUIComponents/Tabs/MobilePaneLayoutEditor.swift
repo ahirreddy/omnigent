@@ -1,17 +1,19 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
-  struct MobilePaneLayoutEditor: UIViewControllerRepresentable {
+  struct MobilePaneLayoutEditor: NativeControlConfiguration {
     let source: PaneArrangerButton
     let dismiss: () -> Void
     let close: ((String) -> Void)?
 
-    func makeUIViewController(context: Context) -> MobilePaneEditorController {
+    typealias Coordinator = Void
+    typealias Control = MobilePaneEditorController
+    func makeControl(context: Context) -> MobilePaneEditorController {
       MobilePaneEditorController()
     }
 
-    func updateUIViewController(_ controller: MobilePaneEditorController, context: Context) {
+    func refresh(_ controller: MobilePaneEditorController, context: Context) {
       controller.show(self, in: context.environment)
     }
   }
@@ -19,7 +21,7 @@
   final class MobilePaneEditorController: UIViewController {
     private let content = MobilePaneEditorContent(frame: .zero)
     private var editor: MobilePaneLayoutEditor?
-    private var environment = EnvironmentValues()
+    private var environment = NativeViewContext()
     private var moveSource: String?
     private var placement: TabPaneEdge?
     private var partner: String?
@@ -95,7 +97,7 @@
       stack.addArrangedSubview(button)
     }
 
-    func show(_ next: MobilePaneLayoutEditor, in environment: EnvironmentValues) {
+    func show(_ next: MobilePaneLayoutEditor, in environment: NativeViewContext) {
       loadViewIfNeeded()
       editor = next
       self.environment = environment
@@ -183,7 +185,7 @@
     }
 
     private func updatePartner(_ source: PaneArrangerButton) {
-      let selection = Binding<String?>(
+      let selection = NativeValue<String?>(
         get: { [weak self] in self?.partner },
         set: { [weak self] id in
           self?.partner = id

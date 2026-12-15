@@ -2,11 +2,11 @@ import AppKit
 import ObjectiveC
 
 /// Window > Arrange in Front walks AppKit's list of Windows menu entries and orders each window
-/// front. Ordering a window can make SwiftUI retitle, open or close one, which re-sorts or edits
+/// front. Ordering a window can trigger another title or visibility change, which re-sorts or edits
 /// that list mid-walk, and the throw quits the app. The guard holds those changes until the
 /// arrangement is done, then makes them in order.
 ///
-/// The replacements are nonisolated for the same reason as ``ToolbarSwapGuard``'s.
+/// The replacements are nonisolated for calls inside AppKit's animation blocks.
 enum WindowsMenuGuard {
   nonisolated(unsafe) private static var isInstalled = false
   nonisolated(unsafe) private static var isArranging = false

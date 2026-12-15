@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -18,10 +18,12 @@
       find.show()
       find.query = "match"
       let window = transcriptScreen(
-        TranscriptFindBar(
-          find: find, state: conversation.state, liveRows: live.reader,
-          loadOlder: pagingActions.loadOlder
-        ).environment(\.transcriptFocus, focus),
+        { context in
+          TranscriptFindBar(
+            find: find, state: conversation.state, liveRows: live.reader,
+            loadOlder: pagingActions.loadOlder
+          ).makeView(in: context.setting(\.transcriptFocus, focus))
+        },
         width: Self.width, height: 80)
       defer { window.close() }
       let field = try #require(window.searchFields.first)
@@ -81,8 +83,10 @@
       let focus = TranscriptFocus.linking(to: target)
       let conversation = session(hasMore: true)
       let window = transcriptScreen(
-        TableTranscriptHost(conversation: conversation, actions: pagingActions, rows: nil)
-          .environment(\.transcriptFocus, focus),
+        { context in
+          TableTranscriptHost(conversation: conversation, actions: pagingActions, rows: nil)
+            .makeView(in: context.setting(\.transcriptFocus, focus))
+        },
         width: Self.width, height: Self.height)
       defer { window.close() }
       #expect(await window.waitUntil { log.entries == ["older"] })

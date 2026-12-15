@@ -1,10 +1,10 @@
 #if os(macOS)
+  import Observation
   import AppKit
   import Foundation
   import OmnigentPlatform
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentDesktop
@@ -25,16 +25,16 @@
 
     private func general(
       _ fixture: DesktopFixture, managed: ManagedPreferences? = nil, recents: [URL] = []
-    ) -> OffscreenWindow<GeneralSettingsTab<EmptyView>> {
+    ) -> OffscreenWindow<NSView> {
       OffscreenWindow(
         GeneralSettingsTab(
           preferences: fixture.desktop.preferences,
-          managed: managed ?? fixture.desktop.managedPreferences, recentServers: recents,
-          browserSettings: EmptyView()),
+          managed: managed ?? fixture.desktop.managedPreferences, recentServers: recents
+        ).makeView(),
         width: 580, height: 500)
     }
 
-    private func pickerMenu<Content: View>(_ screen: OffscreenWindow<Content>) throws -> NSMenu {
+    private func pickerMenu<Content>(_ screen: OffscreenWindow<Content>) throws -> NSMenu {
       let picker = try #require(screen.controlFrames.first)
       return try screen.openMenu(CGPoint(x: picker.midX, y: picker.midY))
     }
@@ -47,10 +47,21 @@
       let screen = OffscreenWindow(
         GeneralSettingsTab(
           preferences: fixture.desktop.preferences, managed: fixture.desktop.managedPreferences,
-          recentServers: [], browserSettings: WidthProbe { widths.append($0) }),
+          recentServers: [],
+          browserSettings: {
+            [
+              DesktopSettingsSection(
+                content: NativeSettingsContent(
+                  makeView: { NSView() }, update: { _, _ in },
+                  height: { _, width in
+                    widths.append(width)
+                    return 40
+                  }))
+            ]
+          }
+        ).makeView(),
         width: 600, height: 300)
       defer { screen.close() }
-      screen.host.sizingOptions = [.minSize]
       await flush(screen)
       let wide = try #require(widths.last)
       screen.window.setContentSize(CGSize(width: 420, height: 300))
@@ -60,20 +71,9 @@
       #expect(widths.allSatisfy { $0 > 1 })
     }
 
-    private struct WidthProbe: NSViewRepresentable {
-      var observe: (CGFloat) -> Void
-      func makeNSView(context: Context) -> NSView { NSView() }
-      func updateNSView(_ view: NSView, context: Context) {}
-      func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSView, context: Context) -> CGSize? {
-        guard let width = proposal.width, width.isFinite else { return nil }
-        observe(width)
-        return CGSize(width: width, height: 40)
-      }
-    }
-
-    @Test("General keeps keyboard editing and accessibility across native and hosted sections")
+    @Test("General keeps keyboard editing and accessibility across sections")
     func nativeDocumentKeyboard() async throws {
-      let screen = OffscreenWindow(KeyboardSettings(), width: 470, height: 260)
+      let screen = OffscreenWindow(keyboardSettings(), width: 470, height: 260)
       defer { screen.close() }
       await flush(screen)
       let fields = screen.allViews.compactMap { $0 as? NSTextField }.filter(\.isEditable)
@@ -96,15 +96,17 @@
     func retainedRowHeight() async throws {
       let expansion = RowExpansion()
       let screen = OffscreenWindow(
-        MacGeneralSettingsForm {
-          Section("Detail") {
-            VStack {
-              TextField("Draft", text: .constant("Draft"))
-              if expansion.expanded {
-                ForEach(0..<12) { index in Text("Additional setting \(index)") }
-              }
-            }
+        MacGeneralSettingsForm { _ in
+          var rows = [
+            NativeSettingsContent(
+              reuseID: "draft",
+              makeView: { NSTextField(string: "Draft") },
+              update: { _, _ in }, height: { _, _ in 24 })
+          ]
+          if expansion.expanded {
+            rows += (0..<12).map { SettingsValueRow.content("Additional setting \($0)") }
           }
+          return [DesktopSettingsSection("Detail", rows: rows)]
         }, width: 420, height: 180)
       defer { screen.close() }
       await flush(screen)
@@ -122,27 +124,23 @@
 
     @Observable final class RowExpansion { var expanded = false }
 
-    private struct KeyboardSettings: View {
-      @State private var text = "Last"
-
-      var body: some View {
-        MacGeneralSettingsForm {
-          Section("First group") {
-            AppKitSettingsContent(
-              makeView: {
-                let field = NSTextField(string: "First")
-                field.setAccessibilityIdentifier("settings.first")
-                return field
-              },
-              update: { _, _ in }, height: { field, _ in field.intrinsicContentSize.height }
-            ).formRow
-          }
-          Section("Following group") {
-            ForEach(0..<12) { index in Text("Setting \(index)") }
-            TextField("Last setting", text: $text)
-          }
-        }
-        .environment(\.accessibilityEnabled, true)
+    private func keyboardSettings() -> NSView {
+      MacGeneralSettingsForm { _ in
+        let first = NativeSettingsContent(
+          makeView: {
+            let field = NSTextField(string: "First")
+            field.setAccessibilityIdentifier("settings.first")
+            return field
+          },
+          update: { _, _ in }, height: { field, _ in field.intrinsicContentSize.height })
+        let last = NativeSettingsContent(
+          makeView: { NSTextField(string: "Last") },
+          update: { _, _ in }, height: { field, _ in field.intrinsicContentSize.height })
+        let rows = (0..<12).map { SettingsValueRow.content("Setting \($0)") }
+        return [
+          DesktopSettingsSection("First group", rows: [first]),
+          DesktopSettingsSection("Following group", rows: rows + [last]),
+        ]
       }
     }
 
@@ -235,14 +233,14 @@
     func window() async throws {
       let fixture = try DesktopFixture()
       defer { fixture.cleanUp() }
-      let extra = SettingsTabItem("Extra", systemImage: "star", isWide: true) {
-        Text(verbatim: "Extra content")
+      let extra = SettingsTabItem("Extra", systemImage: "star", isWide: true) { _ in
+        NSTextField(labelWithString: "Extra content")
       }
       #expect(extra.id == "Extra")
       let screen = OffscreenWindow(
         OmnigentSettingsView(desktop: fixture.desktop, extraTabs: [extra]) {
-          Text(verbatim: "Browser section")
-        },
+          [DesktopSettingsSection(rows: [SettingsValueRow.content("Browser section")])]
+        }.makeView(),
         width: 700, height: 800)
       defer { screen.close() }
       await flush(screen)
@@ -252,7 +250,7 @@
       let width = frame.width / CGFloat(tabs.segmentCount)
       let expected = [
         (1, "A turn finishes"), (2, "Extra content"), (3, "Data directory"),
-        (4, "Reset Window Position"),
+        (4, "Managed by your organization"),
       ]
       for (segment, text) in expected {
         try screen.click(
@@ -267,15 +265,15 @@
       let fixture = try DesktopFixture()
       defer { fixture.cleanUp() }
       var tab = SettingsTabID.advanced
-      let binding = Binding(get: { tab }, set: { tab = $0 })
+      let binding = NativeValue(get: { tab }, set: { tab = $0 })
       let screen = OffscreenWindow(
-        OmnigentSettingsView(desktop: fixture.desktop, selection: binding) { EmptyView() },
+        OmnigentSettingsView(desktop: fixture.desktop, selection: binding).makeView(),
         width: 700, height: 800)
       defer { screen.close() }
       await flush(screen)
-      #expect(try screen.allText().contains("Reset Window Position"))
+      #expect(screen.allViews.contains { ($0 as? NSButton)?.title == "Reset Window Position" })
       let plain = OffscreenWindow(
-        OmnigentSettingsView(desktop: fixture.desktop), width: 700, height: 800)
+        OmnigentSettingsView(desktop: fixture.desktop).makeView(), width: 700, height: 800)
       defer { plain.close() }
       await flush(plain)
       #expect(try plain.allText().contains("New windows open on"))

@@ -1,16 +1,15 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
-  /// The TextKit renderer beside the SwiftUI one: the same markdown takes the same height, and
-  /// its lines sit on the same baselines.
+  /// The visible Markdown view and the TextKit document measured for the transcript agree.
   @MainActor
-  @Suite("TextKit message text beside SwiftUI's", .serialized)
+  @Suite("Native message measurements", .serialized)
   struct MessageTextParityTests {
     nonisolated static let samples: [(name: String, markdown: String)] = [
       ("line", "Hello there, a single line."),
@@ -80,23 +79,41 @@
       > Note: this is seeded profiling data, not a real answer.
       """
 
-    private func height(_ renderer: MessageTextRenderer, _ markdown: String) -> CGFloat {
-      let view = MessageMarkdown(text: markdown).environment(\.messageTextRenderer, renderer)
-      let host = NSHostingView(
-        rootView: view.frame(width: 600).fixedSize(horizontal: false, vertical: true))
-      host.layoutSubtreeIfNeeded()
-      return host.fittingSize.height
-    }
+    private let width: CGFloat = 600
 
-    @Test("Every kind of block takes the height SwiftUI gives it", arguments: samples.map(\.name))
+    @Test("A mounted message fits its premeasured height", arguments: samples.map(\.name))
     func heights(name: String) throws {
       let markdown = try #require(Self.samples.first { $0.name == name }?.markdown)
-      let swiftUI = height(.swiftUI, markdown)
-      let textKit = height(.textKit, markdown)
-      #expect(abs(swiftUI - textKit) < 1, "SwiftUI \(swiftUI), TextKit \(textKit)")
+      let split = MessageTextSplit(MarkdownParser.parse(markdown), ramp: MessageTextFixture.ramp)
+      var height: CGFloat = 0
+      var expectedRuns = 0
+      for piece in split.pieces {
+        height += piece.gapAbove
+        switch piece.content {
+        case .text(let blocks):
+          var builder = MessageTextBuilder(palette: MessageTextPalette(MessageTextFixture.style))
+          let content = MessageTextContentView(document: builder.document(blocks))
+          height += content.fittingSize(for: width, fillsWidth: true).height.rounded(.up)
+          expectedRuns += 1
+        case .block(let block):
+          let view = MarkdownBlockView(block: block).makeView(in: NativeViewContext())
+          height += view.contentSizeThatFits(width: width).height
+        }
+      }
+      let message = MessageMarkdown(text: markdown).makeView(in: NativeViewContext())
+      let measured = message.contentSizeThatFits(width: width).height
+      #expect(height > 0)
+      #expect(abs(measured - height) < 1, "\(name): message \(measured), text \(height)")
+      let screen = OffscreenWindow(message, width: width, height: measured)
+      defer { screen.close() }
+      let runs = screen.allViews.compactMap { $0 as? MessageTextContentView }
+      #expect(runs.count == expectedRuns)
+      for run in runs {
+        #expect(run.measurement(for: run.bounds.width).height <= run.bounds.height + 0.5)
+      }
     }
 
-    @Test("Body, heading, list and code lines sit on SwiftUI's baselines, on the same pixel")
+    @Test("Body, heading, list and code lines land on their premeasured baselines")
     func baselines() throws {
       let markdown = """
         Hello there
@@ -115,80 +132,57 @@
 
         After `code` text
         """
-      let swiftUI = try swiftUIBaselines(markdown)
-      let textKit = try textKitBaselines(markdown)
-      #expect(textKit.count == 7)
-      for baseline in textKit {
-        let nearest = swiftUI.min { abs($0 - baseline) < abs($1 - baseline) } ?? .infinity
-        #expect(abs(nearest - baseline) < 0.01, "\(baseline) vs \(swiftUI)")
+      let detached = MessageTextContentView(document: MessageTextFixture.document(markdown))
+      let size = detached.fittingSize(for: width, fillsWidth: true)
+      detached.frame = CGRect(origin: .zero, size: size)
+      detached.layoutSubtreeIfNeeded()
+      let expected = try MessageBaselines.capture([detached], relativeTo: detached)
+      let message = MessageMarkdown(text: markdown).makeView(in: NativeViewContext())
+      let screen = OffscreenWindow(message, width: width, height: size.height)
+      defer { screen.close() }
+      let runs = screen.allViews.compactMap { $0 as? MessageTextContentView }
+      let mounted = try MessageBaselines.capture(runs, relativeTo: message)
+      #expect(expected.count == 7)
+      #expect(mounted.count == expected.count)
+      for (actual, baseline) in zip(mounted, expected) {
+        #expect(abs(actual - baseline) < 0.01, "\(actual) vs \(baseline)")
       }
     }
 
-    @Test("Renders both renderers' samples where OMNIGENT_UI_RENDER_DIR says, to compare by eye")
+    @Test("Renders the message and standalone Markdown samples into OMNIGENT_UI_RENDER_DIR")
     func renders() throws {
       guard RenderSupport.outputDirectory != nil else { return }
       for sample in Self.samples {
-        for renderer in [MessageTextRenderer.swiftUI, .textKit] {
-          for scheme in [ColorScheme.light, .dark] {
+        for standalone in [true, false] {
+          for scheme in [InterfaceScheme.light, .dark] {
             let rendered = try RenderSupport.render(
-              MessageMarkdown(text: sample.markdown)
-                .environment(\.messageTextRenderer, renderer).padding(20),
-              width: 700, scheme: scheme, layout: .regular)
+              width: 700, scheme: scheme, layout: .regular,
+              content: { context in
+                let view =
+                  standalone
+                  ? MarkdownView(sample.markdown).makeView(in: context)
+                  : MessageMarkdown(text: sample.markdown).makeView(in: context)
+                return NativeStack(insets: .init(20), views: [view])
+              })
             let look = scheme == .dark ? "dark" : "light"
-            try RenderSupport.write(rendered, name: "\(sample.name)-\(renderer.rawValue)-\(look)")
+            let kind = standalone ? "markdown" : "message"
+            try RenderSupport.write(rendered, name: "\(sample.name)-\(kind)-\(look)")
           }
         }
       }
     }
+  }
 
-    /// Each line's baseline as SwiftUI lays out `markdown`, from the top.
-    private func swiftUIBaselines(_ markdown: String) throws -> [CGFloat] {
-      let captured = CapturedBaselines()
-      let screen = OffscreenWindow(
-        AnyView(
-          MarkdownView(markdown)
-            .overlayPreferenceValue(Text.LayoutKey.self) { layouts in
-              GeometryReader { proxy in
-                Color.clear.onAppear {
-                  for anchored in layouts {
-                    let origin = proxy[anchored.origin]
-                    captured.values += anchored.layout.map { origin.y + $0.origin.y }
-                  }
-                }
-              }
-            }
-            .frame(width: 600, alignment: .topLeading)
-            .frame(maxHeight: .infinity, alignment: .top)),
-        width: 600, height: 600)
-      defer { screen.close() }
-      for panel in screen.allViews.compactMap({ $0 as? MacCodeBlock.Panel }) {
-        let text = panel.textView
-        let engine = try #require(unsafe text.layoutManager)
-        let origin = text.textContainerOrigin
-        unsafe engine.enumerateLineFragments(
-          forGlyphRange: NSRange(location: 0, length: engine.numberOfGlyphs)
-        ) { frame, _, _, glyphs, _ in
-          let baseline = origin.y + frame.minY + engine.location(forGlyphAt: glyphs.location).y
-          captured.values.append(text.convert(CGPoint(x: 0, y: baseline), to: screen.host).y)
-        }
-      }
-      return captured.values
-    }
-
-    /// Each line's baseline as the TextKit view draws `markdown`, from the top, without code
-    /// block headers (whose label is a control).
-    private func textKitBaselines(_ markdown: String) throws -> [CGFloat] {
-      let screen = OffscreenWindow(
-        AnyView(
-          MessageMarkdown(text: markdown).environment(\.messageTextRenderer, .textKit)
-            .frame(width: 600, alignment: .topLeading)
-            .frame(maxHeight: .infinity, alignment: .top)),
-        width: 600, height: 600)
-      defer { screen.close() }
+  @MainActor
+  enum MessageBaselines {
+    /// Mounted TextKit runs relative to the top of the block, excluding the code header control.
+    static func capture(_ runs: [MessageTextContentView], relativeTo root: NSView) throws
+      -> [CGFloat]
+    {
       var baselines: [CGFloat] = []
-      for content in screen.allViews.compactMap({ $0 as? MessageTextContentView }) {
+      for content in runs {
         let text = content.textView
-        let top = text.convert(CGPoint.zero, to: screen.host).y
+        let top = text.convert(CGPoint.zero, to: root).y
         let layout = try #require(text.textLayoutManager)
         _ = layout.enumerateTextLayoutFragments(
           from: layout.documentRange.location, options: [.ensuresLayout]
@@ -210,11 +204,6 @@
       }
       return baselines
     }
-  }
-
-  @MainActor
-  final class CapturedBaselines {
-    var values: [CGFloat] = []
   }
 
 #endif

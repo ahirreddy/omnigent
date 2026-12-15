@@ -1,4 +1,11 @@
-public import SwiftUI
+import Accessibility
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// What the window's connection line says while the server cannot be reached, and for a moment
 /// once it is back.
@@ -49,9 +56,9 @@ nonisolated public enum ConnectionBannerState: Hashable, Sendable {
 /// The connection line above the detail: a quiet bar while reconnecting, an orange one with
 /// Retry when the server can't be reached, and a green "Reconnected" that the caller removes
 /// after a moment. Each new kind is announced to VoiceOver.
-public struct ConnectionStatusBanner: View {
-  private let state: ConnectionBannerState
-  private let retry: (@MainActor () -> Void)?
+public struct ConnectionStatusBanner {
+  fileprivate let state: ConnectionBannerState
+  fileprivate let retry: (@MainActor () -> Void)?
 
   /// Creates the line.
   /// - Parameters:
@@ -62,61 +69,109 @@ public struct ConnectionStatusBanner: View {
     self.retry = retry
   }
 
-  /// The line.
-  public var body: some View {
-    HStack(spacing: Theme.Spacing.small) {
-      icon
-      VStack(alignment: .leading, spacing: 1) {
-        Text(state.title).font(.callout.weight(.medium))
-        if let detail = state.detail {
-          Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-        }
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      if let retry, state != .reconnected {
-        Button("Retry Now", action: retry)
-          .controlSize(.small)
-          .accessibilityIdentifier("connection.retry")
-      }
-    }
-    .padding(.horizontal, 12)
-    .padding(.vertical, 6)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .background(tint.opacity(0.1))
-    .background(.bar)
-    .accessibilityElement(children: .combine)
-    .accessibilityIdentifier(identifier)
-    .task(id: state.kind) { AccessibilityNotification.Announcement(state.announcement).post() }
+  /// Creates the connection line in the originating window.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let line = ConnectionLine(frame: .zero)
+    line.show(self, in: context)
+    return line
   }
 
-  @ViewBuilder private var icon: some View {
-    switch state {
-    case .reconnecting:
-      ProgressView().controlSize(.small).accessibilityHidden(true)
-    case .unreachable:
-      Image(systemName: "wifi.exclamationmark")
-        .foregroundStyle(Theme.warning)
-        .accessibilityHidden(true)
-    case .reconnected:
-      Image(systemName: "checkmark.circle.fill")
-        .foregroundStyle(Theme.success)
-        .accessibilityHidden(true)
-    }
+  /// Reuses the controls; only a new kind of status triggers an announcement.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? ConnectionLine)?.show(self, in: context)
   }
 
-  private var tint: Color {
-    switch state {
-    case .reconnecting: .clear
-    case .unreachable: .orange
-    case .reconnected: .green
-    }
-  }
-
-  private var identifier: String {
+  fileprivate var identifier: String {
     switch state {
     case .reconnecting: "connection.reconnecting"
     case .unreachable: "connection.unreachable"
     case .reconnected: "connection.reconnected"
     }
+  }
+}
+
+private final class ConnectionLine: NativeSlot {
+  private let line = NativeStack(
+    .horizontal, spacing: Theme.Spacing.small,
+    insets: .init(horizontal: 12, vertical: 6))
+  private let label = contentLabel("", font: .preferredFont(forTextStyle: .callout))
+  private let detail = contentLabel(
+    "", font: .preferredFont(forTextStyle: .caption1),
+    color: .secondaryText, lines: 2)
+  private let icon = NativeSlot(frame: .zero)
+  private let retry = ContentAction("Retry Now", in: .init()) {}
+  private var status: ConnectionBannerState?
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    content = line
+    line.append(icon)
+    line.append(NativeStack(spacing: 1, views: [label, detail]), share: 1)
+    line.append(retry.named("connection.retry"))
+    attachmentDidChange = { [weak self] attached in
+      if attached { self?.announce() }
+    }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  func show(_ source: ConnectionStatusBanner, in context: NativeViewContext) {
+    let state = source.state
+    let changedKind = status?.kind != state.kind
+    status = state
+    identify(source.identifier)
+    label.setContent(state.title)
+    label.font = context.font(.callout, weight: .medium)
+    detail.setContent(state.detail ?? "")
+    detail.font = context.font(.caption1)
+    detail.isHidden = state.detail == nil
+    retry.isHidden = source.retry == nil || state == .reconnected
+    retry.isEnabled = context.isEnabled
+    retry.invoke = source.retry ?? {}
+    let tint: NativeColor
+    switch state {
+    case .reconnecting:
+      if changedKind { icon.content = progress() }
+      tint = .clear
+    case .unreachable:
+      icon.content = contentIcon("wifi.exclamationmark", color: Theme.warning.resolve(in: context))
+      tint = .systemOrange
+    case .reconnected:
+      icon.content = contentIcon("checkmark.circle.fill", color: Theme.success.resolve(in: context))
+      tint = .systemGreen
+    }
+    let bar = (line.backdrop as? ThemeBackdrop) ?? ThemeBackdrop(.bar, in: context)
+    bar.configure(.bar, in: context)
+    line.backdrop = bar
+    #if os(macOS)
+      bar.layer?.backgroundColor = tint.applyingOpacity(0.1).cgColor
+      let attached = unsafe window != nil
+    #else
+      bar.backgroundColor = tint.applyingOpacity(0.1)
+      let attached = window != nil
+    #endif
+    if changedKind && attached { announce() }
+    line.invalidateMeasurement()
+  }
+
+  private func announce() {
+    guard let status else { return }
+    AccessibilityNotification.Announcement(status.announcement).post()
+  }
+
+  private func progress() -> NativeView {
+    #if os(macOS)
+      let spinner = NSProgressIndicator()
+      spinner.style = .spinning
+      spinner.controlSize = .small
+      spinner.setAccessibilityElement(false)
+      spinner.startAnimation(nil)
+    #else
+      let spinner = UIActivityIndicatorView(style: .medium)
+      spinner.isAccessibilityElement = false
+      spinner.startAnimating()
+    #endif
+    return spinner
   }
 }

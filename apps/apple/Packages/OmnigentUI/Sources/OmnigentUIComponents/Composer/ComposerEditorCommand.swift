@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 enum ComposerEditorCommand: Equatable {
   case dictate(listening: Bool)
@@ -42,7 +42,7 @@ enum ComposerEditorCommand: Equatable {
     }
   }
 
-  var shortcut: KeyboardShortcut {
+  var shortcut: AppShortcut {
     switch self {
     case .dictate: AppShortcuts.dictate
     case .expand: AppShortcuts.expandEditor

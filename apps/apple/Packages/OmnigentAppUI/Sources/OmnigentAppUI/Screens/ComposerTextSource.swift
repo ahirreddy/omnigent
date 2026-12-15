@@ -1,11 +1,9 @@
 import Observation
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
 
-/// The conversation's draft text, for a key-path binding (`$source.text`) the composer makes in
-/// its own body. A binding made from closures, or from `Bindable`, counts as changed on every
-/// update, which kept iPad's composer re-rendering after a reply streamed in.
+/// Only the editor observes draft text. Streaming changes don't replace its input.
 @Observable
 final class ComposerTextSource {
   @ObservationIgnored private var composer: ComposerStore?
@@ -21,9 +19,10 @@ final class ComposerTextSource {
   /// The draft for the screen, without reading the text here.
   /// - Parameters:
   ///   - composer: The conversation's composer.
-  ///   - source: This object's `@State` binding, whose `text` projection compares equal.
+  ///   - source: This object’s binding, whose `text` projection compares equal.
   /// - Returns: The draft.
-  func draft(_ composer: ComposerStore, _ source: Binding<ComposerTextSource>) -> ComposerDraft {
+  func draft(_ composer: ComposerStore, _ source: NativeValue<ComposerTextSource>) -> ComposerDraft
+  {
     self.composer = composer
     return ComposerDraft { source.text }
   }

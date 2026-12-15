@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -20,8 +20,9 @@
         contentRect: CGRect(x: 0, y: 0, width: windowWidth, height: 800),
         styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
       window.isReleasedWhenClosed = false
-      window.contentViewController = NSHostingController(
-        rootView: TabsPlayground(split: true).environment(\.sidebarToggle, toggle))
+      var context = NativeViewContext()
+      context.sidebarToggle = toggle
+      window.contentView = TabsPlayground(split: true).makeView(in: context)
       window.setContentSize(CGSize(width: windowWidth, height: 800))
       defer { window.close() }
       settle(window)

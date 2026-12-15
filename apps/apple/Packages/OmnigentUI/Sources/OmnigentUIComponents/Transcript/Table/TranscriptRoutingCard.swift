@@ -5,7 +5,7 @@
 #endif
 
 #if os(macOS) || os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
 
   final class TranscriptRoutingCard: LoopingPlatformView, TranscriptGroupCard {
     let style: TranscriptNativeTextStyle
@@ -105,7 +105,7 @@
           #if os(macOS)
             let environment = style.environment
             let details = MacToolDetailStyle(
-              environment.values ?? EnvironmentValues(), wrap: environment.toolCodeWrapBinding)
+              environment.values ?? NativeViewContext(), wrap: environment.toolCodeWrapBinding)
             details.showCode(output, language: "json", maxLines: 30, in: panel)
             observeWrap()
           #else

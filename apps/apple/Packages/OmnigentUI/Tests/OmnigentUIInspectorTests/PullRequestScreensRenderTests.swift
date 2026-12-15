@@ -1,6 +1,6 @@
 #if os(macOS)
   import Foundation
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -114,78 +114,95 @@
       return state
     }
 
-    private static func summary(merge: PullRequestMergeState) -> some View {
+    private static func summary(merge: PullRequestMergeState) -> PullRequestSummaryView {
       var state = realistic
       state.merge = merge
       return PullRequestSummaryView(state: state, extras: extras(), open: { _ in })
     }
 
     nonisolated static let screens: [ScreenCase] = [
-      ScreenCase("pr-detail-realistic", realistic: true) {
+      ScreenCase("pr-detail-realistic", realistic: true) { context in
         PullRequestDetailView(
-          content: .ready(realistic), extras: extras(), listCount: 3, open: { _ in })
+          content: .ready(realistic), extras: extras(), listCount: 3, open: { _ in }
+        ).makeView(in: context)
       },
-      ScreenCase("pr-detail-blank", realistic: true, narrowOnly: true) {
+      ScreenCase("pr-detail-blank", realistic: true, narrowOnly: true) { context in
         PullRequestDetailView(
-          content: .ready(blank), extras: PullRequestPanelExtras(), listCount: 0, open: nil)
+          content: .ready(blank), extras: PullRequestPanelExtras(), listCount: 0, open: nil
+        ).makeView(in: context)
       },
-      ScreenCase("pr-detail-loading", narrowOnly: true) {
+      ScreenCase("pr-detail-loading", narrowOnly: true) { context in
         PullRequestDetailView(content: .loading, extras: extras(), listCount: -1, open: nil)
+          .makeView(in: context)
       },
-      ScreenCase("pr-detail-failed", narrowOnly: true) {
+      ScreenCase("pr-detail-failed", narrowOnly: true) { context in
         PullRequestDetailView(
           content: .failed(HostileData.unbroken), extras: extras(error: HostileData.unbroken),
-          listCount: Int.max, open: nil)
+          listCount: Int.max, open: nil
+        ).makeView(in: context)
       },
-      ScreenCase("pr-detail-unavailable", narrowOnly: true) {
+      ScreenCase("pr-detail-unavailable", narrowOnly: true) { context in
         PullRequestDetailView(
           content: .unavailable(
             title: HostileData.unbroken, message: HostileData.bidirectional,
             systemImage: "not.a.symbol"),
-          extras: extras(), listCount: 0, open: nil)
+          extras: extras(), listCount: 0, open: nil
+        ).makeView(in: context)
       },
-      ScreenCase("pr-detail-hostile") {
+      ScreenCase("pr-detail-hostile") { context in
         PullRequestDetailView(
           content: .ready(hostile), extras: extras(error: HostileData.bidirectional, busy: true),
-          listCount: Int.max, open: { _ in })
+          listCount: Int.max, open: { _ in }
+        ).makeView(in: context)
       },
       // The detail's Summary tab draws the rest of the summary and its people.
-      ScreenCase("pr-summary-blank", realistic: true, narrowOnly: true) {
-        PullRequestSummaryView(state: blank, extras: PullRequestPanelExtras(), open: nil)
+      ScreenCase("pr-summary-blank", realistic: true, narrowOnly: true) { context in
+        PullRequestSummaryView(state: blank, extras: PullRequestPanelExtras(), open: nil).makeView(
+          in: context)
       },
-      ScreenCase("pr-summary-auto-merge", narrowOnly: true) { summary(merge: .autoMerge) },
-      ScreenCase("pr-summary-checking", narrowOnly: true) {
-        summary(merge: .checking(HostileData.unbroken))
+      ScreenCase("pr-summary-auto-merge", narrowOnly: true) { context in
+        summary(merge: .autoMerge).makeView(in: context)
       },
-      ScreenCase("pr-summary-ready-caveat", narrowOnly: true) {
-        summary(merge: .ready(HostileData.bidirectional))
+      ScreenCase("pr-summary-checking", narrowOnly: true) { context in
+        summary(merge: .checking(HostileData.unbroken)).makeView(in: context)
       },
-      ScreenCase("pr-comments-hostile", narrowOnly: true) {
-        PullRequestCommentsView(state: hostile, extras: extras(), open: { _ in })
+      ScreenCase("pr-summary-ready-caveat", narrowOnly: true) { context in
+        summary(merge: .ready(HostileData.bidirectional)).makeView(in: context)
       },
-      ScreenCase("pr-reviewers-empty", height: nil, narrowOnly: true) {
-        PullRequestReviewersSection(reviewers: [], editable: false, extras: extras())
+      ScreenCase("pr-comments-hostile", narrowOnly: true) { context in
+        PullRequestCommentsView(state: hostile, extras: extras(), open: { _ in }).makeView(
+          in: context)
       },
-      ScreenCase("pr-reviewers-hostile", height: nil, narrowOnly: true) {
+      ScreenCase("pr-reviewers-empty", height: nil, narrowOnly: true) { context in
+        PullRequestReviewersSection(reviewers: [], editable: false, extras: extras()).makeView(
+          in: context)
+      },
+      ScreenCase("pr-reviewers-hostile", height: nil, narrowOnly: true) { context in
         PullRequestReviewersSection(reviewers: hostile.reviewers, editable: true, extras: extras())
+          .makeView(in: context)
       },
-      ScreenCase("pr-labels-empty", height: nil, narrowOnly: true) {
-        PullRequestLabelsSection(labels: [], editable: false, extras: extras())
+      ScreenCase("pr-labels-empty", height: nil, narrowOnly: true) { context in
+        PullRequestLabelsSection(labels: [], editable: false, extras: extras()).makeView(
+          in: context)
       },
-      ScreenCase("pr-labels-hostile", height: nil, narrowOnly: true) {
-        PullRequestLabelsSection(labels: hostile.labels, editable: true, extras: extras())
+      ScreenCase("pr-labels-hostile", height: nil, narrowOnly: true) { context in
+        PullRequestLabelsSection(labels: hostile.labels, editable: true, extras: extras()).makeView(
+          in: context)
       },
-      ScreenCase("pr-choices-loaded", realistic: true, narrowOnly: true) {
+      ScreenCase("pr-choices-loaded", realistic: true, narrowOnly: true) { context in
         PullRequestChoiceList(
           title: HostileData.unbroken, choices: .loaded(hostile.labels), selected: ["0", "gone"],
-          toggle: { _, _ in })
+          toggle: { _, _ in }
+        ).makeView(in: context)
       },
-      ScreenCase("pr-choices-failed", narrowOnly: true) {
+      ScreenCase("pr-choices-failed", narrowOnly: true) { context in
         PullRequestChoiceList(
-          title: "", choices: .failed(HostileData.unbroken), selected: [], toggle: { _, _ in })
+          title: "", choices: .failed(HostileData.unbroken), selected: [], toggle: { _, _ in }
+        ).makeView(in: context)
       },
-      ScreenCase("pr-choices-idle", narrowOnly: true) {
+      ScreenCase("pr-choices-idle", narrowOnly: true) { context in
         PullRequestChoiceList(title: "", choices: .idle, selected: [], toggle: { _, _ in })
+          .makeView(in: context)
       },
     ]
 

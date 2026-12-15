@@ -1,5 +1,10 @@
 import CryptoKit
-import Foundation
+
+#if os(macOS)
+  public import Foundation
+#else
+  import Foundation
+#endif
 
 extension TabPersistence {
   /// The store under `Application Support/<bundle id>`.
@@ -22,6 +27,19 @@ extension TabPersistence {
     base.appending(path: bundleID, directoryHint: .isDirectory)
       .appending(path: isDemo ? "Demo Tabs" : "Tabs", directoryHint: .isDirectory)
   }
+
+  #if os(macOS)
+    /// The only window left by the remembered account, without claiming its page before sign-in.
+    public func savedWorkspace(for server: URL, defaults: UserDefaults) -> UUID? {
+      let address = server.absoluteString
+      guard let user = RememberedAccounts(defaults: defaults).user(for: address), !user.isEmpty,
+        let file = load(Self.key(address, viewerID: user), server: address),
+        file.server == address, file.windows.count == 1, let record = file.windows.first,
+        record.launch != launch
+      else { return nil }
+      return record.window
+    }
+  #endif
 
   /// Ownerless history can only be attributed to the local runtime after it confirms its mode.
   @discardableResult

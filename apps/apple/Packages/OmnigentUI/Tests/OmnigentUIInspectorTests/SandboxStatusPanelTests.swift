@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -17,10 +17,13 @@
     private func panel(
       _ state: SandboxStatusState, model: SandboxPanelModel = SandboxPanelModel(),
       actions: SandboxStatusActions? = nil
-    ) -> OffscreenWindow<AnyView> {
+    ) -> OffscreenWindow<NSView> {
       transcriptScreen(
-        SandboxStatusPanel(
-          state: state, actions: actions ?? SandboxFixture.actions(log), model: model),
+        { context in
+          SandboxStatusPanel(
+            state: state, actions: actions ?? SandboxFixture.actions(log), model: model
+          ).makeView(in: context)
+        },
         width: 360, height: 520)
     }
 

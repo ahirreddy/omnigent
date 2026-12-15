@@ -1,73 +1,12 @@
 #if os(macOS)
   import AppKit
-  import Observation
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
-
-  /// What a screen's view modes, panel and composer would be in the app.
-  @MainActor
-  @Observable
-  private final class ScreenModel {
-    var state: ConversationViewState
-    var composer = ComposerViewState()
-    var mode = SessionViewMode.chat
-    var showsInspector = false
-    var draft = ""
-    /// The screen is a tab kept built while another shows.
-    var isHiddenTab = false
-    /// The window's titlebar holds the tabs.
-    var tabsInTitlebar = false
-    /// The chat's tab in the strip carries the Chat / Terminal switch, as on a Mac.
-    var tabCarriesViewSwitch = false
-    /// The commands the menus would run.
-    @ObservationIgnored var commands: SessionCommandActions?
-    /// The trailing toolbar widths the screen reports to the tab strip.
-    @ObservationIgnored var trailingItems: Int?
-
-    init(_ state: ConversationViewState) {
-      self.state = state
-    }
-  }
-
-  /// Reads the published commands as the app's menu bar does.
-  private struct CommandsProbe: View {
-    let model: ScreenModel
-    @FocusedValue(\.sessionCommands) private var commands
-
-    var body: some View {
-      model.commands = commands
-      return Color.clear.frame(width: 1, height: 1)
-    }
-  }
-
-  private struct ScreenHost: View {
-    @Bindable var model: ScreenModel
-    let actions: ConversationActions
-    let composerActions: ComposerActions
-    let extras: ConversationExtras
-
-    var body: some View {
-      ZStack {
-        ConversationScreen(
-          state: model.state, composer: model.composer, draft: ComposerDraft($model.draft),
-          showsInspector: $model.showsInspector, mode: $model.mode, actions: actions,
-          composerActions: composerActions, extras: extras
-        ) {
-          Text("the terminal surface")
-        }
-        .environment(\.isTabContentHidden, model.isHiddenTab)
-        .environment(\.tabsInTitlebar, model.tabsInTitlebar)
-        .environment(\.tabCarriesViewSwitch, model.tabCarriesViewSwitch)
-        .onPreferenceChange(TitlebarTrailingItems.self) { model.trailingItems = $0 }
-        CommandsProbe(model: model)
-      }
-    }
-  }
 
   @Suite("Conversation screen", .serialized)
   @MainActor
@@ -79,22 +18,25 @@
     }
 
     private func screen(
-      _ model: ScreenModel, actions: ConversationActions = ConversationActions(),
+      _ model: ConversationTestModel, actions: ConversationActions = ConversationActions(),
       composerActions: ComposerActions? = nil, extras: ConversationExtras = ConversationExtras()
-    ) async throws -> OffscreenWindow<AnyView> {
+    ) async throws -> OffscreenWindow<NSView> {
       let log = self.log
       let window = transcriptScreen(
-        ScreenHost(
-          model: model, actions: actions,
-          composerActions: composerActions ?? ComposerActions(send: { log.add("send") }),
-          extras: extras),
+        { context in
+          ConversationTestHost(
+            model: model, actions: actions,
+            composerActions: composerActions ?? ComposerActions(send: { log.add("send") }),
+            extras: extras
+          ).makeView(in: context)
+        },
         width: 900, height: 600)
       try await letTasksRun(window, milliseconds: 200)
       return window
     }
 
-    private func chat(terminal: TerminalStatus = .none) -> ScreenModel {
-      ScreenModel(
+    private func chat(terminal: TerminalStatus = .none) -> ConversationTestModel {
+      ConversationTestModel(
         ConversationViewState(
           header: TranscriptFixture.header, rows: [TranscriptFixture.answer("a", "Hello there")],
           terminal: terminal))
@@ -144,8 +86,9 @@
           menuContext: SessionMenuContext(parent: CreatingSession(id: "source", title: "Parent"))))
       defer { window.close() }
       #expect(try window.shows("Parent"))
-      let bar = try #require(window.controlFrames.first)
-      try window.click(CGPoint(x: bar.midX, y: bar.midY))
+      let bar = try #require(
+        window.visibleTranscriptButton(SessionOriginBar.Relation.sideChatOf.identifier))
+      try window.click(bar)
       #expect(log.entries == ["open source"])
     }
 
@@ -158,8 +101,9 @@
       subagent.state.header.settings = SessionSettings(parentId: "parent")
       let window = try await screen(subagent, actions: actions)
       defer { window.close() }
-      let bar = try #require(window.controlFrames.first)
-      try window.click(CGPoint(x: bar.midX, y: bar.midY))
+      let bar = try #require(
+        window.visibleTranscriptButton(SessionOriginBar.Relation.subagentOf.identifier))
+      try window.click(bar)
       #expect(log.entries == ["open parent"])
 
       let worker = try await screen(
@@ -168,8 +112,9 @@
           menuContext: SessionMenuContext(createdBy: CreatingSession(id: "boss", title: "Boss"))))
       defer { worker.close() }
       #expect(try worker.shows("Boss"))
-      let workerBar = try #require(worker.controlFrames.first)
-      try worker.click(CGPoint(x: workerBar.midX, y: workerBar.midY))
+      let workerBar = try #require(
+        worker.visibleTranscriptButton(SessionOriginBar.Relation.createdBy.identifier))
+      try worker.click(workerBar)
       #expect(log.entries == ["open parent", "open boss"])
     }
 
@@ -323,11 +268,13 @@
     func inactivePane() async throws {
       let model = chat()
       let window = transcriptScreen(
-        ScreenHost(
-          model: model, actions: ConversationActions(), composerActions: ComposerActions(send: {}),
-          extras: ConversationExtras()
-        )
-        .environment(\.isActiveTabPane, false), width: 900, height: 600)
+        { context in
+          ConversationTestHost(
+            model: model, actions: ConversationActions(),
+            composerActions: ComposerActions(send: {}),
+            extras: ConversationExtras()
+          ).makeView(in: context.setting(\.isActiveTabPane, false))
+        }, width: 900, height: 600)
       defer { window.close() }
       try await letTasksRun(window, milliseconds: 200)
       #expect(model.commands == nil)

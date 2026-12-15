@@ -1,6 +1,7 @@
 import AppKit
+import Observation
 import OmnigentDesktop
-import SwiftUI
+import OmnigentPlatform
 
 // A runnable sanity check for the desktop shell: `swift run OmnigentDesktopExample`.
 // `--self-test` prints the menu bar, routes a deep link into a second window, prints the window
@@ -9,41 +10,74 @@ import SwiftUI
 // Local Server settings, the Server Logs window and the menu bar extra, stops it and quits.
 
 @main
-struct OmnigentDesktopExampleApp: App {
-  @NSApplicationDelegateAdaptor(ExampleAppDelegate.self) private var appDelegate
-
-  var body: some Scene {
-    let desktop = appDelegate.desktop
-    let defaultServerURL = {
-      desktop.router.requestedServerURL ?? desktop.preferences.defaultServerURL
-    }
-    ServerWindowScene(
-      defaultServerURL: defaultServerURL,
-      content: { id in ExampleWindow(id: id, desktop: desktop) }
-    )
-    .commands {
-      OmnigentDesktopCommands(
-        actions: DesktopCommandActions(
-          defaultServerURL: defaultServerURL,
-          helpURL: URL(string: "https://github.com/omnigent-ai/omnigent"),
-          checkForUpdates: { print("check for updates") },
-          localServer: desktop.localServer, showServerLogs: desktop.showServerLogs))
-    }
-
-    OmnigentMenuBarExtra(desktop: desktop, sessions: ExampleSessions.source)
-
-    Settings {
-      OmnigentSettingsView(desktop: desktop, recentServers: ExampleWindow.knownServers)
-    }
+enum OmnigentDesktopExampleApp {
+  static func main() {
+    let app = NSApplication.shared
+    let delegate = ExampleAppDelegate()
+    app.delegate = delegate
+    app.setActivationPolicy(.regular)
+    withExtendedLifetime(delegate) { app.run() }
   }
 }
 
-/// Uses an isolated controller for `--screenshots`, so the run never touches the user's
-/// settings or `~/.omnigent`.
 final class ExampleAppDelegate: OmnigentDesktopAppDelegate {
-  // Not `override`: the superclass's `init()` is a convenience initializer.
+  private var windows: [UUID: ExampleWindow] = [:]
+  private var settings: NSWindow?
+  private var status: OmnigentMenuBarExtra?
+
   init() {
     super.init(desktop: Screenshots.isolatedDesktop() ?? DesktopController())
+  }
+
+  override func applicationDidFinishLaunching(_ notification: Notification) {
+    super.applicationDidFinishLaunching(notification)
+    desktop.router.knownServers = { ExampleWindow.knownServers }
+    let open: (ServerWindowID) -> Void = { [weak self] in self?.open($0) }
+    let showSettings = { [weak self] in self?.showSettings() ?? () }
+    desktop.router.primaryWindowOpener = open
+    let defaultServerURL = { [desktop] in
+      desktop.router.requestedServerURL ?? desktop.preferences.defaultServerURL
+    }
+    OmnigentDesktopCommands(
+      actions: DesktopCommandActions(
+        defaultServerURL: defaultServerURL, openServerWindow: open,
+        helpURL: URL(string: "https://github.com/omnigent-ai/omnigent"),
+        checkForUpdates: { print("check for updates") }, showSettings: showSettings,
+        localServer: desktop.localServer, showServerLogs: desktop.showServerLogs)
+    ).install()
+    status = OmnigentMenuBarExtra(
+      desktop: desktop, sessions: ExampleSessions.source,
+      openWorkspace: open, showSettings: showSettings)
+    if windows.isEmpty { open(.newWindow(serverURL: defaultServerURL())) }
+    Task {
+      await SelfTest.runIfRequested(desktop: desktop, openSettings: showSettings)
+    }
+    Task { await Screenshots.runIfRequested(desktop: desktop) }
+  }
+
+  private func open(_ id: ServerWindowID) {
+    let controller = ExampleWindow(id: id, desktop: desktop)
+    controller.closed = { [weak self] in self?.windows[id.instance] = nil }
+    windows[id.instance] = controller
+    controller.showWindow(nil)
+  }
+
+  private func showSettings() {
+    if let settings {
+      settings.makeKeyAndOrderFront(nil)
+      return
+    }
+    let pane = OmnigentSettingsView(desktop: desktop, recentServers: ExampleWindow.knownServers)
+      .makeView()
+    let window = NSWindow(
+      contentRect: CGRect(origin: .zero, size: pane.intrinsicContentSize),
+      styleMask: [.titled, .resizable, .closable], backing: .buffered, defer: true)
+    window.title = "Settings"
+    window.isReleasedWhenClosed = false
+    window.contentView = pane
+    window.center()
+    window.makeKeyAndOrderFront(nil)
+    settings = window
   }
 }
 
@@ -54,68 +88,96 @@ enum ExampleSessions {
   }
 }
 
-struct ExampleWindow: View {
-  static let knownServers = [URL(string: "http://localhost:8000")].compactMap(\.self)
+@Observable private final class ExampleState {
+  var id: ServerWindowID
+  var route: DeepLinkRoute = .home
 
-  @Binding var id: ServerWindowID
-  let desktop: DesktopController
-  @State private var route: DeepLinkRoute = .home
-  @State private var isReady = false
-  @Environment(\.openSettings) private var openSettings
+  init(id: ServerWindowID) { self.id = id }
 
-  private var viewedSessionID: String? {
+  var viewedSessionID: String? {
     guard case .conversation(let sessionID) = route else { return nil }
     return sessionID
   }
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      LabeledContent("Server", value: id.serverURL?.absoluteString ?? "Connect screen")
-      LabeledContent("Route", value: route.path)
-      LabeledContent("Windows", value: String(desktop.registry.entries.count))
-      HStack {
-        Button("Connect to localhost:8000") {
-          id = id.rebound(to: Self.knownServers.first)
-          isReady = true
-        }
-        Button("Open deep link") {
-          desktop.router.open(
-            [URL(string: "omnigent://localhost:8000/c/conv_demo")].compactMap(\.self))
-        }
-      }
-      TextField("Find target", text: .constant("Text views keep the standard find bar"))
-    }
-    .padding(24)
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    .navigationTitle(id.serverURL?.host() ?? "Omnigent")
-    .serverWindow(
-      $id, desktop: desktop, isReady: isReady && id.serverURL != nil,
+  var status: ServerWindowStatus {
+    ServerWindowStatus(
+      isReady: id.serverURL != nil,
       viewedSessionID: viewedSessionID, unreadCount: 2,
       actions: ServerWindowActions(
-        newSession: { route = .home },
-        changeServer: {
+        newSession: { [weak self] in self?.route = .home },
+        changeServer: { [weak self] in
+          guard let self else { return }
           id = id.rebound(to: nil)
-          isReady = false
         },
         signOut: id.serverURL == nil ? nil : { print("sign out") },
         reconnect: { print("reconnect") },
-        zoom: .init(reset: {}, zoomIn: {}, zoomOut: {})),
-      onRoute: { route = $0 }
-    )
-    .windowFrameAutosave()
-    .onAppear {
-      desktop.router.knownServers = { Self.knownServers }
-      if id.serverURL != nil { isReady = true }
-    }
-    .task { await SelfTest.runIfRequested(desktop: desktop, openSettings: openSettings) }
-    .task { await Screenshots.runIfRequested(desktop: desktop) }
+        zoom: .init(reset: {}, zoomIn: {}, zoomOut: {})))
   }
+}
+
+final class ExampleWindow: NSWindowController, NSWindowDelegate, MacWorkspaceCommandProvider {
+  static let knownServers = [URL(string: "http://localhost:8000")].compactMap(\.self)
+  private let state: ExampleState
+  private let desktop: DesktopController
+  private let observation = NativeObservation()
+  private let pane: ServerWindowContent
+  var closed: (() -> Void)?
+
+  var workspaceCommandValues: NativeViewContext? {
+    var context = NativeViewContext(view: pane)
+    context.serverWindow = pane.focusedServerWindow
+    return context
+  }
+
+  init(id: ServerWindowID, desktop: DesktopController) {
+    self.desktop = desktop
+    let state = ExampleState(id: id)
+    self.state = state
+    pane = ServerWindowContent(
+      id: NativeValue.constant(state).id, desktop: desktop,
+      status: { state.status }, onRoute: { state.route = $0 })
+    let window = ServerWindowScene.makeWindow(id)
+    super.init(window: window)
+    window.delegate = self
+    let server = NSTextField(labelWithString: "")
+    let route = NSTextField(labelWithString: "")
+    let windows = NSTextField(labelWithString: "")
+    let link = NSButton(title: "Open deep link", target: self, action: #selector(openLink))
+    let connect = NSButton(
+      title: "Connect to localhost:8000", target: self, action: #selector(connectServer))
+    let field = NSTextField(string: "Text views keep the standard find bar")
+    field.placeholderString = "Find target"
+    let stack = NSStackView(views: [
+      server, route, windows, NSStackView(views: [connect, link]), field,
+    ])
+    stack.orientation = .vertical
+    stack.alignment = .leading
+    stack.distribution = .gravityAreas
+    stack.spacing = 12
+    stack.edgeInsets = NSEdgeInsets(top: 56, left: 24, bottom: 24, right: 24)
+    pane.addSubview(stack)
+    window.contentView = pane
+    observation.observe { [weak window] in
+      window?.title = state.id.serverURL?.host() ?? "Omnigent"
+      server.stringValue = "Server   " + (state.id.serverURL?.absoluteString ?? "Connect screen")
+      route.stringValue = "Route   " + state.route.path
+      windows.stringValue = "Windows   \(desktop.registry.entries.count)"
+    }
+  }
+
+  required init?(coder: NSCoder) { nil }
+
+  @objc private func connectServer() { state.id = state.id.rebound(to: Self.knownServers.first) }
+  @objc private func openLink() {
+    desktop.router.open([URL(string: "omnigent://localhost:8000/c/conv_demo")].compactMap(\.self))
+  }
+  func windowWillClose(_ notification: Notification) { closed?() }
 }
 
 enum SelfTest {
   private static var started = false
 
-  static func runIfRequested(desktop: DesktopController, openSettings: OpenSettingsAction) async {
+  static func runIfRequested(desktop: DesktopController, openSettings: () -> Void) async {
     guard !started else { return }
     let argument = CommandLine.arguments.first { $0.hasPrefix("--report-after=") }
       .map { String($0.dropFirst("--report-after=".count)) }
@@ -180,7 +242,6 @@ enum SelfTest {
     for top in mainMenu.items {
       print("[\(top.title)]")
       guard let submenu = top.submenu else { continue }
-      // SwiftUI refreshes command state when a menu is about to open.
       submenu.delegate?.menuNeedsUpdate?(submenu)
       submenu.update()
       printItems(submenu, depth: 1)

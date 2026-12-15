@@ -3,7 +3,6 @@ import Foundation
 import OmnigentTestSupport
 import OmnigentViewTesting
 import OmnigentViewTextReading
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI

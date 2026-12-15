@@ -1,4 +1,8 @@
-import SwiftUI
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// A landing-screen link, as the web's `LandingFooter`.
 struct LandingLink: Identifiable, Equatable {
@@ -28,32 +32,24 @@ struct LandingLink: Identifiable, Equatable {
 
 /// The landing's footer: app and community links, opened in the browser, and who maintains
 /// Omnigent.
-struct LandingFooter: View {
-  var body: some View {
-    VStack(spacing: 4) {
-      ViewThatFits(in: .horizontal) {
-        HStack(spacing: 2) { links }
-        VStack(spacing: 2) { links }
-      }
-      Text("Maintained by Databricks and the Omnigent community")
-        .font(.caption)
-        .foregroundStyle(.secondary)
+struct LandingFooter: AuthContent {
+  func render(in view: AuthView) {
+    let open = view.options.openURL
+    let links = LandingLink.all.map { link in
+      AuthButton(
+        title: link.title, kind: .link, icon: link.systemImage,
+        identifier: "auth.landing-link.\(link.id)"
+      ) { open(link.url) }
     }
-    .frame(maxWidth: .infinity)
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("auth.landing-footer")
-  }
-
-  private var links: some View {
-    ForEach(LandingLink.all) { link in
-      Link(destination: link.url) {
-        Label(link.title, systemImage: link.systemImage)
-          .font(.caption)
-      }
-      .buttonStyle(.borderless)
-      .foregroundStyle(.secondary)
-      .padding(.horizontal, 6)
-      .accessibilityIdentifier("auth.landing-link.\(link.id)")
-    }
+    let footer = view.buttons(links, key: "links", gap: 26, centered: true)
+    footer?.identify("auth.landing-footer")
+    let attribution = view.label(
+      "maintainers", "Maintained by Databricks and the Omnigent community",
+      style: .caption1, secondary: true, gap: 4)
+    #if os(macOS)
+      attribution.alignment = .center
+    #else
+      attribution.textAlignment = .center
+    #endif
   }
 }

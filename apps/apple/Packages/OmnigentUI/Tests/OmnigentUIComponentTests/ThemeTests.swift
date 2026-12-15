@@ -1,9 +1,15 @@
 import Foundation
-import SwiftUI
+import OmnigentPlatform
 import Testing
 
 @testable import OmnigentUIComponents
 @testable import OmnigentUITestSupport
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 @Suite("Themes")
 struct ThemeTests {
@@ -13,12 +19,12 @@ struct ThemeTests {
     custom.light.accent = .white
     custom.dark.accent = .black
     for theme in OmnigentTheme.builtIn + [custom] {
-      for scheme in [ColorScheme.light, .dark] {
-        var environment = EnvironmentValues()
+      for scheme in [InterfaceScheme.light, .dark] {
+        var environment = NativeViewContext()
         environment.omnigentTheme = theme
         environment.colorScheme = scheme
-        let accent = ThemeColor.accent.resolve(in: environment).resolve(in: environment)
-        let label = ThemeColor.onAccent.resolve(in: environment).resolve(in: environment)
+        let accent = ThemeColor.accent.resolve(in: environment)
+        let label = ThemeColor.onAccent.resolve(in: environment)
         let background = luminance(accent)
         let foreground = luminance(label)
         let ratio = (max(background, foreground) + 0.05) / (min(background, foreground) + 0.05)
@@ -30,36 +36,36 @@ struct ThemeTests {
   @Test("theme surfaces remain opaque in both appearances")
   func accessibleSurfaces() {
     for theme in OmnigentTheme.builtIn + [CustomTheme.default.theme()] {
-      for scheme in [ColorScheme.light, .dark] {
-        var environment = EnvironmentValues()
+      for scheme in [InterfaceScheme.light, .dark] {
+        var environment = NativeViewContext()
         environment.omnigentTheme = theme
         environment.colorScheme = scheme
-        #expect(ThemeColor.surface.resolve(in: environment).resolve(in: environment).opacity == 1)
+        #expect(ThemeColor.surface.resolve(in: environment).components.opacity == 1)
         #expect(
-          ThemeColor.codeSurface.resolve(in: environment).resolve(in: environment).opacity == 1)
+          ThemeColor.codeSurface.resolve(in: environment).components.opacity == 1)
       }
     }
   }
 
-  private func luminance(_ color: Color.Resolved) -> Double {
-    let channels = [color.red, color.green, color.blue].map { channel -> Double in
-      let value = Double(channel)
-      return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+  private func luminance(_ value: NativeColor) -> Double {
+    let color = value.components
+    let channels = [color.red, color.green, color.blue].map { value in
+      value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
     }
     return zip(channels, [0.2126, 0.7152, 0.0722]).reduce(0) { $0 + $1.0 * $1.1 }
   }
 
   @Test("theme colors resolve from the environment's theme and color scheme")
   func resolution() {
-    var environment = EnvironmentValues()
+    var environment = NativeViewContext()
     environment.omnigentTheme = .dracula
     environment.colorScheme = .light
-    let light = ThemeColor.accent.resolve(in: environment).resolve(in: environment)
+    let light = ThemeColor.accent.resolve(in: environment).components
     environment.colorScheme = .dark
-    let dark = ThemeColor.accent.resolve(in: environment).resolve(in: environment)
+    let dark = ThemeColor.accent.resolve(in: environment).components
     #expect(light != dark)
     environment.omnigentTheme = .omni
-    let standardDark = ThemeColor.accent.resolve(in: environment).resolve(in: environment)
+    let standardDark = ThemeColor.accent.resolve(in: environment).components
     #expect(standardDark != dark)
   }
 
@@ -140,10 +146,12 @@ struct ThemeTests {
     @Test("switching the theme restyles a rendered card")
     func rendersPerTheme() throws {
       let card = DecisionCardView(card: PreviewData.codexCommand, respond: { _ in })
-      let standard = try RenderSupport.render(
-        card.omnigentTheme(.omni), width: 600, scheme: .light, layout: .regular)
-      let sample = try RenderSupport.render(
-        card.omnigentTheme(.dracula), width: 600, scheme: .light, layout: .regular)
+      let standard = try RenderSupport.render(width: 600, scheme: .light, layout: .regular) {
+        card.makeView(in: $0.setting(\.omnigentTheme, .omni))
+      }
+      let sample = try RenderSupport.render(width: 600, scheme: .light, layout: .regular) {
+        card.makeView(in: $0.setting(\.omnigentTheme, .dracula))
+      }
       #expect(standard.image.tiffRepresentation != sample.image.tiffRepresentation)
       try RenderSupport.write(sample, name: "ui-theme-sample-light")
     }

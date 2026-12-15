@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 /// The server and settings choices shown by both sidebar headers.
 @MainActor
@@ -114,54 +114,6 @@ struct SidebarServerMenu {
         let choice = latest.state.servers.first(where: { $0.id == id })
       else { return }
       latest.actions.switchServer?(choice)
-    }
-  }
-}
-
-struct SidebarServerMenuItems: View {
-  let state: SidebarViewState
-  let actions: SidebarActions
-  @Environment(\.locale) private var locale
-  @Environment(\.openSettingsScreen) private var openSettings
-  @Environment(\.openAppearanceSettings) private var openAppearance
-  @Environment(\.openNotificationSettings) private var openNotifications
-
-  var body: some View {
-    let menu = SidebarServerMenu(
-      state: state, actions: actions, locale: locale,
-      openSettingsScreen: openSettings, openAppearanceSettings: openAppearance,
-      openNotificationSettings: openNotifications)
-    ForEach(menu.groups.filter { !$0.items.isEmpty }) { group in
-      if let title = group.title {
-        Section {
-          buttons(group, menu)
-        } header: {
-          Text(verbatim: title)
-        }
-      } else {
-        Divider()
-        buttons(group, menu)
-      }
-    }
-  }
-
-  private func buttons(_ group: SidebarServerMenu.Group, _ menu: SidebarServerMenu) -> some View {
-    ForEach(group.items) { item in
-      let button = Button {
-        item.perform(menu)
-      } label: {
-        if let symbol = item.checked ? "checkmark" : item.symbol {
-          Label(item.title, systemImage: symbol)
-        } else {
-          Text(verbatim: item.title)
-        }
-      }
-      .disabled(!item.enabled)
-      if let identifier = item.identifier {
-        button.accessibilityIdentifier(identifier)
-      } else {
-        button
-      }
     }
   }
 }

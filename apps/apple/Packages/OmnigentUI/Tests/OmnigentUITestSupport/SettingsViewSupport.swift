@@ -1,7 +1,9 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
+  import OmnigentPlatform
+  import OmnigentUIComponents
+  import Observation
 
   /// Records what a view's closures were called with, in order.
   @MainActor
@@ -23,8 +25,8 @@
       self.value = value
     }
 
-    var binding: Binding<Value> {
-      Binding(get: { self.value }, set: { self.value = $0 })
+    var binding: NativeValue<Value> {
+      NativeValue(get: { self.value }, set: { self.value = $0 })
     }
   }
 
@@ -33,23 +35,16 @@
     let description: String
   }
 
-  // SwiftUI draws each control with a private AppKit class; these find them by that name.
   extension OffscreenWindow {
-    private func views(named name: String) -> [NSView] {
-      allViews.filter { String(describing: Swift.type(of: $0)).hasPrefix(name) }
-    }
-
-    /// Every `Toggle` drawn as a switch or checkbox, in layout order.
+    /// Every switch in layout order.
     var switches: [NSControl] {
-      allViews.compactMap { $0 as? NSControl }.filter {
-        $0 is NSSwitch || String(describing: Swift.type(of: $0)).hasPrefix("PlatformSwitch")
-      }
+      allViews.compactMap { $0 as? NSSwitch }
     }
 
-    /// Every `TextField`, in layout order.
+    /// Editable plain-text fields in layout order.
     var textFields: [NSTextField] {
-      views(named: "AppKitTextField").compactMap { $0 as? NSTextField }
-        .filter { !($0 is NSSecureTextField) }
+      allViews.compactMap { $0 as? NSTextField }
+        .filter { $0.isEditable && !($0 is NSSecureTextField || $0 is NSSearchField) }
     }
 
     /// Every `SecureField`, in layout order.
@@ -64,12 +59,12 @@
 
     /// Every `Picker` and `Menu` drawn as a pop-up button, in layout order.
     var popUps: [NSButton] {
-      views(named: "SwiftUIPopupButton").compactMap { $0 as? NSButton }
+      allViews.compactMap { $0 as? NSPopUpButton }
     }
 
     /// Every segmented `Picker`, in layout order.
     var segmentedControls: [NSSegmentedControl] {
-      views(named: "SwiftUISegmentedControl").compactMap { $0 as? NSSegmentedControl }
+      allViews.compactMap { $0 as? NSSegmentedControl }
     }
 
     /// The frames of the plain buttons, in reading order: every control that isn't a field, picker,
@@ -82,8 +77,10 @@
       let others: [NSView] =
         switches + textFields + secureFields + searchFields + popUps + segmentedControls
         + allViews.filter { $0 is NSStepper || $0 is NSDatePicker }
-      let otherFrames = others.map { $0.convert($0.bounds, to: root) }
-      return controlFrames(including: matches).filter { frame in
+      let controls = controlFrames(including: matches)
+      let disabled = allViews.compactMap { $0 as? NSButton }.filter { !$0.isEnabled }
+      let otherFrames = (others + disabled).map { $0.convert($0.bounds, to: root) }
+      return controls.filter { frame in
         !otherFrames.contains { $0.contains(CGPoint(x: frame.midX, y: frame.midY)) }
       }
     }
@@ -155,36 +152,45 @@
     }
   }
 
-  /// A settings pane in the grouped form it lives in, with its own defaults.
+  /// The section in a scrolling document using this test's preferences.
   @MainActor
-  func settingsForm<Pane: View>(
+  func settingsForm<Pane: SettingsContent>(
     store: UserDefaults, width: CGFloat = 800, height: CGFloat = 800,
-    @ViewBuilder _ pane: () -> Pane
-  ) -> OffscreenWindow<some View> {
+    scheme: InterfaceScheme? = nil,
+    _ pane: () -> Pane
+  ) -> OffscreenWindow<NSView> {
     SystemSideEffects.reset()
-    return OffscreenWindow(
-      Form { pane() }.formStyle(.grouped).defaultAppStorage(store), width: width, height: height)
+    let root = NativeLayoutView(frame: .zero)
+    var context = NativeViewContext(view: root)
+    context.settingsDefaults = store
+    if let scheme { context.colorScheme = scheme }
+    let contents = pane().makeView(in: context)
+    let document = NativeStack(insets: ContentInsets(20), views: [contents])
+    root.addSubview(NativeScrollPane(content: document))
+    return OffscreenWindow(root, width: width, height: height)
   }
 
-  /// A view as a sheet over an empty window, which is the only way its toolbar draws off screen.
+  /// Presents a native sheet over the offscreen test window.
   @MainActor
-  func sheetScreen<Content: View>(
-    store: UserDefaults? = nil, @ViewBuilder _ content: @escaping () -> Content
-  ) -> OffscreenWindow<some View> {
+  func sheetScreen<Content: SettingsContent>(
+    store: UserDefaults? = nil, _ content: () -> Content
+  ) -> OffscreenWindow<NSView> {
     SystemSideEffects.reset()
-    let screen = OffscreenWindow(
-      Color.clear.sheet(isPresented: .constant(true), content: content)
-        .defaultAppStorage(store ?? .standard), width: 800, height: 700)
+    let root = NSView()
+    let screen = OffscreenWindow(root, width: 800, height: 700)
+    var context = NativeViewContext(view: root)
+    context.settingsDefaults = store ?? .standard
+    context.presentSheet("Settings", showsDone: false) { content().makeView(in: $0) }
     screen.settle(0.3)
     return screen
   }
 
   extension OffscreenWindow {
-    /// A sheet's own buttons, top to bottom with its toolbar last; its navigation bar leads with an inert control.
-    var sheetButtons: [CGRect] { Array(buttonFrames.dropFirst()) }
+    /// A sheet's own controls, in reading order.
+    var sheetButtons: [CGRect] { buttonFrames }
 
     func clickSheetButton(at index: Int) throws {
-      try clickButton(at: index + 1)
+      try clickButton(at: index)
     }
   }
 

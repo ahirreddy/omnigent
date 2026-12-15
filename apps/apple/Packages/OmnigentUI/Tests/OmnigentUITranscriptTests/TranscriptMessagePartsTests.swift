@@ -1,7 +1,8 @@
 #if os(macOS)
+  import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -16,8 +17,18 @@
 
     private var copied: String? { SystemSideEffects.pasteboard.string(forType: .string) }
 
-    private func message(_ row: Row) -> OffscreenWindow<AnyView> {
-      transcriptScreen(MessageRowView(row: row, decoration: MessageDecoration()))
+    private func attachmentButton(in view: OffscreenWindow<NSView>, id: String) throws
+      -> TranscriptAttachmentButton
+    {
+      try #require(
+        view.drawnViews.compactMap { $0 as? TranscriptAttachmentButton }.first { $0.file?.id == id }
+      )
+    }
+
+    private func message(_ row: Row) -> OffscreenWindow<NSView> {
+      transcriptScreen({ context in
+        MessageRowView(row: row, decoration: MessageDecoration()).makeView(in: context)
+      })
     }
 
     @Test("An attachment chip opens through the host, and says what it is")
@@ -27,10 +38,12 @@
       actions.openAttachment = { opened.append($0.id) }
       let attachment = Attachment(
         id: "f", kind: .file, title: "notes.pdf", reference: "file-1", mimeType: "application/pdf")
-      let view = transcriptScreen(AttachmentStrip(attachments: [attachment]), actions: actions)
+      let view = transcriptScreen(
+        { context in AttachmentStrip(attachments: [attachment]).makeView(in: context) },
+        actions: actions)
       defer { view.close() }
       #expect(try view.shows("notes.pdf"))
-      #expect(try view.shows("application/pdf"))
+      #expect(try attachmentButton(in: view, id: "f").file?.cardSubtitle == "application/pdf")
       try view.clickControl(at: 0)
       #expect(opened == ["f"])
 
@@ -45,10 +58,15 @@
       var actions = ConversationActions()
       actions.openAttachment = { _ in opened += 1 }
       let view = transcriptScreen(
-        AttachmentStrip(attachments: [Attachment(id: "f", kind: .video, title: "clip")]),
+        { context in
+          AttachmentStrip(attachments: [Attachment(id: "f", kind: .video, title: "clip")]).makeView(
+            in: context)
+        },
         actions: actions)
       defer { view.close() }
-      #expect(try view.shows("Video"))
+      let button = try attachmentButton(in: view, id: "f")
+      #expect(button.file?.cardSubtitle == "Video")
+      #expect(!button.isEnabled)
       try view.click(CGPoint(x: 40, y: 15))
       #expect(opened == 0)
     }
@@ -59,11 +77,17 @@
         Attachment(id: "a", kind: .audio, title: "a"),
         Attachment(id: "b", kind: .image, title: "b", isEmbedded: true),
       ]
-      let view = transcriptScreen(AttachmentStrip(attachments: attachments))
+      let view = transcriptScreen({ context in
+        AttachmentStrip(attachments: attachments).makeView(in: context)
+      })
       defer { view.close() }
-      #expect(try view.shows("Audio"))
-      #expect(try view.shows("Embedded preview unavailable"))
-      let none = transcriptScreen(AttachmentStrip(attachments: []))
+      #expect(try attachmentButton(in: view, id: "a").file?.cardSubtitle == "Audio")
+      #expect(
+        try attachmentButton(in: view, id: "b").file?.cardSubtitle == "Embedded preview unavailable"
+      )
+      let none = transcriptScreen({ context in
+        AttachmentStrip(attachments: []).makeView(in: context)
+      })
       defer { none.close() }
       #expect(none.controlFrames.isEmpty)
     }
@@ -74,14 +98,17 @@
       struct Unreadable: Error {}
       let previews = AttachmentPreviews { _ in throw Unreadable() }
       let view = transcriptScreen(
-        AttachmentStrip(attachments: [attachment]).environment(\.attachmentPreviews, previews))
+        { context in
+          AttachmentStrip(attachments: [attachment]).makeView(
+            in: context.setting(\.attachmentPreviews, previews))
+        })
       defer { view.close() }
       try await letTasksRun(view)
       #expect(try view.shows("shot.png"))
     }
 
     @Test("Content this app can't show is one quiet line, opening to any safe text")
-    func unsupported() throws {
+    func unsupported() async throws {
       #expect(UnsupportedContentView.title("  ") == "Content this app can\u{2019}t show")
       #expect(
         UnsupportedContentView.title("message CONTENT") == "Content this app can\u{2019}t show")
@@ -99,6 +126,7 @@
       restKeyboard(view)
       let frame = try #require(view.controlFrames.last)
       try view.click(center(frame))
+      try await letTasksRun(view)
       #expect(try view.shows("Inner text"))
     }
 
@@ -106,7 +134,8 @@
     func longPrompt() throws {
       let text = String(repeating: "a", count: UserPrompt.collapseThreshold + 5)
       // Tall enough that the button under the prompt stays in the window.
-      let view = transcriptScreen(UserPromptBody(text: text), height: 4_000)
+      let view = transcriptScreen(
+        { context in UserPromptBody(text: text).makeView(in: context) }, height: 4_000)
       defer { view.close() }
       let expand = UserPrompt.expandTitle(text)
       #expect(try view.shows(expand))
@@ -119,26 +148,33 @@
     @Test("Attachment markers become chips, and uploads drop out without one")
     func mentions() throws {
       let view = transcriptScreen(
-        UserPromptBody(
-          text: "[Attached: src/app.ts]\n[Attached file: docs/]\n[Attached: /tmp/up.png]\nHi"))
+        { context in
+          UserPromptBody(
+            text: "[Attached: src/app.ts]\n[Attached file: docs/]\n[Attached: /tmp/up.png]\nHi"
+          ).makeView(in: context)
+        })
       defer { view.close() }
-      #expect(try view.shows("src/app.ts"))
-      #expect(try view.shows("docs"))
+      let chips = try #require(
+        view.drawnViews.compactMap { $0 as? TranscriptTableMentionChips }.first)
+      #expect(
+        chips.accessory
+          == .mentions([
+            .init(path: "src/app.ts", isFolder: false), .init(path: "docs", isFolder: true),
+          ]))
+      #expect(chips.subviews.map(\.toolTip) == ["src/app.ts", "docs"])
       #expect(try !view.shows("/tmp/up.png"))
       #expect(try view.shows("Hi"))
     }
 
     @Test("Chips wrap to the next line only when the width runs out")
     func flowLayout() throws {
-      func chips(in width: CGFloat) -> (FrameLog, OffscreenWindow<AnyView>) {
+      func chips(in width: CGFloat) -> (FrameLog, OffscreenWindow<NSView>) {
         let log = FrameLog()
+        let chips = (0..<4).map { index in
+          SizedContent(NSView(), width: 80, height: 20).recordingFrame("chip\(index)", in: log)
+        }
         let screen = transcriptScreen(
-          FlowLayout(spacing: 6) {
-            ForEach(0..<4, id: \.self) { index in
-              Color.gray.frame(width: 80, height: 20).recordingFrame("chip\(index)", in: log)
-            }
-          },
-          width: width, height: 300)
+          FlowLayout(spacing: 6, views: chips), width: width, height: 300)
         return (log, screen)
       }
       let (wideLog, wide) = chips(in: 500)

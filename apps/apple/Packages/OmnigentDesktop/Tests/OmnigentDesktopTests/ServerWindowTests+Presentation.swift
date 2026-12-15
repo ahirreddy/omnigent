@@ -1,7 +1,7 @@
 #if os(macOS)
   import AppKit
+  import OmnigentPlatform
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
 
   @testable import OmnigentDesktop
@@ -19,17 +19,19 @@
       var firstRoutes: [DeepLinkRoute] = []
       var secondRoutes: [DeepLinkRoute] = []
       let first = OffscreenWindow(
-        Content(id: .constant(firstID), desktop: desktop, isReady: true) { firstRoutes.append($0) })
-      let second = OffscreenWindow(
-        Content(id: .constant(secondID), desktop: desktop) { secondRoutes.append($0) })
+        makeContent(id: .constant(firstID), desktop: desktop, isReady: true) {
+          firstRoutes.append($0)
+        })
+      let deliver: @MainActor (DeepLinkRoute) -> Void = { secondRoutes.append($0) }
+      let current = makeContent(id: .constant(secondID), desktop: desktop, onRoute: deliver)
+      let second = OffscreenWindow(current)
       defer {
         first.close()
         second.close()
       }
       await flush(first)
-      second.host.rootView = Content(id: .constant(rebound), desktop: desktop, isReady: true) {
-        secondRoutes.append($0)
-      }
+      current.update(
+        id: .constant(rebound), status: { ServerWindowStatus(isReady: true) }, onRoute: deliver)
       await flush(second)
       var sceneRequests: [ServerWindowID] = []
       desktop.router.attachWindowOpener { sceneRequests.append($0) }
@@ -62,9 +64,9 @@
     @Test func replacingAWindowKeepsTheNewContentRegistered() {
       let registry = ServerWindowRegistry()
       let id = ServerWindowID.newWindow(serverURL: URL(string: "https://example.test"))
-      let first = OffscreenWindow(Color.clear, width: 240, height: 180)
+      let first = OffscreenWindow(NSView(), width: 240, height: 180)
       defer { first.close() }
-      let second = OffscreenWindow(Color.clear, width: 240, height: 180)
+      let second = OffscreenWindow(NSView(), width: 240, height: 180)
       defer { second.close() }
       let previous = UUID()
       var routes: [DeepLinkRoute] = []
@@ -126,7 +128,7 @@
       let window = MinimizedWindow(
         contentRect: CGRect(x: 0, y: 0, width: 160, height: 80),
         styleMask: [.titled, .miniaturizable], backing: .buffered, defer: false)
-      let attachment = ServerWindowAttachment.Attachment(frame: .zero)
+      let attachment = ServerWindowAttachment(frame: .zero)
       window.contentView = attachment
       attachment.onWindow = { registry.attach($0, to: id) }
       #expect(registry.entry(id.instance)?.id == id)
@@ -141,7 +143,7 @@
       defer { fixture.cleanUp() }
       let desktop = fixture.desktop
       let id = ServerWindowID.newWindow(serverURL: try url("https://workspace.example.com"))
-      let content = Content(id: .constant(id), desktop: desktop, isReady: true) { _ in }
+      let content = makeContent(id: .constant(id), desktop: desktop, isReady: true) { _ in }
       let screen = OffscreenWindow(
         content, width: 320, height: 240, styleMask: [.titled, .miniaturizable])
       defer { screen.close() }

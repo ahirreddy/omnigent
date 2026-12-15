@@ -1,4 +1,11 @@
-public import SwiftUI
+public import Foundation
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// One agent in Settings > Custom agents.
 nonisolated public struct CustomAgentRow: Identifiable, Hashable, Sendable {
@@ -155,246 +162,223 @@ public struct CustomAgentsSettingsActions {
   }
 }
 
-/// Settings > Custom agents (the web's section): the server's agents, the caller's own with
-/// Create, and an editor for one of the caller's agents (description, instructions, model,
-/// harness, removing MCP servers) with Delete. Content for a grouped `Form`.
-public struct CustomAgentsSettingsSection: View {
+/// Searchable built-in and personal agent lists, and the caller's agent editor.
+public struct CustomAgentsSettingsSection: SettingsContent {
   private let state: CustomAgentsSettingsState
   private let actions: CustomAgentsSettingsActions
-  @State private var search = ""
-  @State private var draft: CustomAgentConfigForm?
-  @State private var confirmsDelete: CustomAgentRow?
-  @State private var pendingRemoval: String?
-  @State private var editingServer: MCPServerEdit?
 
-  /// Creates the section.
+  /// Pairs the server's custom agents with the actions available to this user.
   public init(state: CustomAgentsSettingsState, actions: CustomAgentsSettingsActions) {
     self.state = state
     self.actions = actions
   }
 
-  /// The section.
-  public var body: some View {
-    Group {
-      if state.editing != nil || state.isLoadingConfig {
-        editor
-      } else {
-        list
-      }
-    }
-    .onChange(of: state.editing, initial: true) { _, editing in draft = editing }
-    .confirmationDialog(
-      "Delete \(confirmsDelete?.name ?? "agent")?", isPresented: deleteBinding,
-      presenting: confirmsDelete
-    ) { agent in
-      Button("Delete", role: .destructive) {
-        pendingRemoval = agent.id
-        actions.remove(agent.id, false)
-      }
-    } message: { _ in
-      Text("New sessions can no longer use it.")
-    }
-  }
-
-  private var deleteBinding: Binding<Bool> {
-    Binding(get: { confirmsDelete != nil }, set: { if !$0 { confirmsDelete = nil } })
-  }
-
-  @ViewBuilder private var list: some View {
-    Section {
-      SearchField("Search agents", text: $search, identifier: "custom-agent-search")
-      messages
-    }
-    Section {
-      if state.isLoading && state.myAgents.isEmpty { ProgressView() }
-      ForEach(filter(state.myAgents)) { agent in
-        HStack {
-          agentLabel(agent)
-          Spacer()
-          if let edit = actions.edit {
-            Button("Edit\u{2026}") { edit(agent) }
-              .accessibilityIdentifier("custom-agent-edit-\(agent.name)")
+  /// Builds the agent list and its editing controls.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    ContentFormHost(self) { input in
+      let draft = AgentSettingsDraft(input: input, context: context)
+      return ObservedContent(
+        reading: { draft.screen },
+        render: { screen in
+          switch screen {
+          case .list: draft.list()
+          case .loading: draft.editor(nil)
+          case .editing(let form): draft.editor(.local(form))
           }
+        })
+    }
+  }
+
+  /// Applies server changes while keeping the current agent draft.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? ContentFormHost<Self>)?.input.value = self
+  }
+
+  private enum Screen: Equatable {
+    case list
+    case loading
+    case editing(CustomAgentConfigForm)
+  }
+
+  private struct AgentSettingsDraft {
+    let input: NativeValue<CustomAgentsSettingsSection>
+    let context: NativeViewContext
+    private let search = NativeValue.local("")
+    private let pendingRemoval = NativeValue<String?>.local(nil)
+
+    init(input: NativeValue<CustomAgentsSettingsSection>, context: NativeViewContext) {
+      self.input = input
+      self.context = context
+    }
+
+    private var state: CustomAgentsSettingsState { input.value.state }
+    private var actions: CustomAgentsSettingsActions { input.value.actions }
+    var screen: Screen {
+      if let editing = state.editing { return .editing(editing) }
+      return state.isLoadingConfig ? .loading : .list
+    }
+
+    func list() -> NativeView {
+      let field = SearchField("Search agents", text: search, identifier: "custom-agent-search")
+      let section = settingsGroup(in: context, rows: [field.makeView(in: context)])
+      let rows = ObservedContent { agentLists() }
+      let column = NativeStack(
+        spacing: 16, insets: ContentInsets(16), views: [section, messages(), rows])
+      return NativeScrollPane(content: column)
+    }
+
+    private func agentLists() -> NativeView {
+      let create = ContentAction("Create", symbol: "plus", in: context) { actions.create() }
+      create.identify("custom-agent-create")
+      var rows: [NativeView] = [
+        context.settingsActions([create], leading: context.formHeading("Yours"))
+      ]
+      if state.isLoading && state.myAgents.isEmpty {
+        rows.append(LoadingCaptionView(title: "Loading…"))
+      }
+      for agent in filter(state.myAgents) {
+        let row = NativeStack(.horizontal, spacing: 10)
+        row.append(label(agent), share: 1)
+        if let edit = actions.edit {
+          let button = ContentAction("Edit…", in: context) { edit(agent) }
+          button.identify("custom-agent-edit-\(agent.name)")
+          row.append(button)
         }
-        .contextMenu {
-          Button("Delete\u{2026}", role: .destructive) { confirmsDelete = agent }
-        }
+        rows.append(
+          ContentMenuHost(row) { _ in
+            [
+              .action(
+                .init(title: "Delete…", symbol: "trash") { remove(agent.id, name: agent.name) })
+            ]
+          })
       }
       if !state.isLoading && state.myAgents.isEmpty {
-        Text("No custom agents yet. Create one to keep it available for new sessions.")
-          .foregroundStyle(.secondary)
+        rows.append(
+          context.formDetail(
+            "No custom agents yet. Create one to keep it available for new sessions."))
       }
-    } header: {
-      HStack {
-        Text("Yours")
-        Spacer()
-        Button("Create", systemImage: "plus", action: actions.create)
-          .accessibilityIdentifier("custom-agent-create")
-      }
-    }
-    Section("Built-in & Server Agents") {
-      ForEach(filter(state.serverAgents)) { agentLabel($0) }
+      var builtin = filter(state.serverAgents).map(label)
       if !state.isLoading && state.serverAgents.isEmpty {
-        Text("No server agents.").foregroundStyle(.secondary)
+        builtin.append(context.formDetail("No server agents."))
       }
+      return NativeStack(
+        spacing: 16,
+        views: [
+          settingsGroup(in: context, rows: rows),
+          settingsGroup("Built-in & Server Agents", in: context, rows: builtin),
+        ])
     }
-  }
 
-  private func agentLabel(_ agent: CustomAgentRow) -> some View {
-    VStack(alignment: .leading, spacing: 2) {
-      Text(agent.name)
+    private func label(_ agent: CustomAgentRow) -> NativeView {
+      let stack = NativeStack(spacing: 2)
+      stack.append(context.settingsCaption(agent.name))
       if let description = agent.description, !description.isEmpty {
-        Text(description).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+        stack.append(
+          contentLabel(description, font: context.font(.caption1), color: .secondaryText, lines: 2))
       }
-      Text(detail(agent)).font(.caption).foregroundStyle(.tertiary)
+      stack.append(context.formDetail(detail(agent)))
+      stack.identify("custom-agent-\(agent.name)")
+      stack.describeContent(
+        [agent.name, agent.description, detail(agent)].compactMap { $0 }.joined(separator: ", "))
+      return stack
     }
-    .accessibilityElement(children: .combine)
-    .accessibilityIdentifier("custom-agent-\(agent.name)")
-  }
 
-  private func detail(_ agent: CustomAgentRow) -> String {
-    var parts = [agent.harness]
-    if let created = agent.created {
-      parts.append("Created \(created.formatted(date: .abbreviated, time: .omitted))")
+    private func detail(_ agent: CustomAgentRow) -> String {
+      var parts = [agent.harness]
+      if let created = agent.created {
+        parts.append("Created \(created.formatted(date: .abbreviated, time: .omitted))")
+      }
+      if let edited = agent.edited {
+        parts.append("Edited \(edited.formatted(date: .abbreviated, time: .omitted))")
+      }
+      return parts.joined(separator: " \u{00B7} ")
     }
-    if let edited = agent.edited {
-      parts.append("Edited \(edited.formatted(date: .abbreviated, time: .omitted))")
-    }
-    return parts.joined(separator: " \u{00B7} ")
-  }
 
-  private func filter(_ agents: [CustomAgentRow]) -> [CustomAgentRow] {
-    let needle = search.trimmingCharacters(in: .whitespaces).lowercased()
-    guard !needle.isEmpty else { return agents }
-    return agents.filter {
-      "\($0.name) \($0.description ?? "")".lowercased().contains(needle)
-    }
-  }
-
-  @ViewBuilder private var messages: some View {
-    if let error = state.errorMessage {
-      Label(error, systemImage: "exclamationmark.triangle.fill")
-        .foregroundStyle(Theme.failure)
-        .textSelection(.enabled)
-        .accessibilityIdentifier("custom-agent-error")
-    }
-    if let inUse = state.inUseMessage, let id = pendingRemoval {
-      VStack(alignment: .leading) {
-        Label(inUse, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning)
-        Button("Remove Anyway", role: .destructive) { actions.remove(id, true) }
+    private func filter(_ agents: [CustomAgentRow]) -> [CustomAgentRow] {
+      let needle = search.value.trimmingCharacters(in: .whitespaces).lowercased()
+      guard !needle.isEmpty else { return agents }
+      return agents.filter {
+        "\($0.name) \($0.description ?? "")".lowercased().contains(needle)
       }
     }
-  }
 
-  @ViewBuilder private var editor: some View {
-    Section {
-      Button("Custom Agents", systemImage: "chevron.left", action: actions.closeEditor)
-        .buttonStyle(.borderless)
-      messages
+    private func remove(_ id: String, name: String) {
+      context.confirm(
+        "Delete \(name)?", message: "New sessions can no longer use it.",
+        accept: "Delete", destructive: true
+      ) {
+        pendingRemoval.value = id
+        actions.remove(id, false)
+      }
     }
-    if let form = Binding(keepingLast: $draft) {
-      Section(form.wrappedValue.name) {
-        TextField("Description", text: form.description)
-        Picker("Harness", selection: form.harness) {
-          ForEach(state.harnesses) { Text($0.label).tag($0.id) }
-          if !state.harnesses.contains(where: { $0.id == form.wrappedValue.harness }) {
-            Text(form.wrappedValue.harness).tag(form.wrappedValue.harness)
-          }
+
+    private func messages() -> NativeView {
+      ObservedContent {
+        let stack = NativeStack(spacing: 8)
+        if let error = state.errorMessage {
+          let label = context.settingsError(error)
+          label.identify("custom-agent-error")
+          stack.append(label)
         }
-        TextField("Model", text: form.model)
-      }
-      Section("Instructions") {
-        TextEditor(text: form.instructions).frame(minHeight: 100)
-      }
-      mcpSection(form)
-      Section {
-        HStack {
-          Button("Delete Agent\u{2026}", role: .destructive) {
-            confirmsDelete = CustomAgentRow(
-              id: form.wrappedValue.id, name: form.wrappedValue.name, description: nil,
-              harness: "", created: nil, edited: nil)
-          }
-          Spacer()
-          if state.isSaving { ProgressView().controlSize(.small) }
-          Button("Save") { actions.save(form.wrappedValue) }
-            .primaryActionStyle()
-            .disabled(state.isSaving || form.wrappedValue == state.editing)
-            .accessibilityIdentifier("custom-agent-save")
+        if let inUse = state.inUseMessage, let id = pendingRemoval.value {
+          stack.append(
+            contentCaption(
+              inUse, symbol: "exclamationmark.triangle.fill", in: context,
+              color: .systemOrange))
+          stack.append(ContentAction("Remove Anyway", in: context) { actions.remove(id, true) })
         }
-      }
-    } else {
-      ProgressView()
-    }
-  }
-
-  /// The agent's MCP servers, with Add, and Edit for the editable ones (the web's editor).
-  private func mcpSection(_ form: Binding<CustomAgentConfigForm>) -> some View {
-    Section {
-      if form.wrappedValue.mcpServers.isEmpty, form.wrappedValue.mcpEdits.isEmpty {
-        Text("None").foregroundStyle(.secondary)
-      }
-      ForEach(form.wrappedValue.mcpServers) { server in
-        mcpRow(server, form: form)
-      }
-      ForEach(addedServers(form.wrappedValue)) { edit in
-        HStack {
-          Text(edit.name)
-          Text("New").font(.caption).foregroundStyle(.secondary)
-          Spacer()
-          Button("Edit\u{2026}") { editingServer = edit }
-          Button("Remove") { form.wrappedValue.mcpEdits[edit.name] = nil }
-        }
-      }
-    } header: {
-      HStack {
-        Text("MCP Servers")
-        Spacer()
-        Button("Add", systemImage: "plus") { editingServer = MCPServerEdit(isNew: true) }
-          .accessibilityIdentifier("custom-agent-add-mcp")
+        return stack
       }
     }
-    .sheet(item: $editingServer) { server in
-      MCPServerEditorSheet(
-        server: server,
-        taken: Set(form.wrappedValue.mcpServers.map(\.id))
-          .union(form.wrappedValue.mcpEdits.keys).subtracting([server.originalName]),
-        save: { edited in
-          if !server.originalName.isEmpty, server.originalName != edited.name {
-            form.wrappedValue.mcpEdits[server.originalName] = nil
-          }
-          form.wrappedValue.mcpEdits[edited.name] = edited
-          editingServer = nil
-        },
-        cancel: { editingServer = nil })
-    }
-  }
 
-  private func addedServers(_ form: CustomAgentConfigForm) -> [MCPServerEdit] {
-    form.mcpEdits.values.filter(\.isNew).sorted { $0.name < $1.name }
-  }
-
-  private func mcpRow(
-    _ server: CustomAgentMCPServer, form: Binding<CustomAgentConfigForm>
-  ) -> some View {
-    let removed = form.wrappedValue.removedMCPServers.contains(server.id)
-    return HStack {
-      VStack(alignment: .leading) {
-        Text(server.id).strikethrough(removed)
-        Text(server.summary).font(.caption).foregroundStyle(.secondary)
+    func editor(_ form: NativeValue<CustomAgentConfigForm>?) -> NativeView {
+      let column = NativeStack(spacing: 14, insets: ContentInsets(16))
+      let back = ContentAction("Custom Agents", symbol: "chevron.backward", in: context) {
+        actions.closeEditor()
       }
-      Spacer()
-      if server.isEditable, !removed, let edit = server.edit {
-        Button("Edit\u{2026}") { editingServer = form.wrappedValue.mcpEdits[server.id] ?? edit }
+      column.append(back)
+      column.append(messages())
+      guard let form else {
+        column.append(LoadingCaptionView(title: "Loading…"))
+        return column
       }
-      if server.isEditable {
-        Button(removed ? "Keep" : "Remove") {
-          if removed {
-            form.wrappedValue.removedMCPServers.remove(server.id)
-          } else {
-            form.wrappedValue.removedMCPServers.insert(server.id)
-          }
-        }
+      let harness = ObservedContent(
+        reading: { state.harnesses },
+        render: { options in
+          let controls = SettingsColumn(in: context)
+          var choices = options.map(\.id)
+          if !choices.contains(form.value.harness) { choices.append(form.value.harness) }
+          let picker = controls.choice(
+            "Harness", identifier: "custom-agent-harness",
+            selection: form.harness, choices: choices
+          ) { id in options.first { $0.id == id }?.label ?? id }
+          controls.stack.append(picker)
+          controls.apply(context)
+          return controls
+        })
+      column.append(
+        settingsGroup(
+          form.value.name, in: context,
+          rows: [
+            context.settingsField("Description", text: form.description), harness,
+            context.settingsField("Model", text: form.model),
+          ]))
+      let instructions = ContentField(
+        "Instructions", text: form.instructions, lines: 6...20, in: context)
+      column.append(settingsGroup("Instructions", in: context, rows: [instructions]))
+      column.append(AgentMCPSection(form: form, context: context).makeView())
+      let delete = ContentAction("Delete Agent…", in: context) {
+        remove(form.value.id, name: form.value.name)
       }
+      let save = SettingsSubmit("Save", identifier: "custom-agent-save", in: context) {
+        !state.isSaving && form.value != state.editing
+      } action: {
+        actions.save(form.value)
+      }
+      let busy = NativeValue(get: { state.isSaving }, set: { _ in })
+      column.append(
+        context.settingsActions([context.settingsProgress(busy), save], leading: delete))
+      return NativeScrollPane(content: column)
     }
   }
 }

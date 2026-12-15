@@ -3,7 +3,7 @@
   import Observation
   import QuartzCore
 
-  /// Observes pointer movement directly so dragging a tab never rebuilds its SwiftUI workspace.
+  /// Observes pointer movement directly so dragging a tab never rebuilds the rest of the workspace.
   final class MacWorkspaceDropPreview: NSView {
     private enum Target: Equatable {
       case pane(TabPane)

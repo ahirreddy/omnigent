@@ -1,14 +1,14 @@
 import Foundation
+import Observation
 import OmnigentCoreFFI
 import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
 
 /// A workflow's page over ``WorkflowsStore`` (web `WorkflowDetailPage`): the workflow and its
 /// runs, read again while the page shows; the planning chat's proposal from its journal; the
 /// automations that run it; and its actions.
-struct WorkflowDetailAdapter: View {
+struct WorkflowDetailAdapter: PageAdapter {
   let connection: ConnectionStore
   let store: WorkflowsStore
   let workflowID: String
@@ -16,30 +16,81 @@ struct WorkflowDetailAdapter: View {
   let back: @MainActor () -> Void
   /// Opens another workflow's page.
   let open: @MainActor (String) -> Void
-  /// The proposal whose description the user chose over the current one.
-  @State private var acceptedProposalID: String?
-  /// The planning chat beside the page: until chosen, open for a draft.
-  @State private var plannerOpen = PlannerChoice.followsWorkflow
-  @State private var plannerExpanded = false
-  @State private var confirmingDelete = false
-  @State private var sharing = false
-  @State private var banner: TransientBanner?
+  var local = Fields()
+  var identity: AnyHashable { workflowID }
 
-  var body: some View {
-    content
-      .task { await store.loadDetail(workflowID) }
-      .task(id: workflowID) { await pollRuns() }
-      .task(id: planningSessionID) { await readProposal() }
-      .task(id: sourceToPlace) {
-        if let planningSessionID, let sourceToPlace {
+  @Observable final class Fields {
+    var acceptedProposalID: String?
+    fileprivate var plannerOpen = PlannerChoice.followsWorkflow
+    let expanded = NativeValue.local(false)
+    var sharing = false
+    let banner = NativeValue<TransientBanner?>.local(nil)
+    @ObservationIgnored weak var panel: NativeView?
+    @ObservationIgnored weak var chat: NativeView?
+    @ObservationIgnored var chatID: String?
+  }
+
+  func render(in page: PageAdapterContent<Self>) {
+    page.banner(local.banner)
+    page.load("workflow", key: workflowID) { await store.loadDetail(workflowID) }
+    page.load("runs", key: workflowID) { await pollRuns() }
+    if let planningSessionID {
+      page.load("journal", key: planningSessionID) { await readProposal() }
+      if let sourceToPlace {
+        page.load("position", key: [planningSessionID, sourceToPlace]) {
           await store.placeSource(sessionID: planningSessionID, entryID: sourceToPlace)
         }
       }
-      .task {
-        if offered?.automations == true { await connection.pages?.loadAutomations() }
+    }
+    if offered?.automations == true {
+      page.load("automations", key: workflowID) { await connection.pages?.loadAutomations() }
+    }
+    if local.sharing {
+      page.load("grants", key: workflowID) { await store.loadGrants(workflowID) }
+      page.present(
+        shareSheet, id: workflowID, title: "Share this workflow",
+        size: CGSize(width: 480, height: 460)
+      ) {
+        store.dismissGrantError()
+        local.sharing = false
       }
-      .sheet(isPresented: $sharing) { shareSheet }
-      .transientBanner($banner)
+    } else {
+      page.dismissSheet()
+    }
+    switch store.details[workflowID] {
+    case .loaded(let detail):
+      let proposal = proposal(detail)
+      let showsPlanner =
+        !detail.workflow.sharedWithMe && local.plannerOpen.isOpen(draft: detail.workflow.isDraft)
+      let model = WorkflowDetailView(
+        state: state(detail, proposal: proposal),
+        actions: actions(detail, proposal: proposal), plannerExpanded: local.expanded,
+        planner: showsPlanner ? planner(detail, in: page.context) : nil)
+      page.show(model)
+    case .failed(let error): failure(error, in: page)
+    case .idle, .loading, nil:
+      let spinner = LoadingCaptionView(title: "Loading workflow…")
+      spinner.identify("workflow-detail-loading")
+      page.show(spinner)
+    }
+  }
+
+  private func failure(_ error: CoreError, in page: PageAdapterContent<Self>) {
+    let missing = if case .HttpStatus(404, _) = error { true } else { false }
+    let link = ContentAction(
+      "Workflows", symbol: "chevron.backward", in: page.context, action: back)
+    var actions: [NativeView] = [link]
+    if !missing {
+      actions.append(
+        ContentAction("Try Again", in: page.context) { Task { await store.loadDetail(workflowID) } }
+      )
+    }
+    page.unavailable(
+      missing ? "This workflow couldn’t be found." : "Couldn’t load this workflow.",
+      symbol: "flowchart",
+      message: missing ? "It may have been deleted, or the link is out of date." : nil,
+      actions: actions,
+      identifier: missing ? "workflow-detail-not-found" : "workflow-detail-load-error")
   }
 
   private var offered: ServerPages? { connection.pages?.offered }
@@ -54,49 +105,6 @@ struct WorkflowDetailAdapter: View {
   private var entries: [JournalEntry] { planningJournal?.entries ?? [] }
   private var sourceToPlace: String? {
     detail.flatMap { descriptionSourceToPlace(workflow: $0, entries: entries) }
-  }
-
-  @ViewBuilder private var content: some View {
-    switch store.details[workflowID] {
-    case .loaded(let detail):
-      page(detail)
-    case .failed(let error):
-      failure(error)
-    case .idle, .loading, nil:
-      LoadingCaption(title: "Loading workflow\u{2026}")
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .accessibilityIdentifier("workflow-detail-loading")
-    }
-  }
-
-  /// A 404 is a workflow that is gone; anything else can be tried again.
-  @ViewBuilder private func failure(_ error: CoreError) -> some View {
-    let missing = if case .HttpStatus(404, _) = error { true } else { false }
-    ContentUnavailableView {
-      Label(
-        missing ? "This workflow couldn\u{2019}t be found." : "Couldn\u{2019}t load this workflow.",
-        systemImage: "flowchart")
-    } description: {
-      if missing { Text("It may have been deleted, or the link is out of date.") }
-    } actions: {
-      Button("Workflows", systemImage: "chevron.backward", action: back)
-      if !missing {
-        Button("Try Again") { Task { await store.loadDetail(workflowID) } }
-      }
-    }
-    .accessibilityIdentifier(missing ? "workflow-detail-not-found" : "workflow-detail-load-error")
-  }
-
-  private func page(_ detail: WorkflowDetail) -> some View {
-    let proposal = proposal(detail)
-    let showsPlanner =
-      !detail.workflow.sharedWithMe && plannerOpen.isOpen(draft: detail.workflow.isDraft)
-    return WorkflowDetailView(
-      state: state(detail, proposal: proposal),
-      actions: actions(detail, proposal: proposal),
-      plannerExpanded: $plannerExpanded,
-      planner: showsPlanner ? planner(detail) : nil
-    )
   }
 
   private func proposal(_ detail: WorkflowDetail) -> PlanProposal? {
@@ -118,7 +126,7 @@ struct WorkflowDetailAdapter: View {
     state.offersAutomations = offered?.automations == true
     if let proposed = proposal?.newDescription {
       state.proposedDescription = proposed
-      state.usesProposedDescription = acceptedProposalID == proposal?.entryId
+      state.usesProposedDescription = local.acceptedProposalID == proposal?.entryId
     }
     let shownSteps = proposal.flatMap { $0.steps.isEmpty ? nil : $0.steps } ?? detail.steps
     state.graph = WorkflowsMapping.graph(shownSteps)
@@ -205,12 +213,12 @@ extension WorkflowDetailAdapter {
       actions.delete = {
         Task { if await store.delete(workflow.id) { back() } }
       }
-      actions.editPlan = { plannerOpen = .open }
+      actions.editPlan = { local.plannerOpen = .open }
       actions.closePlanner = {
-        plannerOpen = .closed
-        plannerExpanded = false
+        local.plannerOpen = .closed
+        local.expanded.value = false
       }
-      actions.share = { sharing = true }
+      actions.share = { local.sharing = true }
       actions.saveDescription = { text in await saveDescription(text, detail, proposal) }
     } else {
       // A viewer sees the owner's actions disabled, with why.
@@ -220,7 +228,7 @@ extension WorkflowDetailAdapter {
     if let proposal {
       actions.savePlan = { savePlan(detail, proposal) }
       actions.chooseProposedDescription = { useProposed in
-        acceptedProposalID = useProposed ? proposal.entryId : nil
+        local.acceptedProposalID = useProposed ? proposal.entryId : nil
       }
     }
     actions.retryProposal = { Task { await planningJournal?.retry() } }
@@ -278,10 +286,10 @@ extension WorkflowDetailAdapter {
   private func savePlan(_ detail: WorkflowDetail, _ proposal: PlanProposal) {
     let description = planSaveDescription(
       workflow: detail, proposal: proposal,
-      useProposed: acceptedProposalID == proposal.entryId)
+      useProposed: local.acceptedProposalID == proposal.entryId)
     Task {
       if await store.savePlan(detail.workflow.id, steps: proposal.steps, description: description) {
-        banner = TransientBanner(message: "Plan saved")
+        local.banner.value = TransientBanner(message: "Plan saved")
       }
     }
   }
@@ -296,17 +304,17 @@ extension WorkflowDetailAdapter {
     {
     case .blank: return "A workflow needs a description."
     case .keepCurrent:
-      acceptedProposalID = nil
+      local.acceptedProposalID = nil
       return nil
     case .useProposed:
-      acceptedProposalID = proposal?.entryId
+      local.acceptedProposalID = proposal?.entryId
       return nil
     case .write(let description):
       return await store.saveDescription(detail.workflow.id, description)?.message
     }
   }
 
-  @ViewBuilder private var shareSheet: some View {
+  private var shareSheet: AutomationShareSheet {
     let grants = store.grants[workflowID]
     let state = AutomationShareState(
       people: (grants?.value ?? []).map {
@@ -315,35 +323,54 @@ extension WorkflowDetailAdapter {
       isLoading: grants == .loading, isSaving: store.isSavingGrant,
       errorMessage: store.grantError?.message ?? grants?.error?.message,
       subject: .workflow)
-    AutomationShareSheet(
+    return AutomationShareSheet(
       state: state,
       add: { person in Task { await store.grant(workflowID, to: person) } },
       remove: { person in Task { await store.revoke(workflowID, from: person) } },
       done: {
         store.dismissGrantError()
-        sharing = false
+        local.sharing = false
       }
     )
-    .task { await store.loadGrants(workflowID) }
   }
 
   /// The planning chat beside the page: its session's chat, or a way to start one.
-  private func planner(_ detail: WorkflowDetail) -> some View {
-    WorkflowPlannerPanel(
+  private func planner(_ detail: WorkflowDetail, in context: NativeViewContext) -> NativeView {
+    let chat: NativeView
+    if let id = planningSessionID, let session = sessionChat(id) {
+      chat = session
+    } else {
+      chat = WorkflowPlannerStart(start: { routes.plan(detail) }).makeView(in: context)
+    }
+    let openSession: (@MainActor () -> Void)?
+    if let id = planningSessionID {
+      openSession = { routes.openSession(id) }
+    } else {
+      openSession = nil
+    }
+    let model = WorkflowPlannerPanel(
       title: detail.steps.isEmpty ? "Create plan" : "Edit plan",
-      expanded: $plannerExpanded,
-      openSession: planningSessionID.map { id in { routes.openSession(id) } },
+      expanded: local.expanded,
+      openSession: openSession,
       close: {
-        plannerOpen = .closed
-        plannerExpanded = false
-      },
-      content: {
-        if let id = planningSessionID, let chat = routes.chat(id) {
-          chat
-        } else {
-          WorkflowPlannerStart(start: { routes.plan(detail) })
-        }
-      })
+        local.plannerOpen = .closed
+        local.expanded.value = false
+      }, content: { chat })
+    if let mounted = local.panel {
+      model.update(mounted, in: context)
+      return mounted
+    }
+    let panel = model.makeView(in: context)
+    local.panel = panel
+    return panel
+  }
+
+  private func sessionChat(_ id: String) -> NativeView? {
+    if local.chatID == id, let view = local.chat { return view }
+    let view = routes.chat(id)
+    local.chatID = id
+    local.chat = view
+    return view
   }
 }
 

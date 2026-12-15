@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 extension SessionRowMenu {
   /// QuickPick uses the row's handlers and leaves owner-only actions visible with their reason.

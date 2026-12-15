@@ -1,6 +1,7 @@
+import OmnigentPlatform
+
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
   final class MacSidebarTitleField: NSTextField, NSTextFieldDelegate {
     let sessionID: String
@@ -17,6 +18,7 @@
       font = .preferredFont(forTextStyle: .callout)
       placeholderString = "Title"
       stringValue = rename.text.wrappedValue
+      setAccessibilityElement(true)
       setAccessibilityLabel("Title")
       setAccessibilityIdentifier("session-row-rename-field")
       delegate = self

@@ -1,5 +1,4 @@
 #if os(iOS)
-  public import SwiftUI
   public import UIKit
 
   /// A failure to drive an in-process window.
@@ -24,10 +23,8 @@
   /// Hosts a view in a window of the test process and presses its controls the way assistive
   /// technology does, so a test runs a control's own action without a UI test or a touch.
   ///
-  /// Activation reaches `Button`s, `Toggle`s and links by accessibility identifier or label. It
-  /// opens no `Menu`, types into no `TextField` and finds no row inside a `ScrollView`, whose
-  /// elements SwiftUI makes only for assistive technology itself: host a menu's items or a
-  /// row's view outside its container, and call a UIKit view's own input methods.
+  /// Finds native controls by their accessibility identifiers or labels. Use the editor’s
+  /// input methods for typing and the menu actions for menus.
   @MainActor
   public final class InProcessWindow {
     /// The window holding the view.
@@ -64,31 +61,21 @@
       window.layoutIfNeeded()
     }
 
-    /// Hosts a SwiftUI view.
-    /// - Parameters:
-    ///   - view: The view under test.
-    ///   - width: The window's width.
-    ///   - height: The window's height.
-    ///   - horizontalSizeClass: Compact for iPhone layouts, regular for iPad's.
-    /// - Throws: `InProcessWindowError` when the process can't make the window.
-    public convenience init<Content: View>(
-      _ view: Content, width: CGFloat = 393, height: CGFloat = 852,
-      horizontalSizeClass: UIUserInterfaceSizeClass = .compact
-    ) throws {
-      try self.init(
-        controller: UIHostingController(rootView: view), width: width, height: height,
-        horizontalSizeClass: horizontalSizeClass)
-    }
-
     /// Hosts a UIKit view, filling the window.
     /// - Parameters:
     ///   - view: The view under test.
     ///   - width: The window's width.
     ///   - height: The window's height.
+    ///   - horizontalSizeClass: The size class applied to the controller hosting the view.
     /// - Throws: `InProcessWindowError` when the process can't make the window.
-    public convenience init(view: UIView, width: CGFloat = 393, height: CGFloat = 852) throws {
+    public convenience init(
+      view: UIView, width: CGFloat = 393, height: CGFloat = 852,
+      horizontalSizeClass: UIUserInterfaceSizeClass = .compact
+    ) throws {
       let controller = UIViewController()
-      try self.init(controller: controller, width: width, height: height)
+      try self.init(
+        controller: controller, width: width, height: height,
+        horizontalSizeClass: horizontalSizeClass)
       view.frame = controller.view.bounds
       view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
       controller.view.addSubview(view)
@@ -137,7 +124,7 @@
     }
 
     private static func identifier(of element: NSObject) -> String? {
-      // SwiftUI's elements answer the selector without adopting UIAccessibilityIdentification.
+      // Accessibility containers can provide identifiers without adopting the protocol.
       let key = "accessibilityIdentifier"
       guard element.responds(to: NSSelectorFromString(key)) else { return nil }
       return element.value(forKey: key) as? String
@@ -148,7 +135,7 @@
 
     /// The accessibility labels on screen: the text VoiceOver reads, static text included.
     public var labels: [String] {
-      elements.compactMap(\.accessibilityLabel).filter { !$0.isEmpty }
+      elements.compactMap(Self.label(of:)).filter { !$0.isEmpty }
     }
 
     /// The element with this accessibility identifier, or else this label.
@@ -162,10 +149,16 @@
       return found
     }
 
+    // Standalone UIKit tests can run without the system's default accessibility providers.
+    private static func label(of element: NSObject) -> String? {
+      element.accessibilityLabel ?? (element as? UILabel)?.text
+        ?? (element as? UIButton)?.currentTitle
+    }
+
     private func firstElement(named name: String) -> NSObject? {
       let all = elements
       return all.first { Self.identifier(of: $0) == name }
-        ?? all.first { $0.accessibilityLabel == name }
+        ?? all.first { Self.label(of: $0) == name }
     }
 
     /// Whether an element with this identifier or label is on screen.
@@ -180,7 +173,12 @@
     /// - Returns: Whether it is enabled.
     /// - Throws: `InProcessWindowError.notFound` when nothing matches.
     public func isEnabled(_ name: String) throws -> Bool {
-      !(try element(name)).accessibilityTraits.contains(.notEnabled)
+      Self.enabled(try element(name))
+    }
+
+    private static func enabled(_ element: NSObject) -> Bool {
+      (element as? UIControl)?.isEnabled != false
+        && !element.accessibilityTraits.contains(.notEnabled)
     }
 
     /// The element's accessibility value, such as a toggle's "1" or a progress bar's percentage.
@@ -188,7 +186,13 @@
     /// - Returns: The value, if it has one.
     /// - Throws: `InProcessWindowError.notFound` when nothing matches.
     public func value(of name: String) throws -> String? {
-      try element(name).accessibilityValue
+      let target = try element(name)
+      if let explicit = target.accessibilityValue { return explicit }
+      if let toggle = target as? UISwitch { return toggle.isOn ? "1" : "0" }
+      if let progress = target as? UIProgressView {
+        return "\(Int((progress.progress * 100).rounded()))%"
+      }
+      return nil
     }
 
     /// Presses a control as VoiceOver's double tap does, then lets the result settle.
@@ -196,9 +200,24 @@
     /// - Throws: `InProcessWindowError` when nothing matches or the control is disabled.
     public func activate(_ name: String) async throws {
       let element = try element(name)
-      guard !element.accessibilityTraits.contains(.notEnabled), element.accessibilityActivate()
+      guard Self.enabled(element), element.accessibilityActivate() || Self.press(element)
       else { throw InProcessWindowError.notActivated(name) }
       await settle()
+    }
+
+    private static func press(_ element: NSObject) -> Bool {
+      guard let control = element as? UIControl else { return false }
+      if let toggle = control as? UISwitch {
+        toggle.setOn(!toggle.isOn, animated: false)
+        toggle.sendActions(for: .valueChanged)
+        return true
+      }
+      for event in [UIControl.Event.primaryActionTriggered, .touchUpInside]
+      where control.allControlEvents.contains(event) {
+        control.sendActions(for: event)
+        return true
+      }
+      return false
     }
 
     /// The views of one type under the window, in depth-first order.
@@ -215,8 +234,7 @@
     }
   }
 
-  /// SwiftUI builds its accessibility elements only once something asks for them. This sets the
-  /// simulator's automation switch, the one a UI test runner sets, from inside the process.
+  /// The simulator's accessibility automation switch enables in-process activation of elements.
   enum AccessibilityAutomation {
     private typealias Setter = @convention(c) (Int32) -> Void
 

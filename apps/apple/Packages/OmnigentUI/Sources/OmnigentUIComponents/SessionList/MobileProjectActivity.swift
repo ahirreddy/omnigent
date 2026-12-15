@@ -1,22 +1,12 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
   /// Hidden activity on a project header or its full-width paging button.
-  struct MobileProjectActivity: UIViewRepresentable {
+  struct MobileProjectActivity {
     let projectID: String
     let hidden: SidebarHiddenMarker?
     var more: SidebarProjectMore?
-
-    func makeUIView(context: Context) -> MobileProjectActivityButton { .init() }
-
-    func updateUIView(_ view: MobileProjectActivityButton, context: Context) {
-      view.show(self, environment: context.environment)
-    }
-
-    static func dismantleUIView(_ view: MobileProjectActivityButton, coordinator: ()) {
-      view.clear()
-    }
   }
 
   final class MobileProjectActivityButton: UIButton {
@@ -26,7 +16,7 @@
     private let tooltip = UIToolTipInteraction()
     private var source: MobileProjectActivity?
     private var marker: SidebarMarker?
-    private var environment = EnvironmentValues()
+    private var environment = NativeViewContext()
 
     override init(frame: CGRect) {
       super.init(frame: frame)
@@ -46,7 +36,7 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func show(_ next: MobileProjectActivity, environment: EnvironmentValues) {
+    func show(_ next: MobileProjectActivity, environment: NativeViewContext) {
       if next.projectID != source?.projectID {
         observation.cancel()
         marker = nil
@@ -89,7 +79,7 @@
     private func render(_ next: SidebarMarker?) {
       marker = next
       let traits = UITraitCollection {
-        $0.preferredContentSizeCategory = UIContentSizeCategory(environment.dynamicTypeSize)
+        $0.preferredContentSizeCategory = environment.dynamicTypeSize.category
         $0.legibilityWeight = environment.legibilityWeight == .bold ? .bold : .regular
       }
       name.font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)

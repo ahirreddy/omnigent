@@ -1,14 +1,21 @@
-public import SwiftUI
+import Foundation
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// The lazily loaded file tree. Directories read their first page when expanded; long
 /// directories end in a "Load more" row. Keyboard: up and down select, right expands or steps
 /// in, left collapses or steps out, return opens, and the context menu copies or reveals paths.
-public struct FileTreeView: View {
-  @Bindable private var model: FileTreeModel
-  private let source: any WorkspaceDataSource
-  private let actions: WorkspaceActions
-  private let sandbox: WorkspaceListSandbox
-  private let openFile: ((WorkspaceEntry) -> Void)?
+public struct FileTreeView: WorkspaceScreen {
+  fileprivate let model: FileTreeModel
+  fileprivate let source: any WorkspaceDataSource
+  fileprivate let actions: WorkspaceActions
+  fileprivate let sandbox: WorkspaceListSandbox
+  fileprivate let openFile: ((WorkspaceEntry) -> Void)?
 
   /// A tree.
   /// - Parameters:
@@ -28,40 +35,178 @@ public struct FileTreeView: View {
     self.openFile = openFile
   }
 
-  /// The view.
-  public var body: some View {
-    VStack(spacing: 0) {
-      FileTreeToolbar(model: model, source: source, actions: actions)
-      Divider()
-      if sandbox.showsHint(loaded: model.hasLoadedRoot, failure: model.rootFailure) {
-        sandbox.hint
-      } else if let failure = model.rootFailure {
-        FailureView(failure: failure) { Task { await model.retry(model.root) } }
-      } else {
-        rows
-      }
-    }
-    .modifier(
-      WorkspaceListLoad(sandbox: sandbox) { resumed in
-        if resumed || model.rootFailure?.kind == .runnerOffline {
-          await model.retry(model.root)
-        } else {
-          await model.loadRoot()
-        }
-      }
-    )
-    .task { await source.prepareFolderNavigation() }
-    .onChange(of: source.canBrowseHost) { _, owner in
-      if !owner { Task { await model.dismissHostFolders() } }
+  /// Creates the native file tree.
+  public func makeView() -> NativeView {
+    let pane = FileTreePane(frame: .zero)
+    update(pane)
+    return pane
+  }
+
+  /// Updates an existing file tree in place.
+  public func update(_ view: NativeView, context: NativeViewContext?) {
+    guard let pane = view as? FileTreePane else { return }
+    pane.bind(context) { [weak pane] in pane?.show(self) }
+  }
+}
+
+private final class FileTreePane: WorkspaceSurface {
+  private let status = WorkspaceStatus(frame: .zero)
+  private let load = WorkspaceListLoader()
+  private var preparation: Task<Void, Never>?
+  private var refreshTask: Task<Void, Never>?
+  private var folderDraft: String?
+  private weak var configured: FileTreeModel?
+  private var couldBrowse = false
+  private var visible = false
+  private var listing = false
+
+  #if os(macOS)
+    private let toolbar = MacFileTreeToolbar(frame: .zero)
+    private let divider = NSBox()
+    private let table = MacFileTreeTable.Coordinator()
+  #else
+    private let toolbar = MobileFileTreeControls()
+    private let divider = UIView()
+    private let table = MobileFileTreeController(style: .plain)
+  #endif
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    #if os(macOS)
+      divider.boxType = .separator
+    #else
+      divider.backgroundColor = .separator
+    #endif
+    addSubview(toolbar)
+    addSubview(divider)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+  override func attached(_ visible: Bool) {
+    self.visible = visible
+    if visible {
+      refresh()
+    } else {
+      load.cancel()
+      preparation?.cancel()
+      preparation = nil
+      #if os(iOS)
+        detach(table)
+      #endif
     }
   }
 
-  @ViewBuilder private var rows: some View {
+  func show(_ tree: FileTreeView) {
+    let model = tree.model
+    if configured !== model {
+      configured = model
+      preparation?.cancel()
+      preparation = nil
+      refreshTask?.cancel()
+      refreshTask = nil
+      folderDraft = nil
+      couldBrowse = false
+    }
+    if visible { loadIfNeeded(tree) }
+    if couldBrowse && !tree.source.canBrowseHost {
+      folderDraft = nil
+      Task { await model.dismissHostFolders() }
+    }
+    couldBrowse = tree.source.canBrowseHost
+    showToolbar(tree)
+    if tree.sandbox.showsHint(loaded: model.hasLoadedRoot, failure: model.rootFailure) {
+      listing = false
+      status.sandbox(tree.sandbox)
+    } else if let failure = model.rootFailure {
+      listing = false
+      status.failure(failure) { Task { await model.retry(model.root) } }
+    } else {
+      listing = true
+    }
+    display(status, when: !listing)
     #if os(macOS)
-      MacFileTreeTable(model: model, source: source, actions: actions, openFile: openFile)
+      display(table.scroll, when: listing)
     #else
-      MobileFileTreeTable(model: model, source: source, actions: actions, openFile: openFile)
+      if listing && visible { attach(table) } else { detach(table) }
     #endif
+    if listing {
+      table.update(
+        .init(
+          model: model, source: tree.source, actions: tree.actions, openFile: tree.openFile))
+    }
+  }
+
+  private func loadIfNeeded(_ tree: FileTreeView) {
+    if preparation == nil {
+      preparation = Task { await tree.source.prepareFolderNavigation() }
+    }
+    let model = tree.model
+    load.update(tree.sandbox, model: model) { resumed in
+      if resumed || model.rootFailure?.kind == .runnerOffline {
+        await model.retry(model.root)
+      } else {
+        await model.loadRoot()
+      }
+    }
+  }
+
+  private func showToolbar(_ tree: FileTreeView) {
+    let model = tree.model
+    let source = tree.source
+    let menu = FileTreeFolderMenu(
+      model: model, source: source, actions: tree.actions
+    ) { [weak self] in
+      self?.folderDraft =
+        source.absoluteLocation(of: model.root)
+        ?? (model.root.isEmpty ? source.workingFolder ?? "" : model.root)
+      self?.refresh()
+    }
+    toolbar.show(
+      FileTreeToolbar(
+        model: model, root: model.root, showsFilters: model.showsSearchFilters, folderMenu: menu,
+        folderDraft: folderDraft, isRefreshing: refreshTask != nil,
+        refresh: { [weak self] in self?.refreshFiles(model) },
+        openFolder: { [weak self] path in
+          self?.closeFolder()
+          Task { await model.showFolder(path) }
+        }, cancelFolder: { [weak self] in self?.closeFolder() }),
+      direction: context.layoutDirection)
+  }
+
+  private func closeFolder() {
+    folderDraft = nil
+    refresh()
+  }
+
+  private func refreshFiles(_ model: FileTreeModel) {
+    guard refreshTask == nil else { return }
+    refreshTask = Task { [weak self] in
+      await model.refresh()
+      guard self?.configured === model else { return }
+      self?.refreshTask = nil
+      self?.refresh()
+    }
+    refresh()
+  }
+
+  override func placeContents() {
+    let width = bounds.width
+    let height = min(toolbar.height(for: width), bounds.height)
+    toolbar.place(x: 0, y: 0, width: width, height: height)
+    divider.place(x: 0, y: height, width: width, height: 1)
+    let region = CGRect(
+      x: 0, y: height + 1, width: width, height: max(0, bounds.height - height - 1))
+    if listing {
+      #if os(macOS)
+        table.scroll.place(in: region)
+      #else
+        table.view.place(in: region)
+      #endif
+    } else {
+      status.place(in: region)
+    }
   }
 }
 
@@ -101,10 +246,4 @@ public enum FileIcons {
     default: return "chevron.left.forwardslash.chevron.right"
     }
   }
-}
-
-#Preview("File tree") {
-  @Previewable @State var model = FileTreeModel(source: SampleWorkspaceDataSource())
-  FileTreeView(model: model, source: SampleWorkspaceDataSource(), actions: .none)
-    .frame(width: 300, height: 480)
 }

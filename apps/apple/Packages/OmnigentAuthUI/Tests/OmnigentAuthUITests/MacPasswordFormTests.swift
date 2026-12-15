@@ -1,7 +1,6 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
   @testable import OmnigentAuthUI
 
@@ -36,9 +35,10 @@
         "編", selectedRange: NSRange(location: 1, length: 0),
         replacementRange: NSRange(location: 0, length: 0))
       let marked = editor.markedRange()
-      screen.host.rootView = flow(
-        url, spy: current,
-        failure: .init(category: .transport, message: "Test connection interrupted."))
+      try screen.show(
+        flow(
+          url, spy: current,
+          failure: .init(category: .transport, message: "Test connection interrupted.")))
       await screen.settleTasks()
       #expect(username.currentEditor() === editor && editor.markedRange() == marked)
       editor.insertText("Member", replacementRange: marked)
@@ -61,14 +61,15 @@
       defer { screen.close() }
       try screen.fill(0, "member")
       try screen.fill(1, "fixture input")
-      screen.host.rootView = flow(next, spy: spy)
+      try screen.show(flow(next, spy: spy))
       await screen.settleTasks()
       let password = try #require(screen.fields.last as? NSSecureTextField)
       #expect(screen.fields.allSatisfy { $0.stringValue.isEmpty })
       #expect(password.currentEditor()?.string.isEmpty ?? true)
       try screen.fill(1, "fixture input")
-      screen.host.rootView = AuthFlowView(
-        state: .init(phase: .disconnected), actions: spy.actions(), validator: .preview)
+      try screen.show(
+        AuthFlowView(
+          state: .init(phase: .disconnected), actions: spy.actions(), validator: .preview))
       await screen.settleTasks()
       #expect(password.stringValue.isEmpty)
       #expect(spy.credentials.isEmpty)
@@ -79,8 +80,7 @@
       let spy = AuthSpy()
       let root = flow("https://team.example.com", spy: spy)
       let screen = OffscreenWindow(
-        root.environment(\.layoutDirection, .rightToLeft).environment(
-          \.horizontalSizeClass, .regular), width: 420, height: 660)
+        root, options: .rightToLeft(compact: false), width: 420, height: 660)
       defer { screen.close() }
       try screen.fill(1, "fixture")
       let password = try #require(screen.fields.last)
@@ -89,8 +89,7 @@
       let signIn = try #require(buttons.first { $0.accessibilityIdentifier() == "auth.sign-in" })
       let cancel = try #require(buttons.first { $0.accessibilityIdentifier() == "auth.cancel" })
       #expect(signIn.frame.maxX < cancel.frame.minX)
-      screen.host.rootView = root.environment(\.layoutDirection, .rightToLeft).environment(
-        \.horizontalSizeClass, .compact)
+      try screen.show(root, options: .rightToLeft(compact: true))
       screen.settle()
       #expect(signIn.frame.width == cancel.frame.width && signIn.frame.maxY < cancel.frame.minY)
       #expect(password.currentEditor() === editor && editor === screen.window.firstResponder)

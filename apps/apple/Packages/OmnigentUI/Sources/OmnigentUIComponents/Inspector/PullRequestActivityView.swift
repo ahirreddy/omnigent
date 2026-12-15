@@ -1,9 +1,17 @@
-import SwiftUI
+import CoreGraphics
+import Foundation
+import OmnigentPlatform
 
 #if os(macOS)
-  typealias PullRequestActivityRepresentable = NSViewRepresentable
+  import AppKit
 #else
-  typealias PullRequestActivityRepresentable = UIViewRepresentable
+  import UIKit
+#endif
+
+#if os(macOS)
+  typealias PullRequestActivityRepresentable = NativeControlConfiguration
+#else
+  typealias PullRequestActivityRepresentable = NativeControlConfiguration
 #endif
 
 struct PullRequestActivityView: PullRequestActivityRepresentable {
@@ -12,34 +20,38 @@ struct PullRequestActivityView: PullRequestActivityRepresentable {
   let open: (@MainActor (URL) -> Void)?
 
   #if os(macOS)
-    func sizeThatFits(
-      _ proposal: ProposedViewSize, nsView: PullRequestActivityFace, context: Context
+    func measure(
+      _ proposal: ControlSizeLimit, control nsView: PullRequestActivityFace, context: Context
     ) -> CGSize? {
       fittedSize(proposal, view: nsView)
     }
 
-    func makeNSView(context: Context) -> PullRequestActivityFace {
+    typealias Coordinator = Void
+    typealias Control = PullRequestActivityFace
+    func makeControl(context: Context) -> PullRequestActivityFace {
       PullRequestActivityFace(frame: .zero)
     }
-    func updateNSView(_ view: PullRequestActivityFace, context: Context) {
+    func refresh(_ view: PullRequestActivityFace, context: Context) {
       view.show(activity, provider: provider, style: .init(context.environment), open: open)
     }
   #else
-    func sizeThatFits(
-      _ proposal: ProposedViewSize, uiView: PullRequestActivityFace, context: Context
+    func measure(
+      _ proposal: ControlSizeLimit, control uiView: PullRequestActivityFace, context: Context
     ) -> CGSize? {
       fittedSize(proposal, view: uiView)
     }
 
-    func makeUIView(context: Context) -> PullRequestActivityFace {
+    typealias Coordinator = Void
+    typealias Control = PullRequestActivityFace
+    func makeControl(context: Context) -> PullRequestActivityFace {
       PullRequestActivityFace(frame: .zero)
     }
-    func updateUIView(_ view: PullRequestActivityFace, context: Context) {
+    func refresh(_ view: PullRequestActivityFace, context: Context) {
       view.show(activity, provider: provider, style: .init(context.environment), open: open)
     }
   #endif
 
-  private func fittedSize(_ proposal: ProposedViewSize, view: PullRequestActivityFace)
+  private func fittedSize(_ proposal: ControlSizeLimit, view: PullRequestActivityFace)
     -> CGSize?
   {
     guard let content = view.content else { return nil }

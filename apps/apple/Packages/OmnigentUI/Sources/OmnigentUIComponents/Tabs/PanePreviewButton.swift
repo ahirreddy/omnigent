@@ -1,4 +1,4 @@
-import SwiftUI
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
@@ -45,20 +45,20 @@ final class PanePreviewButton: PanePreviewButtonBase {
   @objc private func activate() { owner?.activate(key) }
 
   struct Style: Equatable {
-    let primary: Color.Resolved
-    let secondary: Color.Resolved
-    let accent: Color.Resolved
-    let badgeFill: Color.Resolved
+    let primary: NativeColor
+    let secondary: NativeColor
+    let accent: NativeColor
+    let badgeFill: NativeColor
     let fontSize: CGFloat
     let badgeSize: CGFloat
     let bold: Bool
     let locale: Locale
 
-    init(_ environment: EnvironmentValues) {
-      primary = Color.primary.resolve(in: environment)
-      secondary = Color.secondary.resolve(in: environment)
-      accent = Color.accentColor.resolve(in: environment)
-      badgeFill = Color.secondary.opacity(0.12).resolve(in: environment)
+    init(_ environment: NativeViewContext) {
+      primary = NativeColor.primaryText.resolved(in: environment)
+      secondary = NativeColor.secondaryText.resolved(in: environment)
+      accent = NativeColor.systemAccent.resolved(in: environment)
+      badgeFill = NativeColor.secondaryText.applyingOpacity(0.12).resolved(in: environment)
       bold = environment.legibilityWeight == .bold
       locale = environment.locale
       #if os(macOS)
@@ -66,7 +66,7 @@ final class PanePreviewButton: PanePreviewButtonBase {
         badgeSize = NSFont.preferredFont(forTextStyle: .caption2).pointSize
       #else
         let traits = UITraitCollection(
-          preferredContentSizeCategory: UIContentSizeCategory(environment.dynamicTypeSize))
+          preferredContentSizeCategory: environment.dynamicTypeSize.category)
         fontSize = UIFont.preferredFont(forTextStyle: .callout, compatibleWith: traits).pointSize
         badgeSize = UIFont.preferredFont(forTextStyle: .caption2, compatibleWith: traits).pointSize
       #endif
@@ -80,7 +80,7 @@ final class PanePreviewButton: PanePreviewButtonBase {
     let style: Style
 
     var label: NSAttributedString {
-      let primary = PlatformColor(Color(style.primary))
+      let primary = style.primary
       let text = NSMutableAttributedString(string: "")
       if let number {
         text.append(
@@ -89,7 +89,7 @@ final class PanePreviewButton: PanePreviewButtonBase {
             attributes: [
               .font: PlatformFont.monospacedDigitSystemFont(
                 ofSize: style.badgeSize, weight: .semibold),
-              .foregroundColor: primary, .backgroundColor: PlatformColor(Color(style.badgeFill)),
+              .foregroundColor: primary, .backgroundColor: style.badgeFill,
             ]))
         text.append(NSAttributedString(string: " "))
       }

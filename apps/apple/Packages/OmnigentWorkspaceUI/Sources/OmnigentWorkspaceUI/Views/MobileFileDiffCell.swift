@@ -1,5 +1,5 @@
 #if os(iOS)
-  import SwiftUI
+  import OmnigentPlatform
   import UIKit
 
   final class MobileDiffCodeCell: UICollectionViewCell {
@@ -15,18 +15,23 @@
     required init?(coder: NSCoder) { nil }
 
     func show(
-      _ face: PatchLineFace, selection: MobilePatchSelection, scheme: ColorScheme, rtl: Bool
+      _ face: PatchLineFace, selection: MobilePatchSelection, scheme: InterfaceScheme, rtl: Bool,
+      highlight: Range<Int>? = nil, review: PatchLineReview? = nil
     ) {
       rightToLeft = rtl
       leading.selection = selection
-      leading.show(face, highlight: nil, scheme: scheme, rightToLeft: rtl)
+      leading.updateReview(review)
+      leading.show(face, highlight: highlight, scheme: scheme, rightToLeft: rtl)
     }
 
     func showPair(
       _ left: SplitCell?, _ right: SplitCell?, selection: MobilePatchSelection,
-      scheme: ColorScheme, rtl: Bool
+      scheme: InterfaceScheme, rtl: Bool, highlight: SplitHighlight? = nil,
+      leftReview: PatchLineReview? = nil, rightReview: PatchLineReview? = nil
     ) {
-      show(.side(left), selection: selection, scheme: scheme, rtl: rtl)
+      show(
+        .side(left), selection: selection, scheme: scheme, rtl: rtl,
+        highlight: highlight?.side == .old ? highlight?.range : nil, review: leftReview)
       if trailing == nil {
         let side = MobilePatchLineView()
         contentView.addSubview(side)
@@ -37,7 +42,10 @@
         divider = rule
       }
       trailing?.selection = selection
-      trailing?.show(.side(right), highlight: nil, scheme: scheme, rightToLeft: rtl)
+      trailing?.updateReview(rightReview)
+      trailing?.show(
+        .side(right), highlight: highlight?.side == .new ? highlight?.range : nil,
+        scheme: scheme, rightToLeft: rtl)
       setNeedsLayout()
     }
 
@@ -81,12 +89,12 @@
     }
     required init?(coder: NSCoder) { nil }
 
-    func show(_ text: String, current: Bool, scheme: ColorScheme, rtl: Bool) {
+    func show(_ text: String, current: Bool, scheme: InterfaceScheme, rtl: Bool) {
       title.text = text
       title.font = CodeTypography.shared.nativeFont(size: 11)
       title.textAlignment = rtl ? .right : .left
       accessibilityLabel = text
-      contentView.backgroundColor = UIColor(WorkspaceTheme.hunkBackground(scheme))
+      contentView.backgroundColor = WorkspaceTheme.hunkBackground(scheme)
       marker.backgroundColor = tintColor
       marker.isHidden = !current
       rightToLeft = rtl

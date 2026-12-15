@@ -1,5 +1,11 @@
 import OmnigentAuthUI
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Sign-in: every connection and sign-in screen, the window-sized page, and the first-launch
 /// flow from the server picker to the session list.
@@ -12,11 +18,11 @@ enum SignInCatalog {
         systemImage: "person.badge.key", canvas: .fixed(width: 560, height: 720),
         keywords: ["connect", "server", "password", "oidc", "databricks", "error"],
         states: AuthSamples.all.map { sample in
-          CatalogState(sample.id, sample.title) {
+          CatalogState(sample.id, sample.title) { context in
             AuthFlowView(
               state: sample.state, actions: .inert, validator: .preview, presentation: .sheet
             )
-            .tint(ThemeColor.accent)
+            .makeView(options: context.authOptions)
           }
         }),
       .component(
@@ -25,14 +31,15 @@ enum SignInCatalog {
         systemImage: "person.crop.circle", canvas: .column(width: 360),
         keywords: ["account", "sign out", "sidebar", "footer"],
         states: [
-          CatalogState("sidebar-footer", "Sidebar footer") {
-            CatalogStack {
-              AccountChip(account: AuthSamples.account, style: .sidebarFooter, signOut: {})
-                .frame(width: 248)
-            }
+          CatalogState("sidebar-footer", "Sidebar footer") { context in
+            let chip = AccountChip(account: AuthSamples.account, style: .sidebarFooter, signOut: {})
+            return catalogStack([
+              SizedContent(chip.makeView(options: context.authOptions), width: 248)
+            ])
           },
-          CatalogState("chip", "Signed in") {
-            CatalogStack { AccountChip(account: AuthSamples.account, actions: .inert) }
+          CatalogState("chip", "Signed in") { context in
+            let chip = AccountChip(account: AuthSamples.account, actions: .inert)
+            return catalogStack([chip.makeView(options: context.authOptions)])
           },
         ]),
       .page(
@@ -43,9 +50,9 @@ enum SignInCatalog {
         states: ["picker", "picker-unreachable", "discovering", "password", "browser", "ticket"]
           .compactMap(AuthSamples.sample)
           .map { sample in
-            CatalogState(sample.id, sample.title) {
+            CatalogState(sample.id, sample.title) { context in
               AuthFlowView(state: sample.state, actions: .inert, validator: .preview)
-                .tint(ThemeColor.accent)
+                .makeView(options: context.authOptions)
             }
           }),
       .flow(
@@ -93,7 +100,7 @@ enum SignInCatalog {
           model.isSignedIn = true
         },
       ],
-      render: { model, context in AnyView(SignInFlowScreen(model: model, screen: context.screen)) }
+      render: { model, context in SignInFlowScreen(model: model).makeView(in: context) }
     )
   }
 
@@ -121,14 +128,31 @@ extension AuthViewState {
   }
 }
 
-private struct SignInFlowScreen: View {
-  @Binding var model: SignInFlowModel
-  let screen: CatalogScreen
+extension CatalogContext {
+  fileprivate var authOptions: AuthViewOptions {
+    var options = AuthViewOptions()
+    options.width = environment.layoutWidth == .compact ? .compact : .regular
+    options.direction = environment.isRightToLeft ? .rightToLeft : .leftToRight
+    options.locale = environment.locale
+    options.openURL = environment.openURL
+    #if os(macOS)
+      options.accent = environment.controlAccent
+    #else
+      options.dismiss = environment.dismiss
+    #endif
+    return options
+  }
+}
 
-  var body: some View {
+private struct SignInFlowScreen {
+  @NativeValue var model: SignInFlowModel
+
+  func makeView(in context: CatalogContext) -> NativeView {
     if model.isSignedIn {
-      CatalogShell(model: model.page, screen: screen)
-    } else {
+      return CatalogShell(model: model.page, screen: context.screen).makeView(
+        in: context.environment)
+    }
+    return ObservedContent {
       AuthFlowView(
         state: model.auth,
         actions: AuthActions(
@@ -139,8 +163,7 @@ private struct SignInFlowScreen: View {
           startBrowserSignIn: { _ in }, cancel: { model.auth.phase = .disconnected },
           signOut: { model.isSignedIn = false }, retry: {}, forgetServer: { _ in }),
         validator: .preview
-      )
-      .tint(ThemeColor.accent)
+      ).makeView(options: context.authOptions)
     }
   }
 }

@@ -2,7 +2,6 @@
   import AppKit
   import Foundation
   import OmnigentViewTesting
-  import SwiftUI
   import Testing
   import WebKit
 
@@ -183,7 +182,7 @@
     @Test("a page needing a window gets a click-proof panel off every screen, until it closes")
     func hostPanel() throws {
       // Sets the test process up as an accessory app, so the panel never reaches the Dock.
-      OffscreenWindow(Color.clear).close()
+      OffscreenWindow(NSView()).close()
       let tab = AgentFakeTab(profile: .ephemeral("panel"))
       tab.recorder.needsHostWindow = true
       let viewport = CGSize(width: 640, height: 480)

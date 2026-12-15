@@ -1,9 +1,15 @@
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Lines with a gutter, rendered lazily so a long file scrolls smoothly. With a review context,
 /// lines with comments show a marker in the gutter and every line's context menu offers
 /// Comment, Attach to Agent and Ask About This (a long press on touch screens).
-struct CodeTextView: View {
+struct CodeTextView: WorkspaceScreen {
   let preview: TextPreview
   let markedLine: UInt64?
   var path = ""
@@ -22,18 +28,21 @@ struct CodeTextView: View {
     return lines
   }
 
-  var body: some View {
-    #if os(macOS)
-      MacSourceText(
-        viewer: self, font: CodeTypography.shared.nativeFont(size: 12),
-        gutterFont: CodeTypography.shared.nativeFont(size: 11),
-        lineHeight: WorkspaceTheme.lineHeight)
-    #else
-      MobileSourceText(
-        viewer: self, font: CodeTypography.shared.nativeFont(size: 12),
-        gutterFont: CodeTypography.shared.nativeFont(size: 11),
-        lineHeight: WorkspaceTheme.lineHeight)
-    #endif
+  func makeView() -> NativeView {
+    let pane = SourcePane(frame: .zero)
+    update(pane)
+    return pane
+  }
+
+  func update(_ view: NativeView, context: NativeViewContext?) {
+    guard let pane = view as? SourcePane else { return }
+    pane.bind(context) { [weak pane] in
+      pane?.show(
+        SourcePresentation(
+          viewer: self, font: CodeTypography.shared.nativeFont(size: 12),
+          gutterFont: CodeTypography.shared.nativeFont(size: 11),
+          lineHeight: WorkspaceTheme.lineHeight))
+    }
   }
 
   func reviewCommands(for line: UInt64) -> (actions: [FileSpanCommand], span: FileTextSpan)? {
@@ -44,18 +53,34 @@ struct CodeTextView: View {
   }
 }
 
-enum Highlighting {
-  /// `text` with `range` (UTF-16 or UTF-8 offsets) given `background`.
-  static func marked(
-    _ text: String, range: Range<String.Index>?, background: Color
-  ) -> AttributedString {
-    var attributed = AttributedString(text)
-    guard let range,
-      let lower = AttributedString.Index(range.lowerBound, within: attributed),
-      let upper = AttributedString.Index(range.upperBound, within: attributed)
-    else { return attributed }
-    attributed[lower..<upper].backgroundColor = background
-    attributed[lower..<upper].inlinePresentationIntent = .stronglyEmphasized
-    return attributed
+struct SourcePresentation {
+  let viewer: CodeTextView
+  let font: NativeFont
+  let gutterFont: NativeFont
+  let lineHeight: CGFloat
+}
+
+private final class SourcePane: WorkspaceSurface {
+  #if os(macOS)
+    private let source = MacSourceScrollView()
+  #else
+    private let source = MobileSourceList()
+  #endif
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    addSubview(source)
   }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+  func show(_ presentation: SourcePresentation) {
+    #if os(macOS)
+      source.locale = context.locale
+    #endif
+    source.show(presentation, scheme: context.colorScheme)
+  }
+
+  override func placeContents() { source.place(in: bounds) }
 }

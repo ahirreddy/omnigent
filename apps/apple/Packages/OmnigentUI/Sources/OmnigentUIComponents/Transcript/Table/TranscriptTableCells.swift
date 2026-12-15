@@ -1,18 +1,21 @@
 #if os(macOS) || os(iOS)
   import Observation
   import OmnigentPlatform
-  import SwiftUI
+  #if os(macOS)
+    import AppKit
+  #else
+    import UIKit
+  #endif
 
-  /// The transcript's environment, handed to the table's cells on each update: each cell is a
-  /// hosting view of its own, outside the transcript's SwiftUI tree.
+  /// Shared rendering values for visible cells and offscreen measurement.
   @MainActor
   @Observable
   final class TranscriptTableEnvironment {
     #if os(iOS)
-      @ObservationIgnored private(set) var unobservedValues: EnvironmentValues?
+      @ObservationIgnored private(set) var unobservedValues: NativeViewContext?
       @ObservationIgnored private(set) var version: UInt64 = 0
 
-      var values: EnvironmentValues? {
+      var values: NativeViewContext? {
         get {
           access(keyPath: \.values)
           return unobservedValues
@@ -29,107 +32,151 @@
       @ObservationIgnored var saveToolCodeWrap: (Bool) -> Void = { value in
         UserDefaults.standard.set(value, forKey: codeBlockWordWrapKey)
       }
-      var values: EnvironmentValues?
+      var values: NativeViewContext?
     #endif
   }
 
-  /// What one cell renders: a row at the table's width, at its ideal height, in the transcript's
-  /// environment. The row content is SwiftUI's for now; a cell's view can take another kind of
-  /// content later without the table changing.
-  struct TranscriptTableCellRoot: View {
-    var row: TranscriptTableRow?
-    var width: CGFloat
-    let environment: TranscriptTableEnvironment
-
-    var body: some View {
-      let values = environment.values
-      TranscriptTableRowContent(row: row)
-        // A reused cell starts the next row's view state afresh.
-        .id(row?.id)
-        .frame(width: max(0, width))
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(maxHeight: .infinity, alignment: .top)
-        .transformEnvironment(\.self) { own in
-          if let values { own = values }
-        }
-        // Where a row's views are in its cell, for those that ask the viewport over it.
-        .coordinateSpace(.named(TranscriptTableViewport.cellSpace))
-    }
-  }
-
-  /// A row's SwiftUI content, as the lazy stack lays it out: in the transcript's column, with
-  /// the stack's spacing below it.
-  struct TranscriptTableRowContent: View {
+  @MainActor struct TranscriptTableRowContent {
     let row: TranscriptTableRow?
-    @Environment(\.transcriptFocus) private var focus
 
-    var body: some View {
+    func makeView(in context: NativeViewContext, reusing previous: NativeView?) -> NativeView {
+      let column = previous as? TranscriptRowColumn ?? TranscriptRowColumn(frame: .zero)
+      column.context = context
+      let flashed = row != nil && context.transcriptFocus?.flashedRowID == row?.id
       switch row?.content {
       case .segment(let entry):
-        TurnSegmentView(entry: entry)
-          .equatable()
-          .background { if focus?.flashedRowID == entry.id { MessageFlash() } }
-          .transcriptStackColumn()
-          .padding(.bottom, Theme.Spacing.row)
+        #if os(macOS)
+          if case .item(.message(let message)) = entry.segment,
+            !message.isStreaming, message.awaitingAgentSince == nil, message.originSessionId == nil,
+            entry.decorations[message.id]?.workedFor == nil
+          {
+            column.content = MessageRowView(
+              row: message, decoration: entry.decorations[message.id] ?? MessageDecoration(),
+              rowSpacing: Theme.Spacing.row
+            ).makeView(in: context)
+            column.bottom = 0
+            break
+          }
+        #endif
+        column.content = TurnSegmentView(entry: entry).makeView(in: context)
+        column.bottom = Theme.Spacing.row
       case .block(let entry):
-        CLIBlockView(block: entry.block, decorations: entry.decorations)
-          .equatable()
-          .overlay { if focus?.flashedRowID == entry.id { MessageFlash(isBand: true) } }
-          .transcriptStackColumn()
-          .padding(.bottom, CLIMetrics.blockGap)
+        column.content = CLIBlockView(block: entry.block, decorations: entry.decorations).makeView(
+          in: context)
+        column.bottom = CLIMetrics.blockGap
       case .header(let header):
-        TranscriptTableHeaderView(header: header)
+        column.content = TranscriptTableHeaderView(header: header).makeView(in: context)
+        column.bottom = 0
       case .footer(let footer):
-        TranscriptTableFooterView(footer: footer)
+        column.content = TranscriptTableFooterView(footer: footer).makeView(in: context)
+        column.bottom = 0
       case nil:
-        EmptyView()
+        column.content = nil
+        column.bottom = 0
       }
+      column.setFlash(flashed)
+      return column
     }
   }
 
-  /// The top row: older history, and the banners and empty state above the first message.
-  struct TranscriptTableHeaderView: View {
-    let header: TranscriptTableHeader
-    @Environment(\.conversationActions) private var actions
-    @Environment(\.transcriptAppearance) private var appearance
-    @Environment(\.hasDeviceHinge) private var hasHinge
+  final class TranscriptRowColumn: NativeSlot {
+    var context = NativeViewContext()
+    var bottom: CGFloat = 0
+    var alwaysInset = false
+    private var flash: ThemeBackdrop?
 
-    var body: some View {
-      VStack(alignment: .leading, spacing: spacing) {
-        switch header.history {
-        case .loading:
-          HStack {
-            Spacer()
-            LoadingCaption(title: TranscriptTableHeader.History.loadingTitle).controlSize(.small)
-            Spacer()
-          }
-          .accessibilityIdentifier(TranscriptTableHeader.History.loadingIdentifier)
-        case .offersOlder:
-          HStack {
-            Spacer()
-            Button(
-              TranscriptTableHeader.History.loadTitle,
-              systemImage: TranscriptTableHeader.History.loadSymbol
-            ) {
-              actions.loadOlder?()
-            }
-            .buttonStyle(.borderless)
-            .accessibilityIdentifier(TranscriptTableHeader.History.loadIdentifier)
-            Spacer()
-          }
-        case .none:
-          EmptyView()
-        }
-        if let plan = header.plan { banner(PlanCard(section: plan)) }
-        if let superseded = header.superseded, let target = superseded.sessionId {
-          banner(SupersededBanner(section: superseded, target: target))
-        }
-        if let empty = header.empty { banner(EmptyTranscriptView(state: empty)) }
+    func setFlash(_ active: Bool) {
+      guard active != (flash != nil) else { return }
+      flash?.removeFromSuperview()
+      flash = nil
+      if active {
+        let highlight = ThemeBackdrop(.card(tint: .warning), in: context, radius: 8)
+        #if os(macOS)
+          highlight.alphaValue = 0.22
+        #else
+          highlight.alpha = 0.22
+        #endif
+        addSubview(highlight)
+        flash = highlight
       }
-      .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-      .padding(.top, Self.topPadding(isCLI: appearance.isCLI, hasHinge: hasHinge))
-      .padding(.bottom, hasContent ? spacing : 0)
-      .transcriptStackColumn()
+    }
+    private func column(_ width: CGFloat) -> (x: CGFloat, width: CGFloat) {
+      if context.transcriptAppearance.isCLI && !alwaysInset { return (0, width) }
+      let metrics = TranscriptTableTextMetrics(
+        width: width, layoutWidth: context.layoutWidth,
+        maxWidth: context.transcriptAppearance.contentWidth.maxWidth,
+        hasHinge: context.hasDeviceHinge, isRightToLeft: context.isRightToLeft)
+      return (metrics.columnX, metrics.columnWidth)
+    }
+
+    override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+      let width = limit.width ?? bounds.width
+      let height = content?.contentSizeThatFits(width: column(width).width).height ?? 0
+      return CGSize(width: width, height: height + bottom)
+    }
+
+    override func arrange(in rect: CGRect) {
+      let metrics = column(rect.width)
+      let area = CGRect(
+        x: rect.minX + metrics.x, y: rect.minY, width: metrics.width,
+        height: max(0, rect.height - bottom))
+      content?.place(in: area)
+      flash?.place(in: area)
+    }
+  }
+
+  @MainActor private func banner(_ view: NativeView, in context: NativeViewContext) -> NativeView {
+    guard context.transcriptAppearance.isCLI else { return view }
+    let column = TranscriptRowColumn(content: view)
+    column.context = context
+    column.alwaysInset = true
+    return column
+  }
+
+  @MainActor struct TranscriptTableHeaderView {
+    let header: TranscriptTableHeader
+
+    func makeView(in context: NativeViewContext) -> NativeView {
+      let isCLI = context.transcriptAppearance.isCLI
+      let spacing = Self.rowGap(isCLI: isCLI)
+      let stack = NativeStack(
+        .vertical, spacing: spacing,
+        insets: .init(
+          top: Self.topPadding(isCLI: isCLI, hasHinge: context.hasDeviceHinge),
+          bottom: hasContent ? spacing : 0))
+      let centered = NativeStack(.horizontal)
+      centered.appendSpace()
+      switch header.history {
+      case .loading:
+        let loading = LoadingCaptionView(title: TranscriptTableHeader.History.loadingTitle)
+        loading.identify(TranscriptTableHeader.History.loadingIdentifier)
+        centered.append(loading)
+      case .offersOlder:
+        let action = ContentAction(
+          TranscriptTableHeader.History.loadTitle,
+          symbol: TranscriptTableHeader.History.loadSymbol, in: context
+        ) {
+          context.conversationActions.loadOlder?()
+        }
+        action.identify(TranscriptTableHeader.History.loadIdentifier)
+        centered.append(action)
+      case .none: break
+      }
+      centered.appendSpace()
+      if header.history != .none { stack.append(centered) }
+      if let plan = header.plan {
+        stack.append(banner(PlanCard(section: plan).makeView(in: context), in: context))
+      }
+      if let superseded = header.superseded, let target = superseded.sessionId {
+        stack.append(
+          banner(
+            SupersededBanner(section: superseded, target: target).makeView(in: context), in: context
+          ))
+      }
+      if let empty = header.empty {
+        stack.append(banner(EmptyTranscriptView(state: empty).makeView(in: context), in: context))
+      }
+      return stack
     }
 
     /// A small inset under phone chrome, or the stack's outer padding, anchor and row gap.
@@ -142,50 +189,55 @@
       isCLI ? CLIMetrics.blockGap : Theme.Spacing.row
     }
 
-    private var spacing: CGFloat { Self.rowGap(isCLI: appearance.isCLI) }
-
     private var hasContent: Bool {
       header.history != .none || header.plan != nil || header.superseded != nil
         || header.empty != nil
     }
 
-    /// CLI rows set their own column, so the CLI's banners take the chat's.
-    @ViewBuilder private func banner(_ view: some View) -> some View {
-      if appearance.isCLI { view.transcriptColumn() } else { view }
-    }
   }
 
-  /// The last row: requests, the working line, and the turn's or session's failure.
-  struct TranscriptTableFooterView: View {
+  @MainActor struct TranscriptTableFooterView {
     let footer: TranscriptTableFooter
-    @Environment(\.conversationActions) private var actions
-    @Environment(\.hasDeviceHinge) private var hasHinge
 
-    var body: some View {
-      VStack(alignment: .leading, spacing: spacing) {
-        if let decisions = footer.decisions {
-          banner(InlineDecisions(state: decisions, actions: actions))
-        }
-        if let startup = footer.startup { StartupLine(section: startup) }
-        if let working = footer.working {
-          if footer.isCLI {
-            CLIWorkingLine(isBlocked: working.isBlocked, startedAt: working.startedAt)
-          } else {
-            WorkingIndicator(isBlocked: working.isBlocked, startedAt: working.startedAt)
-          }
-        }
-        if let failure = footer.turnFailure {
-          banner(FailureBanner(message: failure, resume: actions.resume))
-        }
-        if let error = footer.sessionError {
-          banner(ErrorBanner(message: error, dismiss: actions.dismissError, retry: actions.retry))
+    func makeView(in context: NativeViewContext) -> NativeView {
+      let actions = context.conversationActions
+      let stack = NativeStack(
+        .vertical, spacing: spacing,
+        insets: .init(
+          bottom: Self.bottomPadding(
+            isCLI: footer.isCLI, hasContent: hasContent, hasHinge: context.hasDeviceHinge)))
+      if let decisions = footer.decisions {
+        stack.append(
+          banner(
+            InlineDecisions(state: decisions, actions: actions).makeView(in: context), in: context))
+      }
+      if let startup = footer.startup {
+        stack.append(StartupLine(section: startup).makeView(in: context))
+      }
+      if let working = footer.working {
+        if footer.isCLI {
+          stack.append(
+            CLIWorkingLine(isBlocked: working.isBlocked, startedAt: working.startedAt).makeView(
+              in: context))
+        } else {
+          stack.append(
+            WorkingIndicator(isBlocked: working.isBlocked, startedAt: working.startedAt).makeView(
+              in: context))
         }
       }
-      .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-      .padding(
-        .bottom, Self.bottomPadding(isCLI: footer.isCLI, hasContent: hasContent, hasHinge: hasHinge)
-      )
-      .transcriptStackColumn()
+      if let failure = footer.turnFailure {
+        stack.append(
+          banner(
+            FailureBanner(message: failure, resume: actions.resume).makeView(in: context),
+            in: context))
+      }
+      if let error = footer.sessionError {
+        stack.append(
+          banner(
+            ErrorBanner(message: error, dismiss: actions.dismissError, retry: actions.retry)
+              .makeView(in: context), in: context))
+      }
+      return stack
     }
 
     /// The space under the footer's content, all of an empty footer: where the stack's end
@@ -202,9 +254,6 @@
         || footer.turnFailure != nil || footer.sessionError != nil
     }
 
-    @ViewBuilder private func banner(_ view: some View) -> some View {
-      if footer.isCLI { view.transcriptColumn() } else { view }
-    }
   }
 
   /// What a cell shows, by row id, content version and width.
@@ -214,10 +263,7 @@
     var width: CGFloat
   }
 
-  /// The kinds of cell the pool reuses: rows hosted in SwiftUI, settled messages drawn as
-  /// TextKit text in AppKit (``TranscriptTableTextCell``, ``TranscriptTableCLICell`` in CLI
-  /// style), and Worked folds and an empty header or footer drawn in AppKit
-  /// (``TranscriptTableFoldCell``), each by row kind.
+  /// Reuse pools for composite rows, text and dedicated native controls.
   enum TranscriptTableCellKind: Hashable {
     case hosted(TranscriptTableRowKind)
     case text(TranscriptTableRowKind)
@@ -226,8 +272,12 @@
     case toolSummary
     case smartRouting
     case sentMessage
+    #if os(macOS)
+      case systemNotice, retry, activityMarker
+      case disclosure(MacActivityDisclosureKind)
+    #endif
 
-    /// A SwiftUI row, whose height takes a layout to know.
+    /// A composite row, whose height takes a layout to know.
     var isHosted: Bool {
       if case .hosted = self { return true }
       return false
@@ -253,55 +303,6 @@
     var idealHeight: CGFloat { get }
     /// Takes no size report until the frame now being made is displayed.
     func settle()
-  }
-
-  /// A cell hosting a row's SwiftUI view.
-  final class TranscriptTableHostingCell: NSHostingView<TranscriptTableCellRoot>,
-    TranscriptTableCell
-  {
-    private(set) var shown: TranscriptTableShown?
-    private(set) var kind: TranscriptTableCellKind?
-    var idealSizeChanged: ((any TranscriptTableCell) -> Void)?
-
-    /// A cell for the table: no window bridging, no safe area, sized by its row.
-    static func make(environment: TranscriptTableEnvironment) -> TranscriptTableHostingCell {
-      let cell = TranscriptTableHostingCell(
-        rootView: TranscriptTableCellRoot(row: nil, width: 0, environment: environment))
-      cell.sizingOptions = [.intrinsicContentSize]
-      cell.safeAreaRegions = []
-      cell.sceneBridgingOptions = []
-      return cell
-    }
-
-    func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
-      let next = TranscriptTableShown(id: row.id, version: version, width: width)
-      guard next != shown else { return }
-      shown = next
-      kind = .hosted(row.kind)
-      rootView = TranscriptTableCellRoot(
-        row: row, width: width, environment: rootView.environment)
-      settle()
-    }
-
-    var idealHeight: CGFloat { intrinsicContentSize.height.rounded(.up) }
-
-    /// The cell's new content has not been laid out and drawn yet. Its height is known for that
-    /// content and width, so the report that follows its first layout is not a change.
-    private var isSettling = false
-
-    func settle() {
-      guard !isSettling else { return }
-      isSettling = true
-      MainRunLoop.performAfterDisplay { [weak self] in
-        MainActor.assumeIsolated { self?.isSettling = false }
-      }
-    }
-
-    /// Reports the change; the table, not Auto Layout, sizes the cell.
-    override func invalidateIntrinsicContentSize() {
-      guard !isSettling else { return }
-      idealSizeChanged?(self)
-    }
   }
 
   extension TranscriptTableCellPool where Cell == any TranscriptTableCell {

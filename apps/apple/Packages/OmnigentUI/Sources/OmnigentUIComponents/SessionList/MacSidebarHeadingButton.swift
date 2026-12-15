@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   final class MacSidebarHeadingButton: NSButton {
     private var control: MacSidebarHeadingSource.Control?
@@ -20,7 +20,7 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func show(_ next: MacSidebarHeadingSource.Control, environment: EnvironmentValues) {
+    func show(_ next: MacSidebarHeadingSource.Control, environment: NativeViewContext) {
       if control?.symbol != next.symbol {
         image = NSImage(systemSymbolName: next.symbol, accessibilityDescription: nil)
       }

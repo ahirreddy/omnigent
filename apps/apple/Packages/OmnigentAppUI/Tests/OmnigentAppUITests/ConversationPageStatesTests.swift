@@ -1,12 +1,12 @@
 import AppKit
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentTerminalUI
 import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
 import OmnigentViewTextReading
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -105,6 +105,15 @@ extension ConversationWiringTests {
       let different = screen.replacingOccurrences(of: "Review.swift before review", with: other)
       #expect(!ClaudeTerminalQueue(screen: different, pending: rows).canSubmit)
     }
+    for suffix in ["─", "──", "────", "────\n────"] {
+      let border = String(repeating: "─", count: 28)
+      let wrapped = screen.replacingOccurrences(of: border, with: border + "\n" + suffix)
+      #expect(ClaudeTerminalQueue(screen: wrapped, pending: rows) == queue)
+      let draft = wrapped.replacingOccurrences(of: "  messages", with: "  messages and my draft")
+      #expect(!ClaudeTerminalQueue(screen: draft, pending: rows).canSubmit)
+      let partial = wrapped + "\n────"
+      #expect(!ClaudeTerminalQueue(screen: partial, pending: rows).canSubmit)
+    }
     let occupied = screen.replacingOccurrences(of: "  messages", with: "  messages and my draft")
     #expect(!ClaudeTerminalQueue(screen: occupied, pending: rows).canSubmit)
   }
@@ -120,7 +129,7 @@ extension ConversationWiringTests {
       ))
     server.route(path, .json(#"{"acknowledged_by":"harness","modes":[]}"#))
     let wired = try await wired(server)
-    let screen = OffscreenWindow(wired.container, width: 900, height: 650)
+    let screen = OffscreenWindow(wired.container.makeView(in: .init()), width: 900, height: 650)
     defer { screen.close() }
     let composer = wired.store.composer
     try await settle(screen, until: "the idle capability read") {
@@ -153,7 +162,7 @@ extension ConversationWiringTests {
     let health = ConnectionHealth()
     var chat = wired.container
     chat.connectionHealth = health
-    let screen = OffscreenWindow(chat.environment(\.scenePhase, .active), width: 520, height: 650)
+    let screen = OffscreenWindow(chat.makeView(), width: 520, height: 650)
     defer { screen.close() }
     try await settle(screen, until: "the failed queue read") {
       wired.store.composer.nativeQueueIsStale
@@ -168,7 +177,7 @@ extension ConversationWiringTests {
       wired.store.composer.nativeQueue?.items.first?.id == "one"
     }
     #expect(!wired.store.isRunning)
-    #expect(try screen.shows("follow up"))
+    try await settle(screen, untilShowing: "follow up")
   }
 
   @Test(
@@ -185,17 +194,17 @@ extension ConversationWiringTests {
     let route = ConversationModeRoute()
     let chat = terminalPage(wired.store, terminals: terminals, route: route)
     route.mode = .chat
-    func windowContent(hidden: Bool) -> some View {
-      chat.environment(\.isTabContentHidden, hidden).environment(\.scenePhase, .active)
-    }
-    let screen = OffscreenWindow(windowContent(hidden: false), width: 520, height: 650)
+    var context = NativeViewContext()
+    let mounted = chat.makeView(in: context)
+    let screen = OffscreenWindow(mounted, width: 520, height: 650)
     defer { screen.close() }
     try await settle(screen, until: "the initial queue read") {
       wired.store.composer.nativeQueue != nil
     }
     let initialReads = server.requests("GET", path).count
     if toHiddenTab {
-      screen.host.rootView = windowContent(hidden: true)
+      context.isTabContentHidden = true
+      chat.update(mounted, in: context)
     } else {
       route.mode = .terminal
     }
@@ -207,7 +216,8 @@ extension ConversationWiringTests {
       ))
     #expect(server.requests("GET", path).count == initialReads)
     if toHiddenTab {
-      screen.host.rootView = windowContent(hidden: false)
+      context.isTabContentHidden = false
+      chat.update(mounted, in: context)
     } else {
       route.mode = .chat
     }
@@ -240,7 +250,7 @@ extension ConversationWiringTests {
       opener: ExternalURLOpener { _ in true }, openSession: { _ in }, retry: {},
       server: connection.connectedServer, failureList: ConversationFailures(),
       forkFlow: ForkFlow(), livenessSheets: SessionLivenessSheets())
-    let screen = OffscreenWindow(page, width: 1000, height: 700)
+    let screen = OffscreenWindow(page.makeView(in: .init()), width: 1000, height: 700)
     defer { screen.close() }
     // The request shows in the transcript's last row.
     try await answerFormRequest(
@@ -272,7 +282,8 @@ extension ConversationWiringTests {
     let row = terminalRow()
     terminals.terminals.apply(terminals: [row], harness: .ready(terminal: row.terminal))
 
-    let page = OffscreenWindow(terminalPage(store, terminals: terminals), width: 900, height: 600)
+    let page = OffscreenWindow(
+      terminalPage(store, terminals: terminals).makeView(in: .init()), width: 900, height: 600)
     defer { page.close() }
     try await settle(page, until: "the surface") { showsSurface(page) }
   }
@@ -292,13 +303,13 @@ extension ConversationWiringTests {
   @Test("A terminal that can't start says why")
   func harnessFailed() throws {
     let screen = OffscreenWindow(
-      ConversationHarnessTerminal(surface: nil, harness: nil, error: .surfaceCreationFailed),
-      width: 500, height: 400)
+      ConversationHarnessTerminal(surface: nil, harness: nil, error: .surfaceCreationFailed)
+        .makeView(in: .init()), width: 500, height: 400)
     defer { screen.close() }
     #expect(try screen.shows(String(describing: GhosttyError.surfaceCreationFailed)))
   }
 
-  private func showsSurface<Content: View>(_ screen: OffscreenWindow<Content>) -> Bool {
+  private func showsSurface<Content>(_ screen: OffscreenWindow<Content>) -> Bool {
     screen.allViews.contains { String(describing: type(of: $0)).contains("Surface") }
   }
 }

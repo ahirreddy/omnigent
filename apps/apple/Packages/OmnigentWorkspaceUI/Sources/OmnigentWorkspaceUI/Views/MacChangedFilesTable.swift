@@ -1,26 +1,18 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
-  struct MacChangedFilesTable: NSViewRepresentable {
+  struct MacChangedFilesTable {
     let files: [ChangedFile]
-    @Binding var selection: String?
+    let selection: String?
+    let select: (String?) -> Void
     let source: any WorkspaceDataSource
     let actions: WorkspaceActions
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeNSView(context: Context) -> NSScrollView { context.coordinator.scroll }
-
-    func updateNSView(_ view: NSScrollView, context: Context) {
-      context.coordinator.update(self)
-    }
 
     final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
       let table = WorkspacePathTableView()
       private let cellID = NSUserInterfaceItemIdentifier("changed-file")
       private var files: [ChangedFile] = []
-      private var selection: Binding<String?>?
+      private var select: ((String?) -> Void)?
       private var download: ((String) -> Void)?
       private var updating = false
 
@@ -46,7 +38,7 @@
       func update(_ list: MacChangedFilesTable) {
         updating = true
         defer { updating = false }
-        selection = list.$selection
+        select = list.select
         download = list.actions.download
         table.pathMenu = { [weak self] row in
           guard let self, files.indices.contains(row) else { return nil }
@@ -109,7 +101,7 @@
       func tableViewSelectionDidChange(_ notification: Notification) {
         guard !updating else { return }
         let row = table.selectedRow
-        selection?.wrappedValue = files.indices.contains(row) ? files[row].path : nil
+        select?(files.indices.contains(row) ? files[row].path : nil)
       }
     }
   }

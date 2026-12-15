@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 extension TabsState {
   /// Visible tabs in numbered pane order in a tiled workspace.

@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -21,18 +21,26 @@
       return [
         SettingsPageCategory(
           "General", systemImage: "gearshape",
-          content: AnyView(Form { Text(verbatim: "General pane") }.formStyle(.grouped))),
+          content: NSTextField(labelWithString: "General pane")),
         SettingsPageCategory(
           "Appearance", systemImage: "paintpalette",
-          content: AnyView(
-            Form { Toggle("Dark canvas", isOn: darkCanvas.binding) }.formStyle(.grouped))),
+          content: SettingsSwitchRow(
+            title: "Dark canvas", detail: "", identifier: "test.dark",
+            isOn: darkCanvas.binding
+          ).makeView()),
         SettingsPageCategory(
           "Servers", systemImage: "network", isWide: true,
-          content: AnyView(Text(verbatim: "Servers pane"))),
+          content: NSTextField(labelWithString: "Servers pane")),
       ]
     }
 
-    private func screen() -> OffscreenWindow<some View> {
+    private var flat: NativeViewContext {
+      var context = NativeViewContext()
+      context.flattensGlass = true
+      return context
+    }
+
+    private func screen() -> OffscreenWindow<NSView> {
       SystemSideEffects.reset()
       let selection = selection
       let log = log
@@ -40,12 +48,12 @@
         SettingsPage(
           categories: categories, selection: selection.binding, back: { log.record("back") }
         )
-        .environment(\.flattensGlass, true), width: 900, height: 600)
+        .makeView(in: flat), width: 900, height: 600)
     }
 
     private let panes = ["General pane", "Dark canvas", "Servers pane"]
 
-    private func backButton(in screen: OffscreenWindow<some View>) throws -> NSButton {
+    private func backButton(in screen: OffscreenWindow<NSView>) throws -> NSButton {
       try #require(
         screen.allViews.compactMap { $0 as? NSButton }.first {
           $0.accessibilityIdentifier() == "settings-back" && !$0.visibleRect.isEmpty
@@ -136,12 +144,14 @@
 
     @Test("The disabled right-to-left sidebar places Back on its leading edge")
     func disabledSidebar() throws {
+      var context = flat
+      context.isRightToLeft = true
+      context.isEnabled = false
       let screen = OffscreenWindow(
         SettingsPage(
           categories: categories, selection: selection.binding, back: { log.record("back") }
         )
-        .environment(\.layoutDirection, .rightToLeft)
-        .disabled(true), width: 900, height: 600)
+        .makeView(in: context), width: 900, height: 600)
       defer { screen.close() }
       let back = try backButton(in: screen)
       let container = unsafe back.superview
@@ -157,7 +167,7 @@
       SystemSideEffects.reset()
       let screen = OffscreenWindow(
         SettingsPage(categories: [], selection: selection.binding, back: {})
-          .environment(\.flattensGlass, true), width: 900, height: 600)
+          .makeView(in: flat), width: 900, height: 600)
       defer { screen.close() }
       #expect(try backButton(in: screen).title == "Back")
       #expect(try #require(screen.list).numberOfRows == 0)

@@ -2,7 +2,6 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentUIComponents
@@ -40,11 +39,11 @@
       defer { screen.close() }
       #expect(try screen.shows("Administrator"))
       #expect(screen.secureFields.isEmpty, "this account has no password to change")
-      SystemSideEffects.answer(alert: .alertSecondButtonReturn)
+      SystemSideEffects.answer(alert: .alertFirstButtonReturn)
       try screen.clickControl(at: 0)
       #expect(SystemSideEffects.record.alertMessages == ["Sign out of this server?"])
       #expect(log.entries.isEmpty)
-      SystemSideEffects.answer(alert: .alertFirstButtonReturn)
+      SystemSideEffects.answer(alert: .alertSecondButtonReturn)
       try screen.clickControl(at: 0)
       #expect(log.entries == ["out"])
     }

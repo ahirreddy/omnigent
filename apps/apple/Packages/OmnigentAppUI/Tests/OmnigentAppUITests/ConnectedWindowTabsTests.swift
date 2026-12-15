@@ -1,13 +1,13 @@
 import AppKit
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentRemoteBrowser
 import OmnigentStores
 import OmnigentTerminalStores
 import OmnigentTestSupport
 import OmnigentViewTesting
 import OmnigentViewTextReading
-import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -33,7 +33,7 @@ extension ConnectedWindowFlowTests {
     let shell = group.open(.terminal(sessionID: "conv_a", terminalID: "t1"), title: "zsh")
     group.select(group.tabs[0].id)
     let framesBefore = try await settledControlFrames(mounted.screen)
-    SystemSideEffects.answer(alert: .alertFirstButtonReturn)
+    SystemSideEffects.answer(alert: .alertSecondButtonReturn)
     group.closingShell = shell.id
     let message = "The shell could not be closed"
     try await settle(mounted.screen, untilShowing: message, contains: true)
@@ -85,7 +85,10 @@ extension ConnectedWindowFlowTests {
     try await settle(mounted.screen, until: "the list") { list.session("conv_a") != nil }
     // The overview as the window presents it, over the window's own tabs and rename.
     let overview = OffscreenWindow(
-      TabOverviewHost(view: mounted.view), width: 600, height: 600)
+      WindowTabOverview(
+        tabs: mounted.view.windowTabs, isPresented: .local(true),
+        renameSession: mounted.view.renameSessionOfTab
+      ).makeView(in: .init()), width: 600, height: 600)
     defer {
       overview.close()
       mounted.screen.close()
@@ -112,47 +115,54 @@ extension ConnectedWindowFlowTests {
   }
 
   @Test("A retained tab follows its content, routing inputs, and observed state")
-  func retainedTabInputs() {
+  func retainedTabInputs() async throws {
+    let session = try ServerSession.demo()
+    let layout = TabStore()
+    let tab = layout.open(.newTab, title: "Initial")
     let model = TabStore()
     let first = model.open(.newTab)
     let second = model.open(.newTab)
-    var builds: [String] = []
-    func pages(_ label: String) -> WorkspaceTabPages<Text> {
-      WorkspaceTabPages { tab in
-        let text = "\(label) \(tab.title ?? "") \(model.selectedID ?? "")"
-        builds.append(text)
-        return Text(text)
-      }
-    }
-    let layout = TabStore()
-    let tab = layout.open(.newTab, title: "Initial")
-    let initial = pages("window")
-    let replacement = pages("other window")
-    let screen = OffscreenWindow(
-      ObservationScope("test workspace") {
-        VStack {
-          if let item = layout.tab(tab.id) {
-            (layout.tabs.count > 2 ? replacement : initial).page(item)
-          }
-          Text("Tabs \(layout.tabs.count)")
+    let dependency = NativeObservation()
+    defer { dependency.cancel() }
+    var builds = 0
+    func pane() -> WorkspacePane {
+      let current = layout.tab(tab.id) ?? tab
+      let label = layout.tabs.count > 2 ? "other window" : "window"
+      func configure(_ view: NSView) {
+        dependency.observe {
+          (view as? NSTextField)?.stringValue =
+            "\(label) \(current.title ?? "") \(model.selectedID ?? "")"
         }
-      })
+      }
+      return WorkspacePane(
+        tab: current, store: layout, session: session, browser: nil,
+        updateContent: { view, _ in configure(view) },
+        content: { _ in
+          builds += 1
+          let field = NSTextField(labelWithString: "")
+          configure(field)
+          return field
+        })
+    }
+    let context = NativeViewContext()
+    let root = pane().makeView(in: context)
+    let screen = OffscreenWindow(root)
     defer { screen.close() }
-    screen.settle(0)
-    #expect(builds.last == "window Initial \(second.id)")
-    let count = builds.count
+    let label = try #require(screen.allViews.compactMap { $0 as? NSTextField }.first)
+    #expect(label.stringValue == "window Initial \(second.id)")
     layout.open(.newTab, select: false)
-    screen.settle(0)
-    #expect(builds.count == count)
+    pane().update(root, in: context)
     model.select(first.id)
-    screen.settle(0)
-    #expect(builds.last == "window Initial \(first.id)")
+    try await settle(screen, until: "the changed selection") {
+      label.stringValue == "window Initial \(first.id)"
+    }
     layout.record(tab.id, title: "Updated")
-    screen.settle(0)
-    #expect(builds.last == "window Updated \(first.id)")
+    pane().update(root, in: context)
+    #expect(label.stringValue == "window Updated \(first.id)")
     layout.open(.newTab, select: false)
-    screen.settle(0)
-    #expect(builds.last == "other window Updated \(first.id)")
+    pane().update(root, in: context)
+    #expect(label.stringValue == "other window Updated \(first.id)")
+    #expect(builds == 1)
   }
 
   #if DEBUG
@@ -197,18 +207,5 @@ extension ConnectedWindowFlowTests {
       return id != "tab_old"
     }
     #expect(group.tabs.count == 2, "its chat, and the tab in its old place")
-  }
-}
-
-/// The window's tab overview, shown, as `view` presents it: its tabs and its Rename Session.
-private struct TabOverviewHost: View {
-  let view: ConnectedServerView
-  @State private var isPresented = true
-
-  var body: some View {
-    Color.clear.modifier(
-      WindowTabOverview(
-        tabs: view.windowTabs, isPresented: $isPresented,
-        renameSession: view.renameSessionOfTab))
   }
 }

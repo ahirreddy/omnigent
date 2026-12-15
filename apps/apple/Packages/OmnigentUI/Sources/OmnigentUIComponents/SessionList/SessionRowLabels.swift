@@ -1,5 +1,3 @@
-import SwiftUI
-
 struct SessionRowLabels: Equatable {
   struct Caption: Equatable {
     var text: String
@@ -44,40 +42,5 @@ extension SessionRow {
     if info.hasDraft { return .draft }
     if session.isMuted { return .muted }
     return details.contains(.updated) ? .age : .none
-  }
-
-  @ViewBuilder var quietTrailing: some View {
-    switch quietIndicator {
-    case .disconnected:
-      SidebarMarkerView(marker: info.disconnectedMarker)
-        .help(info.disconnectedLabel)
-        .accessibilityLabel(info.disconnectedLabel)
-    case .unread:
-      Circle().fill(Theme.unread).frame(width: 6, height: 6)
-        .help("Unread")
-        .accessibilityLabel("Unread")
-    case .draft:
-      Image(systemName: "pencil")
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .help("Draft")
-        .accessibilityLabel("Draft")
-    case .muted:
-      Image(systemName: "bell.slash")
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .help("Muted")
-        .accessibilityLabel("Muted")
-        .accessibilityIdentifier("session-row-muted-\(session.id)")
-    case .age:
-      // A quiet row is not drawn again, so its age follows the clock by itself.
-      TimelineView(.periodic(from: .now, by: 60)) { context in
-        Text(RelativeTime.short(session.updatedDate, now: now ?? context.date))
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .monospacedDigit()
-      }
-    case .none: EmptyView()
-    }
   }
 }

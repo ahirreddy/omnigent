@@ -1,4 +1,10 @@
-public import SwiftUI
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// A host the Harnesses section can show.
 public struct HarnessesSettingsHost: Identifiable, Equatable, Sendable {
@@ -100,11 +106,9 @@ public struct HarnessesSettingsActions {
 /// Settings > Harnesses (the web's harness inventory): pick a host, see each coding harness's
 /// readiness on it, and set up one that is not ready. Search filters by name and description;
 /// Configured shows only ready harnesses.
-public struct HarnessesSettingsSection: View {
+public struct HarnessesSettingsSection: SettingsContent {
   private let state: HarnessesSettingsState
   private let actions: HarnessesSettingsActions
-  @State private var query = ""
-  @State private var configuredOnly = false
 
   /// Creates the section.
   /// - Parameters:
@@ -115,83 +119,110 @@ public struct HarnessesSettingsSection: View {
     self.actions = actions
   }
 
-  /// The section's content, for a grouped `Form`.
-  public var body: some View {
-    Section {
-      Picker(
-        "Host",
-        selection: Binding(
-          get: { state.selectedHostID ?? "" }, set: { actions.selectHost($0) })
-      ) {
-        if state.hosts.isEmpty { Text("No hosts").tag("") }
-        ForEach(state.hosts) { host in
-          Text(host.isOnline ? host.name : "\(host.name) (offline)").tag(host.id)
-        }
+  /// Creates the searchable list of harnesses.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    ContentFormHost(self) { input in
+      let query = NativeValue.local("")
+      let configured = NativeValue.local(false)
+      let form = SettingsColumn(in: context)
+      let hosts = ObservedContent(
+        reading: { input.value.state.hosts },
+        render: { hosts in
+          let picker = SettingsColumn(in: context)
+          let selection = NativeValue(
+            get: { input.value.state.selectedHostID ?? "" },
+            set: { input.value.actions.selectHost($0) })
+          picker.stack.append(
+            picker.choice(
+              "Host", identifier: "harness-settings-host", selection: selection,
+              choices: hosts.isEmpty ? [""] : hosts.map(\.id)
+            ) { id in
+              guard let host = hosts.first(where: { $0.id == id }) else { return "No hosts" }
+              return host.isOnline ? host.name : "\(host.name) (offline)"
+            })
+          picker.apply(context)
+          return picker
+        })
+      let filter = form.choice(
+        "Show", identifier: "harness-settings-filter", selection: configured,
+        segmented: true, choices: [false, true]
+      ) { $0 ? "Configured" : "All" }
+      let search = context.settingsField(
+        "Search", placeholder: "Search harnesses", text: query,
+        identifier: "harness-settings-search")
+      form.stack.append(settingsGroup(in: context, rows: [hosts, filter, search]))
+      form.stack.append(
+        ObservedContent {
+          let source = input.value.state
+          guard source.hosts.isEmpty, !source.isLoading else { return nil }
+          return context.formDetail("Connect a host to see and set up its harnesses.")
+        })
+      let refresh = ContentAction("Refresh", symbol: "arrow.clockwise", iconOnly: true, in: context)
+      {
+        input.value.actions.refresh()
       }
-      .accessibilityIdentifier("harness-settings-host")
-      Picker("Show", selection: $configuredOnly) {
-        Text("All").tag(false)
-        Text("Configured").tag(true)
-      }
-      .pickerStyle(.segmented)
-      TextField("Search", text: $query, prompt: Text("Search harnesses"))
-        .accessibilityIdentifier("harness-settings-search")
-    } footer: {
-      if state.hosts.isEmpty && !state.isLoading {
-        Text("Connect a host to see and set up its harnesses.")
-      }
+      refresh.explain("Check the host's harnesses again")
+      form.stack.append(
+        context.settingsActions([refresh], leading: context.formHeading("Harnesses")))
+      form.stack.append(
+        ObservedContent {
+          input.value.rows(query.value, configuredOnly: configured.value, in: context)
+        })
+      form.apply(context)
+      return NativeScrollPane(content: NativeStack(insets: ContentInsets(16), views: [form]))
     }
-    Section {
-      if state.isLoading && state.rows.isEmpty { ProgressView() }
-      if let error = state.errorMessage {
-        Label(error, systemImage: "exclamationmark.triangle.fill")
-          .foregroundStyle(Theme.failure)
-          .textSelection(.enabled)
-      }
-      ForEach(visibleRows) { row in
-        HStack(spacing: Theme.Spacing.medium) {
-          HarnessGlyph(harness: row.id, size: 22)
-          VStack(alignment: .leading, spacing: 2) {
-            Text(row.name)
-            Text(row.description).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-            if let status = row.status {
-              Label(
-                status, systemImage: row.isReady ? "checkmark.circle" : "exclamationmark.triangle"
-              )
-              .font(.caption)
-              .foregroundStyle(row.isReady ? Theme.success : Theme.warning)
-            }
-          }
-          Spacer()
-          if row.needsSetup {
-            Button("Set Up\u{2026}") { actions.setUp(row) }
-              .accessibilityIdentifier("harness-settings-setup-\(row.id)")
-          }
-          if let open = actions.open, row.status != nil {
-            Button("Details", systemImage: "chevron.right") { open(row) }
-              .labelStyle(.iconOnly)
-              .buttonStyle(.borderless)
-              .help("Show \(row.name)\u{2019}s account and startup settings")
-              .accessibilityIdentifier("harness-settings-open-\(row.id)")
-          }
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("harness-settings-row-\(row.id)")
-      }
-      if visibleRows.isEmpty && !state.rows.isEmpty {
-        Text(Self.emptyMessage(query: query))
-          .foregroundStyle(.secondary)
-      }
-    } header: {
-      HStack {
-        Text("Harnesses")
-        Spacer()
-        Button("Refresh", systemImage: "arrow.clockwise", action: actions.refresh)
-          .labelStyle(.iconOnly)
-          .buttonStyle(.borderless)
-          .help("Check the host's harnesses again")
-      }
+  }
+
+  /// Refreshes available harnesses without replacing the search field.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? ContentFormHost<Self>)?.input.value = self
+  }
+
+  private func rows(_ query: String, configuredOnly: Bool, in context: NativeViewContext)
+    -> NativeView
+  {
+    var rows: [NativeView] = []
+    if state.isLoading && state.rows.isEmpty { rows.append(LoadingCaptionView(title: "Loading…")) }
+    if let error = state.errorMessage { rows.append(context.settingsError(error)) }
+    let visible = visibleRows(query: query, configuredOnly: configuredOnly)
+    for row in visible { rows.append(harness(row, in: context)) }
+    if visible.isEmpty && !state.rows.isEmpty {
+      rows.append(context.formDetail(Self.emptyMessage(query: query)))
     }
+    return settingsGroup(in: context, rows: rows)
+  }
+
+  private func harness(_ row: HarnessesSettingsRow, in context: NativeViewContext) -> NativeView {
+    let line = NativeStack(.horizontal, spacing: Theme.Spacing.medium)
+    line.append(HarnessGlyph(harness: row.id, size: 22).makeView(in: context))
+    let title = NativeStack(
+      spacing: 2,
+      views: [
+        context.settingsCaption(row.name),
+        contentLabel(
+          row.description, font: context.font(.caption1), color: .secondaryText, lines: 2),
+      ])
+    if let status = row.status {
+      title.append(
+        contentCaption(
+          status, symbol: row.isReady ? "checkmark.circle" : "exclamationmark.triangle",
+          in: context, color: row.isReady ? .systemGreen : .systemOrange))
+    }
+    line.append(title, share: 1)
+    if row.needsSetup {
+      let setup = ContentAction("Set Up…", in: context) { actions.setUp(row) }
+      setup.identify("harness-settings-setup-\(row.id)")
+      line.append(setup)
+    }
+    if let open = actions.open, row.status != nil {
+      let details = ContentAction("Details", symbol: "chevron.forward", iconOnly: true, in: context)
+      { open(row) }
+      details.identify("harness-settings-open-\(row.id)")
+      details.explain("Show \(row.name)’s account and startup settings")
+      line.append(details)
+    }
+    line.identify("harness-settings-row-\(row.id)")
+    return line
   }
 
   /// Why no row shows: spaces alone aren't a search, so they read as the Configured filter.
@@ -201,7 +232,7 @@ public struct HarnessesSettingsSection: View {
       ? "No configured harnesses." : "No harnesses match \u{201C}\(typed)\u{201D}."
   }
 
-  private var visibleRows: [HarnessesSettingsRow] {
+  private func visibleRows(query: String, configuredOnly: Bool) -> [HarnessesSettingsRow] {
     let needle = query.trimmingCharacters(in: .whitespaces).lowercased()
     return state.rows.filter { row in
       (!configuredOnly || row.isReady)

@@ -44,8 +44,20 @@ extension SessionListStore {
   struct ChangedSessions {
     var summaries: [String] = []
     var withoutActivity: [String] = []
+    var membership: [String] = []
     var attention: [String] = []
     var marks: [KeyPath<SessionListStore, Bool>] = []
+
+    mutating func record(_ id: String, from previous: SessionSummary?, to row: SessionSummary?) {
+      summaries.append(id)
+      if row?.withoutActivity != previous?.withoutActivity { withoutActivity.append(id) }
+      if row?.isArchived != previous?.isArchived { membership.append(id) }
+    }
+
+    func updateMembership(_ archivedByID: inout [String: Bool], from rows: [String: SessionSummary])
+    {
+      for id in membership { archivedByID[id] = rows[id]?.isArchived }
+    }
 
     func notifying(_ list: SessionListStore, registrar: ObservationRegistrar, _ change: () -> Void)
     {

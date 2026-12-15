@@ -3,39 +3,23 @@
   import OmnigentPlatform
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
-  /// A transient banner with the state a window keeps it in.
-  private struct BannerHost: View {
-    let banner: EditedValue<TransientBanner?>
-    let action: (@MainActor (TransientBanner) -> Void)?
-
-    var body: some View {
-      Color.clear.transientBanner(banner.binding, action: action)
+  private func copyHost(in context: NativeViewContext) -> NSView {
+    let copy = ContentAction("Copy", in: context) {
+      context.copyWithConfirmation("the text", confirmation: "Link copied")
     }
-  }
-
-  private struct CopyHost: View {
-    @Environment(\.copyWithConfirmation) private var copy
-
-    var body: some View {
-      VStack {
-        Button("Copy") { copy("the text", confirmation: "Link copied") }
-        Menu("More") {
-          ConfirmedCopyButton(
-            title: "Copy path", systemImage: "doc", text: "/tmp/a", confirmation: "Path copied")
-        }
-      }
+    let menu = contentMenu("More", iconOnly: false, in: context) {
+      [
+        ConfirmedCopyButton(
+          title: "Copy path", systemImage: "doc", text: "/tmp/a", confirmation: "Path copied"
+        ).entry(in: context)
+      ]
     }
-  }
-
-  /// Stands in for the button keyboard navigation focuses in an alert: it takes the keyboard.
-  private final class FocusTaker: NSView {
-    override var acceptsFirstResponder: Bool { true }
+    return NativeStack(views: [copy, menu])
   }
 
   @Suite("Design system views, clicked", .serialized)
@@ -48,33 +32,27 @@
       SystemSideEffects.reset()
       SystemSideEffects.showAlertSheets()
       defer { SystemSideEffects.reset() }
-      let screen = OffscreenWindow(
-        Color.clear.focusesAlertField(isPresented: true), width: 400, height: 300)
+      let root = NSView()
+      let screen = OffscreenWindow(root, width: 400, height: 300)
       defer { screen.close() }
-      let field = NSTextField(string: "Old title")
-      let taker = FocusTaker()
-      let accessory = NSStackView(views: [taker, field])
-      accessory.frame = NSRect(x: 0, y: 0, width: 240, height: 60)
-      let alert = NSAlert()
-      alert.messageText = "Rename Session"
-      alert.accessoryView = accessory
-      alert.addButton(withTitle: "Rename")
-      alert.addButton(withTitle: "Cancel")
-      alert.window.initialFirstResponder = taker
-      alert.beginSheetModal(for: screen.window) { _ in }
+      let context = NativeViewContext(view: root)
+      let title = NativeValue.local("Old title")
+      let session = NativeValue<SessionSummary?>.local(
+        SessionSummary(id: "chosen", title: title.value))
+      try #require(context.sessionRenamePrompt(session, text: title, rename: nil))
       defer {
         if let sheet = screen.window.attachedSheet { screen.window.endSheet(sheet) }
       }
-
       let focused = await screen.waitUntil {
-        guard let editor = field.currentEditor() else { return false }
-        return screen.window.attachedSheet?.firstResponder === editor
+        guard let editor = screen.window.attachedSheet?.firstResponder as? NSTextView else {
+          return false
+        }
+        return editor.string == "Old title"
+          && editor.selectedRange() == NSRange(location: 0, length: 9)
       }
-      #expect(
-        focused,
-        "first responder \(String(describing: screen.window.attachedSheet?.firstResponder))")
+      try #require(focused)
       try screen.type("New")
-      #expect(field.stringValue == "New")
+      #expect(title.value == "New")
     }
 
     @Test("a banner shows its message and action; the action runs once and hides it")
@@ -84,7 +62,8 @@
         TransientBanner(message: "Reply sent", actionTitle: "Open"))
       let log = log
       let screen = OffscreenWindow(
-        BannerHost(banner: banner) { log.record("run \($0.message)") }, width: 400, height: 200)
+        NSView().transientBanner(banner.binding, in: .init()) { log.record("run \($0.message)") },
+        width: 400, height: 200)
       defer { screen.close() }
       #expect(try screen.shows("Reply sent"))
       #expect(try screen.shows("Open"))
@@ -98,7 +77,8 @@
       SystemSideEffects.reset()
       let banner = EditedValue<TransientBanner?>(
         TransientBanner(message: "Done", actionTitle: "Open"))
-      let screen = OffscreenWindow(BannerHost(banner: banner, action: nil), width: 400, height: 200)
+      let screen = OffscreenWindow(
+        NSView().transientBanner(banner.binding, in: .init()), width: 400, height: 200)
       defer { screen.close() }
       #expect(try screen.shows("Done"))
       #expect(try !screen.shows("Open"))
@@ -114,7 +94,8 @@
     @Test("a copy reaches the pasteboard and confirms when the window can show it")
     func copyConfirms() throws {
       SystemSideEffects.reset()
-      let screen = OffscreenWindow(CopyHost().copyConfirmations(), width: 400, height: 200)
+      let screen = OffscreenWindow(
+        NativeViewContext().copyConfirmations(copyHost), width: 400, height: 200)
       defer { screen.close() }
       try screen.clickControl(at: 0)
       #expect(SystemSideEffects.pasteboard.string(forType: .string) == "the text")
@@ -124,7 +105,8 @@
     @Test("a menu's copy item does the same")
     func copyFromMenu() throws {
       SystemSideEffects.reset()
-      let screen = OffscreenWindow(CopyHost().copyConfirmations(), width: 400, height: 200)
+      let screen = OffscreenWindow(
+        NativeViewContext().copyConfirmations(copyHost), width: 400, height: 200)
       defer { screen.close() }
       let more = try #require(screen.controlFrames.last)
       let menu = try screen.openMenu(CGPoint(x: more.midX, y: more.midY))
@@ -136,7 +118,7 @@
     @Test("outside a confirming window a copy only copies")
     func copyAlone() throws {
       SystemSideEffects.reset()
-      let screen = OffscreenWindow(CopyHost(), width: 400, height: 200)
+      let screen = OffscreenWindow(copyHost(in: .init()), width: 400, height: 200)
       defer { screen.close() }
       try screen.clickControl(at: 0)
       #expect(SystemSideEffects.pasteboard.string(forType: .string) == "the text")
@@ -156,17 +138,20 @@
     func boundedScroll() throws {
       SystemSideEffects.reset()
       let short = OffscreenWindow(
-        BoundedScrollView(maxHeight: 100) { Color.red.frame(height: 30) }, width: 200, height: 300)
+        NativeStack(views: [boundedScrollView(SizedContent(NSView(), height: 30), maxHeight: 100)]),
+        width: 200, height: 300)
       defer { short.close() }
       short.settle(0.05)
       let shortScroll = try #require(short.allViews.compactMap { $0 as? NSScrollView }.first)
       #expect(shortScroll.frame.height == 30)
       let tall = OffscreenWindow(
-        BoundedScrollView(maxHeight: 100) { Color.red.frame(height: 500) }, width: 200, height: 300)
+        NativeStack(views: [boundedScrollView(SizedContent(NSView(), height: 500), maxHeight: 100)]
+        ), width: 200, height: 300)
       defer { tall.close() }
       tall.settle(0.05)
       let tallScroll = try #require(tall.allViews.compactMap { $0 as? NSScrollView }.first)
       #expect(tallScroll.frame.height == 100)
+      #expect(tallScroll is InnerScrollView)
     }
   }
 
@@ -179,8 +164,10 @@
       store = try #require(UserDefaults(suiteName: "theme-settings-\(UUID())"))
     }
 
-    private func screen(_ preferences: ThemePreferences) -> OffscreenWindow<some View> {
-      settingsForm(store: store, height: 1_600) { ThemeSettingsView(preferences: preferences) }
+    private func screen(_ preferences: ThemePreferences) -> OffscreenWindow<NSView> {
+      settingsForm(store: store, height: 1_600, scheme: .dark) {
+        ThemeSettingsView(preferences: preferences)
+      }
     }
 
     @Test("Mode and terminal theme write their keys")
@@ -229,7 +216,7 @@
     }
 
     @Test("choosing a palette in its pop-up selects it, stores it and describes it")
-    func choosePalette() throws {
+    func choosePalette() async throws {
       let preferences = ThemePreferences(defaults: store)
       let other = try #require(OmnigentTheme.builtIn.last { $0.id != preferences.paletteID })
       let screen = screen(preferences)
@@ -249,6 +236,7 @@
       try screen.choose(other.name, inPopUp: popUp)
       #expect(preferences.paletteID == other.id)
       #expect(ThemePreferences(defaults: store).paletteID == other.id)
+      await screen.settleTasks()
       #expect(try screen.shows(other.blurb))
     }
 
@@ -256,12 +244,18 @@
     func findPaletteControls() async throws {
       let preferences = ThemePreferences(defaults: store)
       let request = EditedValue<SettingsRowRequest?>(nil)
-      let screen = OffscreenWindow(
-        Form { ThemeSettingsView(preferences: preferences) }
-          .formStyle(.grouped)
-          .defaultAppStorage(store)
-          .modifier(SettingsRowScroller(request: request.binding, markStyle: AnyShapeStyle(.tint))),
-        width: 420, height: 320)
+      let reveal = NativeSettingsReveal(request: request.binding)
+      var context = NativeViewContext()
+      context.settingsDefaults = store
+      reveal.update(&context)
+      let settings = ThemeSettingsView(preferences: preferences)
+      let controls = settings.makeView(in: context)
+      let screen = OffscreenWindow(NativeScrollPane(content: controls), width: 420, height: 320)
+      reveal.changed = { [weak reveal] in
+        reveal?.update(&context)
+        settings.update(controls, in: context)
+        reveal?.reveal(in: controls)
+      }
       defer { screen.close() }
       for anchor in ["settings.theme", "settings.system-accent", "settings.theme"] {
         request.value = SettingsRowRequest(anchor: anchor)
@@ -278,13 +272,13 @@
     }
 
     @Test("a palette says what it is; Custom says what it's based on")
-    func palette() throws {
+    func palette() async throws {
       let preferences = ThemePreferences(defaults: store)
       let screen = screen(preferences)
       defer { screen.close() }
       #expect(try screen.shows(preferences.theme.blurb))
       preferences.paletteID = "custom"
-      screen.settle()
+      await screen.settleTasks()
       #expect(
         try screen.shows("Based on \(OmnigentTheme.named(preferences.custom.basePalette).name)"))
     }

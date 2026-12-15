@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import notify
   import Testing
 
@@ -24,7 +24,7 @@
       SystemSideEffects.reset()
     }
 
-    private func bitmapData<Content: View>(_ screen: OffscreenWindow<Content>) throws -> Data {
+    private func bitmapData(_ screen: OffscreenWindow<NSView>) throws -> Data {
       let bitmap = try #require(screen.host.bitmapImageRepForCachingDisplay(in: screen.host.bounds))
       screen.host.cacheDisplay(in: screen.host.bounds, to: bitmap)
       return try #require(bitmap.tiffRepresentation)
@@ -62,7 +62,8 @@
       let screen = OffscreenWindow(
         CopyButton(
           text: "abc", label: "Copy code", showsLabel: true,
-          confirmationDuration: .milliseconds(30)), width: 300, height: 100)
+          confirmationDuration: .milliseconds(30)
+        ).makeView(in: .init()), width: 300, height: 100)
       defer { screen.close() }
       try screen.clickControl(at: 0)
       #expect(SystemSideEffects.pasteboard.string(forType: .string) == "abc")
@@ -76,9 +77,7 @@
     func bannerExpires() async throws {
       let banner = EditedValue<TransientBanner?>(TransientBanner(message: "Saved"))
       let screen = OffscreenWindow(
-        Color.clear.modifier(
-          TransientBannerPresenter(
-            banner: banner.binding, action: nil, duration: .milliseconds(20))),
+        NSView().transientBanner(banner.binding, in: .init(), duration: .milliseconds(20)),
         width: 300, height: 200)
       defer { screen.close() }
       #expect(try screen.shows("Saved"))
@@ -97,7 +96,7 @@
       host.frame = CGRect(x: 0, y: 0, width: 40, height: 20)
       window.contentView = host
       defer { window.contentView = nil }
-      let colors = LoopingColors(.secondary, for: .dot(diameter: 8), in: EnvironmentValues())
+      let colors = LoopingColors(.secondary, for: .dot(diameter: 8), in: NativeViewContext())
       let fade = LoopingMotion.fade(low: 0.25, duration: 0.5, stagger: 0)
       host.configure(shape: .dot(diameter: 8), motion: fade, colors: colors, isAnimating: true)
       let part = try #require(host.layer?.sublayers?.first?.sublayers?.first)
@@ -109,12 +108,16 @@
 
     @Test("The perf hooks open and close the palette")
     func paletteHooks() async throws {
-      let screen = OffscreenWindow(
-        Color.clear.commandPalette(
-          state: PaletteViewState(
-            scope: "Studio", sessions: [], servers: [], hasNextRequest: false),
-          actions: PaletteActions { _ in }), width: 640, height: 560)
-      defer { screen.close() }
+      let root = NSView()
+      var context = NativeViewContext(view: root)
+      let palette = PalettePresentation()
+      palette.update(
+        context: &context,
+        state: {
+          PaletteViewState(scope: "Studio", sessions: [], servers: [], hasNextRequest: false)
+        }, actions: PaletteActions { _ in })
+      let screen = OffscreenWindow(root, width: 640, height: 560)
+      defer { withExtendedLifetime(palette) { screen.close() } }
       try await screen.letTasksRun()
       #expect(screen.window.attachedSheet == nil)
       _ = unsafe notify_post("ai.omnigent.perf.palette")
@@ -133,10 +136,11 @@
     func detailFinderPassesClicks() throws {
       var clicks = 0
       let screen = OffscreenWindow(
-        Button("Under") { clicks += 1 }.detailBesideSidebar(), width: 200, height: 100)
+        ContentAction("Under", in: .init()) { clicks += 1 }.detailBesideSidebar(), width: 200,
+        height: 100)
       defer { screen.close() }
       let finder = try #require(
-        screen.allViews.first { String(describing: type(of: $0)).contains("ItemView") })
+        screen.allViews.first { String(describing: type(of: $0)).contains("DetailColumnProbe") })
       #expect(finder.hitTest(CGPoint(x: 1, y: 1)) == nil)
       try screen.clickControl(at: 0)
       #expect(clicks == 1)
@@ -145,14 +149,21 @@
     @Test("Copied! goes back to Copy link after a moment")
     func shareCopiedEnds() async throws {
       let link = try #require(URL(string: "https://example.test/s"))
-      var sheet = ShareSheet(state: ShareViewState(link: link), actions: ShareActions()) {}
-      sheet.copiedDuration = .milliseconds(30)
-      let shown = sheet
-      let screen = OffscreenWindow(
-        AnyView(Color.clear.sheet(isPresented: .constant(true)) { shown }), width: 700, height: 700)
+      let root = NSView()
+      let screen = OffscreenWindow(root, width: 700, height: 700)
       defer { screen.close() }
+      NativeViewContext(view: root).presentSheet("Share", showsDone: false) { context in
+        var sheet = ShareSheet(state: ShareViewState(link: link), actions: ShareActions()) {
+          context.dismiss()
+        }
+        sheet.copiedDuration = .milliseconds(30)
+        return sheet.makeView(in: context)
+      }
       #expect(MainLoop.settle(until: { screen.window.attachedSheet != nil }))
-      try screen.clickControl(at: screen.controlFrames.count - 3)
+      screen.settle()
+      let copy = try #require(
+        screen.allViews.first { $0.accessibilityIdentifier() == "share-copy-link" })
+      try screen.click(copy)
       #expect(try screen.shows("Copied!"))
       #expect(try await screen.waitUntil { try !screen.shows("Copied!") })
       #expect(try screen.shows("Copy link"))
@@ -165,7 +176,8 @@
       let screen = OffscreenWindow(
         NewSessionPage(
           draft: .constant(""), composer: state, actions: ComposerActions(send: {}), heading: "Hi",
-          importSessions: nil, options: nil, optionActions: NewSessionOptionActions()),
+          importSessions: nil, options: nil, optionActions: NewSessionOptionActions()
+        ).makeView(in: .init()),
         width: 800, height: 600)
       defer { screen.close() }
       let resting = try bitmapData(screen)
@@ -187,15 +199,24 @@
       var options = NewSessionOptions(folder: "/src/app", offersWorktrees: true)
       options.worktree = .new(branch: "feature/x", base: "main")
       let actions = NewSessionOptionActions(selectWorktree: { chosen.append($0) })
-      let screen = OffscreenWindow(
-        NewSessionOptionsBar(options: options, actions: actions)
-          .frame(width: 800, height: 600, alignment: .top))
+      let screen = transcriptScreen(
+        { context in NewSessionOptionsBar(options: options, actions: actions).makeView(in: context)
+        },
+        width: 800, height: 600)
       defer { screen.close() }
-      try screen.choose("New Worktree\u{2026}", in: try screen.menu(at: 1))
-      #expect(MainLoop.settle(until: { screen.popoverWindow != nil }))
-      try screen.clickPopoverButton(fromRight: 0)
+      let control = try #require(
+        screen.allViews.first {
+          $0.accessibilityIdentifier() == "new-session-worktree"
+        })
+      try screen.choose("New Worktree…", in: try screen.openMenu(control))
+      #expect(MainLoop.settle(until: { screen.window.attachedSheet != nil }))
+      let use = try #require(
+        screen.allViews.first {
+          $0.accessibilityIdentifier() == "new-session-use-branch"
+        })
+      try screen.click(use)
       #expect(chosen == [.new(branch: "feature/x", base: "main")])
-      #expect(screen.popoverWindow == nil)
+      #expect(screen.window.attachedSheet == nil)
     }
 
     @Test("Choose opens the system's character palette for the project's icon")
@@ -218,8 +239,11 @@
       let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 800)
       defer { screen.close() }
       try screen.choose("Rename project\u{2026}", in: try #require(try screen.menu(ofRow: 8)))
-      // The sheet's title bar control comes first, then Choose.
-      try screen.clickButton(at: 1)
+      let choose = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.title == "Choose…"
+        })
+      try screen.click(choose)
       #expect(unsafe opened == 1)
     }
 
@@ -234,12 +258,14 @@
         header: TranscriptFixture.header,
         rows: [TranscriptFixture.answer("a", "A long answer to select from.")])
       let screen = transcriptScreen(
-        ConversationScreen(
-          state: state, composer: ComposerViewState(), draft: ComposerDraft(draft.binding),
-          showsInspector: inspector.binding, mode: .constant(.chat), fork: .constant(nil),
-          actions: actions, composerActions: ComposerActions(send: {}),
-          extras: ConversationExtras()
-        ) { EmptyView() }, actions: actions, width: 800, height: 600)
+        { context in
+          ConversationScreen(
+            state: state, composer: ComposerViewState(), draft: ComposerDraft(draft.binding),
+            showsInspector: inspector.binding, mode: .constant(.chat), fork: .constant(nil),
+            actions: actions, composerActions: ComposerActions(send: {}),
+            extras: ConversationExtras()
+          ) { _ in NSView() }.makeView(in: context)
+        }, actions: actions, width: 800, height: 600)
       defer { screen.close() }
       try await letTasksRun(screen, milliseconds: 200)
       try screen.click(CGPoint(x: 90, y: 60), clickCount: 2)
@@ -269,13 +295,14 @@
         state: state, extras: extras, offersTerminal: false, tabsInTitlebar: false,
         isRegular: true, mode: .constant(.chat), showsInspector: inspector.binding,
         showsInfo: .constant(false), showShare: { shared.value += 1 },
-        titleMenu: AnyView(EmptyView()))
+        titleMenu: { [] })
       let screen = toolbarWindow(items)
       defer { screen.close() }
-      let toolbar = try #require(screen.window.toolbar)
-      #expect(toolbar.items.map(\.label) == ["Share", "Right panel"])
-      let share = try #require(toolbar.items.first?.view)
-      let toggle = try #require(toolbar.items.last?.view)
+      let share = try #require(
+        screen.allViews.first { $0.accessibilityIdentifier() == "header-share" })
+      let toggle = try #require(
+        screen.allViews.first { $0.accessibilityIdentifier() == "toggle-inspector" })
+      #expect(screen.allViews.compactMap { $0 as? ContentAction }.count == 2)
       // A titled Share was twice its neighbour's width.
       #expect(
         abs(share.frame.width - toggle.frame.width) < 8,
@@ -298,31 +325,24 @@
         state: state, extras: ConversationExtras(share: (ShareViewState(), ShareActions())),
         offersTerminal: false, tabsInTitlebar: false, isRegular: true, mode: .constant(.chat),
         showsInspector: .constant(false), showsInfo: .constant(false),
-        showShare: { shared.value += 1 }, titleMenu: AnyView(EmptyView()))
+        showShare: { shared.value += 1 }, titleMenu: { [] })
       let screen = toolbarWindow(items)
       defer { screen.close() }
-      let share = try #require(screen.window.toolbar?.items.first { $0.label == "Share" }?.view)
+      let share = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "header-share"
+        })
+      #expect(!share.isEnabled)
+      #expect(share.toolTip == state.shareUnavailableReason)
       let frame = share.convert(share.bounds, to: screen.host)
       try screen.click(CGPoint(x: frame.midX, y: frame.midY))
       #expect(shared.value == 0, "a disabled Share opens nothing")
     }
 
-    /// A window whose toolbar holds a conversation's items, as the app's windows show them.
-    private func toolbarWindow(_ items: ConversationToolbarItems) -> OffscreenWindow<some View> {
-      let screen = OffscreenWindow(
-        NavigationStack { Color.clear.toolbar { ConversationToolbar(items: items) } },
-        width: 900, height: 400)
-      let frame = screen.window.frame
-      screen.window.contentView = nil
-      screen.window.styleMask = [.titled, .resizable, .fullSizeContentView]
-      screen.window.setFrame(frame, display: false)
-      screen.host.sceneBridgingOptions = [.toolbars, .title]
-      screen.window.contentView = screen.host
-      screen.settle(0.5)
-      // The toolbar places its items in the first layout pass after the window has them.
-      screen.window.setContentSize(CGSize(width: 900, height: 401))
-      screen.settle(0.3)
-      return screen
+    private func toolbarWindow(_ items: ConversationToolbarItems) -> OffscreenWindow<NSView> {
+      transcriptScreen(
+        { context in ConversationToolbar(items: items).makeView(in: context) },
+        width: 900, height: 40)
     }
 
     /// The labels of the toolbar items a chat with a ready terminal shows, spaces left out.
@@ -335,10 +355,13 @@
         tabsInTitlebar: tabsInTitlebar, isRegular: true,
         tabCarriesViewSwitch: tabCarriesViewSwitch, mode: .constant(.chat),
         showsInspector: .constant(false), showsInfo: .constant(false),
-        showShare: {}, titleMenu: AnyView(EmptyView()))
+        showShare: {}, titleMenu: { [] })
       let screen = toolbarWindow(items)
       defer { screen.close() }
-      return (screen.window.toolbar?.items.map(\.label) ?? []).filter { !$0.isEmpty }
+      return screen.allViews.compactMap { view in
+        if view is MacTabModeButtons { return "View" }
+        return (view as? ContentAction)?.accessibilityLabel()
+      }
     }
 
     @Test("Chat / Terminal leads the trailing toolbar items unless the chat's tab carries it")

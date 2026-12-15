@@ -1,5 +1,10 @@
-import OmnigentPlatform
-public import SwiftUI
+public import OmnigentPlatform
+
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 
 /// "Share this automation" or "Share this workflow": the people and groups it is shared with,
 /// at Read access only, as the web's dialog for an automation or a workflow.
@@ -54,12 +59,11 @@ nonisolated public struct AutomationShareState: Hashable, Sendable {
 }
 
 /// The automation share sheet.
-public struct AutomationShareSheet: View {
-  private let state: AutomationShareState
-  private let add: @MainActor (String) -> Void
-  private let remove: @MainActor (String) -> Void
-  private let done: @MainActor () -> Void
-  @State private var newPerson = ""
+public struct AutomationShareSheet {
+  fileprivate let state: AutomationShareState
+  fileprivate let add: @MainActor (String) -> Void
+  fileprivate let remove: @MainActor (String) -> Void
+  fileprivate let done: @MainActor () -> Void
 
   /// Creates the sheet.
   /// - Parameters:
@@ -77,91 +81,138 @@ public struct AutomationShareSheet: View {
     self.done = done
   }
 
-  /// The sheet.
-  public var body: some View {
-    NavigationStack {
-      Form {
-        Section {
-          Text(explanation).foregroundStyle(.secondary)
-          if state.continuesSession {
-            Text(
-              "Sharing it replaces the shares on the session it continues with this list, including people added there by hand, even at Edit or Manage. The owner and General access are kept."
-            )
-            .font(.callout).foregroundStyle(.secondary)
-          }
-        }
-        Section("People") {
-          if state.isLoading {
-            LoadingCaption(title: "Loading\u{2026}")
-          } else if state.people.isEmpty {
-            Text("No grants yet.").foregroundStyle(.secondary)
-          }
-          ForEach(state.people) { person in
-            HStack {
-              AuthorAvatar(name: person.name)
-              VStack(alignment: .leading) {
-                Text(person.name)
-                if person.name != person.id {
-                  Text(person.id).font(.caption).foregroundStyle(.secondary)
-                }
-              }
-              Spacer()
-              Text("Read").foregroundStyle(.secondary)
-              Button("Remove", systemImage: "xmark.circle") { remove(person.id) }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.borderless)
-                .help("Remove access")
-                .accessibilityLabel("Remove access")
-                .accessibilityIdentifier("automation-share-remove-\(person.id)")
-            }
-          }
-          HStack {
-            TextField("Add people", text: $newPerson, prompt: Text("alice@example.com"))
-              .textContentType(.emailAddress)
-              .onSubmit(submit)
-              .accessibilityIdentifier("automation-share-add-person")
-            Button("Add", action: submit)
-              .disabled(newPerson.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-              .accessibilityIdentifier("automation-share-add")
-          }
-          .disabled(state.isSaving)
-        }
-        if let error = state.errorMessage {
-          Section {
-            Label(error, systemImage: "exclamationmark.triangle.fill")
-              .foregroundStyle(Theme.failure)
-              .textSelection(.enabled)
-          }
-        }
-      }
-      .formStyle(.grouped)
-      .navigationTitle(
-        state.subject == .workflow ? "Share this workflow" : "Share this automation"
-      )
-      .toolbar {
-        ToolbarItem(placement: .confirmationAction) {
-          Button("Done", action: done).accessibilityIdentifier("automation-share-done")
-        }
-      }
-    }
-    #if os(macOS)
-      .frame(width: 480, height: 460)
-    #endif
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("automation-share-sheet")
+  /// Creates the read-access controls for an automation or workflow.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let page = AutomationShareContent(frame: .zero)
+    update(page, in: context)
+    return page
   }
 
-  private var explanation: String {
+  /// Refreshes the list of recipients and available sharing actions.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? AutomationShareContent)?.show(self, in: context)
+  }
+
+  fileprivate var explanation: String {
     switch state.subject {
     case .automation: "Each run\u{2019}s session is shared with the people below, with Read access."
     case .workflow:
       "The people below can view this workflow, run it and make a copy. Their runs stay private."
     }
   }
+}
+
+private final class AutomationShareContent: NativeSlot {
+  private let sheet = InspectorFormSheet(frame: .zero)
+  private let person = NativeValue.local("")
+  private var input: AutomationShareSheet?
+  private var editor: ContentField?
+  private var add: ContentAction?
+  private let validation = NativeObservation()
+  private let people = NativeSlot()
+  private let error = NativeSlot()
+  private let descriptionBox = NativeSlot()
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    content = sheet
+    identify("automation-share-sheet")
+  }
+
+  func show(_ model: AutomationShareSheet, in context: NativeViewContext) {
+    input = model
+    if editor == nil { prepare(in: context) }
+    let state = model.state
+    sheet.title(
+      state.subject == .workflow ? "Share this workflow" : "Share this automation", in: context)
+    let explanation = NativeStack(
+      spacing: Theme.Spacing.small,
+      views: [
+        contentLabel(model.explanation, font: context.font(.body), color: .secondaryText)
+      ])
+    if state.continuesSession {
+      explanation.append(
+        context.formDetail(
+          "Sharing it replaces the shares on the session it continues with this list, including people added there by hand, even at Edit or Manage. The owner and General access are kept."
+        ))
+    }
+    descriptionBox.content = explanation
+    people.content = list(model, in: context)
+    error.content = state.errorMessage.map {
+      reviewText($0, font: context.font(.body), color: .systemRed)
+    }
+    error.isHidden = state.errorMessage == nil
+    let bar = InspectorFormSheet.strip()
+    bar.appendSpace()
+    bar.append(
+      InspectorFormSheet.action(
+        "Done", id: "automation-share-done", primary: true,
+        in: context, perform: model.done))
+    sheet.actions.content = bar
+    editor?.setEditable(context.isEnabled && !state.isSaving)
+    validation.bind { [person] in
+      person.value.trimmingCharacters(in: .whitespacesAndNewlines)
+    } update: { [weak self] text in
+      self?.add?.isEnabled = context.isEnabled && !state.isSaving && !text.isEmpty
+    }
+    invalidateMeasurement()
+  }
+
+  private func prepare(in context: NativeViewContext) {
+    let field = ContentField("alice@example.com", text: person, in: context)
+    field.identifyEditor("automation-share-add-person")
+    field.setVerbatim()
+    field.field.describeContent("Add people")
+    #if os(iOS)
+      field.field.textContentType = .emailAddress
+      field.field.keyboardType = .emailAddress
+    #endif
+    field.onSubmit = { [weak self] in self?.submit() }
+    let button = ContentAction("Add", in: context) { [weak self] in self?.submit() }
+    let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+    row.append(field, share: 1)
+    row.append(button.pageButton().named("automation-share-add"))
+    sheet.fields.append(descriptionBox)
+    sheet.fields.append(context.formSection("People", views: [people, row]))
+    sheet.fields.append(error)
+    editor = field
+    add = button
+  }
+
+  private func list(_ model: AutomationShareSheet, in context: NativeViewContext) -> NativeView {
+    let stack = NativeStack(spacing: Theme.Spacing.small)
+    if model.state.isLoading {
+      stack.append(
+        AutomationLoadingRow(title: "Loading…", verticalPadding: 0).makeView(in: context))
+    } else if model.state.people.isEmpty {
+      stack.append(context.formDetail("No grants yet."))
+    }
+    for person in model.state.people {
+      let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+      row.append(AuthorAvatar(name: person.name).makeView(in: context))
+      let identity = NativeStack(
+        spacing: Theme.Spacing.tiny, views: [contentLabel(person.name, font: context.font(.body))])
+      if person.name != person.id { identity.append(context.formDetail(person.id)) }
+      row.append(identity, share: 1)
+      row.append(context.formDetail("Read"))
+      let remove = ContentAction(
+        "Remove access", symbol: "xmark.circle", iconOnly: true, in: context
+      ) {
+        model.remove(person.id)
+      }
+      row.append(remove.named("automation-share-remove-\(person.id)"))
+      stack.append(row)
+    }
+    return stack
+  }
 
   private func submit() {
-    guard !newPerson.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-    add(newPerson)
-    newPerson = ""
+    guard let input, !input.state.isSaving,
+      !person.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    else {
+      return
+    }
+    input.add(person.value)
+    person.value = ""
   }
 }

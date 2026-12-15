@@ -1,4 +1,10 @@
-import SwiftUI
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Inbox: the triage list and its rows.
 enum InboxCatalog {
@@ -15,14 +21,16 @@ enum InboxCatalog {
           inbox("all-read", "All read", InboxSamples.allRead),
           inbox("empty", "Empty", InboxViewState(items: [], now: PreviewData.now)),
         ],
-        live: { _ in AnyView(NavigationStack { InboxTriagePlayground() }) }),
+        live: { InboxTriagePlayground().makeView(in: $0.environment) }),
       .component(
         .inbox, "row", "Inbox Row",
         summary: "One Inbox item: a request, a question or an update, in each phase.",
         systemImage: "tray.and.arrow.down", canvas: .column(width: 720),
         keywords: ["row", "pinned", "unread", "failed"],
         states: InboxSamples.rows.map { row in
-          CatalogState(row.id, row.title) { InboxRowSample(item: row.value) }
+          CatalogState(row.id, row.title) {
+            InboxRowSample(item: row.value).makeView(in: $0.environment)
+          }
         }),
     ]
   }
@@ -31,7 +39,7 @@ enum InboxCatalog {
     -> CatalogState
   {
     CatalogState(id, title) {
-      NavigationStack { InboxView(state: state, actions: CatalogActions.inbox) }
+      InboxView(state: state, actions: CatalogActions.inbox).makeView(in: $0.environment)
     }
   }
 }
@@ -69,20 +77,16 @@ enum InboxSamples {
   }
 }
 
-private struct InboxRowSample: View {
+private struct InboxRowSample {
   let item: InboxItem
-  @State private var isExpanded = false
-  @State private var reply = ""
-
-  var body: some View {
-    CatalogStack {
-      InboxRow(
-        item: item, now: PreviewData.now, actions: CatalogActions.inbox, isSelected: false,
-        select: {}, isExpanded: $isExpanded, reply: $reply)
-      InboxRow(
-        item: item, now: PreviewData.now, actions: CatalogActions.inbox, isSelected: true,
-        select: {}, isExpanded: .constant(true), reply: .constant("On it"))
-    }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let normal = InboxRow(
+      item: item, now: PreviewData.now, actions: CatalogActions.inbox, isSelected: false,
+      select: {}, isExpanded: .local(false), reply: .local(""))
+    let selected = InboxRow(
+      item: item, now: PreviewData.now, actions: CatalogActions.inbox, isSelected: true,
+      select: {}, isExpanded: .local(true), reply: .local("On it"))
+    return catalogStack([normal.makeView(in: context), selected.makeView(in: context)])
   }
 }
 
@@ -109,14 +113,21 @@ enum SessionListCatalog {
         summary: "One session: needs-you capsule, running, failed, unread, pinned and read only.",
         systemImage: "list.bullet", canvas: .column(width: 300),
         keywords: ["row", "pinned", "unread"],
-        states: [CatalogState("all", "Every status") { SessionRowSample() }]),
+        states: [
+          CatalogState("all", "Every status") { SessionRowSample().makeView(in: $0.environment) }
+        ]),
     ]
   }
 
   private static func sidebar(_ id: String, _ title: String, _ state: SidebarViewState)
     -> CatalogState
   {
-    CatalogState(id, title) { SidebarSample(state: state) }
+    CatalogState(id, title) { context in
+      SidebarView(
+        state: state, selection: .local(.session(PreviewData.sessionID)), searchText: .local(""),
+        actions: CatalogActions.sidebar
+      ).makeView(in: context.environment)
+    }
   }
 }
 
@@ -156,42 +167,28 @@ enum SidebarSamples {
   }
 }
 
-private struct SidebarSample: View {
-  let state: SidebarViewState
-  @State private var selection: SidebarDestination? = .session(PreviewData.sessionID)
-  @State private var search = ""
-
-  var body: some View {
-    NavigationStack {
-      SidebarView(
-        state: state, selection: $selection, searchText: $search, actions: CatalogActions.sidebar)
-    }
-  }
-}
-
-private struct SessionRowSample: View {
+private struct SessionRowSample {
   private let list = PreviewData.sessionList
 
-  var body: some View {
-    VStack(spacing: 0) {
-      ForEach(list.sessions) { session in
-        SessionRow(
-          session: session, info: PreviewData.rowInfo[session.id] ?? SessionRowInfo(),
-          isUnread: list.unreadIds.contains(session.id),
-          attention: list.attentionCounts[session.id] ?? 0,
-          details: SessionDisplayOptions().details, now: PreviewData.now,
-          menu: SessionRowMenu(
-            session: session, isUnread: false, isShared: false, pinLimitReached: false,
-            projects: [],
-            actions: CatalogActions.sidebar.sessions, rename: {}, confirmDelete: {},
-            confirmLeave: {}, confirmStop: {})
-        )
-        .padding(.horizontal, Theme.Spacing.small)
-        .sidebarSelection(session.id == PreviewData.sessionID)
-      }
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let stack = NativeStack(insets: .init(Theme.Spacing.small))
+    stack.backdrop = ThemeBackdrop(.sidebar, in: context)
+    for session in list.sessions {
+      let row = SessionRow(
+        session: session, info: PreviewData.rowInfo[session.id] ?? SessionRowInfo(),
+        isUnread: list.unreadIds.contains(session.id),
+        attention: list.attentionCounts[session.id] ?? 0,
+        details: SessionDisplayOptions().details, now: PreviewData.now,
+        menu: SessionRowMenu(
+          session: session, isUnread: false, isShared: false, pinLimitReached: false,
+          projects: [],
+          actions: CatalogActions.sidebar.sessions, rename: {}, confirmDelete: {},
+          confirmLeave: {}, confirmStop: {}),
+        standaloneSelection: session.id == PreviewData.sessionID
+      )
+      stack.append(row.makeView(in: context))
     }
-    .padding(.vertical, Theme.Spacing.small)
-    .themeSidebar()
+    return stack
   }
 }
 
@@ -216,12 +213,11 @@ enum InspectorCatalog {
         systemImage: "checklist.checked", canvas: .column(width: 340),
         keywords: ["todos", "progress"],
         states: [
-          CatalogState("plan", "Plan") {
-            CatalogStack {
-              if let todos = PreviewData.shellConversation.section("todos") {
-                PlanAccordion(section: todos)
-              }
+          CatalogState("plan", "Plan") { context in
+            let plan = PreviewData.shellConversation.section("todos").map {
+              PlanAccordion(section: $0).makeView(in: context.environment)
             }
+            return catalogStack([plan].compactMap { $0 })
           }
         ]),
       .component(
@@ -232,7 +228,8 @@ enum InspectorCatalog {
         states: [
           CatalogState("facts", "Facts") {
             SessionInspectorView(
-              state: PreviewData.conversation, actions: GalleryActions.conversation)
+              state: PreviewData.conversation, actions: GalleryActions.conversation
+            ).makeView(in: $0.environment)
           }
         ]),
       .component(
@@ -244,7 +241,8 @@ enum InspectorCatalog {
           CatalogState(tab.rawValue, tab.title) {
             WorkspaceInspector(
               state: PreviewData.subagentConversation, actions: GalleryActions.conversation,
-              slots: WorkspaceSlots(), tab: .constant(tab))
+              slots: WorkspaceSlots(), tab: .local(tab)
+            ).makeView(in: $0.environment)
           }
         }),
       .component(
@@ -254,14 +252,17 @@ enum InspectorCatalog {
         keywords: ["share", "fork", "permissions"],
         states: [
           CatalogState("share", "Share") {
-            ShareSheet(state: PreviewData.share, actions: ShareActions(), done: {})
+            ShareSheet(state: PreviewData.share, actions: ShareActions(), done: {}).makeView(
+              in: $0.environment)
           },
           CatalogState("share-error", "Share failed") {
             ShareSheet(state: InspectorSamples.shareError, actions: ShareActions(), done: {})
+              .makeView(in: $0.environment)
           },
           CatalogState("fork", "Fork") {
             ForkSheet(
-              state: PreviewData.fork, actions: ForkActions(fork: { _, _, _ in }, cancel: {}))
+              state: PreviewData.fork, actions: ForkActions(fork: { _, _, _ in }, cancel: {})
+            ).makeView(in: $0.environment)
           },
         ]),
     ]
@@ -270,7 +271,9 @@ enum InspectorCatalog {
   private static func header(_ id: String, _ title: String, _ state: ConversationViewState)
     -> CatalogState
   {
-    CatalogState(id, title) { CatalogStack { SessionHeaderView(state: state) } }
+    CatalogState(id, title) {
+      catalogStack([SessionHeaderView(state: state).makeView(in: $0.environment)])
+    }
   }
 }
 

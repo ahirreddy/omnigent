@@ -1,4 +1,11 @@
-import SwiftUI
+import Foundation
+import OmnigentPlatform
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// One control a CLI block reveals on hover or focus, also offered in its context menu and as a
 /// VoiceOver action.
@@ -10,161 +17,105 @@ struct CLIAction: Identifiable {
   let perform: @MainActor () -> Void
 
   var id: String { identifier }
-}
 
-/// The CLI's floating action cluster: a small surface centered on the block's top edge at the
-/// trailing side, so revealing it never moves text. Rendered only while
-/// ``EnvironmentValues/messageActionsRevealed`` is on, the same switch the chat's
-/// ``MessageActionRow`` uses.
-struct CLIActionCluster<Content: View>: View {
-  @ViewBuilder let content: Content
-  @Environment(\.messageActionsRevealed) private var revealed
-  @Environment(\.cliPalette) private var palette
-
-  var body: some View {
-    if revealed {
-      HStack(spacing: Theme.Spacing.tiny) { content }
-        .buttonStyle(.borderless)
-        .labelStyle(.iconOnly)
-        .foregroundStyle(palette.body.color)
-        .padding(.horizontal, Theme.Spacing.extraSmall)
-        .background(palette.composerBand.color, in: RoundedRectangle(cornerRadius: 6))
-        .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(palette.rule.color) }
-        .alignmentGuide(.top) { $0[VerticalAlignment.center] }
-        .transition(.opacity)
-    }
+  var entry: TabMenuEntry {
+    .action(.init(title: title, symbol: systemImage, identifier: identifier, run: perform))
   }
 }
 
-/// Offers a non-message CLI block's actions in its context menu and to VoiceOver. On the Mac
-/// the ``CLIActionCluster`` shows for the keyboard's focus only: the pointer resting on a block
-/// puts nothing over its text. Touch has a visible ``CLITouchActionsButton`` at the block's
-/// trailing edge. A message uses
-/// ``View/messageActionsHost(row:actions:pinned:showsOnTouch:focus:)`` instead.
-private struct CLIActionsHost: ViewModifier {
-  let actions: [CLIAction]
-  let trailingClearance: CGFloat
-  @FocusState private var isFocused: Bool
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-  private var revealed: Bool {
-    #if os(macOS)
-      isFocused
-    #else
-      false
-    #endif
-  }
-
-  func body(content: Content) -> some View {
-    if actions.isEmpty {
-      content
-    } else {
-      content
-        #if !os(macOS)
-          .padding(.trailing, CLITouchActionsButton.width)
-          .overlay(alignment: .topTrailing) { CLITouchActionsButton(actions: actions) }
-        #endif
-        .overlay(alignment: .topTrailing) {
-          CLIActionCluster {
-            ForEach(actions) { action in
-              Button(action.title, systemImage: action.systemImage, action: action.perform)
-                .frame(minWidth: Theme.Control.target, minHeight: Theme.Control.target)
-                .contentShape(Rectangle())
-                .focused($isFocused)
-                .help(action.title)
-                .accessibilityIdentifier(action.identifier)
-            }
-          }
-          .padding(.trailing, trailingClearance)
-        }
-        #if os(macOS)
-          .focusable(interactions: .activate)
-          .focused($isFocused)
-        #endif
-        .environment(\.messageActionsRevealed, revealed)
-        .animation(reduceMotion ? nil : Theme.Motion.feedback, value: revealed)
-        // The whole block takes the secondary click, not only its glyphs.
-        .contentShape(Rectangle())
-        .contextMenu {
-          ForEach(actions) { action in
-            Button(action.title, systemImage: action.systemImage, action: action.perform)
-          }
-        }
-        .accessibilityActions {
-          ForEach(actions) { action in
-            Button(action.title, action: action.perform)
-          }
-        }
-    }
-  }
-}
-
-/// A block's actions on touch, so they don't hide behind an undisclosed long press: one action
-/// is a small button with its symbol (a disclosure chevron, Copy); several open from "More".
-struct CLITouchActionsButton: View {
-  /// The width the block's text leaves free for the button.
+struct CLITouchActionsButton {
   static let width: CGFloat = 28
   let actions: [CLIAction]
-  @Environment(\.cliPalette) private var palette
 
-  var body: some View {
+  func makeView(in context: NativeViewContext) -> NativeView {
     if actions.count == 1, let action = actions.first {
-      Button(action: action.perform) { glyph(action.systemImage, label: action.title) }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("\(action.identifier)-touch")
-    } else {
-      Menu {
-        ForEach(actions) { action in
-          Button(action.title, systemImage: action.systemImage, action: action.perform)
-        }
-      } label: {
-        glyph("ellipsis", label: "Actions")
+      return ContentAction(
+        action.title, symbol: action.systemImage, iconOnly: true,
+        in: context, action: action.perform
+      ).named("\(action.identifier)-touch")
+    }
+    return contentMenu("Actions", in: context) { actions.map(\.entry) }
+      .named("\(actions.first?.identifier ?? "cli")-more")
+  }
+}
+
+extension NativeView {
+  func cliActions(
+    _ actions: [CLIAction], trailingClearance: CGFloat = 0, in context: NativeViewContext
+  ) -> NativeView {
+    guard !actions.isEmpty else { return self }
+    #if os(macOS)
+      let controls = NativeStack(
+        .horizontal, spacing: Theme.Spacing.tiny,
+        insets: .init(horizontal: Theme.Spacing.extraSmall, vertical: 0))
+      controls.backdrop = ThemeBackdrop(
+        .card(
+          tint: .system(context.cliPalette.composerBand.color),
+          stroke: .system(context.cliPalette.rule.color)), in: context, radius: 6)
+      for action in actions {
+        controls.append(
+          ContentAction(
+            action.title, symbol: action.systemImage, iconOnly: true, in: context,
+            action: action.perform
+          ).named(action.identifier))
       }
-      .menuStyle(.button)
-      .buttonStyle(.plain)
-      .menuIndicator(.hidden)
-      .accessibilityIdentifier("\(actions.first?.identifier ?? "cli")-more")
-    }
-  }
-
-  private func glyph(_ systemImage: String, label: String) -> some View {
-    Image(systemName: systemImage)
-      .accessibilityLabel(label)
-      .font(.footnote.weight(.semibold))
-      .foregroundStyle(palette.dim.color)
-      .frame(width: Self.width, height: CLIFontSize().line)
-      // The glyph stays small; the touch target is the standard size.
-      .contentShape(Rectangle().inset(by: -(Theme.Control.target - Self.width) / 2))
+      let view = CLIActionOverlay(
+        self, actions: actions, buttons: controls, trailingClearance: trailingClearance)
+      view.hidesUntilFocused = true
+      return view
+    #else
+      let stack = NativeStack(.horizontal, alignment: .start)
+      stack.append(self, share: 1)
+      stack.append(
+        CLITouchActionsButton(actions: actions).makeView(in: context), fixed: Theme.Control.target)
+      return ContentMenuHost(stack) { _ in actions.map(\.entry) }
+    #endif
   }
 }
 
-extension View {
-  /// Hosts a CLI block's hover-revealed actions.
-  /// - Parameters:
-  ///   - actions: The actions, in cluster order.
-  ///   - trailingClearance: Room left beside the cluster for a nested block's own cluster.
-  /// - Returns: The host.
-  func cliActions(_ actions: [CLIAction], trailingClearance: CGFloat = 0) -> some View {
-    modifier(CLIActionsHost(actions: actions, trailingClearance: trailingClearance))
+final class CLIActionOverlay: ContentMenuHost {
+  private let buttons: NativeView
+  private let trailingClearance: CGFloat
+
+  init(
+    _ body: NativeView, actions: [CLIAction] = [], buttons: NativeView,
+    trailingClearance: CGFloat = 0
+  ) {
+    self.buttons = buttons
+    self.trailingClearance = trailingClearance
+    super.init(body) { _ in actions.map(\.entry) }
+    addSubview(buttons)
   }
 
-  /// Hangs `marker` in the gutter before the block's first line, so text stays on the column.
-  func cliMarker(_ marker: some View) -> some View {
-    modifier(CLIMarkerModifier(marker: marker))
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  override func arrange(in rect: CGRect) {
+    super.arrange(in: rect)
+    let fit = buttons.contentSizeThatFits(width: max(0, rect.width - trailingClearance))
+    buttons.place(
+      in: CGRect(
+        x: isLayoutRightToLeft
+          ? rect.minX + trailingClearance : rect.maxX - fit.width - trailingClearance,
+        y: rect.minY, width: fit.width, height: fit.height))
   }
-}
 
-private struct CLIMarkerModifier<Marker: View>: ViewModifier {
-  let marker: Marker
-  private(set) var size = CLIFontSize()
-
-  func body(content: Content) -> some View {
-    content.overlay(alignment: .topLeading) {
-      marker
-        .cliFont()
-        .frame(width: size.character * CGFloat(CLIMetrics.markerColumns), alignment: .leading)
-        .offset(x: -size.character * CGFloat(CLIMetrics.markerColumns))
-        .accessibilityHidden(true)
+  #if os(macOS)
+    var hidesUntilFocused = false { didSet { buttons.isHidden = hidesUntilFocused } }
+    override var acceptsFirstResponder: Bool { hidesUntilFocused }
+    override func becomeFirstResponder() -> Bool {
+      buttons.isHidden = false
+      requestLayout()
+      return true
     }
-  }
+
+    override func resignFirstResponder() -> Bool {
+      Task { @MainActor [weak self] in
+        guard let self, hidesUntilFocused else { return }
+        let responder = unsafe window?.firstResponder as? NSView
+        buttons.isHidden = responder?.isDescendant(of: self) != true
+      }
+      return true
+    }
+  #endif
 }

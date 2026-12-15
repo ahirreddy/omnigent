@@ -1,26 +1,19 @@
 import AppKit
 import OmnigentPlatform
-import SwiftUI
 
 /// The destination of a newly opened Mac window.
-struct DefaultServerSetting: NSViewRepresentable {
-  @Binding var selection: URL?
+struct DefaultServerSetting {
+  @NativeValue var selection: URL?
   let managed: [ManagedServer]
   let recents: [URL]
   let error: ManagedPreferencesError?
 
-  var formContent: AppKitSettingsContent {
-    AppKitSettingsContent(
+  var formContent: NativeSettingsContent {
+    NativeSettingsContent(
       reuseID: "settings.default-server",
       makeView: { Row() },
       update: { view, environment in view.apply(self, environment: environment) },
       height: { view, _ in view.fittingSize.height })
-  }
-
-  func makeNSView(context: Context) -> Row { Row() }
-
-  func updateNSView(_ view: Row, context: Context) {
-    view.apply(self, environment: context.environment)
   }
 
   final class Row: NSStackView {
@@ -58,7 +51,7 @@ struct DefaultServerSetting: NSViewRepresentable {
 
     required init?(coder: NSCoder) { nil }
 
-    func apply(_ next: DefaultServerSetting, environment: EnvironmentValues) {
+    func apply(_ next: DefaultServerSetting, environment: NativeViewContext) {
       let localeChanged = locale != environment.locale
       locale = environment.locale
       let labelText = String(localized: "New windows open on", locale: locale)

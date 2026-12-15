@@ -1,15 +1,14 @@
+import OmnigentPlatform
+
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
   /// A settled question or plan in the ordinary chat transcript.
   final class MacAnsweredDecisionCell: NSView, TranscriptTableFlashCell {
     let style: TranscriptTableTextStyle
     private let folds: TranscriptTableFolds
     private let card = FlippedView()
-    private let symbol = NSImageView()
-    private let title = NSTextField(wrappingLabelWithString: "")
-    private let harness = NSTextField(wrappingLabelWithString: "")
+    private var header: NativeStack?
     private var details: [MacAnsweredDecisionDetail] = []
     private var serial = -1
     private(set) var shown: TranscriptTableShown?
@@ -30,10 +29,6 @@
       card.wantsLayer = true
       card.layer?.cornerRadius = Theme.Radius.medium
       card.layer?.cornerCurve = .continuous
-      for view in [symbol, title, harness] { card.addSubview(view) }
-      symbol.setAccessibilityElement(false)
-      harness.font = .preferredFont(forTextStyle: .caption1)
-      harness.textColor = .secondaryLabelColor
       card.setAccessibilityElement(true)
       card.setAccessibilityRole(.group)
     }
@@ -50,17 +45,12 @@
       guard shown != next || restyle else { return }
       if shown?.id != next.id || shown?.version != version || restyle {
         let reuse = shown?.id == next.id
-        title.stringValue = activity.title
-        let name = HarnessAppearance(harness: entry.agent)
-        harness.stringValue = name.identifier == "fallback" ? "" : name.label
-        let font = NSFont.preferredFont(forTextStyle: .callout)
-        title.font = .systemFont(ofSize: font.pointSize, weight: .semibold)
-        symbol.image = NSImage(
-          systemSymbolName: activity.status == "declined" ? "xmark.circle" : "checkmark.circle",
-          accessibilityDescription: nil)?
-          .withSymbolConfiguration(.init(pointSize: font.pointSize, weight: .semibold))
-        card.layer?.backgroundColor = NSColor(ThemeColor.surface.resolve(in: values)).cgColor
-        card.layer?.borderColor = NSColor(ThemeColor.border.resolve(in: values)).cgColor
+        header?.removeFromSuperview()
+        let line = AnsweredDecisionRow(row: entry, activity: activity).makeHeader(in: values)
+        header = line
+        card.addSubview(line, positioned: .below, relativeTo: nil)
+        card.layer?.backgroundColor = ThemeColor.surface.resolve(in: values).cgColor
+        card.layer?.borderColor = ThemeColor.border.resolve(in: values).cgColor
         card.layer?.borderWidth = values.colorSchemeContrast == .increased ? 1.5 : 0.5
         card.setAccessibilityIdentifier("answered-decision-\(entry.id)")
         while details.count > activity.details.count { details.removeLast().removeFromSuperview() }
@@ -87,37 +77,14 @@
     }
 
     private func place() {
-      guard let shown else { return }
+      guard let shown, let header else { return }
       let metrics = style.metrics(width: shown.width)
       let inset = Theme.Spacing.medium
       let gap = Theme.Spacing.small
       let inner = max(0, metrics.columnWidth - 2 * inset)
-      let iconWidth = min(inner, symbol.image?.size.width ?? 0)
-      let textX = min(inner, iconWidth + gap)
-      let badgeLimit = max(0, (inner - gap) / 2)
-      let badgeWidth = ceil(
-        harness.attributedStringValue.boundingRect(
-          with: CGSize(width: badgeLimit, height: .greatestFiniteMagnitude),
-          options: [.usesLineFragmentOrigin, .usesFontLeading]
-        ).width)
-      let badgeHeight =
-        harness.stringValue.isEmpty ? 0 : RoutingText.height(harness, width: badgeWidth + 4)
-      let titleLimit = max(0, inner - textX - badgeWidth - (badgeWidth > 0 ? gap : 0))
-      let titleWidth = min(titleLimit, ceil(title.cell?.cellSize.width ?? 0))
-      // The selectable label cells inset their text two points on either side.
-      let fieldWidth = titleWidth + 4
-      let titleHeight = RoutingText.height(title, width: fieldWidth)
-      let headerHeight = max(
-        symbol.image?.size.height ?? 0, titleHeight, badgeHeight)
-      symbol.frame = CGRect(x: inset, y: inset, width: iconWidth, height: headerHeight)
-      title.frame = CGRect(
-        x: inset + textX - 2, y: inset + (headerHeight - titleHeight) / 2, width: fieldWidth,
-        height: titleHeight)
-      harness.frame = CGRect(
-        x: inset + textX + titleWidth + gap - 2,
-        y: inset + (headerHeight - badgeHeight) / 2, width: badgeWidth + 4,
-        height: badgeHeight)
-      var bottom = inset + headerHeight
+      let height = header.contentSizeThatFits(width: inner).height
+      header.place(in: CGRect(x: inset, y: inset, width: inner, height: height))
+      var bottom = header.frame.maxY
       for detail in details {
         bottom += gap
         let height = detail.fit(width: inner)

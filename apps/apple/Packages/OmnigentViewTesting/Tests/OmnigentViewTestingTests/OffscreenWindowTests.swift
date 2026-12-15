@@ -1,36 +1,35 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
   import Testing
 
   @testable import OmnigentViewTesting
 
   /// A lazy stack whose one row changes identity.
-  private struct SwappedRows: View {
-    @State private var row = "first"
-
-    var body: some View {
-      VStack {
-        Button("Swap") { row = "second" }
-        ScrollView {
-          LazyVStack {
-            ForEach([row], id: \.self) { name in
-              Button(name) {}.buttonStyle(.borderless)
-            }
-          }
-        }
-      }
+  @MainActor
+  private func swappedRows() -> NSView {
+    let swap = EventButton("Swap")
+    let scroll = NSScrollView()
+    let column = EventColumn([swap, scroll])
+    let oldRow = EventButton("first")
+    let newRow = EventButton("second")
+    scroll.documentView = EventColumn([oldRow, newRow])
+    newRow.isHidden = true
+    swap.performAction = { _ in
+      oldRow.isHidden = true
+      newRow.frame = oldRow.frame
+      newRow.isHidden = false
     }
+    return column
   }
 
-  /// Two scroll views, the second drawn at no opacity as a tab kept behind another is.
-  private struct ShownAndHidden: View {
-    var body: some View {
-      ZStack {
-        ScrollView { Text("shown") }
-        ScrollView { Text("hidden") }.opacity(0)
-      }
-    }
+  @MainActor
+  private func shownAndHidden() -> NSView {
+    let shown = NSScrollView()
+    shown.documentView = NSTextField(labelWithString: "shown")
+    let hidden = NSScrollView()
+    hidden.documentView = NSTextField(labelWithString: "hidden")
+    hidden.alphaValue = 0
+    return EventColumn([shown, hidden])
   }
 
   @MainActor
@@ -38,75 +37,65 @@
     var log: [String] = []
   }
 
-  private struct Controls: View {
-    let taps: Taps
-    @State private var isOn = false
-    @State private var text = ""
-    @FocusState private var isFocused: Bool
-
-    var body: some View {
-      VStack(spacing: 0) {
-        Button("Default") { taps.log.append("default") }
-          .frame(width: 200, height: 40)
-        Button {
-          taps.log.append("plain")
-        } label: {
-          Color.gray.frame(width: 200, height: 40)
-        }
-        .buttonStyle(.plain)
-        Color.gray.frame(width: 200, height: 40)
-        Toggle("Switch", isOn: $isOn)
-          .onChange(of: isOn) { taps.log.append("toggle \(isOn)") }
-          .frame(width: 200, height: 40)
-        TextField("Field", text: $text)
-          .focused($isFocused)
-          .onChange(of: text) { taps.log.append("text \(text)") }
-          .frame(width: 200, height: 40)
-        Color.gray.frame(width: 200, height: 40)
-          .contextMenu { Button("Rename") { taps.log.append("rename") } }
-        Menu("Actions") { Button("Archive") { taps.log.append("archive") } }
-          .frame(width: 200, height: 40)
-      }
-      .frame(width: 200, height: 280, alignment: .top)
-    }
+  @MainActor
+  private func controls(taps: Taps) -> NSView {
+    let toggle = EventButton("Switch")
+    toggle.setButtonType(.switch)
+    toggle.performAction = { taps.log.append("toggle \($0.state == .on)") }
+    let context = NSView()
+    context.menu = eventMenu("Rename") { taps.log.append("rename") }
+    return EventColumn([
+      EventButton("Default") { taps.log.append("default") },
+      EventButton("Plain", bordered: false) { taps.log.append("plain") },
+      NSView(), toggle,
+      EventField("Field") { taps.log.append("text \($0)") }, context,
+      menuButton("Actions", item: "Archive") { taps.log.append("archive") },
+    ])
   }
 
-  /// One control of each style, with those in the scroll view above those outside it.
-  private struct EveryStyle: View {
-    let taps: Taps
-    @State private var isOn = false
-    @State private var isPressed = false
-    @State private var text = ""
-
-    var body: some View {
-      VStack(alignment: .leading, spacing: 8) {
-        ScrollView {
-          Button("Scrolled") { taps.log.append("scrolled") }.buttonStyle(.plain)
-        }
-        .frame(height: 30)
-        HStack(spacing: 8) {
-          Button("Left") { taps.log.append("left") }.buttonStyle(.plain)
-          Button("Middle") { taps.log.append("middle") }.buttonStyle(.borderless)
-          Button("Right") { taps.log.append("right") }
-        }
-        Toggle("Check", isOn: $isOn).onChange(of: isOn) { taps.log.append("check") }
-        Toggle("Press", isOn: $isPressed)
-          .toggleStyle(.button)
-          .onChange(of: isPressed) { taps.log.append("press") }
-        Menu("Menu") { Button("Item") { taps.log.append("item") } }
-        TextField("Field", text: $text)
-      }
-      .padding(8)
-      .frame(width: 300, height: 260, alignment: .top)
+  @MainActor
+  private func everyStyle(taps: Taps) -> NSView {
+    let scroll = NSScrollView()
+    let scrolled = EventButton("Scrolled", bordered: false) { taps.log.append("scrolled") }
+    scrolled.frame = CGRect(x: 0, y: 0, width: 180, height: 28)
+    scroll.documentView = scrolled
+    let row = NSView()
+    for (index, title) in ["Left", "Middle", "Right"].enumerated() {
+      let button = EventButton(title, bordered: index == 2) { taps.log.append(title.lowercased()) }
+      button.frame = CGRect(x: 88 * index, y: 0, width: 84, height: 28)
+      row.addSubview(button)
     }
+    let check = EventButton("Check") { taps.log.append("check") }
+    check.setButtonType(.switch)
+    let press = EventButton("Press") { taps.log.append("press") }
+    press.setButtonType(.toggle)
+    return EventColumn(
+      [
+        scroll, row, check, press, menuButton("Menu") { taps.log.append("item") },
+        EventField("Field"),
+      ], width: 300)
   }
 
   @MainActor
   @Suite("A view in an offscreen window takes real input", .serialized)
   struct OffscreenWindowTests {
+    @Test("Leaving a text view delivers a tracking event to AppKit")
+    func hoverOverText() throws {
+      let text = NSTextView(frame: .zero)
+      text.string = "Selectable text"
+      let screen = OffscreenWindow(text, width: 180, height: 80)
+      defer { screen.close() }
+      let point = CGPoint(x: 20, y: 10)
+      try screen.hover(point)
+      try screen.hover(CGPoint(x: -10, y: -10))
+      try screen.hover(point)
+      try screen.endHover()
+      #expect(text.string == "Selectable text")
+    }
+
     @Test("the runner's loop keeps going after a stop while a test is suspended")
     func stopWhileSuspended() async throws {
-      let screen = OffscreenWindow(Text("Still"), width: 100, height: 100)
+      let screen = OffscreenWindow(NSTextField(labelWithString: "Still"), width: 100, height: 100)
       defer { screen.close() }
       // Long enough for the shield's retry to find the runner's loop.
       try await Task.sleep(for: .milliseconds(60))
@@ -129,14 +118,14 @@
 
     @Test("a window doesn't animate: the animation's end would stop the test runner's run loop")
     func windowsDontAnimate() {
-      let screen = OffscreenWindow(Text("Still"), width: 100, height: 100)
+      let screen = OffscreenWindow(NSTextField(labelWithString: "Still"), width: 100, height: 100)
       defer { screen.close() }
       #expect(screen.window.animationBehavior == .none)
     }
 
     @Test("a window given a title bar, for its toolbar, stays off every display")
     func titledStaysOffscreen() {
-      let screen = OffscreenWindow(Text("Still"), width: 300, height: 200)
+      let screen = OffscreenWindow(NSTextField(labelWithString: "Still"), width: 300, height: 200)
       defer { screen.close() }
       let frame = screen.window.frame
       screen.window.styleMask = [.titled, .resizable, .fullSizeContentView]
@@ -147,17 +136,16 @@
     @Test("a window made with a title bar is the size asked for, off every display")
     func titledFromTheStart() {
       let screen = OffscreenWindow(
-        Text("Still"), width: 300, height: 200, styleMask: [.titled, .fullSizeContentView],
-        sceneBridging: [.toolbars, .title])
+        NSView(), width: 300, height: 200, styleMask: [.titled, .fullSizeContentView])
       defer { screen.close() }
       #expect(screen.window.frame.size == CGSize(width: 300, height: 200))
       #expect(screen.window.frame.maxX < 0)
-      #expect(screen.host.sceneBridgingOptions == [.toolbars, .title])
+      #expect(screen.window.styleMask.contains([.titled, .fullSizeContentView]))
     }
 
     @Test("opening a menu where there is none is an error")
     func noMenu() {
-      let screen = OffscreenWindow(Text("Still"), width: 100, height: 100)
+      let screen = OffscreenWindow(NSTextField(labelWithString: "Still"), width: 100, height: 100)
       defer { screen.close() }
       #expect(throws: OffscreenWindowError.notFound("a menu")) {
         try screen.openMenu(CGPoint(x: 50, y: 50))
@@ -167,7 +155,7 @@
     @Test("a click reaches each kind of control")
     func clicks() throws {
       let taps = Taps()
-      let screen = OffscreenWindow(Controls(taps: taps), width: 200, height: 280)
+      let screen = OffscreenWindow(controls(taps: taps), width: 200, height: 280)
       defer { screen.close() }
       #expect(!screen.window.occlusionState.contains(.visible) || screen.window.frame.minX < 0)
       try screen.click(CGPoint(x: 100, y: 20))
@@ -180,7 +168,7 @@
     @Test("typing reaches the focused field and controls are found in order")
     func typing() throws {
       let taps = Taps()
-      let screen = OffscreenWindow(Controls(taps: taps), width: 200, height: 280)
+      let screen = OffscreenWindow(controls(taps: taps), width: 200, height: 280)
       defer { screen.close() }
       try screen.click(CGPoint(x: 100, y: 180))
       try screen.type("hi")
@@ -193,7 +181,7 @@
     @Test("controls of every style are listed once, in reading order")
     func controlOrder() throws {
       let taps = Taps()
-      let screen = OffscreenWindow(EveryStyle(taps: taps), width: 300, height: 260)
+      let screen = OffscreenWindow(everyStyle(taps: taps), width: 300, height: 260)
       defer { screen.close() }
       let frames = screen.controlFrames
       #expect(frames.count == 8, "\(frames)")
@@ -206,9 +194,9 @@
       #expect(screen.window.firstResponder is NSText)
     }
 
-    @Test("the controls of a row a lazy stack dropped aren't listed")
+    @Test("the controls of a row kept hidden for reuse aren't listed")
     func droppedRowControls() throws {
-      let screen = OffscreenWindow(SwappedRows(), width: 300, height: 200)
+      let screen = OffscreenWindow(swappedRows(), width: 300, height: 200)
       defer { screen.close() }
       #expect(screen.controlFrames.count == 2, "the swap button and the row's")
       try screen.clickControl(at: 0)
@@ -217,7 +205,7 @@
 
     @Test("a view drawn at no opacity is among all the views and not among the drawn ones")
     func drawnViews() {
-      let screen = OffscreenWindow(ShownAndHidden(), width: 200, height: 200)
+      let screen = OffscreenWindow(shownAndHidden(), width: 200, height: 200)
       defer { screen.close() }
       #expect(screen.allViews.count { $0 is NSScrollView } == 2)
       #expect(screen.drawnViews.count { $0 is NSScrollView } == 1)
@@ -226,7 +214,7 @@
     @Test("a context menu can be read and chosen from without opening it")
     func contextMenu() throws {
       let taps = Taps()
-      let screen = OffscreenWindow(Controls(taps: taps), width: 200, height: 280)
+      let screen = OffscreenWindow(controls(taps: taps), width: 200, height: 280)
       defer { screen.close() }
       let menu = try #require(try screen.contextMenu(at: CGPoint(x: 100, y: 220)))
       #expect(menu.items.map(\.title) == ["Rename"])
@@ -237,7 +225,7 @@
     @Test("a menu opens, closes at once and can be chosen from", .timeLimit(.minutes(1)))
     func menu() throws {
       let taps = Taps()
-      let screen = OffscreenWindow(Controls(taps: taps), width: 200, height: 280)
+      let screen = OffscreenWindow(controls(taps: taps), width: 200, height: 280)
       defer { screen.close() }
       let menu = try screen.openMenu(CGPoint(x: 100, y: 260))
       #expect(menu.items.map(\.title).contains("Archive"))

@@ -1,13 +1,13 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// The table selects destinations; quick filters are independent buttons and keep that selection.
   final class MacSidebarNavigationButton: NSButton {
     private let glyph = NSImageView()
     private let name = NSTextField(labelWithString: "")
     private let count = NSTextField(labelWithString: "")
-    private var source: MacSidebarNavigationSource?
+    private var source: SidebarNavigationSource?
     private struct Style: Equatable {
       let item: SidebarNavigationItem
       let selected: Bool
@@ -15,11 +15,11 @@
       let canDeleteGrid: Bool
       let bold: Bool
       let enabled: Bool
-      let direction: LayoutDirection
-      let selection: Color
-      let hover: Color
-      let outline: Color?
-      let badge: Color
+      let direction: InterfaceDirection
+      let selection: NativeColor
+      let hover: NativeColor
+      let outline: NativeColor?
+      let badge: NativeColor
     }
     private var style: Style?
     private var press: @MainActor () -> Void = {}
@@ -55,7 +55,7 @@
     @objc private func activate() { press() }
 
     func show(
-      _ source: MacSidebarNavigationSource, environment: EnvironmentValues,
+      _ source: SidebarNavigationSource, environment: NativeViewContext,
       fonts: MacSidebarNavigationCell.Fonts, press: @escaping @MainActor () -> Void
     ) {
       self.press = press
@@ -71,6 +71,8 @@
           ? ThemeColor.border.resolve(in: environment) : nil,
         badge: (source.item == .filter(.needsResponse) ? Theme.attention : Theme.secondary).resolve(
           in: environment))
+      toolTip = source.help
+      setAccessibilityHelp(source.hint)
       guard self.style != style else { return }
       self.style = style
       let weight: NSFont.Weight
@@ -98,11 +100,9 @@
       glyph.contentTintColor = ink
       count.font = .monospacedDigitSystemFont(
         ofSize: fonts.badge, weight: source.toggle == nil ? .regular : .semibold)
-      count.textColor = source.toggle == nil ? .labelColor : NSColor(style.badge)
-      toolTip = source.help
+      count.textColor = source.toggle == nil ? .labelColor : style.badge
       setAccessibilityIdentifier(source.label.identifier)
       setAccessibilityLabel(source.label.title)
-      setAccessibilityHelp(source.hint)
       setAccessibilitySelected(source.selected)
       updateGridAccessibility(identifier: source.label.identifier, canDelete: style.canDeleteGrid)
       needsLayout = true
@@ -123,6 +123,10 @@
       guard isEnabled else { return false }
       press()
       return true
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+      gadgetMenu() ?? super.menu(for: event)
     }
 
     func gridMenu() -> NSMenu? {
@@ -172,7 +176,10 @@
 
     override func layout() {
       super.layout()
-      let content = bounds.insetBy(dx: Theme.Spacing.medium, dy: 0)
+      var content = bounds.insetBy(dx: Theme.Spacing.medium, dy: 0)
+      let indent = source?.item.indent ?? 0
+      if style?.direction != .rightToLeft { content.origin.x += indent }
+      content.size.width -= indent
       guard !content.isEmpty else {
         glyph.frame = .zero
         name.frame = .zero
@@ -242,16 +249,16 @@
       let radius = Theme.Radius.small
       let fill = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
       if source.selected {
-        NSColor(style.selection).setFill()
+        style.selection.setFill()
         fill.fill()
       }
-      let hover = NSColor(style.hover)
+      let hover = style.hover
       if hovered || isHighlighted {
         hover.setFill()
         fill.fill()
       }
       if source.selected, let outline = style.outline {
-        NSColor(outline).setStroke()
+        outline.setStroke()
         fill.stroke()
       }
       if source.toggle != nil, !count.stringValue.isEmpty {
@@ -260,6 +267,19 @@
         NSBezierPath(roundedRect: capsule, xRadius: capsule.height / 2, yRadius: capsule.height / 2)
           .fill()
       }
+    }
+  }
+
+  extension MacSidebarNavigationButton {
+    func gadgetMenu() -> NSMenu? {
+      guard isEnabled, let source, let refresh = source.refreshPins else { return nil }
+      let menu = NSMenu.sidebarMenu()
+      if let failure = source.help {
+        menu.addItem(withTitle: failure, action: nil, keyEquivalent: "").isEnabled = false
+      }
+      menu.sidebarAction(
+        SidebarGadgets.refreshTitle, symbol: "arrow.clockwise", enabled: true, perform: refresh)
+      return menu
     }
   }
 #endif

@@ -1,6 +1,7 @@
+import OmnigentPlatform
+
 #if os(macOS)
   import AppKit
-  import SwiftUI
 
   /// Raw call and result sections keep their own selectable views as streamed sections change.
   final class MacToolRawSections: NSView {
@@ -14,6 +15,22 @@
     override var isFlipped: Bool { true }
 
     func show(_ entry: ToolEntry, includesInput: Bool, style: MacToolDetailStyle) {
+      let input = includesInput ? entry.call.map { ($0.id, entry.rawInputSections) } : nil
+      let result = entry.result.flatMap { row in
+        row.activity == nil ? nil : (row.id, entry.rawResultSections)
+      }
+      show(
+        input: input, result: result, missing: entry.call != nil && !entry.isRunning, style: style)
+    }
+
+    func show(_ parts: [DetailSection], row: String, style: MacToolDetailStyle) {
+      show(input: (row, parts), result: nil, missing: false, style: style)
+    }
+
+    private func show(
+      input: (row: String, parts: [DetailSection])?,
+      result: (row: String, parts: [DetailSection])?, missing: Bool, style: MacToolDetailStyle
+    ) {
       var next: [Key] = []
       func section(_ key: Key) -> RawSection {
         next.append(key)
@@ -37,12 +54,10 @@
             String(localized: "\(more) more sections are available in the web app."), style: style)
         }
       }
-      if includesInput, let call = entry.call {
-        append(entry.rawInputSections, row: call.id, result: false)
-      }
-      if let result = entry.result, result.activity != nil {
-        append(entry.rawResultSections, row: result.id, result: true)
-      } else if entry.call != nil, !entry.isRunning {
+      if let input { append(input.parts, row: input.row, result: false) }
+      if let result {
+        append(result.parts, row: result.row, result: true)
+      } else if missing {
         section(.missing).notice(String(localized: "No output recorded."), style: style)
       }
       let retained = Set(next)
@@ -101,7 +116,8 @@
       content = part
       heading.isHidden = false
       style.label(
-        heading, part.title.uppercased(with: style.values.locale), font: .caption.weight(.semibold),
+        heading, part.title.uppercased(with: style.values.locale),
+        font: style.values.font(.caption1, weight: .semibold),
         secondary: true)
       setAccessibilityIdentifier("activity-detail-\(row)-\(part.id)")
       if !part.isCode {
@@ -132,7 +148,8 @@
     private func showText(_ text: String, style: MacToolDetailStyle, notice: Bool) {
       let field = use { NSTextField(wrappingLabelWithString: "") }
       field.isSelectable = !notice
-      style.label(field, text, font: notice ? .caption : .callout, secondary: notice)
+      style.label(
+        field, text, font: style.values.font(notice ? .caption1 : .callout), secondary: notice)
     }
 
     private func removeCopy() {

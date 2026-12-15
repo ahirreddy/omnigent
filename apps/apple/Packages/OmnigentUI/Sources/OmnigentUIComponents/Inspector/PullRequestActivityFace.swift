@@ -1,4 +1,4 @@
-import SwiftUI
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
@@ -36,7 +36,7 @@ final class PullRequestActivityFace: ActivityPlatformView {
       case .avatar(let initial, let hue):
         symbol = nil
         tint =
-          hue.map { PlatformColor(Color(hue: $0 / 360, saturation: 0.55, brightness: 0.62)) }
+          hue.map { NativeColor(hue: $0 / 360, saturation: 0.55, brightness: 0.62, alpha: 1) }
           ?? style.secondary.withAlphaComponent(0.2)
         avatar = style.text(
           initial, font: .systemFont(ofSize: 10, weight: .semibold),

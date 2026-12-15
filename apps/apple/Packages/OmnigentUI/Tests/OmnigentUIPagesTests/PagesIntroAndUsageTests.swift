@@ -2,7 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -15,14 +15,15 @@
 
     private func guide(
       sessionModes: Bool = true, sandboxes: Bool = true, triggers: Bool = true
-    ) -> OffscreenWindow<AutomationsIntro> {
+    ) -> OffscreenWindow<NSView> {
       SystemSideEffects.reset()
       let log = log
       return OffscreenWindow(
         AutomationsIntro(
           steps: AutomationsIntro.steps(
             sessionModes: sessionModes, sandboxes: sandboxes, triggers: triggers),
-          dismiss: { log.record("dismiss") }), width: 800, height: 600)
+          dismiss: { log.record("dismiss") }
+        ).makeView(in: .init()), width: 800, height: 600)
     }
 
     @Test("only the steps the server supports are offered")
@@ -98,7 +99,8 @@
       SystemSideEffects.reset()
       let log = log
       let screen = OffscreenWindow(
-        AutomationsIntro(steps: [], dismiss: { log.record("dismiss") }), width: 800, height: 600)
+        AutomationsIntro(steps: [], dismiss: { log.record("dismiss") }).makeView(in: .init()),
+        width: 800, height: 600)
       defer { screen.close() }
       let done = try #require(screen.controlFrames.last)
       try screen.click(CGPoint(x: done.midX, y: done.midY))
@@ -129,10 +131,11 @@
 
     private func page(
       _ state: UsageViewState, actions: UsageActions? = nil
-    ) -> OffscreenWindow<UsageView> {
+    ) -> OffscreenWindow<NSView> {
       SystemSideEffects.reset()
       return OffscreenWindow(
-        UsageView(state: state, actions: actions ?? self.actions), width: 900, height: 1_100)
+        UsageView(state: state, actions: actions ?? self.actions).makeView(in: .init()), width: 900,
+        height: 1_100)
     }
 
     @Test("the range buttons report the range chosen, and Custom offers dates")
@@ -152,20 +155,22 @@
 
     /// The page on its custom range, with dates written month, day, year; the range it reports
     /// lands in `dates`.
-    private func customRange(_ dates: EditedValue<[Date]>) throws -> OffscreenWindow<some View> {
+    private func customRange(_ dates: EditedValue<[Date]>) throws -> OffscreenWindow<NSView> {
       SystemSideEffects.reset()
       var actions = actions
       actions.setRange = { _, start, end in dates.value = [start, end] }
+      var context = NativeViewContext()
+      context.locale = Locale(identifier: "en_US")
       let screen = OffscreenWindow(
-        UsageView(state: UsageViewState(), actions: actions)
-          .environment(\.locale, Locale(identifier: "en_US")), width: 900, height: 1_100)
+        UsageView(state: UsageViewState(), actions: actions).makeView(in: context), width: 900,
+        height: 1_100)
       try screen.click(segment: 4, of: try #require(screen.segmentedControls.first))
       try #require(dates.value.count == 2, "choosing Custom reports its dates")
       return screen
     }
 
     /// The From and to pickers, left to right.
-    private func datePickers(_ screen: OffscreenWindow<some View>) throws -> [NSDatePicker] {
+    private func datePickers(_ screen: OffscreenWindow<NSView>) throws -> [NSDatePicker] {
       let pickers = screen.allViews.compactMap { $0 as? NSDatePicker }
       try #require(pickers.count == 2)
       return pickers.sorted {
@@ -267,13 +272,37 @@
             UsageAmount(label: "2026-11-02", costUSD: 7.25),
           ],
           formatCost: { "cost \($0)" }
-        ).frame(width: 400, height: 200), width: 400, height: 200)
+        ).makeView(in: .init()), width: 400, height: 200)
       defer { screen.close() }
       #expect(try !screen.shows("cost 7.25"))
-      try screen.hover(CGPoint(x: 300, y: 100))
-      screen.settle(0.3)
+      // The value labels may occupy up to the trailing third of the plot.
+      try screen.hover(CGPoint(x: 240, y: 100))
       #expect(try screen.shows("cost 7.25"))
       #expect(try !screen.shows("cost 3.5"))
+    }
+
+    @Test(
+      "Daily usage preserves missing dates across a daylight saving change and combines entries")
+    func timeline() throws {
+      var calendar = Calendar(identifier: .gregorian)
+      calendar.timeZone = try #require(TimeZone(identifier: "America/Los_Angeles"))
+      let timeline = UsageTimeline(
+        [
+          UsageAmount(label: "2026-03-09", costUSD: 7),
+          UsageAmount(label: "2026-03-07", costUSD: 1.25),
+          UsageAmount(label: "2026-03-07", costUSD: 2),
+          UsageAmount(label: "2026-03-08", costUSD: .nan),
+          UsageAmount(label: "not-a-day", costUSD: 10),
+        ], calendar: calendar)
+      #expect(timeline.days == 3)
+      #expect(timeline.points.map(\.offset) == [0, 2])
+      #expect(timeline.maximum == 7)
+      #expect(timeline.value(at: 0)?.cost == 3.25)
+      #expect(timeline.value(at: 0.5) == nil)
+      #expect(timeline.value(at: 0.99)?.cost == 7)
+      for point: CGFloat in [-0.1, 1, .nan] { #expect(timeline.value(at: point) == nil) }
+      let empty = UsageTimeline([])
+      #expect(empty.maximum > 0 && empty.value(at: 0.5) == nil)
     }
 
     @Test("a report of only unreadable days still draws its section")
@@ -331,7 +360,8 @@
       let log = log
       let screen = OffscreenWindow(
         UsageSessionList(
-          sessions: rows, sortOrder: order.binding, openSession: { log.record("open \($0)") }),
+          sessions: rows, sortOrder: order.binding, openSession: { log.record("open \($0)") }
+        ).makeView(in: .init()),
         width: 400, height: 300)
       defer { screen.close() }
       try screen.choose("Cost", inPopUp: try #require(screen.popUps.first))
@@ -347,7 +377,8 @@
       let order = EditedValue([KeyPathComparator(\UsageSessionRow.updatedAt, order: .reverse)])
       let screen = OffscreenWindow(
         UsageSessionList(
-          sessions: [session("a", cost: 1)], sortOrder: order.binding, openSession: nil),
+          sessions: [session("a", cost: 1)], sortOrder: order.binding, openSession: nil
+        ).makeView(in: .init()),
         width: 400, height: 300)
       defer { screen.close() }
       #expect(screen.controlFrames.count == 1, "only the sort menu")

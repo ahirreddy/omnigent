@@ -3,7 +3,7 @@
   import OmnigentViewTesting
   import OmnigentViewTextReading
   import OmnigentWorkspaceUI
-  import SwiftUI
+  import OmnigentPlatform
   import Testing
 
   @testable import OmnigentUIComponents
@@ -60,10 +60,10 @@
     }
 
     private func screen(_ state: PullRequestChangesState, calls: Calls, width: CGFloat = 900)
-      -> OffscreenWindow<AnyView>
+      -> OffscreenWindow<NSView>
     {
       OffscreenWindow(
-        AnyView(PullRequestChangesView(state: state, actions: actions(calls))),
+        PullRequestChangesView(state: state, actions: actions(calls)).makeView(in: .init()),
         width: width, height: 600)
     }
 
@@ -202,12 +202,15 @@
       state.hasEarlierComments = true
       var log: [String] = []
       let shown = OffscreenWindow(
-        AnyView(
-          PullRequestFileActionsView(
-            state: state, toggleEarlier: { log.append("earlier") },
-            toggleViewed: { log.append("viewed") }
-          )
-          .padding()),
+        NativeStack(
+          insets: .init(16),
+          views: [
+            PullRequestFileActionsView(
+              state: state, toggleEarlier: { log.append("earlier") },
+              toggleViewed: { log.append("viewed") }
+            )
+            .makeView(in: .init())
+          ]),
         width: 500, height: 200)
       defer { shown.close() }
       for text in ["Viewed", "Changed since viewed", "2"] {
@@ -232,7 +235,12 @@
       actions.edit = { _, _, done in done(true) }
       actions.delete = { deleted.append($0) }
       let shown = OffscreenWindow(
-        AnyView(PullRequestLocalCommentsView(comments: [comment], actions: actions).padding()),
+        NativeStack(
+          insets: .init(16),
+          views: [
+            PullRequestLocalCommentsView(comments: [comment], actions: actions).makeView(
+              in: .init())
+          ]),
         width: 500, height: 200)
       defer { shown.close() }
       #expect(
@@ -268,7 +276,7 @@
         controller.update(
           PullRequestFileOutline(
             files: files, activePath: active, viewedPaths: viewed,
-            collapsed: Binding(get: { collapsed }, set: { collapsed = $0 }),
+            collapsed: NativeValue(get: { collapsed }, set: { collapsed = $0 }),
             jump: { calls.log.append($0) }))
       }
       update(allFiles)

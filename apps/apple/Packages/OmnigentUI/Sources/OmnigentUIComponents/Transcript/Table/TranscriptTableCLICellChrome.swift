@@ -1,7 +1,6 @@
 #if os(macOS)
   import AppKit
   import OmnigentPlatform
-  import SwiftUI
 
   /// A CLI text cell's chrome: the message's actions that hover reveals in the CLI's floating
   /// cluster (``CLIActionCluster``), and its context menu.

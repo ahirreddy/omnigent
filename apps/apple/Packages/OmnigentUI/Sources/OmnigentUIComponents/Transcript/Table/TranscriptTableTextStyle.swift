@@ -1,6 +1,6 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+  import OmnigentPlatform
 
   /// The style text cells draw in, read from the transcript's environment: the reading ramp, the
   /// built text's style and palette, the column and the bubble's color. ``serial`` rises when
@@ -20,8 +20,9 @@
     private var previews: AttachmentPreviews?
     private(set) var controlsEnabled = true
     private var accessoryLocale: Locale?
-    private var layoutDirection = LayoutDirection.leftToRight
-    private var fontContext: Font.Context?
+    private var layoutDirection = InterfaceDirection.leftToRight
+    private var textSize: InterfaceTextSize?
+    private var textWeight: InterfaceTextWeight?
     private(set) var maxWidth = Theme.transcriptWidth
     private(set) var bubble = NSColor.clear
     /// The transcript's own text size, outside the reading ramp: a Worked fold's title.
@@ -56,16 +57,14 @@
       var reading = values
       reading.typeRamp = TypeRamp(body: CGFloat(appearance.chatFontSize))
       let style = MessageTextStyle(environment: reading, code: MessageCodeFont())
-      let isEnabled =
-        values.messageTextRenderer == .textKit && !appearance.isCLI
-        && appearance.outputRendering == .rich
-      // The hosted grid resolves custom Dynamic Type and right-to-left column layout in SwiftUI.
+      let isEnabled = !appearance.isCLI && appearance.outputRendering == .rich
+      // Custom text sizes and right-to-left columns use the full Markdown table layout.
       let usesNativeTableGrid =
         values.layoutDirection == .leftToRight && values.dynamicTypeSize == .large
       let canOpenAttachments = values.isEnabled && values.conversationActions.openAttachment != nil
       let increasedContrast = values.colorSchemeContrast == .increased
       let maxWidth = appearance.contentWidth.maxWidth
-      let bubble = NSColor(Color(ThemeColor.userBubble.resolve(in: values).resolve(in: values)))
+      let bubble = ThemeColor.userBubble.resolve(in: values)
       let labelSize = values.typeRamp.body
       guard
         imageScopeChanged || style != self.style || isEnabled != self.isEnabled
@@ -74,7 +73,7 @@
           || increasedContrast != self.increasedContrast
           || values.layoutWidth != layoutWidth || usesNativeTableGrid != self.usesNativeTableGrid
           || values.locale != accessoryLocale || values.layoutDirection != layoutDirection
-          || values.fontResolutionContext != fontContext
+          || values.dynamicTypeSize != textSize || values.legibilityWeight != textWeight
           || maxWidth != self.maxWidth
           || bubble != self.bubble || labelSize != self.labelSize
           || values.promptCommands != promptCommands
@@ -93,7 +92,8 @@
       self.usesNativeTableGrid = usesNativeTableGrid
       accessoryLocale = values.locale
       layoutDirection = values.layoutDirection
-      fontContext = values.fontResolutionContext
+      textSize = values.dynamicTypeSize
+      textWeight = values.legibilityWeight
       layoutWidth = values.layoutWidth
       self.maxWidth = maxWidth
       self.bubble = bubble
@@ -172,8 +172,7 @@
     }
   }
 
-  /// One piece of a text cell: a run of text as a live TextKit view or a drawing made ahead,
-  /// or a block only SwiftUI draws, hosted on its own.
+  /// One part of a text cell, displayed as live text, a cached drawing or a standalone block.
   enum TranscriptTableTextRun {
     case live(MessageTextContentView)
     case raster(MessageTextRasterView)
@@ -187,7 +186,7 @@
       }
     }
 
-    /// The text it shows; `nil` for a hosted block.
+    /// The text document, or nil for a standalone block.
     var document: MessageTextDocument? {
       switch self {
       case .live(let view): view.document
@@ -255,6 +254,7 @@
       view.removeFromSuperview()
       switch self {
       case .live(let view):
+        if view.alphaValue != 1 { view.alphaValue = 1 }
         if !view.isStreaming { MessageTextViews.shared.checkIn(view) }
       case .raster(let view): view.deactivate()
       case .block(let view): view.sizeChanged = nil

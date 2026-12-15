@@ -1,57 +1,55 @@
 import Foundation
+import Observation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import SwiftUI
 
 /// The Workflows page over ``WorkflowsStore`` (web `WorkflowsPage`): the caller's workflows and
 /// those shared with them, New workflow, and each row's Run, Create automation, Clone and Delete;
 /// a row opens the workflow's page in place.
-struct WorkflowsAdapter: View {
+struct WorkflowsAdapter: PageAdapter {
   let connection: ConnectionStore
   /// What the page opens elsewhere: sessions, automations and new runs.
   let routes: WorkflowRoutes
-  @State private var search = ""
-  @State private var detailID: String?
-  @State private var deletePrompt: WorkflowDeletePrompt?
+  var local = Fields()
+  var identity: AnyHashable { ObjectIdentifier(connection) }
 
-  var body: some View {
-    if let store = connection.workflows {
-      page(store)
-        .task { await store.loadLists(sharing: offered?.workflowSharing == true) }
-        // A new draft, a clone or a link lands on that workflow's page.
-        .onChange(of: store.requestedWorkflowID, initial: true) { _, requested in
-          guard let requested else { return }
-          store.requestedWorkflowID = nil
-          detailID = requested
-        }
+  @Observable final class Fields {
+    var search = ""
+    var detailID: String?
+    var deletePrompt: WorkflowDeletePrompt?
+  }
+
+  func render(in page: PageAdapterContent<Self>) {
+    guard let store = connection.workflows else {
+      page.unavailable("Workflows are unavailable", symbol: "flowchart")
+      return
+    }
+    let sharing = offered?.workflowSharing == true
+    page.load("lists", key: sharing) { await store.loadLists(sharing: sharing) }
+    if page.isVisible, let requested = store.requestedWorkflowID {
+      store.requestedWorkflowID = nil
+      local.detailID = requested
+    }
+    if let detailID = local.detailID {
+      let adapter = WorkflowDetailAdapter(
+        connection: connection, store: store, workflowID: detailID,
+        routes: routes, back: { local.detailID = nil }, open: { local.detailID = $0 })
+      page.show(adapter, id: detailID)
     } else {
-      ContentUnavailableView("Workflows are unavailable", systemImage: "flowchart")
+      let state = WorkflowsMapping.list(
+        store, offered: offered, search: local.search, deletePrompt: local.deletePrompt)
+      page.show(WorkflowsView(state: state, actions: actions(store)), retain: true)
     }
   }
 
   private var offered: ServerPages? { connection.pages?.offered }
 
-  @ViewBuilder private func page(_ store: WorkflowsStore) -> some View {
-    if let detailID {
-      WorkflowDetailAdapter(
-        connection: connection, store: store, workflowID: detailID, routes: routes,
-        back: { self.detailID = nil },
-        open: { self.detailID = $0 }
-      )
-      .id(detailID)
-    } else {
-      WorkflowsView(
-        state: WorkflowsMapping.list(
-          store, offered: offered, search: search, deletePrompt: deletePrompt),
-        actions: actions(store))
-    }
-  }
-
   private func actions(_ store: WorkflowsStore) -> WorkflowsActions {
     var actions = WorkflowsActions()
     let sharing = offered?.workflowSharing == true
-    actions.search = { search = $0 }
+    actions.search = { local.search = $0 }
     actions.create = { draft in
       switch await store.createDraft(name: draft.name, description: draft.description) {
       case .success: return nil
@@ -59,7 +57,7 @@ struct WorkflowsAdapter: View {
       }
     }
     actions.nameTaken = { workflowNameTaken(taken: WorkflowsMapping.takenNames(store), name: $0) }
-    actions.open = { detailID = $0 }
+    actions.open = { local.detailID = $0 }
     actions.run = { id in
       if let workflow = store.listed(id) { routes.run(workflow) }
     }
@@ -71,13 +69,13 @@ struct WorkflowsAdapter: View {
     actions.clone = { id in Task { await store.clone(id) } }
     actions.delete = { id in checkDelete(store, id: id) }
     actions.confirmDelete = { id in
-      deletePrompt = nil
+      local.deletePrompt = nil
       Task { await store.delete(id) }
     }
     actions.retryDeleteCheck = {
-      if let prompt = deletePrompt { checkDelete(store, id: prompt.id) }
+      if let prompt = local.deletePrompt { checkDelete(store, id: prompt.id) }
     }
-    actions.cancelDelete = { deletePrompt = nil }
+    actions.cancelDelete = { local.deletePrompt = nil }
     actions.retry = { Task { await store.loadOwned() } }
     actions.loadMore = { Task { await store.loadMoreOwned() } }
     if sharing {
@@ -93,19 +91,19 @@ struct WorkflowsAdapter: View {
   private func checkDelete(_ store: WorkflowsStore, id: String) {
     let name = store.listed(id)?.name ?? ""
     guard let pages = connection.pages, offered?.automations == true else {
-      deletePrompt = .ready(id: id, name: name, automations: [])
+      local.deletePrompt = .ready(id: id, name: name, automations: [])
       return
     }
-    deletePrompt = .checking(id: id, name: name)
+    local.deletePrompt = .checking(id: id, name: name)
     Task {
       await pages.loadAutomations()
-      guard deletePrompt?.id == id else { return }
+      guard local.deletePrompt?.id == id else { return }
       if let automations = pages.automations.value {
-        deletePrompt = .ready(
+        local.deletePrompt = .ready(
           id: id, name: name,
           automations: WorkflowsMapping.automationNames(automations, running: id))
       } else {
-        deletePrompt = .checkFailed(id: id, name: name)
+        local.deletePrompt = .checkFailed(id: id, name: name)
       }
     }
   }
@@ -126,5 +124,5 @@ struct WorkflowRoutes {
   /// Starts the workflow's planning chat: the new-session page, set to plan it.
   var plan: @MainActor (WorkflowDetail) -> Void
   /// A session's chat for the planning panel.
-  var chat: @MainActor (String) -> AnyView?
+  var chat: @MainActor (String) -> NativeView?
 }

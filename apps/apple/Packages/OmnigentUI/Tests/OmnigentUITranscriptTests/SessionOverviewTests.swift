@@ -1,3 +1,5 @@
+import Foundation
+import OmnigentPlatform
 import OmnigentWorkspaceUI
 import Testing
 
@@ -6,10 +8,36 @@ import Testing
 #if os(macOS)
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
+  import AppKit
 
   @testable import OmnigentUITestSupport
 #endif
+
+/// Exercise the shell's actual breakpoint, while keeping the sidebar out of the measured width.
+@MainActor
+func overviewWindow(
+  _ content: NativeView, defaults: UserDefaults, inspector: Bool = false, offered: Bool = true
+) -> NativeView {
+  let chrome = SessionChrome(
+    state: PreviewData.conversation, extras: ConversationExtras(),
+    actions: ConversationActions(), mode: .constant(.chat),
+    showsInspector: .constant(inspector), inspectorTab: .constant(.files), fork: .constant(nil))
+  var context = NativeViewContext()
+  context.offersSessionOverview = offered
+  context.settingsDefaults = defaults
+  let sidebar = WindowSidebarVisibility(defaults: defaults)
+  sidebar.restore(isHidden: true)
+  context.windowSidebarVisibility = sidebar
+  return AppShell(
+    sidebar: SidebarViewState(list: SessionListViewState(sessions: [])),
+    selection: .constant(.session(chrome.state.header.id)), searchText: .constant(""),
+    actions: SidebarActions(sessions: SessionListActions())
+  ) { _, context in
+    let view = SessionChromeView(content: content)
+    view.update(chrome, in: context)
+    return view
+  }.makeView(in: context)
+}
 
 /// The session overview (the web's `session_overview`): the cost chip, the overview's rows read
 /// from the core's usage section, and the agents' cost tags.
@@ -75,14 +103,14 @@ struct SessionOverviewTests {
     func nativeOverviewUpdates() throws {
       let native = MacSessionOverviewTable.Coordinator()
       let screen = OffscreenWindow(
-        AnyView(Color.clear), width: 300, height: 240)
+        NSView(), width: 300, height: 240)
       defer { screen.close() }
       native.scroll.frame = screen.host.bounds
       screen.host.addSubview(native.scroll)
       var rows = (0..<90).map {
         SessionOverviewRow(id: .agent("child-\($0)"), title: "Agent \($0)", value: "$0.01")
       }
-      native.show(rows, environment: EnvironmentValues())
+      native.show(rows, environment: NativeViewContext())
       screen.settle()
       let table = native.table
       let clip = native.scroll.contentView
@@ -91,21 +119,25 @@ struct SessionOverviewTests {
       screen.settle()
       let cell = try #require(table.view(atColumn: 0, row: 40, makeIfNecessary: true))
       rows[40].value = "~$0.05"
-      native.show(rows, environment: EnvironmentValues())
+      native.show(rows, environment: NativeViewContext())
       #expect(table.view(atColumn: 0, row: 40, makeIfNecessary: false) === cell)
       #expect(cell.accessibilityValue() as? String == "Estimated cost ~$0.05")
       rows.insert(SessionOverviewRow(id: .tokens, title: "Tokens", value: "42"), at: 0)
-      native.show(rows, environment: EnvironmentValues())
+      native.show(rows, environment: NativeViewContext())
       screen.settle()
       #expect(abs(clip.bounds.minY - table.rect(ofRow: 41).minY - 5) < 1)
       #expect(table.numberOfRows == 91)
     }
 
-    private func chip(_ offers: Bool, sections: [EventSection]) -> OffscreenWindow<AnyView> {
+    private func chip(_ offers: Bool, sections: [EventSection]) -> OffscreenWindow<NSView> {
       var state = PreviewData.conversation
       state.sections = sections
       return transcriptScreen(
-        SessionCostChip(state: state, costs: nil).environment(\.offersSessionOverview, offers),
+        { context in
+          var context = context
+          context.offersSessionOverview = offers
+          return SessionCostChip(state: state, costs: nil).makeView(in: context)
+        },
         width: 200, height: 60)
     }
 
@@ -129,50 +161,38 @@ struct SessionOverviewTests {
     }
 
     @Test("A wide session docks its overview and gives the workspace precedence")
-    func wideOverview() throws {
+    func wideOverview() async throws {
       let suite = "overview-\(UUID().uuidString)"
       let defaults = try #require(UserDefaults(suiteName: suite))
       defer { defaults.removePersistentDomain(forName: suite) }
       func showsDock(
         width: CGFloat, workspace: Bool = false, offered: Bool = true, resize: Bool = false
-      ) throws -> Bool {
-        let chrome = SessionChrome(
-          state: PreviewData.conversation, extras: ConversationExtras(),
-          actions: ConversationActions(), mode: .constant(.chat),
-          showsInspector: .constant(workspace),
-          inspectorTab: .constant(.files), fork: .constant(nil))
-        var contentWidth: CGFloat = 0
+      ) async throws -> Bool {
+        let conversation = NSView()
         let screen = OffscreenWindow(
-          Text("Conversation").frame(maxWidth: .infinity, maxHeight: .infinity)
-            .onGeometryChange(for: CGFloat.self) {
-              $0.size.width
-            } action: {
-              contentWidth = $0
-            }
-            .sessionChrome(chrome).modifier(SessionOverviewWindowWidth())
-            .environment(\.offersSessionOverview, offered).defaultAppStorage(defaults)
-            .transaction { $0.disablesAnimations = true },
+          overviewWindow(conversation, defaults: defaults, inspector: workspace, offered: offered),
           width: width, height: 540)
         defer { screen.close() }
+        await screen.settleTasks()
         let shown = try screen.shows("Session overview")
-        if !workspace { #expect(contentWidth == width - (shown ? 256 : 0)) }
+        if !workspace { #expect(conversation.frame.width == width - (shown ? 256 : 0)) }
         if resize {
           for newWidth: CGFloat in [1_279, 1_280] {
             screen.window.setContentSize(CGSize(width: newWidth, height: 540))
-            screen.settle()
+            await screen.settleTasks()
             let docked = try screen.shows("Session overview")
             #expect(docked == (newWidth >= 1_280))
-            #expect(contentWidth == newWidth - (docked ? 256 : 0))
+            #expect(conversation.frame.width == newWidth - (docked ? 256 : 0))
           }
         }
         return shown
       }
-      #expect(try showsDock(width: 1_280, resize: true))
-      #expect(try !showsDock(width: 1_279))
-      #expect(try !showsDock(width: 1_280, workspace: true))
-      #expect(try !showsDock(width: 1_280, offered: false))
+      #expect(try await showsDock(width: 1_280, resize: true))
+      #expect(try await !showsDock(width: 1_279))
+      #expect(try await !showsDock(width: 1_280, workspace: true))
+      #expect(try await !showsDock(width: 1_280, offered: false))
       defaults.set("closed", forKey: "omnigent:session-overview-docked")
-      #expect(try !showsDock(width: 1_280))
+      #expect(try await !showsDock(width: 1_280))
     }
 
     @Test("Workspace counts are accessible in the native overview when the host reports them")
@@ -181,7 +201,8 @@ struct SessionOverviewTests {
         let rows = SessionOverviewRow.rows(
           usage: SessionOverviewReading(nil), changes: changes,
           children: [], tags: [:], failure: nil)
-        let screen = transcriptScreen(SessionOverviewTable(rows: rows), width: 320, height: 180)
+        let screen = transcriptScreen(
+          SessionOverviewTable(rows: rows).makeView(), width: 320, height: 180)
         defer { screen.close() }
         let table = try #require(screen.allViews.compactMap { $0 as? NSTableView }.first)
         var values: [String: String] = [:]

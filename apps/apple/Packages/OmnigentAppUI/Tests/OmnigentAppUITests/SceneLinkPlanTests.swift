@@ -88,3 +88,66 @@ struct SceneLinkPlanTests {
         == "http://127.0.0.1:6767/register?invite=tok")
   }
 }
+
+#if os(iOS)
+  import OmnigentAuthUI
+  import OmnigentPlatform
+  import OmnigentStores
+  import OmnigentUIComponents
+
+  extension SceneLinkPlanTests {
+    @Test("Restoring an iPad window keeps its server and ID without replaying the original chat")
+    func windowActivity() throws {
+      let request = PhoneWindowRequest(serverURL: team.absoluteString, sessionID: "conv_a")
+      let copy = try #require(PhoneWindowRequest(activity: request.activity()))
+      #expect(copy == request)
+      let saved = try #require(PhoneWindowRequest(activity: request.activity(restoring: true)))
+      #expect(saved.window == request.window)
+      #expect(saved.serverURL == request.serverURL)
+      #expect(saved.sessionID == nil)
+      #expect(!request.activity().isEligibleForHandoff)
+      let other = PhoneWindowRequest(serverURL: team.absoluteString, sessionID: "conv_a")
+      #expect(other.window != request.window)
+      #expect(PhoneWindowRequest(activity: NSUserActivity(activityType: "other")) == nil)
+    }
+
+    @Test("An early link resolves once, keeping pairing links with their confirmation screen")
+    @MainActor func receivedBeforeLaunch() throws {
+      let session = try ServerSession.demo()
+      let selection = NativeValue<SidebarDestination?>.local(nil)
+      var switches = [URL]()
+      let links = PhoneDeepLinks(selection: selection) { switches.append($0) }
+      let destination = try #require(URL(string: "omnigent://team.example.com/c/conv_a"))
+      #expect(links.receive(destination))
+      #expect(switches.isEmpty)
+      for _ in 0..<2 {
+        links.update(session: session, restoringServer: local, knownServers: [team], in: .init())
+      }
+      #expect(switches == [team])
+      let code = PairingCode(serverURL: team.absoluteString)
+      let url = try #require(URL(string: code.text))
+      #expect(!links.receive(url))
+      #expect(switches == [team])
+    }
+
+    @Test("A launch link waits for the matching scene to finish signing in")
+    @MainActor func waitingForSignIn() async throws {
+      let session = try ServerSession.demo()
+      defer { session.connection.disconnect() }
+      let selection = NativeValue<SidebarDestination?>.local(nil)
+      let links = PhoneDeepLinks(selection: selection) { _ in
+        Issue.record("unexpected server change")
+      }
+      let page = try #require(URL(string: "omnigent://127.0.0.1:6767/usage"))
+      links.update(session: session, restoringServer: local, knownServers: [], in: .init())
+      #expect(links.receive(page))
+      #expect(selection.value == nil)
+      await session.signIn.connectNow(ServerSession.demoServerURL)
+      links.update(session: session, knownServers: [], in: .init())
+      #expect(selection.value == .usage)
+      selection.value = .newSession
+      links.update(session: session, knownServers: [], in: .init())
+      #expect(selection.value == .newSession)
+    }
+  }
+#endif

@@ -302,11 +302,12 @@ extension TabPersistenceTests {
       try file.write(to: url)
     }
     let window = UUID()
-    var page = SidebarDestination.inbox
-    store.register(window: window, server: server) { TabWindowState(page: page) }
+    let tabs = SessionTabGroups()
+    tabs.show(.inbox)
+    store.register(window: window, server: server) { TabWindowState(page: tabs.page) }
     var starts = started.makeAsyncIterator()
     #expect(await starts.next() == false)
-    page = .usage
+    tabs.show(.usage)
     store.scheduleSave(server: server)
     resume.signal()
     store.flush()
