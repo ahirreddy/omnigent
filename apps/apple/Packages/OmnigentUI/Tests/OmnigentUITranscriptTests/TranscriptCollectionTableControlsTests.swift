@@ -8,6 +8,31 @@
   @testable import OmnigentUITestSupport
 
   extension TranscriptCollectionTextInputTests {
+    @Test("An oversized table measured just ahead of the viewport keeps its scrollable view")
+    func measuredWideTable() async throws {
+      let conversation = collectionSession(turns: 20)
+      let source = """
+        | Description | Details |
+        | --- | --- |
+        | A wide description that wraps | More details that wrap here |
+        """
+      conversation.state.rows.insert(TranscriptFixture.answer("wide", source), at: 0)
+      let screen = try await collectionScreen(conversation)
+      defer { screen.window.close() }
+      let controller = screen.controller
+      let index = try #require(controller.model.index(of: "wide"))
+      try #require(controller.cellKind(at: index) == .text(.answer))
+      _ = controller.measureKeeping(index)
+      try #require(controller.cellKind(at: index) == .hosted(.answer))
+      let parked = controller.pool.take(id: "wide", kind: .hosted(.answer))
+      let measured = try #require(parked)
+      #expect(measured.shownID == "wide")
+      controller.pool.park(measured)
+      let cell = TranscriptCollectionCell(frame: .zero)
+      controller.configure(cell, at: index)
+      #expect(cell.host === measured)
+    }
+
     private func inlineTable(_ transform: (inout NativeViewContext) -> Void = { _ in }) throws
       -> (MessageTextTableControls, InProcessWindow)
     {

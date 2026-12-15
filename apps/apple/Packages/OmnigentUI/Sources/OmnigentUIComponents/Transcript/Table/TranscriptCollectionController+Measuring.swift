@@ -104,7 +104,7 @@
           defer { pool.park(view) }
           if view.shownID == id { return measure(index, with: view) }
         }
-        return measureText(index, message, draws: true)
+        if let height = textHeight(index, message, draws: true) { return record(height, at: index) }
       }
       let host = keptView(at: index)
       let changed = measure(index, with: host)
@@ -116,8 +116,10 @@
     /// size, another row in its kind's measuring host.
     func measureAway(_ index: Int) -> Bool {
       if let height = cliMessageHeight(at: index) { return record(height, at: index) }
-      if let message = textMessage(at: index), message.usesDrawingHeight {
-        return measureText(index, message, draws: false)
+      if let message = textMessage(at: index), message.usesDrawingHeight,
+        let height = textHeight(index, message, draws: false)
+      {
+        return record(height, at: index)
       }
       let kind = cellKind(at: index)
       let host = measuringHosts[kind] ?? makeRowView(kind)

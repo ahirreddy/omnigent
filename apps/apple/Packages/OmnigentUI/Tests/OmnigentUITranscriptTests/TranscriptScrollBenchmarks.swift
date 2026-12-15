@@ -261,6 +261,8 @@ import Testing
           ? CGSize(width: 980, height: 830) : CGSize(width: 393, height: 852),
         layoutWidth: layout)
       defer { screen.window.close() }
+      // Begin from a settled viewport so idle measuring never races the first scroll step.
+      await screen.restUntilMeasured()
       let list = screen.list
       let controller = screen.controller
       controller.scrollViewWillBeginDragging(list)

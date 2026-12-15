@@ -83,16 +83,15 @@
     ///   - index: The row.
     ///   - message: The message it shows.
     ///   - draws: The row is about to show: a run not laid out yet is drawn now.
-    /// - Returns: Whether the layout has another height for it.
-    func measureText(_ index: Int, _ message: TranscriptTableTextMessage, draws: Bool) -> Bool {
+    /// - Returns: The height, or nil to measure in the caller's block view.
+    func textHeight(_ index: Int, _ message: TranscriptTableTextMessage, draws: Bool) -> CGFloat? {
       guard
         let height = textStyle.measuredHeight(of: message, width: model.width, draws: draws)
       else {
         textStyle.keepHosted(model.rows[index].id, version: model.version(at: index))
-        return measureAway(index)
+        return nil
       }
-      measurements += 1
-      return model.record(height, at: index)
+      return height
     }
 
     /// A text row found it can't draw row `rowID`'s text: the row's cell shows it hosted.
