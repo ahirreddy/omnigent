@@ -19,6 +19,8 @@ final class TranscriptEnvironmentRelay {
     var context = base
     context.conversationActions = actions
     context.openURL = openURL
+    context[TranscriptActionSource.self] = TranscriptActionSource(
+      owner: ObjectIdentifier(self), generation: publications)
     return context
   }
 
@@ -37,4 +39,11 @@ final class TranscriptEnvironmentRelay {
     self.actions = relay.publish(actions) ?? actions
     return self.actions
   }
+}
+
+/// Only handlers forwarded to the latest conversation can be kept across updates.
+struct TranscriptActionSource: NativeContextKey, Equatable {
+  static let defaultValue: Self? = nil
+  let owner: ObjectIdentifier
+  let generation: Int
 }

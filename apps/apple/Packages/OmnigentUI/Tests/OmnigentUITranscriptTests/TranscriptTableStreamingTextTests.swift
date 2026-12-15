@@ -31,6 +31,71 @@
 
   @MainActor
   extension TranscriptTableTextCellTests {
+    @Test(
+      "Streaming keeps open math and diagram blocks until their source or appearance changes",
+      arguments: [MarkdownBlock.math("x"), .code(language: "mermaid", code: "graph TD\nA --> B")])
+    func streamingFigureEnvironment(block: MarkdownBlock) async throws {
+      let relay = TranscriptEnvironmentRelay()
+      _ = relay.publish(ConversationActions())
+      var values = NativeViewContext()
+      values.markdownBlockIsOpen = true
+      let environment = TranscriptTableEnvironment()
+      environment.values = relay.context(in: values)
+      let view = TranscriptTableBlockView.make(environment: environment)
+      let screen = OffscreenWindow(view, width: textCellWidth, height: 240)
+      defer { screen.close() }
+      view.show(block, piece: 0, width: textCellWidth)
+      let slot = try #require(view.subviews.first as? TranscriptPieceSlot)
+      let original = try #require(slot.content as? RichBlockContent)
+      environment.values = relay.context(in: values)
+      await screen.settleTasks()
+      #expect(slot.content === original)
+      values.isDark = true
+      environment.values = relay.context(in: values)
+      #expect(await screen.waitUntil { slot.content !== original })
+      let dark = try #require(slot.content as? RichBlockContent)
+      view.show(.math("y"), piece: 0, width: textCellWidth)
+      #expect(slot.content !== dark)
+    }
+
+    @Test(
+      "Unchanged answers retain their content and still receive new links, focus and appearance")
+    func mountedAnswerEnvironment() async throws {
+      let relay = TranscriptEnvironmentRelay()
+      let focus = TranscriptFocus()
+      var values = NativeViewContext()
+      values.transcriptFocus = focus
+      var urls: [String] = []
+      _ = relay.publish(ConversationActions(openURL: { _ in urls.append("old") }))
+      let environment = TranscriptTableEnvironment()
+      environment.values = relay.context(in: values)
+      let cell = TranscriptTableFittedCell(environment: environment)
+      let screen = OffscreenWindow(cell, width: textCellWidth, height: 240)
+      defer { screen.close() }
+      let message = Row(id: "earlier", role: .assistant, text: "Earlier answer")
+      cell.show(textCellRow(message), version: 1, width: textCellWidth)
+      let slot = try #require(cell.subviews.first as? TranscriptPieceSlot)
+      let column = try #require(slot.content as? TranscriptRowColumn)
+      let original = try #require(column.content)
+
+      _ = relay.publish(ConversationActions(openURL: { urls.append($0.absoluteString) }))
+      environment.values = relay.context(in: values)
+      await screen.settleTasks()
+      #expect(column.content === original)
+      let url = try #require(URL(string: "https://example.test/article"))
+      column.context.openURL(url)
+      #expect(urls == [url.absoluteString])
+      focus.flash(message.id)
+      #expect(await screen.waitUntil { column.subviews.count == 2 })
+
+      values.isDark = true
+      environment.values = relay.context(in: values)
+      #expect(await screen.waitUntil { column.context.isDark })
+      _ = relay.publish(ConversationActions(openSession: { _ in }))
+      environment.values = relay.context(in: values)
+      #expect(await screen.waitUntil { column.context.conversationActions.openSession != nil })
+    }
+
     @Test("An offscreen composite answer waits for display before refreshing its environment")
     func parkedAnswerEnvironment() async throws {
       let environment = textCellEnvironment()

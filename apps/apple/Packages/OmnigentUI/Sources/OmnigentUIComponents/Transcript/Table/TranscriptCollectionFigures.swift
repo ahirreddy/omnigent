@@ -76,14 +76,15 @@
     }
   }
 
-  private struct FigureStack: TranscriptTablePieceContent {
+  private struct FigureStack: TranscriptFigureContent {
     var width: CGFloat { shown.width }
+    var isFigure: Bool { true }
+    var figureContext: NativeViewContext? { environment.values }
     let pieces: ArraySlice<MessageTextPiece>
     let shown: TranscriptTableShown
     let environment: TranscriptCollectionRowEnvironment
 
-    func makeView(reusing previous: NativeView?) -> NativeView {
-      let context = environment.values ?? NativeViewContext()
+    func makeView(in context: NativeViewContext, reusing previous: NativeView?) -> NativeView {
       let stack = NativeStack()
       for piece in pieces {
         let view: NativeView

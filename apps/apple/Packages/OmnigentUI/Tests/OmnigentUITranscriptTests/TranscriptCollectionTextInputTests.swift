@@ -269,11 +269,11 @@
       "A historical answer keeps its figure below the linked prose and reuses the correct actions")
     func trailingFigures() async throws {
       var opened: [URL] = []
+      let relay = TranscriptEnvironmentRelay()
+      _ = relay.publish(ConversationActions(openURL: { opened.append($0) }))
       let style = textRowStyle { values in
         values.accessibilityVoiceOverEnabled = true
-        values.openURL = {
-          opened.append($0)
-        }
+        values = relay.context(in: values)
       }
       let diagram = "\n\n```mermaid\ngraph TD\n  A --> B\n```"
       let first = TranscriptFixture.answer(
@@ -287,7 +287,7 @@
       #expect(figures.bounds.height > 0)
       #expect(abs(figures.frame.minY - run.frame.maxY) < 1)
       #expect(view.idealHeight(at: textRowWidth) >= figures.frame.maxY + Theme.Spacing.row)
-      try await exerciseDiagramControls(window)
+      try await exerciseDiagramControls(window, environment: style.environment)
       let area = try #require(run.raster.links.first)
       run.tap(at: CGPoint(x: area.rect.midX, y: area.rect.midY + run.raster.topInset))
       #expect(opened.map(\.lastPathComponent) == ["a"])
@@ -310,13 +310,16 @@
       let link = try #require(elements.first { $0.accessibilityTraits.contains(.link) })
       #expect(link.accessibilityActivate())
       #expect(opened.map(\.lastPathComponent) == ["a", "b"])
+      #expect(relay.publications == 1)
       view.show(
         textRow(TranscriptFixture.answer("plain", "Finished.")), version: 0, width: textRowWidth)
       #expect(view.figures == nil)
       #expect(figures.superview == nil)
     }
 
-    private func exerciseDiagramControls(_ window: InProcessWindow) async throws {
+    private func exerciseDiagramControls(
+      _ window: InProcessWindow, environment: TranscriptTableEnvironment
+    ) async throws {
       let deadline = ContinuousClock.now + .seconds(8)
       while !window.shows("Show Code"), ContinuousClock.now < deadline {
         await window.settle()
@@ -325,6 +328,10 @@
       #expect(window.shows("View Full Size"))
       #expect(window.shows("Copy code"))
       try await window.activate("Show Code")
+      #expect(window.shows("Show Diagram"))
+      let current = try #require(environment.values)
+      environment.values = current
+      await window.settle()
       #expect(window.shows("Show Diagram"))
       try await window.activate("Show Diagram")
       #expect(window.shows("Show Code"))

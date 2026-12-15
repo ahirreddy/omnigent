@@ -11,6 +11,19 @@ import OmnigentPlatform
   func makeView(reusing previous: NativeView?) -> NativeView
 }
 
+/// Render with the captured context so observing the child never subscribes it to every delta.
+protocol TranscriptFigureContent: TranscriptTablePieceContent {
+  var isFigure: Bool { get }
+  var figureContext: NativeViewContext? { get }
+  func makeView(in context: NativeViewContext, reusing previous: NativeView?) -> NativeView
+}
+
+extension TranscriptFigureContent {
+  func makeView(reusing previous: NativeView?) -> NativeView {
+    makeView(in: figureContext ?? NativeViewContext(), reusing: previous)
+  }
+}
+
 extension MarkdownView {
   func reusing(_ previous: NativeView?, in context: NativeViewContext) -> NativeView {
     guard let view = previous as? NativeMarkdownContent else { return makeView(in: context) }
@@ -44,6 +57,44 @@ private struct RequestPresentation: Equatable {
       && (left.answerSessionDirectory != nil) == (right.answerSessionDirectory != nil)
       && (left.openDecisionBrowser != nil) == (right.openDecisionBrowser != nil)
       && left.conversationActions.menuSignature == right.conversationActions.menuSignature
+  }
+}
+
+/// A rich answer can stay selectable while the conversation publishes a newer turn.
+private struct AnswerPresentation: Equatable {
+  let actions: TranscriptActionSource
+  let values: NativeViewContext
+  let code = MessageCodeFont()
+
+  init?(_ context: NativeViewContext?) {
+    guard let context, let source = context[TranscriptActionSource.self],
+      context.pullRequestImageReader == nil
+    else { return nil }
+    actions = source
+    values = context
+  }
+
+  static func == (lhs: Self, rhs: Self) -> Bool {
+    let left = lhs.values
+    let right = rhs.values
+    #if os(iOS)
+      guard left.selectAcrossMessages == right.selectAcrossMessages else { return false }
+    #endif
+    return lhs.actions == rhs.actions && lhs.code == rhs.code
+      && TranscriptTableMetrics(left) == TranscriptTableMetrics(right)
+      && left.omnigentTheme == right.omnigentTheme && left.typeRamp == right.typeRamp
+      && left.displayScale == right.displayScale && left.isDark == right.isDark
+      && left.isRightToLeft == right.isRightToLeft && left.locale == right.locale
+      && left.colorSchemeContrast == right.colorSchemeContrast && left.isEnabled == right.isEnabled
+      && left.accessibilityVoiceOverEnabled == right.accessibilityVoiceOverEnabled
+      && left.markdownBlockIsOpen == right.markdownBlockIsOpen
+      && left.accessibilityReduceMotion == right.accessibilityReduceMotion
+      && left.accessibilityReduceTransparency == right.accessibilityReduceTransparency
+      && left.settingsDefaults === right.settingsDefaults
+      && left.transcriptFocus === right.transcriptFocus
+      && left.workspaceFileLinks === right.workspaceFileLinks
+      && left.copyWithConfirmation == right.copyWithConfirmation
+      && left.chatPullRequestScope == right.chatPullRequestScope
   }
 }
 
@@ -88,13 +139,44 @@ final class TranscriptPieceSlot: NativeSlot {
       } update: { presentation in
         render(presentation?.values)
       }
+    } else if case .segment(let entry) = row.content,
+      case .item(.message(let message)) = entry.segment,
+      message.role == .assistant, message.attachments.isEmpty, message.activity == nil
+    {
+      observeAnswer(environment, render: render)
     } else {
       observation.observe { render(environment()) }
     }
   }
 
+  // Keep the content's own observations live even when a context update is redundant.
+  private func observeAnswer(
+    _ environment: @escaping @MainActor () -> NativeViewContext?,
+    render: @escaping @MainActor (NativeViewContext?) -> Void
+  ) {
+    let contentWatch = NativeObservation()
+    var previous: AnswerPresentation?
+    observation.start {
+      let context = environment()
+      return (context, AnswerPresentation(context))
+    } deliver: { context, presentation in
+      if let presentation, presentation == previous { return }
+      previous = presentation
+      contentWatch.observe { render(context) }
+    }
+  }
+
   func show(_ root: some TranscriptTablePieceContent, reuse: Bool = true) {
     prepare(width: root.width, reuse: reuse)
+    if let figure = root as? any TranscriptFigureContent, figure.isFigure {
+      observeAnswer {
+        figure.figureContext
+      } render: { [weak self] context in
+        guard let self else { return }
+        content = figure.makeView(in: context ?? NativeViewContext(), reusing: content)
+      }
+      return
+    }
     observation.observe { [weak self] in
       guard let self else { return }
       content = root.makeView(reusing: content)
@@ -122,7 +204,7 @@ final class TranscriptPieceSlot: NativeSlot {
 }
 
 #if os(macOS)
-  struct TranscriptTableBlockRoot: TranscriptTablePieceContent {
+  struct TranscriptTableBlockRoot: TranscriptFigureContent {
     var block: MarkdownBlock?
     var width: CGFloat
     let environment: TranscriptTableEnvironment
@@ -130,8 +212,18 @@ final class TranscriptPieceSlot: NativeSlot {
     var imageFailure: String?
     var mermaid: MermaidBlockView?
 
-    func makeView(reusing previous: NativeView?) -> NativeView {
-      var context = environment.values ?? NativeViewContext()
+    var isFigure: Bool {
+      switch block {
+      case .math: true
+      case .code(let language, _): CodeHighlighting.fenceName(language) == "mermaid"
+      default: false
+      }
+    }
+
+    var figureContext: NativeViewContext? { environment.values }
+
+    func makeView(in values: NativeViewContext, reusing previous: NativeView?) -> NativeView {
+      var context = values
       if let links = context.workspaceFileLinks {
         context.openURL = links.openURLAction(fallback: context.openURL)
       }
