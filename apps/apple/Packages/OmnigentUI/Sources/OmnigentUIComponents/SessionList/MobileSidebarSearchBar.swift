@@ -36,7 +36,7 @@
         environment.layoutDirection == .rightToLeft ? .forceRightToLeft : .forceLeftToRight
       if bar.semanticContentAttribute != direction { bar.semanticContentAttribute = direction }
       let size = environment.dynamicTypeSize.category
-      if bar.traitOverrides.preferredContentSizeCategory != size {
+      if bar.traitCollection.preferredContentSizeCategory != size {
         bar.traitOverrides.preferredContentSizeCategory = size
       }
       if bar.placeholder != prompt {

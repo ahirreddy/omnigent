@@ -137,7 +137,7 @@ struct ComposerTokenTests {
     @Test(
       "Untinted text has a color that reads on the appearance: a text view draws none as black",
       arguments: [true, false])
-    func untintedTextColor(isDark: Bool) throws {
+    func untintedTextColor(isDark: Bool) async throws {
       var state = ComposerSamples.idle
       state.slashCommands = commands
       let model = ComposerScreenModel(state: state)
@@ -152,7 +152,7 @@ struct ComposerTokenTests {
       #expect(typed.allSatisfy { $0.map { isDark ? $0 > 0.5 : $0 < 0.5 } == true }, "\(typed)")
 
       model.draft = "/review"
-      screen.settle()
+      await screen.settleTasks()
       try screen.type(" now")
       screen.settle()
       let tinted = Self.luminances(textView)

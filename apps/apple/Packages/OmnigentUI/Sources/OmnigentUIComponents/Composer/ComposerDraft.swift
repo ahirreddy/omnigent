@@ -36,6 +36,14 @@ public struct ComposerDraft {
 
   private var makeBinding: (@MainActor () -> NativeValue<String>)?
 
+  /// Native editors can hand us a bridged string. Decode it once before the draft reaches
+  /// observation, completion and layout, which each compare it with their previous value.
+  static func editorText(_ text: String) -> String {
+    var draft = text
+    draft.makeContiguousUTF8()
+    return draft
+  }
+
   /// A binding to the text, for the view that shows it.
   var binding: NativeValue<String> {
     makeBinding?() ?? NativeValue(get: get, set: set)

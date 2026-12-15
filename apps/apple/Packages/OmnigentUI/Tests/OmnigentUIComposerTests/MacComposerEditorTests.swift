@@ -34,6 +34,7 @@
       input.setSelectedRange(NSRange(location: 1, length: 1))
       try screen.type("🙂")
       #expect(model.draft == "a🙂c")
+      #expect(model.draft.isContiguousUTF8)
       #expect(input.selectedRange() == NSRange(location: 3, length: 0))
       #expect(input.undoManager?.canUndo == true)
       input.undoManager?.undo()

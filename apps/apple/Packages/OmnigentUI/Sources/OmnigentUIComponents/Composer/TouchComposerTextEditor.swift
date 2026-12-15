@@ -43,6 +43,10 @@
     }
 
     func refresh(_ input: Input, context: Context) {
+      let size = context.environment.dynamicTypeSize.category
+      if input.traitCollection.preferredContentSizeCategory != size {
+        input.traitOverrides.preferredContentSizeCategory = size
+      }
       context.coordinator.parent = self
       context.coordinator.parent.accent = context.environment.controlAccent
       context.coordinator.update(input, enabled: context.environment.isEnabled)
@@ -69,13 +73,13 @@
       func update(_ input: Input, enabled: Bool) {
         if input.isEditable != enabled { input.isEditable = enabled }
         syncDraft(input)
-        applyStyle(input)
         input.setPlaceholder(parent.placeholder, style: parent.style)
         syncFocus(input)
       }
 
       private func syncDraft(_ input: Input) {
         let draft = parent.text
+        defer { applyStyle(input, draft: draft) }
         guard !input.composing, draft != lastModel else { return }
         lastModel = draft
         guard input.text != draft else { return }
@@ -96,16 +100,15 @@
         if let lastModel, parent.text != lastModel {
           // A send, recall or completion changed the model during composition.
           syncDraft(input)
-          applyStyle(input)
           return
         }
-        let draft = input.text ?? ""
+        let draft = ComposerDraft.editorText(input.text ?? "")
         if draft != parent.text {
           lastModel = draft
           parent.text = draft
           input.invalidateIntrinsicContentSize()
         }
-        applyStyle(input)
+        applyStyle(input, draft: draft)
       }
 
       func textViewDidBeginEditing(_ textView: UITextView) {
@@ -133,9 +136,8 @@
         }
       }
 
-      private func applyStyle(_ input: Input) {
+      private func applyStyle(_ input: Input, draft: String) {
         guard !input.composing, !updating else { return }
-        let draft = input.text ?? ""
         let style = parent.style
         let typographyChanged = lastStyle != style
         let styleChanged =

@@ -32,7 +32,7 @@
     }
 
     @Test("Only an unmodified Shift-Tab with a mode to choose takes over focus navigation")
-    func shiftTabAheadOfFocusNavigation() throws {
+    func shiftTabAheadOfFocusNavigation() async throws {
       let model = ComposerScreenModel(state: ComposerSamples.idle)
       let screen = openComposer(model, log.actions)
       defer { screen.close() }
@@ -44,7 +44,7 @@
       #expect(log.events == ["mode:full-access"])
       #expect(screen.window.firstResponder === input)
       model.state.approvalModes = nil
-      screen.settle()
+      await screen.settleTasks()
       #expect(try !owner.handle(tabKey(.shift)))
       #expect(log.events == ["mode:full-access"])
     }

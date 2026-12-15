@@ -36,7 +36,7 @@
         environment.layoutDirection == .rightToLeft ? .forceRightToLeft : .forceLeftToRight
       if semanticContentAttribute != direction { semanticContentAttribute = direction }
       let size = environment.dynamicTypeSize.category
-      if traitOverrides.preferredContentSizeCategory != size {
+      if traitCollection.preferredContentSizeCategory != size {
         traitOverrides.preferredContentSizeCategory = size
       }
       let color = Theme.accent.resolve(in: environment)

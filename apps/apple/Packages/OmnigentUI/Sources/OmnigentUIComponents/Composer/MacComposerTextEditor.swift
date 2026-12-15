@@ -152,7 +152,7 @@
 
       func edited(isUndoOrRedo: Bool = false) {
         guard !replacing, let input, !input.hasMarkedText() else { return }
-        let draft = input.string
+        let draft = ComposerDraft.editorText(input.string)
         lastModel = draft
         parent.references?.edited(
           draft, isUndoOrRedo: isUndoOrRedo || undo.isUndoing || undo.isRedoing)
@@ -231,7 +231,7 @@
           }
           lastStyle = style
         }
-        let tokens = ComposerTokens(draft: storage.string, source: parent.source).tokens
+        let tokens = ComposerTokens(draft: draft, source: parent.source).tokens
         if hadTokens || !tokens.isEmpty || styleChanged {
           ComposerTextTint.apply(
             tokens, to: storage, accent: parent.accent, base: baseColor ?? .textColor)

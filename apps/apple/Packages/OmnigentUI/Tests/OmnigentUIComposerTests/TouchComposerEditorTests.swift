@@ -119,6 +119,7 @@
       input.selectedRange = NSRange(location: 1, length: 2)
       input.insertText("β")
       #expect(model.value == "aβc")
+      #expect(model.value.isContiguousUTF8)
       #expect(input.selectedRange == NSRange(location: 2, length: 0))
       #expect(input.undoManager?.canUndo == true)
       input.undoManager?.undo()

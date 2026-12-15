@@ -281,14 +281,14 @@
     // MARK: Esc
 
     @Test("Esc stops a running turn, once")
-    func escapeStops() throws {
+    func escapeStops() async throws {
       let model = ComposerScreenModel(state: with { $0.isRunning = true })
       let screen = openComposer(model, log.actions)
       defer { screen.close() }
       try screen.pressEscape()
       #expect(log.events == ["stop"])
       model.state.isStopping = true
-      screen.settle()
+      await screen.settleTasks()
       try screen.pressEscape()
       #expect(log.events == ["stop"])
     }
@@ -344,13 +344,14 @@
     // MARK: Focus
 
     @Test("a focus request gives the editor the keyboard")
-    func focusRequest() throws {
+    func focusRequest() async throws {
       let model = ComposerScreenModel(state: ComposerSamples.idle)
       let screen = OffscreenWindow(ComposerScreen(model: model, actions: log.actions))
       defer { screen.close() }
+      try #require(screen.window.makeFirstResponder(nil))
       #expect(screen.window.firstResponder !== screen.textView)
       model.focusRequest += 1
-      screen.settle(0.2)
+      await screen.settleTasks()
       #expect(screen.window.firstResponder === screen.textView)
     }
   }

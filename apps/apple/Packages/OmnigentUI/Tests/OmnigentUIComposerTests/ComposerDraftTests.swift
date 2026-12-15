@@ -1,3 +1,4 @@
+import Foundation
 import Observation
 import OmnigentPlatform
 import Synchronization
@@ -55,5 +56,15 @@ struct ComposerDraftTests {
     #expect(!ComposerDraftText.hasText(""))
     #expect(!ComposerDraftText.hasText(" \n\t"))
     #expect(ComposerDraftText.hasText(" a "))
+  }
+
+  @Test("Editor snapshots keep the draft's exact bytes in native UTF-8 storage")
+  func editorText() {
+    let pasted = String(repeating: "Cafe\u{301} ☕️\r\n👩‍💻\t確認\n", count: 512)
+    let storage = NSMutableAttributedString(string: pasted)
+    let snapshot = ComposerDraft.editorText(storage.string)
+    storage.mutableString.append("more")
+    #expect(snapshot.isContiguousUTF8)
+    #expect(snapshot.utf8.elementsEqual(pasted.utf8))
   }
 }
