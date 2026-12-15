@@ -1,6 +1,5 @@
 #if os(iOS)
   import Foundation
-  import Synchronization
   import UIKit
 
   /// Builds settled messages' text runs and draws them off the main actor on iPhone and iPad, on
@@ -27,27 +26,19 @@
     }
 
     /// What it builds, shared with the queue's workers.
-    private final class Store: Sendable {
-      let documents: Mutex<BoundedCache<MessageTextDocumentKey, MessageTextDocument>>
+    private struct Store: Sendable {
+      let documents: MessageTextDocuments
       let rasters: MessageTextRasters
       let sizes: MessageTextSizes
-
-      init(limit: Int, rasters: MessageTextRasters, sizes: MessageTextSizes) {
-        documents = Mutex(BoundedCache(limit: limit))
-        self.rasters = rasters
-        self.sizes = sizes
-      }
     }
 
-    private let store: Store
     private let queue: MessageTextPrewarmQueue<Context>
 
     init(
-      limit: Int, workers: Int, rasters: MessageTextRasters = .shared,
-      sizes: MessageTextSizes = .shared
+      limit: Int, workers: Int, documents: MessageTextDocuments = .shared,
+      rasters: MessageTextRasters = .shared, sizes: MessageTextSizes = .shared
     ) {
-      let store = Store(limit: limit, rasters: rasters, sizes: sizes)
-      self.store = store
+      let store = Store(documents: documents, rasters: rasters, sizes: sizes)
       // Messages asked for ahead are drawn as well as built: drawing every message offered
       // would spend the rasters' budget far from the reader.
       queue = MessageTextPrewarmQueue(limit: limit, workers: workers) { text, draws, context in
@@ -86,22 +77,6 @@
     /// The texts waiting, in the order they would go now, for tests.
     var pendingTexts: [String] { queue.pendingTexts }
 
-    /// The document built for `key`, if one was.
-    func document(for key: MessageTextDocumentKey) -> MessageTextDocument? {
-      store.documents.withLock { $0.cached(key) }
-    }
-
-    /// Keeps `document`, built on the main actor, for `key`: a message asked for ahead then
-    /// draws that document, or nothing once its drawing is kept, rather than one of its own.
-    func keep(_ document: MessageTextDocument, for key: MessageTextDocumentKey) {
-      store.documents.withLock { $0.store(document, for: key) }
-    }
-
-    /// The document an answer's or a prompt's prewarm built for `key`, if either did.
-    static func preparedDocument(for key: MessageTextDocumentKey) -> MessageTextDocument? {
-      answers.document(for: key) ?? prompts.document(for: key)
-    }
-
     private static func prepare(_ text: String, draws: Bool, context: Context, store: Store) {
       let style = context.palette.style
       let split = MessageTextSplit(MarkdownCache.shared.blocks(for: text), ramp: style.ramp)
@@ -118,14 +93,10 @@
         }
         let key = MessageTextDocumentKey(
           text: text, piece: piece.id, style: style, linked: [], math: math.keys.sorted())
-        let document: MessageTextDocument
-        if let built = store.documents.withLock({ $0.cached(key) }) {
-          document = built
-        } else {
+        let document = store.documents.prepare(for: key) {
           var builder = MessageTextBuilder(palette: context.palette)
           builder.typesetMath = math
-          document = builder.document(blocks)
-          store.documents.withLock { $0.store(document, for: key) }
+          return builder.document(blocks)
         }
         let width = context.width
         if draws {

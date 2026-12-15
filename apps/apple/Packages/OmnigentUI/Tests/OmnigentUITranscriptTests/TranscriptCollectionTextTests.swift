@@ -123,7 +123,9 @@
     func prewarm() async throws {
       let rasters = MessageTextRasters(byteLimit: 64 << 20)
       let sizes = MessageTextSizes(limit: 64)
-      let prewarm = MessageTextRunPrewarm(limit: 8, workers: 2, rasters: rasters, sizes: sizes)
+      let documents = MessageTextDocuments(limit: 8)
+      let prewarm = MessageTextRunPrewarm(
+        limit: 8, workers: 2, documents: documents, rasters: rasters, sizes: sizes)
       let style = textRowStyle()
       let palette = try #require(style.palette)
       let rasterStyle = try #require(style.rasterStyle)
@@ -131,26 +133,28 @@
         MessageTextRunPrewarm.Context(palette: palette, width: 300, scale: 2, raster: rasterStyle))
       let wanted = "Drawn **ahead** of the scroll."
       let offered = "Only laid out."
+      func key(_ text: String) -> MessageTextDocumentKey {
+        MessageTextDocumentKey(text: text, piece: 0, style: palette.style, linked: [], math: [])
+      }
+      let fromRow = documents.document(for: key(wanted)) {
+        var builder = MessageTextBuilder(palette: palette)
+        return builder.document(MarkdownCache.shared.blocks(for: wanted))
+      }
       prewarm.prioritize([wanted], at: [0])
       prewarm.offer(offered)
-      func document(_ text: String) -> MessageTextDocument? {
-        prewarm.document(
-          for: MessageTextDocumentKey(
-            text: text, piece: 0, style: palette.style, linked: [], math: []))
-      }
       for _ in 0..<200 {
-        if let drawn = document(wanted), let laid = document(offered),
-          rasters.contains(MessageTextRasterKey(document: drawn.serial, width: 300, scale: 2)),
+        if let laid = documents.cached(key(offered)),
+          rasters.contains(MessageTextRasterKey(document: fromRow.serial, width: 300, scale: 2)),
           sizes.size(document: laid.serial, width: 300) != nil
         {
           break
         }
         try await Task.sleep(for: .milliseconds(20))
       }
-      let drawn = try #require(document(wanted))
-      let laid = try #require(document(offered))
-      #expect(rasters.contains(MessageTextRasterKey(document: drawn.serial, width: 300, scale: 2)))
-      #expect(sizes.size(document: drawn.serial, width: 300) != nil)
+      let laid = try #require(documents.cached(key(offered)))
+      #expect(
+        rasters.contains(MessageTextRasterKey(document: fromRow.serial, width: 300, scale: 2)))
+      #expect(sizes.size(document: fromRow.serial, width: 300) != nil)
       #expect(!rasters.contains(MessageTextRasterKey(document: laid.serial, width: 300, scale: 2)))
       #expect(sizes.size(document: laid.serial, width: 300) != nil)
     }

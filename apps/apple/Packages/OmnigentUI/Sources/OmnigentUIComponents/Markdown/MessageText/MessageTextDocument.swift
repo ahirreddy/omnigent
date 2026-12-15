@@ -241,14 +241,14 @@ nonisolated struct MessageTextSource: Hashable, Sendable {
 
 /// Built documents, so a row scrolled back into view finds its text already built.
 final class MessageTextDocuments {
-  static let shared = MessageTextDocuments(limit: 512)
+  nonisolated static let shared = MessageTextDocuments(limit: 512)
 
-  private var entries: BoundedCache<MessageTextDocumentKey, MessageTextDocument>
+  private nonisolated let entries: Mutex<BoundedCache<MessageTextDocumentKey, MessageTextDocument>>
   /// The look the last document was asked for in.
   private var style: MessageTextStyle?
 
-  init(limit: Int) {
-    entries = BoundedCache(limit: limit)
+  nonisolated init(limit: Int) {
+    entries = Mutex(BoundedCache(limit: limit))
   }
 
   func document(
@@ -256,17 +256,27 @@ final class MessageTextDocuments {
   ) -> MessageTextDocument {
     // A new theme, text size or code font leaves the old one's documents unused.
     if let style, !style.hasSameLook(as: key.style) {
-      entries.removeAll { kept, _ in !kept.style.hasSameLook(as: key.style) }
+      entries.withLock { $0.removeAll { kept, _ in !kept.style.hasSameLook(as: key.style) } }
     }
     style = key.style
-    return entries.value(for: key, make: make)
+    return prepare(for: key, make: make)
+  }
+
+  /// Build outside the lock. If a row and a worker race, both must use the same serial
+  /// for their measurements and drawings.
+  nonisolated func prepare(
+    for key: MessageTextDocumentKey, make: () -> MessageTextDocument
+  ) -> MessageTextDocument {
+    if let existing = cached(key) { return existing }
+    let built = make()
+    return entries.withLock { $0.value(for: key) { built } }
   }
 
   /// The document built for `key`, if one was.
-  func cached(_ key: MessageTextDocumentKey) -> MessageTextDocument? {
-    entries.cached(key)
+  nonisolated func cached(_ key: MessageTextDocumentKey) -> MessageTextDocument? {
+    entries.withLock { $0.cached(key) }
   }
 
   /// Documents kept, for tests.
-  var count: Int { entries.count }
+  var count: Int { entries.withLock { $0.count } }
 }

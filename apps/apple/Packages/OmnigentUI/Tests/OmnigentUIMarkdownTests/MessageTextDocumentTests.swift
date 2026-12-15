@@ -246,7 +246,9 @@
       let copied = text.messageCopyText(in: NSRange(location: start, length: end - start))
       #expect(copied == "item\nsecond")
     }
+  }
 
+  extension MessageTextDocumentTests {
     @Test("Equal text and style build one document, shared")
     func sharedDocuments() {
       let key = MessageTextDocumentKey(
@@ -264,9 +266,21 @@
       #expect(first === second)
       #expect(built == 1)
     }
-  }
 
-  extension MessageTextDocumentTests {
+    @Test("A row keeps the worker's document if it arrives during the row's build")
+    func preparedDuringBuild() {
+      let cache = MessageTextDocuments(limit: 4)
+      let key = MessageTextDocumentKey(
+        text: "Shared", piece: 0, style: MessageTextFixture.style, linked: [])
+      let prepared = MessageTextFixture.document("Shared")
+      let shown = cache.document(for: key) {
+        _ = cache.prepare(for: key) { prepared }
+        return MessageTextFixture.document("Shared")
+      }
+      #expect(shown === prepared)
+      #expect(cache.cached(key) === prepared)
+    }
+
     @Test("The same source can render code in a text run or in a separate control")
     func splitCache() throws {
       let source = "Before\n\n```swift\nlet value = 1\n```\n\nAfter"

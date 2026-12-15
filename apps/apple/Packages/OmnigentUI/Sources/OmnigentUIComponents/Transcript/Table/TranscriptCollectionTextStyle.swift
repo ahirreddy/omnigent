@@ -190,15 +190,11 @@
       let math = Self.typesetMath(run.inlineMath, ramp: palette.style.ramp)
       let links = environment.values?.workspaceFileLinks
       return MessageTextDocuments.shared.document(for: key) {
-        if let prepared = MessageTextRunPrewarm.preparedDocument(for: key) { return prepared }
         var blocks = run.blocks
         if !linked.isEmpty, let links { blocks = blocks.map { $0.linking(with: links) } }
         var builder = MessageTextBuilder(palette: palette)
         builder.typesetMath = math
-        let built = builder.document(blocks)
-        let prewarm = message.role == .answer ? MessageTextRunPrewarm.answers : .prompts
-        prewarm.keep(built, for: key)
-        return built
+        return builder.document(blocks)
       }
     }
 
@@ -217,7 +213,6 @@
     func isBuilt(_ message: TranscriptTableTextMessage) -> Bool {
       guard let key = documentKey(for: message) else { return false }
       return MessageTextDocuments.shared.cached(key) != nil
-        || MessageTextRunPrewarm.preparedDocument(for: key) != nil
     }
 
     /// Whether `message`'s run is laid out for a row `width` wide, here or ahead, with nothing
@@ -225,7 +220,6 @@
     func isLaidOut(_ message: TranscriptTableTextMessage, width: CGFloat) -> Bool {
       guard let key = documentKey(for: message),
         let document = MessageTextDocuments.shared.cached(key)
-          ?? MessageTextRunPrewarm.preparedDocument(for: key)
       else { return false }
       let textWidth = textWidth(of: message, width: width)
       return MessageTextSizes.shared.size(document: document.serial, width: textWidth) != nil

@@ -356,6 +356,8 @@ nonisolated struct BoundedCache<Key: Hashable, Value> {
   }
 }
 
+nonisolated extension BoundedCache: Sendable where Key: Sendable, Value: Sendable {}
+
 /// One view's parse of its text: the same text returns the same blocks without hashing it, a
 /// growing stream parses only its open block (``MarkdownStream``), and settled text comes from
 /// ``MarkdownCache``.
