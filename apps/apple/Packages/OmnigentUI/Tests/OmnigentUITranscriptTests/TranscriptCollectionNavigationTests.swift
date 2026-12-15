@@ -34,6 +34,10 @@
       #expect(first.frame.midX == navigation.bounds.midX)
       let space = CGPoint(x: stepper.frame.midX, y: stepper.frame.minY + earlier.frame.maxY + 1)
       #expect(navigation.hitTest(space, with: nil) == nil)
+      await screen.drag(to: screen.offset + 50)
+      #expect(navigation.hitTest(first.center, with: nil) == nil)
+      await screen.drag(to: screen.offset - 50)
+      #expect(first.isEnabled && !first.isHidden && first.isUserInteractionEnabled)
       let before = screen.offset
       earlier.sendActions(for: .primaryActionTriggered)
       await screen.settle()
@@ -298,7 +302,6 @@
       #expect(try screen.window.element("load-older-messages") is UIButton)
       #expect(indicator.window == nil && !indicator.isAnimating)
       #expect(controller.realizedHost(at: 0) === view)
-
     }
 
     @Test("Scrolling up reveals Jump to first message and two older pages land together")

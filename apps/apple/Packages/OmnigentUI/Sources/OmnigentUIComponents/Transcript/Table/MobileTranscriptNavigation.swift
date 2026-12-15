@@ -53,9 +53,9 @@ import OmnigentPlatform
         stepper.accessibilityIdentifier = "transcript-message-stepper"
         configure(oldest, symbol: "arrow.up")
         oldest.accessibilityIdentifier = "transcript-jump-top"
-        oldest.alpha = 0
+        oldest.layer.opacity = 0
         oldest.isHidden = true
-        oldest.isEnabled = false
+        oldest.isUserInteractionEnabled = false
         oldest.addAction(
           UIAction { [weak self] _ in self?.firstAction() }, for: .primaryActionTriggered)
         addSubview(oldest)
@@ -112,11 +112,11 @@ import OmnigentPlatform
         newest.accessibilityValue =
           pill.hasUnseenOutput ? String(localized: "New output", locale: environment.locale) : ""
         unread.backgroundColor = Theme.running.resolve(in: environment)
-        if oldest.isEnabled != top || stepper.isHidden == steps
+        if oldest.isUserInteractionEnabled != top || stepper.isHidden == steps
           || displayed?.isShown != pill.isShown
         {
           stepper.isHidden = !steps
-          if oldest.isEnabled != top {
+          if oldest.isUserInteractionEnabled != top {
             showTop(top, animated: Theme.Motion.isEnabled && !environment.accessibilityReduceMotion)
           }
           var order = top ? [oldest] : []
@@ -156,16 +156,34 @@ import OmnigentPlatform
       }
 
       private func showTop(_ visible: Bool, animated: Bool) {
-        oldest.isEnabled = visible
+        // Changing a glass button's enabled state rebuilds its appearance on the first scroll.
+        let layer = oldest.layer
+        let start = oldest.isHidden ? 0 : layer.presentation()?.opacity ?? layer.opacity
+        let end: Float = visible ? 1 : 0
+        oldest.isUserInteractionEnabled = visible
+        layer.removeAnimation(forKey: "jumpToTop")
+        // Unhide while transparent so UIKit can defer preparing the glass until display.
         if visible { oldest.isHidden = false }
-        UIView.animate(
-          withDuration: animated ? 0.15 : 0, delay: 0,
-          options: [.beginFromCurrentState, .allowUserInteraction]
-        ) { [oldest] in
-          oldest.alpha = visible ? 1 : 0
-        } completion: { [oldest] _ in
-          oldest.isHidden = !oldest.isEnabled
+        layer.opacity = end
+        guard animated, UIView.areAnimationsEnabled, start != end else {
+          if !visible { oldest.isHidden = true }
+          return
         }
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = start
+        fade.toValue = end
+        fade.duration = Theme.Motion.feedback
+        fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        CATransaction.begin()
+        if !visible {
+          CATransaction.setCompletionBlock { [weak oldest] in
+            MainActor.assumeIsolated {
+              if let oldest, !oldest.isUserInteractionEnabled { oldest.isHidden = true }
+            }
+          }
+        }
+        layer.add(fade, forKey: "jumpToTop")
+        CATransaction.commit()
       }
 
       override func layoutSubviews() {
