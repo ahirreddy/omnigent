@@ -91,9 +91,17 @@
       {
         split = narrow
       }
-      for piece in split.pieces {
-        if split.separatesTable, piece.id != 0 { break }
+      // The primary drawing signals readiness. Finish any prose below a scrolling table first.
+      let pieces = split.separatesTable ? Array(split.pieces.reversed()) : split.pieces
+      for piece in pieces {
         guard case .text(let blocks) = piece.content else { continue }
+        if split.separatesTable, piece.id != 0 {
+          guard draws, piece.inlineMath.isEmpty,
+            blocks.allSatisfy({
+              MessageTextSplit.drawsAsText($0, ramp: style.ramp, separatesControls: true)
+            })
+          else { continue }
+        }
         // The inline math typeset so far, as the row shows it.
         var math: [String: RenderedRichBlock] = [:]
         for tex in piece.inlineMath {

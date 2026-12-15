@@ -12,18 +12,9 @@
       "A table after code scrolls on a phone and rejoins the drawing at full width",
       arguments: [false, true])
     func tableAfterCode(followedByTasks: Bool) async throws {
-      let answer = TranscriptFixture.answer(
-        "code-table",
-        """
-        ```swift
-        let total = 10
-        ```
-
-        | Request | Project | Owner | Priority | State |
-        | --- | --- | --- | --- | --- |
-        | A | Alpha | [Team](https://example.com/team) | 1 | Ready |
-        """ + (followedByTasks ? "\n\n- [ ] Follow up" : ""))
-      let style = textRowStyle()
+      let answer = codeAndWideTable(followedByTasks: followedByTasks)
+      var opened: [String] = []
+      let style = textRowStyle { $0.openURL = { opened.append($0.absoluteString) } }
       style.notePrewarms(width: textRowWidth)
       let row = textRow(answer)
       let message = try #require(style.message(for: row, version: 0))
@@ -52,6 +43,8 @@
         if width == textRowWidth {
           #expect(view.document === body)
           try checkNarrowTable(view, in: window, followedByTasks: followedByTasks)
+          #expect(opened == (followedByTasks ? ["https://example.com/check"] : []))
+          opened.removeAll()
         } else {
           #expect(view.figures == nil)
           #expect(view.document?.text.string.contains("Alpha") == true)
@@ -69,14 +62,22 @@
       #expect(figures.frame.maxY <= view.bounds.height)
       let grid = try #require(window.views(MobileRichTable.self).first)
       #expect(grid.contentSize.width > grid.bounds.width)
-      let tasks = window.views(UITextView.self).filter { $0.text.contains("Follow up") }
-      #expect(tasks.count == (followedByTasks ? 1 : 0))
-      if let task = tasks.first {
-        #expect(task.isSelectable && task.isDescendant(of: figures))
-        #expect(
-          task.convert(task.bounds, to: figures).minY
-            >= grid.convert(grid.bounds, to: figures).maxY)
-      }
+      #expect(!window.views(UITextView.self).contains { $0.text.contains("Follow up") })
+      let tail = window.views(MessageTextRunView.self).filter { $0.isDescendant(of: figures) }
+      #expect(tail.count == (followedByTasks ? 1 : 0))
+      guard let drawing = tail.first else { return }
+      let link = try #require(drawing.raster.links.first)
+      let point = CGPoint(x: link.rect.midX, y: link.rect.midY + drawing.raster.topInset)
+      drawing.tap(at: point)
+      drawing.beginSelecting(at: point)
+      let task = try #require(drawing.live)
+      #expect(task.isSelectable && task.text.contains("Follow up"))
+      #expect(
+        task.convert(task.bounds, to: figures).minY >= grid.convert(grid.bounds, to: figures).maxY)
+      view.didLeaveScreen()
+      #expect(drawing.isReleased && drawing.live == nil)
+      view.show(textRow(codeAndWideTable(followedByTasks: true)), version: 0, width: textRowWidth)
+      #expect(!drawing.isReleased)
     }
 
     @Test(

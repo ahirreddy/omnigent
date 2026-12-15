@@ -9,6 +9,22 @@
   /// The width text row suites lay rows out at: an iPhone's.
   let textRowWidth: CGFloat = 393
 
+  @MainActor
+  func codeAndWideTable(followedByTasks: Bool) -> Row {
+    let tasks = followedByTasks ? "\n\n- [ ] [Follow up](https://example.com/check)" : ""
+    return TranscriptFixture.answer(
+      "code-table",
+      """
+      ```swift
+      let total = 10
+      ```
+
+      | Request | Project | Owner | Priority | State |
+      | --- | --- | --- | --- | --- |
+      | A | Alpha | [Team](https://example.com/team) | 1 | Ready |
+      """ + tasks)
+  }
+
   /// The style text rows draw in, from a chat environment with the TextKit renderer at 2x,
   /// which the test adds to.
   @MainActor

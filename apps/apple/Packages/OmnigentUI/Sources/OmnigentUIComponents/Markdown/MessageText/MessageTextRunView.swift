@@ -93,6 +93,14 @@
       isReleased = true
     }
 
+    func restoreBitmap(document: UInt64) -> Bool {
+      guard isReleased else { return true }
+      let key = MessageTextRasterKey(document: document, width: raster.width, scale: raster.scale)
+      guard let drawing = MessageTextRasters.shared.raster(for: key) else { return false }
+      show(drawing)
+      return true
+    }
+
     override var intrinsicContentSize: CGSize {
       CGSize(width: raster.width, height: raster.size.height)
     }

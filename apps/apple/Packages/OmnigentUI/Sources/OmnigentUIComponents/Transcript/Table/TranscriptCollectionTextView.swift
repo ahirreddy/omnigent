@@ -214,6 +214,7 @@
     /// Off screen, the drawing's bitmap goes; the rasters' cache keeps it under its budget.
     func didLeaveScreen() {
       runView?.releaseBitmap()
+      figures?.trailingRun?.releaseBitmap()
       prose?.endSelecting()
       endFlash()
     }
@@ -221,13 +222,8 @@
     /// Takes the drawing's bitmap back from the rasters' cache.
     /// - Returns: Whether the run shows its drawing again.
     private func takeBitmapBack() -> Bool {
-      guard let runView, let document else { return false }
-      guard runView.isReleased else { return true }
-      let key = MessageTextRasterKey(
-        document: document.serial, width: runView.raster.width, scale: runView.raster.scale)
-      guard let raster = MessageTextRasters.shared.raster(for: key) else { return false }
-      runView.show(raster)
-      return true
+      guard let runView, let document, figures?.restoreBitmap() != false else { return false }
+      return runView.restoreBitmap(document: document.serial)
     }
 
     /// Typesets `math` the shown message doesn't have yet, then shows it again with it; math
@@ -319,13 +315,13 @@
         clearFigures()
         return
       }
-      let view = figures ?? TranscriptCollectionFigures(environment: style.environment)
+      let view = figures ?? TranscriptCollectionFigures(style: style)
       if figures == nil {
         figures = view
         addSubview(view)
         view.sizeChanged = { [weak self] in self?.figuresResized() }
       }
-      view.show(message, version: shown.version, width: width, styleSerial: style.serial)
+      view.show(message, version: shown.version, width: width)
     }
 
     private func figuresResized() {
