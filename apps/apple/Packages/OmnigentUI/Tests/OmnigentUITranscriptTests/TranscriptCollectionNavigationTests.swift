@@ -44,6 +44,25 @@
       #expect(screen.offset > previous + 10)
     }
 
+    @Test("Mounting a measured row preserves its content until the environment changes")
+    func mountMeasuredRow() {
+      let source = TranscriptTableEnvironment()
+      source.values = NativeViewContext()
+      let row = TranscriptCollectionRowEnvironment(source)
+      let events = HostLog()
+      withObservationTracking {
+        _ = row.values
+      } onChange: {
+        MainActor.assumeIsolated { events.add("refresh") }
+      }
+      row.setMounted(true)
+      row.setMounted(false)
+      row.setMounted(true)
+      #expect(events.entries.isEmpty)
+      source.values?.locale = Locale(identifier: "ja")
+      #expect(events.entries == ["refresh"])
+    }
+
     @Test("A cached hosted row refreshes its environment on measurement and scrollback")
     func cachedRowEnvironment() throws {
       let source = TranscriptTableEnvironment()

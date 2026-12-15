@@ -3,14 +3,13 @@
   import Observation
   import UIKit
 
-  /// Parked rows read the full environment without subscribing to updates. A row returning
-  /// to the screen resumes live updates when its cached content next renders.
+  /// Measured rows read a snapshot. On display they subscribe without rebuilding the row.
   @MainActor
   @Observable
   final class TranscriptCollectionRowEnvironment {
     private let source: TranscriptTableEnvironment
     @ObservationIgnored private var isMounted = false
-    @ObservationIgnored private var readWhileMounted = false
+    @ObservationIgnored private var observingVersion: UInt64?
     @ObservationIgnored private var version: UInt64?
 
     init(_ source: TranscriptTableEnvironment) { self.source = source }
@@ -18,14 +17,28 @@
     var values: NativeViewContext? {
       access(keyPath: \.values)
       version = source.version
-      readWhileMounted = isMounted
       return isMounted ? source.values : source.unobservedValues
     }
 
     func setMounted(_ mounted: Bool) {
       guard isMounted != mounted else { return }
       isMounted = mounted
-      if mounted && !readWhileMounted { withMutation(keyPath: \.values) {} }
+      guard mounted, let version else { return }
+      guard version == source.version else {
+        withMutation(keyPath: \.values) {}
+        return
+      }
+      // Bridge the first change after measurement. Subsequent renders read source.values directly.
+      guard observingVersion != version else { return }
+      observingVersion = version
+      withObservationTracking {
+        _ = source.values
+      } onChange: { [weak self] in
+        MainActor.assumeIsolated {
+          guard let self, self.isMounted else { return }
+          self.withMutation(keyPath: \.values) {}
+        }
+      }
     }
 
     func prepare() {
