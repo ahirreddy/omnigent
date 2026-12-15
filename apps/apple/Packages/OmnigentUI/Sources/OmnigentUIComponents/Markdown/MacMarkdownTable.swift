@@ -111,8 +111,12 @@
       private var headerFill = NSColor.clear
       private var border = NSColor.separatorColor
 
-      /// Keep only small grids without controls that may own a selection.
-      var canRecycle: Bool { entries.count <= 200 && subviews.isEmpty }
+      /// During scrolling only links have controls. Keep a small grid until a reader edits it.
+      var canRecycle: Bool {
+        guard entries.count <= 200 else { return false }
+        return subviews.isEmpty
+          || (!deferred.isEmpty && entries.allSatisfy { $0.field?.currentEditor() == nil })
+      }
 
       var naturalWidth: CGFloat {
         MessageTableColumns.totalWidth(for: naturalWidths) + 2 * MessageTextMetrics.large
@@ -130,6 +134,8 @@
       }
 
       func show(_ table: MarkdownTable, style: MessageTextStyle, deferFields: Bool = false) {
+        // Draw the link labels with the other cells instead of attaching a layer for each one.
+        if self.table == nil, deferFields { canDrawSubviewsIntoLayer = true }
         if !deferFields { mountFields() }
         guard self.table != table || self.style != style else { return }
         let restyle = self.style != style
@@ -214,6 +220,7 @@
       }
 
       func mountFields() {
+        if canDrawSubviewsIntoLayer { canDrawSubviewsIntoLayer = false }
         guard !deferred.isEmpty else { return }
         for entry in deferred { entry.mount(in: self) }
         deferred.removeAll(keepingCapacity: true)

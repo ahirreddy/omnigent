@@ -7,8 +7,7 @@
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
-  /// Settled messages in the table transcript drawn as TextKit text in AppKit cells: how they
-  /// size and measure, which rows they take, the answers laid out ahead, and their reuse.
+  /// Measurement, drawing and reuse of AppKit message cells.
   @Suite("Transcript table text cells", .serialized)
   @MainActor
   struct TranscriptTableTextCellTests {
@@ -294,11 +293,12 @@
       #expect(next.grid.contentView.bounds.minX == 0)
     }
 
-    @Test("A measured table can lend its grid to a different row until its fields mount")
-    func recycledTable() throws {
+    @Test("Reuse measured grids until their editors mount", arguments: [false, true])
+    func recycledTable(linked: Bool) throws {
       let style = textStyle()
       let cell = TranscriptTableTextCell(style: style)
-      let source = "| Name | Value |\n| --- | --- |\n| Before | 1 |"
+      let name = linked ? "[Before](https://example.com/Before)" : "Before"
+      let source = "| Name | Value |\n| --- | --- |\n| \(name) | 1 |"
       cell.show(row(TranscriptFixture.answer("first", source)), version: 0, width: 340)
       let grid = try #require(cell.runs.first?.view as? TranscriptTableGridView)
       cell.releaseContent()

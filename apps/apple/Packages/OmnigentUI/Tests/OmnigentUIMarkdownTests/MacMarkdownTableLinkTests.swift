@@ -10,6 +10,39 @@
   @Suite("Linked Mac table cells")
   @MainActor
   struct MacMarkdownTableLinkTests {
+    @Test("A reused scrolling table opens the new link before other fields mount")
+    func scrollingLink() throws {
+      let first = try #require(URL(string: "https://example.com/first"))
+      let second = try #require(URL(string: "https://example.com/second"))
+      let cells = MacMarkdownTable.Cells()
+      var opened: [URL] = []
+      cells.openURL = { opened.append($0) }
+      func show(_ url: URL) {
+        var caption = AttributedString("Read guide")
+        caption.link = url
+        let table = MarkdownTable(header: ["Reference"], rows: [[caption]], alignments: [.leading])
+        cells.show(table, style: MessageTextFixture.style, deferFields: true)
+      }
+      show(first)
+      let field = try #require(cells.subviews.first as? NSTextField)
+      func link() throws -> any NSAccessibilityProtocol {
+        try #require(field.cell?.accessibilityChildren()?.first as? any NSAccessibilityProtocol)
+      }
+      let original = try link()
+      #expect(cells.canRecycle)
+      show(second)
+      let window = OffscreenWindow(cells, width: cells.frame.width, height: cells.frame.height)
+      defer { window.close() }
+      #expect(!original.accessibilityPerformPress())
+      let rect = window.host.convert(
+        window.window.convertFromScreen(try link().accessibilityFrame()), from: nil)
+      try window.click(CGPoint(x: rect.midX, y: rect.midY))
+      #expect(opened == [second])
+      #expect(cells.subviews.count == 1)
+      cells.mountFields()
+      #expect(!cells.canRecycle)
+    }
+
     @Test("A number drawn during a scroll stays in place and can be selected on the first click")
     func scrollingNumber() throws {
       let table = MarkdownTable(
