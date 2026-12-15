@@ -90,12 +90,14 @@ import OmnigentPlatform
 
       private func showFirst(_ top: Bool, loading: Bool, environment: NativeViewContext) {
         let locale = environment.locale
-        if top, topButton == nil {
+        // Prepare the glass bezel before the first scroll through a multi-message chat.
+        if topButton == nil, top || (step != nil && !environment.isTabContentHidden) {
           let button = makeButton(
             "transcript-jump-top", symbol: "arrow.up", action: #selector(goFirst))
           button.imagePosition = .imageOnly
           button.symbolConfiguration = .init(pointSize: NSFont.systemFontSize, weight: .semibold)
           button.alphaValue = 0
+          button.cell?.setAccessibilityElement(top)
           topButton = button
         }
         if let button = topButton {

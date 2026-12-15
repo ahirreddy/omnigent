@@ -195,10 +195,16 @@
       let window = driver.screen
       defer { window.close() }
       let scrollView = try #require(driver.scrollView)
+      let button = try #require(
+        window.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "transcript-jump-top"
+        })
+      #expect(button.isHidden)
       window.liveScroll(scrollView, began: true)
       for _ in 1...6 { driver.move(to: driver.offset - 20) }
       window.liveScroll(scrollView, began: false)
       try await letTasksRun(window)
+      #expect(!button.isHidden && button.isEnabled)
       try window.click(CGPoint(x: Self.width / 2, y: 22))
       #expect(await window.waitUntil { driver.offset <= controller.minimumOffset + 1 })
     }
