@@ -48,12 +48,17 @@ nonisolated enum SidebarFamilies {
     _ sessions: [SessionSummary], createdAt: (SessionSummary) -> Int64
   ) -> [SessionSummary] {
     let families = groups(sessions, createdAt: createdAt)
-    var listed = Set<String>()
+    var listed = Set<String>(minimumCapacity: sessions.count)
     var result: [SessionSummary] = []
-    for session in sessions where !listed.contains(session.id) {
-      let members = session.family.flatMap { families[$0.id] } ?? [session]
-      for member in members where listed.insert(member.id).inserted {
-        result.append(member)
+    result.reserveCapacity(sessions.count)
+    for session in sessions {
+      if let family = session.family, let members = families[family.id] {
+        guard !listed.contains(session.id) else { continue }
+        for member in members where listed.insert(member.id).inserted {
+          result.append(member)
+        }
+      } else if listed.insert(session.id).inserted {
+        result.append(session)
       }
     }
     return result
@@ -92,14 +97,30 @@ nonisolated enum SidebarFamilies {
     }
   }
 
+  /// Share the snapshot's storage. Only the first position of each session needs indexing.
+  struct LoadedSessions {
+    private let sessions: [SessionSummary]
+    private let positions: [String: Int]
+
+    init(_ sessions: [SessionSummary]) {
+      self.sessions = sessions
+      positions = Dictionary(
+        sessions.indices.lazy.map { (sessions[$0].id, $0) },
+        uniquingKeysWith: { first, _ in first })
+    }
+
+    subscript(id: String) -> SessionSummary? {
+      positions[id].map { sessions[$0] }
+    }
+  }
+
   /// One lookup for all the project folders drawn from the same list snapshot.
   struct Index {
-    let loaded: [String: SessionSummary]
+    let loaded: LoadedSessions
     let pinnedIDs: Set<String>
 
     init(_ sessions: [SessionSummary]) {
-      let loaded = Dictionary(
-        sessions.lazy.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+      let loaded = LoadedSessions(sessions)
       self.loaded = loaded
       pinnedIDs = Set(sessions.lazy.filter { isShownPinned($0, loaded: loaded) }.map(\.id))
     }
@@ -113,7 +134,7 @@ nonisolated enum SidebarFamilies {
   }
 
   private static func isShownPinned(
-    _ session: SessionSummary, loaded: [String: SessionSummary]
+    _ session: SessionSummary, loaded: LoadedSessions
   ) -> Bool {
     guard session.isNestedMember else { return session.isPinned }
     let representative = session.nestedUnder.flatMap { loaded[$0] }

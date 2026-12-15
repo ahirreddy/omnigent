@@ -28,7 +28,9 @@
 
     override init(frame: NSRect) {
       super.init(frame: frame)
-      mount(face)
+      // Give the table the shorter height back when a live goal or metadata line disappears.
+      setContentHuggingPriority(.defaultHigh, for: .vertical)
+      addSubview(face)
       face.willReadActions = { [weak self] in self?.bindIfNeeded() }
       face.selectSession = { [weak self] in
         guard let self, current != nil, environment.isEnabled, let table, table.isEnabled else {
@@ -83,7 +85,9 @@
       guard let source, let row = current else { return }
       face.projectBox = source.box
       face.hasNestTarget = source.drag.joinsNest
+      let previousHeight = face.intrinsicContentSize.height
       face.show(row, in: environment)
+      if previousHeight != face.intrinsicContentSize.height { invalidateIntrinsicContentSize() }
       updateFaceInteraction()
     }
 
@@ -91,15 +95,11 @@
       if let current { face.updateAge(current) }
     }
 
-    private func mount(_ child: NSView) {
-      child.translatesAutoresizingMaskIntoConstraints = false
-      addSubview(child)
-      NSLayoutConstraint.activate([
-        child.leadingAnchor.constraint(equalTo: leadingAnchor),
-        child.trailingAnchor.constraint(equalTo: trailingAnchor),
-        child.topAnchor.constraint(equalTo: topAnchor),
-        child.bottomAnchor.constraint(equalTo: bottomAnchor),
-      ])
+    override var intrinsicContentSize: NSSize { face.intrinsicContentSize }
+
+    override func layout() {
+      super.layout()
+      if face.frame != bounds { face.frame = bounds }
     }
 
     override func updateTrackingAreas() {

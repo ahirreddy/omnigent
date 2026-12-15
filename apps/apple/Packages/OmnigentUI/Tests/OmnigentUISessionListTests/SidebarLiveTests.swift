@@ -96,17 +96,29 @@ struct SidebarArrangementTests {
 
     @Test("Sidebar goals follow the reporting session and disappear on an explicit clear")
     func goalBySession() async throws {
-      let spy = SidebarSpy(Self.state)
+      var state = Self.state
+      state.display.details.insert(.repo)
+      let spy = SidebarSpy(state)
       let source = SidebarLiveSource()
       let beta = try #require(Self.state.list.sessions.first)
       source.rows[beta.id] = SidebarRowContent(session: beta)
+      source.rows[beta.id]?.info.repo = "Example"
       let screen = sidebar(spy, source)
       defer { screen.close() }
+      await screen.settleTasks()
+      let cell = try #require(
+        screen.allViews.compactMap { $0 as? MacSidebarSessionCell }.first {
+          $0.face.accessibilityIdentifier() == "session-row-\(beta.id)"
+        })
+      let originalHeight = cell.bounds.height
       let objective = "Rebuild the index"
       let active = ComposerGoal(objective: objective, status: "active")
       source.rows[beta.id]?.info.goal = active
       await screen.settleTasks()
       #expect(try screen.shownText().contains("Active · Rebuild the index"))
+      #expect(cell.face.frame == cell.bounds)
+      #expect(cell.bounds.height > originalHeight)
+      #expect(cell.face.labels.frame.height <= cell.bounds.height)
       let info = try #require(source.rows[beta.id]?.info)
       #expect(SessionRowTooltip.text(beta, info: info, now: .now).contains(active.detail))
 
@@ -115,6 +127,8 @@ struct SidebarArrangementTests {
       #expect(try screen.shownText().contains("Complete · Rebuild the index"))
       source.rows[beta.id]?.info.goal = nil
       await screen.settleTasks()
+      #expect(cell.bounds.height == originalHeight)
+      #expect(cell.face.frame == cell.bounds)
       #expect(try !screen.shownText().contains { $0.contains(objective) })
       #expect(try screen.shownText().contains("Gamma"))
     }

@@ -36,7 +36,10 @@ nonisolated enum SidebarSections {
   ) -> [Section] {
     let pinnedIDs = index?.pinnedIDs ?? SidebarFamilies.pinnedIDs(state.list.sessions)
     let pinned = pinned(state, pinnedIDs: pinnedIDs)
-    let rest = sorted(state.list.sessions.filter { !pinnedIDs.contains($0.id) }, state: state)
+    let unpinned =
+      pinnedIDs.isEmpty
+      ? state.list.sessions : state.list.sessions.filter { !pinnedIDs.contains($0.id) }
+    let rest = sorted(unpinned, state: state)
     guard state.display.groupBy != .default else {
       return defaultSections(pinned: pinned, rest: rest, state: state)
     }
@@ -83,6 +86,7 @@ nonisolated enum SidebarSections {
   private static func pinned(_ state: SidebarViewState, pinnedIDs: Set<String>)
     -> [SessionSummary]
   {
+    guard !pinnedIDs.isEmpty else { return [] }
     let sessions = state.list.sessions.filter { pinnedIDs.contains($0.id) }
     return families(order(sessions, by: state.sort(of: .pinned), state: state), state: state)
   }
@@ -126,11 +130,14 @@ nonisolated enum SidebarSections {
     pinned: [SessionSummary], rest sessions: [SessionSummary], state: SidebarViewState
   ) -> [Section] {
     let inProject = Set(state.projects.flatMap(\.sessionIds))
-    let shared = sessions.filter {
-      !inProject.contains($0.id) && state.rowInfo[$0.id]?.isShared == true
-    }
-    let rest = sessions.filter {
-      !inProject.contains($0.id) && state.rowInfo[$0.id]?.isShared != true
+    var shared: [SessionSummary] = []
+    var rest: [SessionSummary] = []
+    for session in sessions where !inProject.contains(session.id) {
+      if state.rowInfo[session.id]?.isShared == true {
+        shared.append(session)
+      } else {
+        rest.append(session)
+      }
     }
     var result: [Section] = []
     if !pinned.isEmpty { result.append(Section(title: "Pinned", sessions: pinned, isPinned: true)) }

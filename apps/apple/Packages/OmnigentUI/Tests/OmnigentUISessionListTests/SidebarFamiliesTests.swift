@@ -41,6 +41,10 @@ struct SidebarFamiliesTests {
       ids(SidebarFamilies.ordered(soloFirst, createdAt: createdAt)) == [
         "solo", "coord", "impl", "review",
       ])
+    let overlap = soloFirst + [FamilyFixture.solo, FamilyFixture.review]
+    #expect(
+      SidebarFamilies.ordered(overlap, createdAt: createdAt)
+        == SidebarFamilies.ordered(soloFirst, createdAt: createdAt))
   }
 
   @Test("A collapsed family shows its head alone, within a page too")
