@@ -1,7 +1,6 @@
-#if os(iOS)
+#if os(macOS) || os(iOS)
   import OmnigentPlatform
   import Observation
-  import UIKit
 
   /// Measured rows read a snapshot. On display they subscribe without rebuilding the row.
   @MainActor
@@ -47,6 +46,11 @@
       withMutation(keyPath: \.values) {}
     }
   }
+
+#endif
+
+#if os(iOS)
+  import UIKit
 
   @MainActor
   protocol TranscriptCollectionRowView: AnyObject {

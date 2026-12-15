@@ -31,6 +31,43 @@
 
   @MainActor
   extension TranscriptTableTextCellTests {
+    @Test("An offscreen composite answer waits for display before refreshing its environment")
+    func parkedAnswerEnvironment() async throws {
+      let environment = textCellEnvironment()
+      let cell = TranscriptTableFittedCell(environment: environment)
+      let message = Row(id: "earlier", role: .assistant, text: "Earlier answer")
+      cell.show(textCellRow(message), version: 1, width: textCellWidth)
+      let slot = try #require(cell.subviews.first as? TranscriptPieceSlot)
+      let column = try #require(slot.content as? TranscriptRowColumn)
+      let original = try #require(column.content)
+      let root = NativeSlot(frame: .zero)
+      let screen = OffscreenWindow(root, width: textCellWidth, height: 240)
+      defer { screen.close() }
+      #expect(cell.idealHeight > 0)
+
+      environment.values?.isDark = true
+      await screen.settleTasks()
+      #expect(column.content === original)
+      root.content = cell
+      #expect(await screen.waitUntil { column.context.isDark })
+      #expect(column.content !== original)
+
+      environment.values?.isDark = false
+      #expect(await screen.waitUntil { !column.context.isDark })
+      root.content = nil
+      environment.values?.isDark = true
+      await screen.settleTasks()
+      let parked = try #require(column.content)
+      environment.values?.isDark = false
+      await screen.settleTasks()
+      #expect(column.content === parked)
+      root.content = cell
+      #expect(await screen.waitUntil { !column.context.isDark })
+    }
+  }
+
+  @MainActor
+  extension TranscriptTableTextCellTests {
     @Test("Streaming formats a closed paragraph once and rebuilds it after a rewrite")
     func streamingFormattedPrefix() throws {
       let palette = MessageTextPalette(

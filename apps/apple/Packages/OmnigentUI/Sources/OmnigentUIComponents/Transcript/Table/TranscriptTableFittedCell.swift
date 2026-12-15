@@ -7,12 +7,13 @@
     private(set) var kind: TranscriptTableCellKind?
     var idealSizeChanged: ((any TranscriptTableCell) -> Void)?
     private let contents = TranscriptPieceSlot(frame: .zero)
-    private let environment: TranscriptTableEnvironment
+    private let environment: TranscriptCollectionRowEnvironment
     private var measured: CGFloat?
 
     init(environment: TranscriptTableEnvironment) {
-      self.environment = environment
+      self.environment = TranscriptCollectionRowEnvironment(environment)
       super.init(frame: .zero)
+      attachmentDidChange = { [environment = self.environment] in environment.setMounted($0) }
       addSubview(contents)
       contents.sizeChanged = { [weak self] in
         guard let self, let previous = self.measured else { return }
@@ -24,6 +25,7 @@
     }
 
     func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
+      environment.prepare()
       let next = TranscriptTableShown(id: row.id, version: version, width: width)
       guard next != shown else { return }
       let reuse = shown?.id == row.id

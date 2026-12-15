@@ -11,28 +11,27 @@
   @MainActor
   @Observable
   final class TranscriptTableEnvironment {
-    #if os(iOS)
-      @ObservationIgnored private(set) var unobservedValues: NativeViewContext?
-      @ObservationIgnored private(set) var version: UInt64 = 0
+    @ObservationIgnored private(set) var unobservedValues: NativeViewContext?
+    @ObservationIgnored private(set) var version: UInt64 = 0
 
-      var values: NativeViewContext? {
-        get {
-          access(keyPath: \.values)
-          return unobservedValues
-        }
-        set {
-          withMutation(keyPath: \.values) {
-            unobservedValues = newValue
-            version &+= 1
-          }
+    var values: NativeViewContext? {
+      get {
+        access(keyPath: \.values)
+        return unobservedValues
+      }
+      set {
+        withMutation(keyPath: \.values) {
+          unobservedValues = newValue
+          version &+= 1
         }
       }
-    #else
+    }
+
+    #if os(macOS)
       var toolCodeWraps = true
       @ObservationIgnored var saveToolCodeWrap: (Bool) -> Void = { value in
         UserDefaults.standard.set(value, forKey: codeBlockWordWrapKey)
       }
-      var values: NativeViewContext?
     #endif
   }
 
