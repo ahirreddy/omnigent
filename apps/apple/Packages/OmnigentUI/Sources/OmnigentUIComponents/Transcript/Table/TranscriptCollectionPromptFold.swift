@@ -29,10 +29,16 @@ import OmnigentPlatform
     enum MessageContent {
       case single(TranscriptTableTextMessage)
       indirect case foldable(preview: TranscriptTableTextMessage, full: TranscriptTableTextMessage)
+      indirect case adaptiveTable(
+        inline: TranscriptTableTextMessage, scrolling: TranscriptTableTextMessage, minimum: CGFloat)
 
-      func selected(in disclosures: TranscriptDisclosures) -> TranscriptTableTextMessage {
+      func selected(in disclosures: TranscriptDisclosures, columnWidth: CGFloat)
+        -> TranscriptTableTextMessage
+      {
         switch self {
         case .single(let message): message
+        case .adaptiveTable(let inline, let scrolling, let minimum):
+          minimum > columnWidth + 0.5 ? scrolling : inline
         case .foldable(let preview, let full):
           disclosures.madeChoice(preview.row.id) == true ? full : preview
         }

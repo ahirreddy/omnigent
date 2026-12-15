@@ -282,6 +282,10 @@ nonisolated struct MessageTableColumns {
   }
 
   static func widths(of rows: [[NSAttributedString]]) -> [CGFloat] {
+    naturalWidths(of: rows).map { min($0, maximum) }
+  }
+
+  private static func naturalWidths(of rows: [[NSAttributedString]]) -> [CGFloat] {
     var widths: [CGFloat] = []
     for row in rows {
       for (column, cell) in row.enumerated() {
@@ -293,12 +297,13 @@ nonisolated struct MessageTableColumns {
         }
       }
     }
-    return widths.map { min($0, maximum) }
+    return widths
   }
 
-  /// Whether `table` draws as text: no cell wraps and the whole fits ``widest``. Measured with
-  /// the plain text in the body font.
-  static func fits(_ table: MarkdownTable, ramp: TypeRamp) -> Bool {
+  /// Report the width including padding only when the entire table can draw as text.
+  static func fits(
+    _ table: MarkdownTable, ramp: TypeRamp, reportWidth: (CGFloat) -> Void = { _ in }
+  ) -> Bool {
     let regular = PlatformFont.systemFont(ofSize: ramp.body, weight: ramp.weight(.regular))
     let bold = PlatformFont.systemFont(ofSize: ramp.body, weight: ramp.weight(.semibold))
     func plain(_ cell: AttributedString, _ font: PlatformFont) -> NSAttributedString {
@@ -307,8 +312,10 @@ nonisolated struct MessageTableColumns {
     let rows =
       [table.header.map { plain($0, bold) }]
       + table.rows.map { $0.map { plain($0, regular) } }
-    let natural = rows.flatMap { $0.map { $0.size().width } }
-    guard natural.allSatisfy({ $0 <= maximum }) else { return false }
-    return totalWidth(for: widths(of: rows)) <= widest
+    let widths = naturalWidths(of: rows)
+    let width = totalWidth(for: widths)
+    guard width <= widest, widths.allSatisfy({ $0 <= maximum }) else { return false }
+    reportWidth(width + 2 * cellInset)
+    return true
   }
 }

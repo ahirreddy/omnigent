@@ -8,6 +8,9 @@
 nonisolated struct MessageTextSplit {
   var pieces: [MessageTextPiece]
   let separatesControls: Bool
+  /// The first top-level table after a run of text. A narrower column can scroll it separately.
+  let inlineTable: (index: Int, width: CGFloat)?
+  private(set) var separatesTable = false
   /// The workspace paths the message cites.
   var cited: [CitedPath]
 
@@ -17,6 +20,7 @@ nonisolated struct MessageTextSplit {
     var pieces: [MessageTextPiece] = []
     var run: [MarkdownBlock] = []
     var runGap: CGFloat = 0
+    var inlineTable: (index: Int, width: CGFloat)?
     func flush() {
       guard !run.isEmpty else { return }
       pieces.append(
@@ -27,7 +31,10 @@ nonisolated struct MessageTextSplit {
     }
     for (index, block) in blocks.enumerated() {
       let gap = ramp.spacing(above: block, after: index > 0 ? blocks[index - 1] : nil)
-      if Self.drawsAsText(block, ramp: ramp, separatesControls: separatesControls) {
+      let inline = Self.drawsAsText(block, ramp: ramp, separatesControls: separatesControls) {
+        if index > 0, inlineTable == nil { inlineTable = (index, $0) }
+      }
+      if inline {
         if run.isEmpty { runGap = gap }
         run.append(block)
       } else {
@@ -37,14 +44,45 @@ nonisolated struct MessageTextSplit {
     }
     flush()
     self.pieces = pieces
+    self.inlineTable = pieces.count == 1 ? inlineTable : nil
     self.separatesControls = separatesControls
     cited = MarkdownBlock.citedPaths(in: blocks)
   }
 
+  #if os(iOS)
+    /// Retain the drawing before a scrolling table. The native stack lays out the rest.
+    func separatingTable(ramp: TypeRamp) -> Self? {
+      guard let index = inlineTable?.index, let first = pieces.first,
+        case .text(let blocks) = first.content, !separatesTable,
+        blocks.indices.contains(index), case .table = blocks[index]
+      else { return nil }
+      let prefix = Array(blocks.prefix(index))
+      let table = blocks[index]
+      let gap = ramp.spacing(above: table, after: prefix.last)
+      var result = self
+      result.separatesTable = true
+      result.pieces = [
+        MessageTextPiece(
+          id: first.id, gapAbove: first.gapAbove, content: .text(prefix),
+          inlineMath: MarkdownBlock.inlineMath(in: prefix)),
+        MessageTextPiece(id: first.id + 1, gapAbove: gap, content: .block(table)),
+      ]
+      let suffix = Array(blocks.dropFirst(index + 1))
+      if let next = suffix.first {
+        result.pieces.append(
+          MessageTextPiece(
+            id: first.id + 2, gapAbove: ramp.spacing(above: next, after: table),
+            content: .text(suffix), inlineMath: MarkdownBlock.inlineMath(in: suffix)))
+      }
+      return result
+    }
+  #endif
+
   /// Whether `block` draws as text. A list or quote holding a block that can't stays whole,
   /// drawn as ``MarkdownView`` draws it.
   static func drawsAsText(
-    _ block: MarkdownBlock, ramp: TypeRamp, separatesControls: Bool = false
+    _ block: MarkdownBlock, ramp: TypeRamp, separatesControls: Bool = false,
+    tableWidth: (CGFloat) -> Void = { _ in }
   ) -> Bool {
     switch block {
     case .paragraph, .heading, .rule, .html: true
@@ -60,7 +98,8 @@ nonisolated struct MessageTextSplit {
       // The grid keeps the same selectable cells and scroll position when a table gains focus.
       case .table: false
     #else
-      case .table(let table): !separatesControls && MessageTableColumns.fits(table, ramp: ramp)
+      case .table(let table):
+        !separatesControls && MessageTableColumns.fits(table, ramp: ramp, reportWidth: tableWidth)
     #endif
     case .image, .math, .videos: false
     }

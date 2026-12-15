@@ -230,6 +230,8 @@ nonisolated struct MessageTextDocumentKey: Hashable, Sendable {
   var math: [String] = []
   /// A standalone text piece can exclude code or a table drawn inline in the transcript.
   var separatesControls = false
+  /// A narrow answer can keep code inline and move its table to a scrolling grid.
+  var separatesTable = false
 }
 
 /// Which piece of which message a text view shows.

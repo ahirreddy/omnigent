@@ -6,22 +6,26 @@
     /// The action bar needs live layout, but the drawing above it can be prepared ahead.
     var canPrewarmDrawing: Bool {
       !usesProseEditor && row.awaitingAgentSince == nil && messageStatus == nil
-        && (entries.count == 1 || messageAccessory != nil) && collectionImage == nil
+        && (entries.count == 1 || messageAccessory != nil || hasTrailingFigures)
+        && collectionImage == nil
     }
 
-    var usesDrawingHeight: Bool { !decoration.showsActions && canPrewarmDrawing }
+    var usesDrawingHeight: Bool {
+      !decoration.showsActions && canPrewarmDrawing && !hasTrailingFigures
+    }
 
     /// Prose followed by figures. Other arrangements keep their full Markdown renderer.
     var hasTrailingFigures: Bool {
       guard role == .answer, !row.isStreaming,
         entries.count > 1, case .piece(let first) = entries[0], case .text = first.content
       else { return false }
+      if split.separatesTable { return true }
       return entries.dropFirst().allSatisfy { entry in
         guard case .piece(let piece) = entry, case .block(let block) = piece.content else {
           return false
         }
         switch block {
-        case .math: return true
+        case .math, .table: return true
         case .code(let language, _): return CodeHighlighting.fenceName(language) == "mermaid"
         default: return false
         }
@@ -82,8 +86,13 @@
       let context = environment.values ?? NativeViewContext()
       let stack = NativeStack()
       for piece in pieces {
-        guard case .block(let block) = piece.content else { continue }
-        let view = MarkdownBlockView(block: block).makeView(in: context)
+        let view: NativeView
+        switch piece.content {
+        case .block(let block):
+          view = MarkdownBlockView(block: block).makeView(in: context)
+        case .text(let blocks):
+          view = MarkdownBlocksView(blocks: blocks).makeView(in: context)
+        }
         stack.append(NativeStack(insets: ContentInsets(top: piece.gapAbove), views: [view]))
       }
       return stack

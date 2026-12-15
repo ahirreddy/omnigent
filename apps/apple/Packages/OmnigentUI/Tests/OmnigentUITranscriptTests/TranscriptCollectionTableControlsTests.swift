@@ -9,6 +9,78 @@
 
   extension TranscriptCollectionTextInputTests {
     @Test(
+      "A table after code scrolls on a phone and rejoins the drawing at full width",
+      arguments: [false, true])
+    func tableAfterCode(followedByTasks: Bool) async throws {
+      let answer = TranscriptFixture.answer(
+        "code-table",
+        """
+        ```swift
+        let total = 10
+        ```
+
+        | Request | Project | Owner | Priority | State |
+        | --- | --- | --- | --- | --- |
+        | A | Alpha | [Team](https://example.com/team) | 1 | Ready |
+        """ + (followedByTasks ? "\n\n- [ ] Follow up" : ""))
+      let style = textRowStyle()
+      style.notePrewarms(width: textRowWidth)
+      let row = textRow(answer)
+      let message = try #require(style.message(for: row, version: 0))
+      #expect(message.canPrewarmDrawing && !message.usesDrawingHeight)
+      let key = try #require(style.documentKey(for: message))
+      let column = style.metrics(width: textRowWidth).columnWidth
+      MessageTextRunPrewarm.answers.prioritize([answer.text], at: [0])
+      for _ in 0..<200 {
+        if let ready = MessageTextDocuments.shared.cached(key),
+          style.keptRaster(for: ready, width: column) != nil
+        {
+          break
+        }
+        try await Task.sleep(for: .milliseconds(10))
+      }
+      let (view, window) = try shownTextRow(answer, style: style)
+      defer { window.close() }
+      #expect(style.drawnNow == 0)
+      let body = try #require(view.document)
+      #expect(body.text.string.contains("total") && !body.text.string.contains("Alpha"))
+      for width: CGFloat in [textRowWidth, 980, textRowWidth] {
+        style.notePrewarms(width: width)
+        view.show(row, version: 0, width: width)
+        view.frame.size = CGSize(width: width, height: view.idealHeight(at: width))
+        view.layoutIfNeeded()
+        #expect(window.views(MessageTextTableControls.self).count == 1)
+        if width == textRowWidth {
+          #expect(view.document === body)
+          try checkNarrowTable(view, in: window, followedByTasks: followedByTasks)
+        } else {
+          #expect(view.figures == nil)
+          #expect(view.document?.text.string.contains("Alpha") == true)
+          #expect(view.document?.text.string.contains("Follow up") == followedByTasks)
+        }
+      }
+    }
+
+    private func checkNarrowTable(
+      _ view: TranscriptCollectionTextView, in window: InProcessWindow, followedByTasks: Bool
+    ) throws {
+      let figures = try #require(view.figures)
+      let run = try #require(view.runView)
+      #expect(figures.frame.minY >= run.frame.maxY && figures.frame.height > 0)
+      #expect(figures.frame.maxY <= view.bounds.height)
+      let grid = try #require(window.views(MobileRichTable.self).first)
+      #expect(grid.contentSize.width > grid.bounds.width)
+      let tasks = window.views(UITextView.self).filter { $0.text.contains("Follow up") }
+      #expect(tasks.count == (followedByTasks ? 1 : 0))
+      if let task = tasks.first {
+        #expect(task.isSelectable && task.isDescendant(of: figures))
+        #expect(
+          task.convert(task.bounds, to: figures).minY
+            >= grid.convert(grid.bounds, to: figures).maxY)
+      }
+    }
+
+    @Test(
       "Sideways blocks prewarm their size without evicting visible drawings",
       arguments: [
         ("| Name | Description |\n| --- | --- |\n| Item | A long description |", true),

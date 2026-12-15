@@ -43,6 +43,7 @@
     var redraws = MessageTextRunRedraws.shared
     /// Renderer choice for each row and content version. Native blocks have no text content.
     private var messages: [String: (version: Int, content: MessageContent?)] = [:]
+    private var answerColumnWidth: CGFloat = .infinity
 
     var cliMessages = BoundedCache<TranscriptCollectionCLIStyle.Version, TranscriptTableCLIText?>(
       limit: 256)
@@ -144,7 +145,7 @@
     func message(for row: TranscriptTableRow, version: Int) -> TranscriptTableTextMessage? {
       guard isEnabled else { return nil }
       if let known = messages[row.id], known.version == version {
-        return known.content?.selected(in: disclosures)
+        return known.content?.selected(in: disclosures, columnWidth: answerColumnWidth)
       }
       let made =
         streaming.message(for: row, ramp: ramp, serial: serial)
@@ -154,11 +155,20 @@
         if message.promptFold != nil { return foldablePrompt(message, row: row) }
         if message.collectionImage != nil { return .single(message) }
         if message.row.isStreaming { return message.supportsProseEditor ? .single(message) : nil }
+        if message.role == .answer, message.entries.count == 1,
+          let minimum = message.split.inlineTable?.width,
+          let split = message.split.separatingTable(ramp: ramp)
+        {
+          let scrolling = TranscriptTableTextMessage(
+            role: .answer, row: message.row, decoration: message.decoration,
+            markdown: message.markdown, split: split, entries: split.pieces.map { .piece($0) })
+          return .adaptiveTable(inline: message, scrolling: scrolling, minimum: minimum)
+        }
         return Self.draws(message) || message.messageAccessory != nil || message.hasTrailingFigures
           ? .single(message) : nil
       }
       messages[row.id] = (version, content)
-      return content?.selected(in: disclosures)
+      return content?.selected(in: disclosures, columnWidth: answerColumnWidth)
     }
 
     /// Keep an oversized table or drawing in a block view until the style changes.
@@ -206,7 +216,7 @@
       let math = Self.typesetMath(run.inlineMath, ramp: style.ramp)
       return MessageTextDocumentKey(
         text: message.markdown, piece: run.id, style: style, linked: linked,
-        math: math.keys.sorted())
+        math: math.keys.sorted(), separatesTable: message.split.separatesTable)
     }
 
     /// Whether `message`'s document is built, here or by a prewarm, with nothing built now.
@@ -376,10 +386,11 @@
     func notePrewarms(width: CGFloat) {
       guard isEnabled, let palette, let rasterStyle, scale > 0, width > 0 else { return }
       let metrics = metrics(width: width)
+      answerColumnWidth = metrics.columnWidth
       MessageTextRunPrewarm.answers.note(
         MessageTextRunPrewarm.Context(
           palette: palette, width: metrics.columnWidth, scale: scale, raster: rasterStyle,
-          wrapsCode: wrapsCode))
+          wrapsCode: wrapsCode, separatesWideTables: true))
       MessageTextRunPrewarm.prompts.note(
         MessageTextRunPrewarm.Context(
           palette: palette, width: metrics.promptWidth(layoutWidth), scale: scale,

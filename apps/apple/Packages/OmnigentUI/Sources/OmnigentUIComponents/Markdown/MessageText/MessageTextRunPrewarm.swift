@@ -24,6 +24,7 @@
       var scale: CGFloat
       var raster: MessageTextRasterStyle
       var wrapsCode = true
+      var separatesWideTables = false
     }
 
     /// What it builds, shared with the queue's workers.
@@ -54,6 +55,7 @@
         current.width == context.width && current.scale == context.scale
           && current.palette.style == context.palette.style
           && current.wrapsCode == context.wrapsCode
+          && current.separatesWideTables == context.separatesWideTables
       }
     }
 
@@ -81,10 +83,16 @@
 
     private static func prepare(_ text: String, draws: Bool, context: Context, store: Store) {
       let style = context.palette.style
-      let split = MessageTextSplit(MarkdownCache.shared.blocks(for: text), ramp: style.ramp)
+      var split = MessageTextSplit(MarkdownCache.shared.blocks(for: text), ramp: style.ramp)
       // Linked paths depend on the main actor's folder listings; those messages build there.
       guard split.cited.isEmpty else { return }
+      if context.separatesWideTables, let minimum = split.inlineTable?.width,
+        minimum > context.width + 0.5, let narrow = split.separatingTable(ramp: style.ramp)
+      {
+        split = narrow
+      }
       for piece in split.pieces {
+        if split.separatesTable, piece.id != 0 { break }
         guard case .text(let blocks) = piece.content else { continue }
         // The inline math typeset so far, as the row shows it.
         var math: [String: RenderedRichBlock] = [:]
@@ -94,7 +102,8 @@
           math[tex] = MessageTextTypesetMath.shared.image(for: request)
         }
         let key = MessageTextDocumentKey(
-          text: text, piece: piece.id, style: style, linked: [], math: math.keys.sorted())
+          text: text, piece: piece.id, style: style, linked: [], math: math.keys.sorted(),
+          separatesTable: split.separatesTable)
         let document = store.documents.prepare(for: key) {
           var builder = MessageTextBuilder(palette: context.palette)
           builder.typesetMath = math
