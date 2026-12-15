@@ -309,12 +309,15 @@
       content.metadata = .init(text: "Work · main", symbol: "folder")
       view.show(content)
       #expect(view.drawnText == "Review\nActive · Ship\nWork · main")
-      #expect(view.idealSize.height > single.height)
+      #expect(view.idealHeight > single.height)
+      #expect(view.idealSize.width > single.width)
+      #expect(view.idealSize.height == view.idealHeight)
       view.setFrameSize(CGSize(width: 42, height: view.idealSize.height))
       #expect(view.hitTest(CGPoint(x: 2, y: 2)) == nil)
       view.show(.init(title: "Review", unread: false, muted: true))
       #expect(view.drawnText == "Review")
       #expect(view.idealSize == single)
+      #expect(view.idealHeight == single.height)
     }
 
     @Test(

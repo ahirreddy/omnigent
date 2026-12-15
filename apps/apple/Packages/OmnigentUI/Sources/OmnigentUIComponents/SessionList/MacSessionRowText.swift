@@ -35,15 +35,27 @@
       var rtl: Bool
     }
     private var lines: [Line] = []
-    private(set) var idealSize = CGSize.zero
+    private(set) var idealHeight: CGFloat = 0
+    // The table assigns the width. Only measure glyphs for callers asking for a natural width.
+    var idealSize: CGSize {
+      let width = lines.reduce(CGFloat.zero) { max($0, ceil($1.inset + $1.text.size().width)) }
+      return CGSize(width: width, height: idealHeight)
+    }
     @objc var drawnText: String { lines.map(\.text.string).joined(separator: "\n") }
 
     private struct Line {
       var text: NSAttributedString
       var symbol: NSImage?
       var height: CGFloat
-      var width: CGFloat
+      var inset: CGFloat { symbol.map { $0.size.width + Theme.Spacing.tiny } ?? 0 }
     }
+
+    private struct Symbol: Hashable {
+      let name: String
+      let size: CGFloat
+      let color: NSColor
+    }
+    private static var symbols = BoundedCache<Symbol, NSImage?>(limit: 32)
 
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -76,9 +88,7 @@
       for caption in [next.goal, next.metadata].compactMap({ $0 }) {
         lines.append(line(caption, font: captionFont, color: .secondaryLabelColor))
       }
-      idealSize = CGSize(
-        width: lines.map(\.width).max() ?? 0,
-        height: lines.reduce(CGFloat(lines.count - 1)) { $0 + $1.height })
+      idealHeight = lines.reduce(CGFloat(lines.count - 1)) { $0 + $1.height }
       needsDisplay = true
     }
 
@@ -91,16 +101,15 @@
       let text = NSAttributedString(
         string: caption.text,
         attributes: [.font: font, .foregroundColor: color, .paragraphStyle: paragraph])
-      let image = caption.symbol.flatMap {
-        NSImage(systemSymbolName: $0, accessibilityDescription: nil)?
-          .withSymbolConfiguration(
-            NSImage.SymbolConfiguration(pointSize: font.pointSize, weight: .regular)
-              .applying(.init(paletteColors: [color])))
+      let image = caption.symbol.flatMap { name in
+        Self.symbols.value(for: Symbol(name: name, size: font.pointSize, color: color)) {
+          NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(
+              NSImage.SymbolConfiguration(pointSize: font.pointSize, weight: .regular)
+                .applying(.init(paletteColors: [color])))
+        }
       }
-      let leading = image.map { $0.size.width + Theme.Spacing.tiny } ?? 0
-      return Line(
-        text: text, symbol: image, height: Self.lineHeight(font),
-        width: ceil(leading + text.size().width))
+      return Line(text: text, symbol: image, height: Self.lineHeight(font))
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -120,7 +129,7 @@
           image.draw(
             in: icon, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true,
             hints: nil)
-          let inset = size.width + Theme.Spacing.tiny
+          let inset = line.inset
           if !rightToLeft { frame.origin.x += inset }
           frame.size.width = max(0, frame.width - inset)
         }

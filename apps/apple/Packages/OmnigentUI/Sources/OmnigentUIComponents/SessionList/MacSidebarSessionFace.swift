@@ -249,9 +249,10 @@
         trailing -= width
         activity.frame = slot(trailing, width, size.height)
       } else if hasAge {
-        let width = ceil(age.intrinsicContentSize.width)
+        let size = age.intrinsicContentSize
+        let width = ceil(size.width)
         trailing -= width
-        age.frame = slot(trailing, width, age.intrinsicContentSize.height)
+        age.frame = slot(trailing, width, size.height)
       } else if !marker.isHidden {
         let width: CGFloat = tail == .unread ? 6 : 13
         trailing -= width
@@ -264,7 +265,7 @@
         trailing -= size
         sharingMark.frame = slot(trailing, size, size)
       }
-      labels.frame = slot(leading, max(0, trailing - leading - 4), labels.idealSize.height)
+      labels.frame = slot(leading, max(0, trailing - leading - 4), labels.idealHeight)
       editing.placeField(in: labels)
     }
   }
@@ -282,7 +283,7 @@
       showSharingMark(row.info.isShared)
       labels.show(row.nativeText(row.visibleDetails), environment: environment)
       userInterfaceLayoutDirection = next.direction == .rightToLeft ? .rightToLeft : .leftToRight
-      let nextHeight = max(Theme.Control.sidebarRow, labels.idealSize.height)
+      let nextHeight = max(Theme.Control.sidebarRow, labels.idealHeight)
       if height != nextHeight {
         height = nextHeight
         invalidateIntrinsicContentSize()
