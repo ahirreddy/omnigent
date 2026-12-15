@@ -45,7 +45,7 @@ typealias GhosttyConfigMaker =
 @MainActor
 @safe
 public final class GhosttyRuntime {
-  private let parser = GhosttyParserThread()
+  fileprivate nonisolated static let parser = GhosttyParserThread()
   private static var instance: GhosttyRuntime?
   private static var isInitialized = false
   private static let logger = Logger(subsystem: "ai.omnigent", category: "terminal")
@@ -190,7 +190,7 @@ public final class GhosttyRuntime {
 
   /// Parses remote output for `surface`, draining libghostty's mailbox until it is done.
   func parse(_ surface: ghostty_surface_t, _ bytes: UnsafeBufferPointer<CChar>) {
-    unsafe parser.process(surface, bytes) { tick() }
+    unsafe Self.parser.process(surface, bytes) { tick() }
   }
 
   /// The app gained or lost focus.
@@ -225,7 +225,11 @@ private nonisolated func controller(
 }
 
 private nonisolated func ghosttyWakeup(_: UnsafeMutableRawPointer?) {
-  Task { @MainActor in GhosttyRuntime.tickAfterWakeup() }
+  let mailbox = GhosttyRuntime.parser.mailbox
+  guard mailbox.requestTick() else { return }
+  Task { @MainActor in
+    if mailbox.takeScheduledTick() { GhosttyRuntime.tickAfterWakeup() }
+  }
 }
 
 private nonisolated func ghosttyAction(

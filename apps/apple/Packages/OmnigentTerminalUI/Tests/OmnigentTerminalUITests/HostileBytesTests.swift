@@ -153,6 +153,37 @@
       #expect(await eventually { surface.controller.visibleText().contains("ready") })
     }
 
+    @Test("A burst queues one tick and a wakeup during a drain gets its own pass")
+    func coalescedWakeups() {
+      let mailbox = GhosttyParserMailbox()
+      #expect(mailbox.requestTick())
+      #expect(!mailbox.requestTick())
+      var passes = 0
+      mailbox.waitForParser {
+        passes += 1
+        if passes == 1 {
+          #expect(!mailbox.requestTick())
+        } else {
+          mailbox.finish()
+        }
+      }
+      #expect(passes == 2)
+      #expect(!mailbox.takeScheduledTick())
+      #expect(mailbox.requestTick())
+      #expect(mailbox.takeScheduledTick())
+    }
+
+    @Test("A completed parse leaves any outstanding wakeup to the scheduled tick")
+    func wakeupAtCompletion() {
+      let mailbox = GhosttyParserMailbox()
+      #expect(mailbox.requestTick())
+      mailbox.finish()
+      mailbox.waitForParser { Issue.record("The parser has already returned") }
+      #expect(!mailbox.requestTick())
+      #expect(mailbox.takeScheduledTick())
+      #expect(!mailbox.takeScheduledTick())
+    }
+
     @Test("a frame of many title changes leaves the main thread running")
     func frameOfManyTitles() async throws {
       let surface = try NeverShownSurface()
