@@ -225,16 +225,6 @@
       return MessageTextDocuments.shared.cached(key) != nil
     }
 
-    /// Whether `message`'s run is laid out for a row `width` wide, here or ahead, with nothing
-    /// built or laid out now.
-    func isLaidOut(_ message: TranscriptTableTextMessage, width: CGFloat) -> Bool {
-      guard let key = documentKey(for: message),
-        let document = MessageTextDocuments.shared.cached(key)
-      else { return false }
-      let textWidth = textWidth(of: message, width: width)
-      return MessageTextSizes.shared.size(document: document.serial, width: textWidth) != nil
-    }
-
     /// The width `message`'s text lays out at in a row `width` wide.
     func textWidth(of message: TranscriptTableTextMessage, width: CGFloat) -> CGFloat {
       message.textWidth(metrics(width: width), layoutWidth: layoutWidth)

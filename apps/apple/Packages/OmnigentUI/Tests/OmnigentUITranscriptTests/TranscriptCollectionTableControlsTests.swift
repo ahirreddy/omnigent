@@ -28,17 +28,16 @@
       let row = textRow(answer)
       let message = try #require(style.message(for: row, version: 0))
       #expect(message.canPrewarmDrawing && !message.usesDrawingHeight)
-      let key = try #require(style.documentKey(for: message))
-      let column = style.metrics(width: textRowWidth).columnWidth
+      if followedByTasks {
+        let sized = try #require(style.document(for: message))
+        _ = style.size(of: sized, width: style.metrics(width: textRowWidth).columnWidth)
+        #expect(!style.readyToMeasure(message, width: textRowWidth))
+      }
       MessageTextRunPrewarm.answers.prioritize([answer.text], at: [0])
-      for _ in 0..<200 {
-        if let ready = MessageTextDocuments.shared.cached(key),
-          style.keptRaster(for: ready, width: column) != nil
-        {
-          break
-        }
+      for _ in 0..<200 where !style.readyToMeasure(message, width: textRowWidth) {
         try await Task.sleep(for: .milliseconds(10))
       }
+      #expect(style.readyToMeasure(message, width: textRowWidth))
       let (view, window) = try shownTextRow(answer, style: style)
       defer { window.close() }
       #expect(style.drawnNow == 0)
@@ -115,25 +114,38 @@
       #expect(!rasters.contains(.init(document: document.serial, width: 120, scale: 2)))
     }
 
-    @Test("An oversized table measured just ahead of the viewport keeps its scrollable view")
-    func measuredWideTable() async throws {
+    @Test(
+      "An oversized table measured just ahead of the viewport keeps its scrollable view",
+      arguments: [false, true])
+    func measuredWideTable(afterText: Bool) async throws {
       let conversation = collectionSession(turns: 20)
       let source = """
         | Description | Details |
         | --- | --- |
         | A wide description that wraps | More details that wrap here |
         """
-      conversation.state.rows.insert(TranscriptFixture.answer("wide", source), at: 0)
+      let markdown = (afterText ? "Here are the details.\n\n" : "") + source
+      conversation.state.rows.insert(TranscriptFixture.answer("wide", markdown), at: 0)
       let screen = try await collectionScreen(conversation)
       defer { screen.window.close() }
       let controller = screen.controller
       let index = try #require(controller.model.index(of: "wide"))
       try #require(controller.cellKind(at: index) == .text(.answer))
       _ = controller.measureKeeping(index)
-      try #require(controller.cellKind(at: index) == .hosted(.answer))
-      let parked = controller.pool.take(id: "wide", kind: .hosted(.answer))
+      let area = controller.frame(ofRow: index)
+      #expect(controller.prepareParkedTables(in: area, until: 0) == !afterText)
+      #expect(controller.prepareParkedTables(in: area, until: .infinity))
+      #expect(controller.prepareParkedTables(in: area, until: 0))
+      let kind = controller.cellKind(at: index)
+      try #require(kind == (afterText ? .text(.answer) : .hosted(.answer)))
+      let parked = controller.pool.take(id: "wide", kind: kind)
       let measured = try #require(parked)
       #expect(measured.shownID == "wide")
+      if afterText {
+        let figures = try #require((measured as? TranscriptCollectionTextView)?.figures)
+        #expect(figures.height > 0)
+        #expect(figures.subviews.first?.frame == figures.bounds)
+      }
       controller.pool.park(measured)
       let cell = TranscriptCollectionCell(frame: .zero)
       controller.configure(cell, at: index)

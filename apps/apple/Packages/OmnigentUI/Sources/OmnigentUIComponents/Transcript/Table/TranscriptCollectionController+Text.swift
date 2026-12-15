@@ -4,6 +4,19 @@
   import UIKit
 
   extension TranscriptCollectionTextStyle {
+    /// A row with native controls mounts its text during measurement, so a size alone
+    /// would still make it draw on the main thread. Hosted rows never need a bitmap.
+    func readyToMeasure(_ message: TranscriptTableTextMessage, width: CGFloat) -> Bool {
+      guard let key = documentKey(for: message),
+        let document = MessageTextDocuments.shared.cached(key)
+      else { return false }
+      let textWidth = textWidth(of: message, width: width)
+      guard MessageTextSizes.shared.size(document: document.serial, width: textWidth) != nil
+      else { return false }
+      if message.usesDrawingHeight || !canDraw(document, width: textWidth) { return true }
+      return MessageTextRasters.shared.contains(rasterKey(for: document, width: textWidth))
+    }
+
     /// Prompts prewarm at a single width. An avatar can narrow the bubble on smaller screens.
     func canPrewarm(_ message: TranscriptTableTextMessage, width: CGFloat) -> Bool {
       guard message.canPrewarmDrawing else { return false }
@@ -116,21 +129,23 @@
     static let prewarmWait: TimeInterval = 0.03
     static let prewarmPatience: CFTimeInterval = 0.5
 
-    /// Whether idle measuring leaves row `index` to the prewarm for now, for a while: a message
-    /// drawn as text that is not built yet, or, `near` the viewport, not drawn yet, so the main
-    /// thread doesn't draw it too. One citing workspace paths builds here.
+    /// Let background work finish before measuring. Rows with controls need their drawing
+    /// even outside the viewport because they mount the run to measure the rest.
     func awaitsPrewarm(_ index: Int, near: Bool = false) -> Bool {
       guard let message = textMessage(at: index), textStyle.hasPrewarms,
         textStyle.canPrewarm(message, width: model.width),
-        message.split.cited.isEmpty,
-        near ? !textStyle.isLaidOut(message, width: model.width) : !textStyle.isBuilt(message)
+        message.split.cited.isEmpty
       else { return false }
+      let requestsDrawing = near || !message.usesDrawingHeight
+      let ready =
+        requestsDrawing
+        ? textStyle.readyToMeasure(message, width: model.width) : textStyle.isBuilt(message)
+      if ready { return false }
       let id = model.rows[index].id
       let now = CACurrentMediaTime()
       if let since = prewarmDeferred[id] { return now - since < Self.prewarmPatience }
       prewarmDeferred[id] = now
-      // One far away only lays out, as the prewarm lays out every answer offered.
-      if near {
+      if requestsDrawing {
         let rect = frame(ofRow: index)
         prewarmTexts(from: rect.minY, to: rect.maxY)
       }
@@ -144,7 +159,7 @@
     func leavesToPrewarm(_ index: Int) -> Bool {
       guard let message = textMessage(at: index), textStyle.hasPrewarms,
         textStyle.canPrewarm(message, width: model.width),
-        message.split.cited.isEmpty, !textStyle.isLaidOut(message, width: model.width)
+        message.split.cited.isEmpty, !textStyle.readyToMeasure(message, width: model.width)
       else { return false }
       let rect = frame(ofRow: index)
       prewarmTexts(from: rect.minY, to: rect.maxY)
@@ -243,6 +258,21 @@
       }
       MessageTextRunPrewarm.answers.prioritize(answers.texts, at: answers.positions)
       MessageTextRunPrewarm.prompts.prioritize(prompts.texts, at: prompts.positions)
+    }
+
+    /// Once nearby heights have settled, mount small grids in the remaining idle time.
+    /// A measured row can still have an empty grid when it first scrolls into view.
+    func prepareParkedTables(in area: CGRect, until deadline: CFTimeInterval) -> Bool {
+      for index in offsets.rows(from: area.minY, to: area.maxY) {
+        guard
+          let view = pool.parkedCell(for: model.rows[index].id) as? TranscriptCollectionTextView,
+          view.message?.split.separatesTable == true, let figures = view.figures,
+          figures.height <= collectionView.bounds.height, figures.layer.needsLayout()
+        else { continue }
+        guard CACurrentMediaTime() < deadline else { return false }
+        figures.layoutIfNeeded()
+      }
+      return true
     }
 
     /// The reader is still: the messages within ``keptReach`` viewports either way build and

@@ -84,11 +84,8 @@
       return record(host.idealHeight(at: model.width), at: index)
     }
 
-    /// Measures row `index` in a view a cell can then show it in: its own, or one parked under
-    /// its id for when it comes into view. A settled message drawn as text is measured from its
-    /// run's size, its view made only as it shows, by when its drawing has likely arrived; one
-    /// measured at another width and not laid out at this one yet measures in its parked view,
-    /// whose drawing stands in while the new one is drawn off the main thread.
+    /// Keep the measured view for display. A settled drawing can supply just its height.
+    /// During a resize a parked drawing can stand in until the new one arrives.
     func measureKeeping(_ index: Int) -> Bool {
       if let host = realizedHost(at: index), host.kind == cellKind(at: index) {
         return measure(index, with: host)
@@ -98,7 +95,7 @@
         let id = model.rows[index].id
         let measuredWidth = model.heights.measurement(of: id)?.width
         if let measuredWidth, abs(measuredWidth - model.width) >= 0.5,
-          !textStyle.isLaidOut(message, width: model.width),
+          !textStyle.readyToMeasure(message, width: model.width),
           let view = pool.take(id: id, kind: cellKind(at: index))
         {
           defer { pool.park(view) }
@@ -309,11 +306,7 @@
 
     // MARK: Idle measuring
 
-    /// Measures rows around the viewport while the reader is still, nearest first, a few
-    /// milliseconds a pass, so the next scrolls find their heights known: out to
-    /// ``prefetchReach`` viewports either way, and the nearest in hosts kept for them, so they
-    /// show without rendering again. It starts a while after rows change or the reader stops
-    /// scrolling, and waits while the list moves, by the reader's hand or its own.
+    /// After scrolling settles, measure nearby rows in short passes and keep the nearest views.
     func schedulePrefetch() {
       prefetchGeneration += 1
       prewarmDeferred = [:]
@@ -337,7 +330,10 @@
       let kept = shown.insetBy(dx: 0, dy: -shown.height * Self.keptReach)
       let deadline = CACurrentMediaTime() + Self.prefetchBudget
       var noted = IndexSet()
-      prewarmAroundViewport()
+      let count = model.rows.count
+      if cursor.above >= 0 || cursor.below < count || !prewarmDeferred.isEmpty {
+        prewarmAroundViewport()
+      }
       // Measures row `index` if it needs it, unless the prewarm is still building or drawing
       // it: idle measuring goes on past it, to the block views beyond, and comes back to it.
       // `false` once rows are out of reach.
@@ -351,7 +347,6 @@
         if isNear ? measureKeeping(index) : measureAway(index) { noted.insert(index) }
         return true
       }
-      let count = model.rows.count
       while CACurrentMediaTime() < deadline, cursor.above >= 0 || cursor.below < count {
         if cursor.below < count { cursor.below = visit(cursor.below) ? cursor.below + 1 : count }
         if cursor.above >= 0 { cursor.above = visit(cursor.above) ? cursor.above - 1 : -1 }
@@ -366,12 +361,12 @@
       }
       noteHeights(noted)
       let isDone = cursor.above < 0 && cursor.below >= model.rows.count
-      guard !isDone || !prewarmDeferred.isEmpty else { return }
+      if isDone, prewarmDeferred.isEmpty, prepareParkedTables(in: kept, until: deadline) { return }
       let settled = collectionView.contentOffset.y
       let next: @Sendable () -> Void = { [weak self] in
         MainActor.assumeIsolated { self?.prefetch(generation, from: settled) }
       }
-      // Only messages being built ahead are left: they are looked at again a moment later.
+      // Give pending drawings and grids another idle pass.
       if isDone {
         MainRunLoop.perform(after: Self.prewarmWait, next)
       } else {

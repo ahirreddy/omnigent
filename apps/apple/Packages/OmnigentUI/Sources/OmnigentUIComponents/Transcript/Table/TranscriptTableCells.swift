@@ -341,6 +341,8 @@
 
     var parkedCount: Int { parked.count }
 
+    func parkedCell(for id: String) -> Cell? { parked[id] }
+
     /// A cell of `kind` for row `id`: the one that last showed it, else a spare of its kind,
     /// else, once the pool is full, the oldest parked cell of its kind; `nil` for a new one.
     mutating func take(id: String, kind: TranscriptTableCellKind) -> Cell? {
