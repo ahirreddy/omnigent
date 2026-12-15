@@ -3,6 +3,7 @@
   import OmnigentViewTesting
   import OmnigentViewTextReading
   import OmnigentPlatform
+  import QuartzCore
   import Testing
 
   @testable import OmnigentUIComponents
@@ -264,6 +265,7 @@
       let start = driver.offset
       controller.show("u12", at: .top, animated: true)
       #expect(controller.activeJump != nil)
+      #expect(controller.jumpLink?.preferredFrameRateRange.preferred == 120)
       #expect(abs(driver.offset - start) < 1, "a jump starts where the reader is")
       let target = try #require(controller.model.index(of: "u12"))
       #expect(
@@ -279,8 +281,28 @@
       #expect(midway < driver.maximumOffset - 1)
       controller.readerScrolled()
       #expect(controller.activeJump == nil)
+      #expect(controller.jumpLink == nil)
       window.run(for: TranscriptTableJump.duration)
       #expect(abs(driver.offset - midway) < 1)
+    }
+
+    @Test("A stopped display completes a jump once, and hiding a tab cancels it")
+    func interruptedDisplay() async throws {
+      let (driver, controller) = try await screen(session())
+      let window = driver.screen
+      defer { window.close() }
+      controller.animatesJumps = true
+      var arrivals = 0
+      controller.jump(to: { 20 }, arrived: { arrivals += 1 })
+      let link = try #require(controller.jumpLink)
+      link.isPaused = true
+      #expect(await window.waitUntil { arrivals == 1 })
+      #expect(controller.jumpLink == nil)
+      controller.jump(to: { 40 }, arrived: { arrivals += 1 })
+      controller.setShown(false)
+      #expect(controller.jumpLink == nil)
+      window.run(for: TranscriptTableJump.duration + 0.1)
+      #expect(arrivals == 1)
     }
 
     @Test("A letter typed in the transcript starts a message; chords and Space don't")

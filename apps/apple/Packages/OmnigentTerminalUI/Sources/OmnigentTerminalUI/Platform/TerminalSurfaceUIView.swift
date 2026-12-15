@@ -7,6 +7,7 @@
 
 #if os(iOS)
   import OmnigentGhosttyKit
+  import OmnigentPlatform
   import UIKit
 
   /// The view a terminal surface renders into. libghostty adds its Metal (IOSurface) layer as a
@@ -20,7 +21,7 @@
     var heldKeys: [UIKeyboardHIDUsage: UInt32] = [:]
     var lastPan = CGPoint.zero
     var momentum: CADisplayLink?
-    var momentumVelocity = CGPoint.zero
+    var coast = TerminalMomentum(velocity: 0)
     var selecting = false
     var displayLink: CADisplayLink?
     var renderPending = false
@@ -64,6 +65,7 @@
       if window != nil {
         requestRender()
       } else {
+        stopMomentum()
         displayLink?.isPaused = true
       }
     }
@@ -273,8 +275,10 @@
     @discardableResult
     func requestRender() -> Bool {
       renderPending = true
+      guard window != nil else { return true }
       if displayLink == nil {
         let link = CADisplayLink(target: self, selector: #selector(displayTick(_:)))
+        link.preferredFrameRateRange = DisplayCadence.interactive
         link.add(to: .main, forMode: .common)
         displayLink = link
       }
@@ -304,6 +308,7 @@
 
     /// Stops frame scheduling for good; the surface is about to be freed.
     func stopRendering() {
+      stopMomentum()
       displayLink?.invalidate()
       displayLink = nil
       blinkTimer?.invalidate()

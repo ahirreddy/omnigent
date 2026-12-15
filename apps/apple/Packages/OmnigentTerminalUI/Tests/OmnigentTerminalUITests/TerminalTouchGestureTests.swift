@@ -120,12 +120,18 @@
 
       #expect(surface.view.requestRender())
       let link = try #require(surface.view.displayLink)
+      #expect(link.preferredFrameRateRange.preferred == 120)
       #expect(!link.isPaused)
       // Each frame is drawn once; with nothing new the link idles.
       #expect(await eventually { !surface.view.renderPending && link.isPaused })
       #expect(surface.view.requestRender())
       #expect(!link.isPaused)
+      surface.view.startMomentum(velocity: 600)
+      #expect(surface.view.momentum != nil)
       surface.view.removeFromSuperview()
+      #expect(surface.view.momentum == nil)
+      #expect(link.isPaused)
+      #expect(surface.view.requestRender())
       #expect(link.isPaused)
       surface.view.stopRendering()
       #expect(surface.view.displayLink == nil)
@@ -213,10 +219,10 @@
       pan.phase = .ended
       pan.speed = CGPoint(x: 0, y: 900)
       surface.view.panned(pan)
-      #expect(surface.view.momentum != nil)
+      #expect(surface.view.momentum?.preferredFrameRateRange.preferred == 120)
       #expect(await eventually { surface.sent.contains("\u{1b}[<64;") })
       #expect(await eventually(timeout: .seconds(4)) { surface.view.momentum == nil })
-      #expect(abs(surface.view.momentumVelocity.y) <= 20)
+      #expect(surface.view.coast.isFinished)
 
       surface.view.panned(pan)
       #expect(surface.view.momentum != nil)

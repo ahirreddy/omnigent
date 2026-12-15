@@ -217,6 +217,7 @@
       }
       probe("transcript tab", isShown ? "shown, \(follow)" : "hidden")
       if !isShown {
+        if activeJump != nil { cancelJump() }
         saveReadingPlace()
         hiddenAnchor = widthAnchor()
         self.isShown = false

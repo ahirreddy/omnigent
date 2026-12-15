@@ -1,5 +1,6 @@
 #if os(iOS)
   import OmnigentCoreFFI
+  import OmnigentPlatform
   import QuartzCore
   import UIKit
 
@@ -337,14 +338,15 @@
       }
       guard momentum != nil || springFrom != nil, displayLink == nil else { return }
       let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
-      link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 120, preferred: 60)
+      link.preferredFrameRateRange = DisplayCadence.interactive
       lastTick = CACurrentMediaTime()
       link.add(to: .main, forMode: .common)
       displayLink = link
     }
 
     @objc private func tick(_ link: CADisplayLink) {
-      let now = link.timestamp
+      let now = link.targetTimestamp
+      guard now > lastTick else { return }
       let interval = min(now - lastTick, 0.05)
       lastTick = now
       if var current = momentum {

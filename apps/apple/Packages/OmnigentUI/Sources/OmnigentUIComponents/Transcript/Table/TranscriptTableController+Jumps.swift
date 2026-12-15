@@ -1,16 +1,12 @@
 #if os(macOS)
   import AppKit
+  import OmnigentPlatform
   import QuartzCore
 
-  /// A jump the table transcript animates, as the stack's `withAnimation` jumps are: the
-  /// viewport's origin eases out to a target read again each frame, as rows measured on the way
-  /// move it.
+  /// The viewport eases toward a target that may move as rows are measured.
   @MainActor
   struct TranscriptTableJump {
-    /// How long a jump takes, as the stack's.
     static let duration: CFTimeInterval = 0.25
-    /// How often a jump moves the viewport: twice a 60 Hz display's frame.
-    static let step: TimeInterval = 1.0 / 120
 
     let start: CGFloat
     let startedAt: CFTimeInterval
@@ -36,39 +32,47 @@
     ) {
       cancelJump()
       probe("transcript jump", "\(target()), \(follow)")
-      // AppKit declares `window` unowned(unsafe); it is only compared here, never retained.
-      guard animatesJumps, unsafe clipView.window != nil else {
+      guard animatesJumps, isShown, let window = unsafe clipView.window,
+        let screen = window.screen ?? NSScreen.main
+      else {
         move(to: target())
         arrived()
         return
       }
+      let start = CACurrentMediaTime()
       activeJump = TranscriptTableJump(
-        start: clipView.bounds.minY, startedAt: CACurrentMediaTime(), target: target,
-        arrived: arrived)
-      // Each step reads the time, so steps faster than the display only land on its frames.
-      let timer = Timer(
-        timeInterval: TranscriptTableJump.step, target: self,
-        selector: #selector(jumpStep(_:)), userInfo: nil, repeats: true)
-      RunLoop.main.add(timer, forMode: .common)
-      jumpTimer = timer
+        start: clipView.bounds.minY, startedAt: start, target: target, arrived: arrived)
+      let link = screen.displayLink(target: self, selector: #selector(jumpStep(_:)))
+      link.preferredFrameRateRange = DisplayCadence.interactive
+      jumpLink = link
+      link.add(to: .main, forMode: .common)
+      // A display can disconnect mid-jump and stop delivering callbacks.
+      MainRunLoop.perform(after: TranscriptTableJump.duration + 0.05) { [weak self] in
+        MainActor.assumeIsolated {
+          guard self?.activeJump?.startedAt == start else { return }
+          self?.advanceJump(at: CACurrentMediaTime())
+        }
+      }
     }
 
-    @objc func jumpStep(_ timer: Timer) {
-      guard let jump = activeJump else {
-        cancelJump()
-        return
-      }
-      let (offset, isDone) = jump.origin(at: CACurrentMediaTime())
+    @objc private func jumpStep(_ link: CADisplayLink) {
+      guard jumpLink === link else { return }
+      advanceJump(at: link.targetTimestamp)
+    }
+
+    private func advanceJump(at time: CFTimeInterval) {
+      guard let jump = activeJump else { return }
+      let (offset, isDone) = jump.origin(at: time)
       move(to: offset)
-      guard isDone else { return }
+      guard isDone, activeJump?.startedAt == jump.startedAt else { return }
       cancelJump()
       jump.arrived()
     }
 
     /// Stops a jump under way where it is: the reader scrolled, or another jump began.
     func cancelJump() {
-      jumpTimer?.invalidate()
-      jumpTimer = nil
+      jumpLink?.invalidate()
+      jumpLink = nil
       activeJump = nil
       if position.seeksTop {
         position.endSeekingTop()

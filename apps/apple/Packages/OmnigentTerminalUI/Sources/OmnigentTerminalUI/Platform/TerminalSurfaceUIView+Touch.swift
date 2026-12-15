@@ -2,6 +2,7 @@
 
 #if os(iOS)
   import OmnigentGhosttyKit
+  import OmnigentPlatform
   import UIKit
 
   /// Touch: focus, scrolling through scrollback, selection and the edit menu.
@@ -38,8 +39,7 @@
           deltaX: translation.x - lastPan.x, deltaY: translation.y - lastPan.y, momentum: false)
         lastPan = translation
       case .ended:
-        momentumVelocity = recognizer.velocity(in: self)
-        startMomentum()
+        startMomentum(velocity: recognizer.velocity(in: self).y)
       default:
         break
       }
@@ -55,10 +55,13 @@
       unsafe ghostty_surface_mouse_scroll(surface, Double(deltaX), Double(deltaY), mods)
     }
 
-    func startMomentum() {
+    func startMomentum(velocity: CGFloat) {
       stopMomentum()
-      guard abs(momentumVelocity.y) > 60 else { return }
+      guard window != nil else { return }
+      coast = TerminalMomentum(velocity: velocity)
+      guard !coast.isFinished else { return }
       let link = CADisplayLink(target: self, selector: #selector(momentumStep(_:)))
+      link.preferredFrameRateRange = DisplayCadence.interactive
       link.add(to: .main, forMode: .common)
       momentum = link
     }
@@ -66,16 +69,13 @@
     func stopMomentum() {
       momentum?.invalidate()
       momentum = nil
+      coast = TerminalMomentum(velocity: 0)
     }
 
     @objc func momentumStep(_ link: CADisplayLink) {
-      let interval = link.targetTimestamp - link.timestamp
-      momentumVelocity.y *= 0.94
-      guard abs(momentumVelocity.y) > 20 else {
-        stopMomentum()
-        return
-      }
-      scroll(deltaX: 0, deltaY: momentumVelocity.y * CGFloat(interval), momentum: true)
+      let distance = coast.step(timestamp: link.timestamp, target: link.targetTimestamp)
+      if distance != 0 { scroll(deltaX: 0, deltaY: distance, momentum: true) }
+      if coast.isFinished { stopMomentum() }
     }
 
     /// Long press selects (Shift forces selection even when a TUI tracks the mouse), drag

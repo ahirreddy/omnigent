@@ -1,6 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentPlatform
+  import QuartzCore
 
   /// The transcript’s AppKit table reuses cells and caches measured heights by row, version
   /// and width. Until measured, a row uses its estimated height.
@@ -109,7 +110,7 @@
     /// Jumps animate (motion on, not reduced); the transcript sets it.
     var animatesJumps = false
     var activeJump: TranscriptTableJump?
-    var jumpTimer: Timer?
+    var jumpLink: CADisplayLink?
     /// Where Jump to top's paging stands.
     let position = TranscriptReadingPosition()
     /// The first row the source has read, ahead of the rows the list shows; the transcript sets
