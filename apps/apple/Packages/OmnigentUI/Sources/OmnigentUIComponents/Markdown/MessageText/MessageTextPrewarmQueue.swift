@@ -165,13 +165,16 @@ nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
   }
 
   private func run(_ workers: Int) {
-    for _ in 0..<workers {
-      Task.detached(priority: .utility) { [self] in
-        while let work = next() {
-          prepare(work.text, work.wanted, work.context)
-          finish(work.text, wanted: work.wanted, generation: work.generation)
-        }
-      }
+    for _ in 0..<workers { runNext() }
+  }
+
+  /// Only the rows the viewport has asked for should compete with interactive work.
+  private func runNext() {
+    guard let work = next() else { return }
+    Task.detached(priority: work.wanted ? .userInitiated : .utility) { [self] in
+      prepare(work.text, work.wanted, work.context)
+      finish(work.text, wanted: work.wanted, generation: work.generation)
+      runNext()
     }
   }
 

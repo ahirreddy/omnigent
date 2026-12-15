@@ -124,8 +124,10 @@
       arguments: [false, true])
     func requestedDuringWork(resize: Bool) async throws {
       let tally = Tally()
+      let priorities = Mutex<[TaskPriority]>([])
       let onStart = Mutex<(@Sendable () -> Void)?>(nil)
       let queue = MessageTextPrewarmQueue<Int>(limit: 8, workers: 1) { text, draws, width in
+        priorities.withLock { $0.append(Task.currentPriority) }
         if text == "row" { onStart.withLock { $0 }?() }
         tally.run("\(text) \(draws) \(width)")
       }
@@ -140,6 +142,10 @@
       if resize { queue.prioritize(["row"], at: [0]) } else { queue.offer("row") }
       for _ in 0..<200 where tally.done.count < 3 { try await Task.sleep(for: .milliseconds(10)) }
       #expect(tally.done == ["row \(resize) 300", "row true \(width)", "next true \(width)"])
+      let expected: [TaskPriority] = [
+        resize ? .userInitiated : .utility, .userInitiated, .userInitiated,
+      ]
+      #expect(priorities.withLock { $0 } == expected)
     }
 
     @Test("The prewarm is on unless a launch argument or default turns it off")
