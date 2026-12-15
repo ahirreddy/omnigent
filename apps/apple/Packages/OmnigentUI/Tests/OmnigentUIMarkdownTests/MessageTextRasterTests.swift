@@ -159,26 +159,25 @@
     func drawsWhatIsAskedFor() async throws {
       // Keep only the latest drawing, like a long scroll through large code blocks.
       let rasters = MessageTextRasters(byteLimit: 1)
-      let prewarm = MessageTextPrewarm(limit: 8, rasters: rasters)
+      let documents = MessageTextDocuments(limit: 8)
+      let prewarm = MessageTextPrewarm(limit: 8, documents: documents, rasters: rasters)
       let palette = MessageTextPalette(MessageTextFixture.style)
       prewarm.note(palette: palette, width: 500, scale: 1, raster: style)
       let offered = "An answer offered by the warmup, far from the reader."
       let asked = "An answer about to scroll into view."
+      let existing = documents.document(
+        for: MessageTextDocumentKey(text: asked, piece: 0, style: palette.style, linked: [])
+      ) { MessageTextFixture.document(asked) }
       prewarm.offer(offered)
       prewarm.prioritize([asked])
-      func document(_ text: String) -> MessageTextDocument? {
-        prewarm.takeDocument(
-          for: MessageTextDocumentKey(
-            text: text, piece: 0, style: MessageTextFixture.style, linked: []))
-      }
-      for _ in 0..<400 where document(offered) == nil || document(asked) == nil {
+      let offeredKey = MessageTextDocumentKey(
+        text: offered, piece: 0, style: palette.style, linked: [])
+      let first = MessageTextRasterKey(document: existing.serial, width: 500, scale: 1)
+      for _ in 0..<400 where documents.cached(offeredKey) == nil || !rasters.contains(first) {
         try await Task.sleep(for: .milliseconds(10))
       }
-      let drawnKey = { (text: String) -> MessageTextRasterKey? in
-        document(text).map { MessageTextRasterKey(document: $0.serial, width: 500, scale: 1) }
-      }
-      let first = try #require(drawnKey(asked))
-      let second = try #require(drawnKey(offered))
+      let prepared = try #require(documents.cached(offeredKey))
+      let second = MessageTextRasterKey(document: prepared.serial, width: 500, scale: 1)
       #expect(rasters.contains(first))
       #expect(!rasters.contains(second))
       for (text, key, evicted) in [(offered, second, first), (asked, first, second)] {

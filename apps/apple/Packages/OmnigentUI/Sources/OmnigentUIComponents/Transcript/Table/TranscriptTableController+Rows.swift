@@ -236,12 +236,9 @@
       let key = MessageTextDocumentKey(
         text: message.markdown, piece: run.id, style: style, linked: [],
         math: math.keys.sorted())
-      let isBuilt =
-        MessageTextDocuments.shared.cached(key) != nil
-        || MessageTextPrewarm.preparedDocument(for: key) != nil
       let id = model.rows[index].id
       let now = CACurrentMediaTime()
-      guard !isBuilt else {
+      guard MessageTextDocuments.shared.cached(key) == nil else {
         prewarmAwaited = nil
         return nil
       }

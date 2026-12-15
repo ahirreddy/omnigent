@@ -64,10 +64,6 @@ struct MessageTextBlocksView: NativeControlConfiguration {
       text: source.text, piece: source.piece, style: style, linked: linked,
       math: math.keys.sorted(), separatesControls: source.separatesControls)
     return MessageTextDocuments.shared.document(for: key) {
-      // An answer laid out ahead, off the main actor, comes with its layout.
-      #if os(macOS)
-        if let prepared = MessageTextPrewarm.preparedDocument(for: key) { return prepared }
-      #endif
       let shown = links.map { links in blocks.map { $0.linking(with: links) } } ?? blocks
       var builder = MessageTextBuilder(palette: MessageTextPalette(style))
       builder.typesetMath = math

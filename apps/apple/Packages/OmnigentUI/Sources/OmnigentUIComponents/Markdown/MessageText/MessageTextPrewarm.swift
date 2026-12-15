@@ -36,10 +36,10 @@
   /// those about to scroll into view, which go first, nearest the reader first
   /// (``prioritize(_:at:)``).
   nonisolated final class MessageTextPrewarm: Sendable {
-    static let shared = MessageTextPrewarm(limit: 256)
+    static let shared = MessageTextPrewarm(limit: 256, documents: .shared)
     /// Users' prompts, at the width of their bubbles: the table transcript asks for those about
     /// to scroll in, one at a time.
-    static let prompts = MessageTextPrewarm(limit: 64, workers: 1)
+    static let prompts = MessageTextPrewarm(limit: 64, documents: .shared, workers: 1)
 
     /// `omnigent:message-text-prewarm`: `NO` leaves every answer to lay out on the main actor
     /// as its row shows, to measure what laying out ahead saves.
@@ -61,16 +61,10 @@
     }
 
     /// What it builds, shared with the queue's workers.
-    private final class Store: Sendable {
-      let documents: Mutex<BoundedCache<MessageTextDocumentKey, MessageTextDocument>>
+    private struct Store: Sendable {
+      let documents: MessageTextDocuments
       let rasters: MessageTextRasters
       let sizes: MessageTextSizes
-
-      init(limit: Int, rasters: MessageTextRasters, sizes: MessageTextSizes) {
-        documents = Mutex(BoundedCache(limit: limit))
-        self.rasters = rasters
-        self.sizes = sizes
-      }
     }
 
     /// `omnigent:message-text-prewarm-workers`: how many answers asked for ahead lay out at
@@ -88,10 +82,11 @@
     private let drawingKeys = Mutex<Set<MessageTextRasterKey>>([])
 
     init(
-      limit: Int, rasters: MessageTextRasters = .shared, sizes: MessageTextSizes = .shared,
-      workers: Int = MessageTextPrewarm.workers
+      limit: Int, documents: MessageTextDocuments? = nil, rasters: MessageTextRasters = .shared,
+      sizes: MessageTextSizes = .shared, workers: Int = MessageTextPrewarm.workers
     ) {
-      let store = Store(limit: limit, rasters: rasters, sizes: sizes)
+      let store = Store(
+        documents: documents ?? MessageTextDocuments(limit: limit), rasters: rasters, sizes: sizes)
       self.store = store
       // Answers asked for ahead are drawn as well as laid out: drawing every answer offered
       // would spend the rasters' budget far from the reader.
@@ -149,12 +144,7 @@
 
     /// The document prepared for `key`, if one was.
     func takeDocument(for key: MessageTextDocumentKey) -> MessageTextDocument? {
-      store.documents.withLock { $0.cached(key) }
-    }
-
-    /// The document an answer's or a prompt's prewarm prepared for `key`, if either did.
-    static func preparedDocument(for key: MessageTextDocumentKey) -> MessageTextDocument? {
-      shared.takeDocument(for: key) ?? prompts.takeDocument(for: key)
+      store.documents.cached(key)
     }
 
     /// Draws `document` at `width` and `scale` off the main actor, unless it is drawn or being
@@ -196,22 +186,19 @@
         }
         let key = MessageTextDocumentKey(
           text: text, piece: piece.id, style: style, linked: [], math: math.keys.sorted())
-        let built = store.documents.withLock { $0.cached(key) }
-        if let built {
-          if draws { drawAhead(built, context: context, store: store) }
-          continue
+        let document = store.documents.prepare(for: key) {
+          var builder = MessageTextBuilder(palette: context.palette)
+          builder.typesetMath = math
+          let built = builder.document(blocks)
+          let layout = MessageTextPreparedLayout(text: built.text, width: context.width)
+          store.sizes.store(
+            MessageTextSize.measure(
+              layout.manager, width: context.width, topInset: built.topInset),
+            document: built.serial, width: context.width)
+          built.offer(layout)
+          return built
         }
-        var builder = MessageTextBuilder(palette: context.palette)
-        builder.typesetMath = math
-        let document = builder.document(blocks)
-        let layout = MessageTextPreparedLayout(text: document.text, width: context.width)
-        store.sizes.store(
-          MessageTextSize.measure(
-            layout.manager, width: context.width, topInset: document.topInset),
-          document: document.serial, width: context.width)
         if draws { drawAhead(document, context: context, store: store) }
-        document.offer(layout)
-        store.documents.withLock { $0.store(document, for: key) }
       }
     }
 
