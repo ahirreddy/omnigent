@@ -32,9 +32,11 @@
     }
 
     private func draw(_ spy: SidebarSpy, scheme: String, hovering: String, name: String) throws {
+      var context = NativeViewContext()
+      context.isDark = scheme == "dark"
       let screen = OffscreenWindow(
-        SidebarHarness(spy: spy), width: 320, height: 1040,
-        appearance: scheme == "dark" ? .darkAqua : .aqua)
+        SidebarHarness(spy: spy, in: context), width: 320, height: 1040,
+        appearance: context.isDark ? .darkAqua : .aqua)
       defer { screen.close() }
       try screen.hoverRow(try #require(try screen.listRow(of: hovering)))
       screen.settle(0.3)
