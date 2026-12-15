@@ -2,7 +2,10 @@
   import AppKit
 
   extension MacMarkdownTable {
-    final class Field: MacMarkdownLinkField {}
+    final class Field: MacMarkdownLinkField {
+      // Match the cell's drawing while scrolling. Layer updates brighten translucent text.
+      override var wantsUpdateLayer: Bool { false }
+    }
 
     /// The same text cell measures, draws and edits a value, including while its row scrolls in.
     final class Entry {
