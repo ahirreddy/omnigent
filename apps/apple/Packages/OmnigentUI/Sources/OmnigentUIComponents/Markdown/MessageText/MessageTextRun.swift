@@ -19,6 +19,15 @@ nonisolated struct MessageTextRun: @unchecked Sendable {
   /// Each block's controls, by block.
   var chrome: [Int: MessageTextRunChrome] = [:]
 
+  /// Only tables need a width check. Avoid scanning every line of a long code block.
+  func needsHorizontalScroll(width: CGFloat, wrapsCode: Bool) -> Bool {
+    if !wrapsCode && chrome.values.contains(.code) { return true }
+    guard chrome.values.contains(.table) else { return false }
+    return MessageTextBlockSpan.spans(in: text).values.contains {
+      $0.overflows(width: width, wraps: wrapsCode)
+    }
+  }
+
   /// Tab stops depend on the row's current width. The shared document keeps its natural widths.
   func text(for width: CGFloat) -> NSAttributedString {
     #if os(iOS)

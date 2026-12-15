@@ -130,9 +130,7 @@ nonisolated final class MessageTextRaster: @unchecked Sendable {
     size = MessageTextSize(
       height: (textHeight + run.topInset).rounded(.up), usedWidth: usedWidth.rounded(.up))
     chromeFrames = collector.chromeFrames
-    overflows = MessageTextBlockSpan.spans(in: run.text).values.contains {
-      $0.overflows(width: width, wraps: true)
-    }
+    overflows = run.needsHorizontalScroll(width: width, wrapsCode: true)
     links = Self.areas(run.links, in: manager, make: MessageTextLinkArea.init)
     fileAreas = Self.areas(run.fileCitations, in: manager, make: MessageTextFileArea.init)
     var stamps: [(CGRect, MessageTextChromeStamp)] = []

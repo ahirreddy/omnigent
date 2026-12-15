@@ -288,10 +288,11 @@
 
     /// Unwrapped code, overflowing tables and runs taller than one layer use the hosted row.
     func canDraw(_ document: MessageTextDocument, width: CGFloat) -> Bool {
-      let overflows = MessageTextBlockSpan.spans(in: document.text).values.contains {
-        $0.overflows(width: width, wraps: wrapsCode)
+      if document.hasWideBlocks
+        && document.run.needsHorizontalScroll(width: width, wrapsCode: wrapsCode)
+      {
+        return false
       }
-      guard !overflows else { return false }
       let size = MessageTextSizes.shared.size(document: document.serial, width: width)
       return (size?.height ?? 0) * scale <= Self.tallestDrawing
     }
@@ -377,11 +378,12 @@
       let metrics = metrics(width: width)
       MessageTextRunPrewarm.answers.note(
         MessageTextRunPrewarm.Context(
-          palette: palette, width: metrics.columnWidth, scale: scale, raster: rasterStyle))
+          palette: palette, width: metrics.columnWidth, scale: scale, raster: rasterStyle,
+          wrapsCode: wrapsCode))
       MessageTextRunPrewarm.prompts.note(
         MessageTextRunPrewarm.Context(
           palette: palette, width: metrics.promptWidth(layoutWidth), scale: scale,
-          raster: rasterStyle))
+          raster: rasterStyle, wrapsCode: wrapsCode))
     }
   }
 #endif

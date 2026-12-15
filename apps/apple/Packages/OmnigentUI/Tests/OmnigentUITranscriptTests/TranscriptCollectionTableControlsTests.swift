@@ -8,6 +8,41 @@
   @testable import OmnigentUITestSupport
 
   extension TranscriptCollectionTextInputTests {
+    @Test(
+      "Sideways blocks prewarm their size without evicting visible drawings",
+      arguments: [
+        ("| Name | Description |\n| --- | --- |\n| Item | A long description |", true),
+        ("```swift\nlet count = 100\n```", false),
+      ])
+    func prewarmSidewaysBlock(markdown: String, wrapsCode: Bool) async throws {
+      let style = textRowStyle()
+      let palette = try #require(style.palette)
+      let raster = try #require(style.rasterStyle)
+      let documents = MessageTextDocuments(limit: 2)
+      let rasters = MessageTextRasters(byteLimit: 1)
+      let sizes = MessageTextSizes(limit: 2)
+      let prewarm = MessageTextRunPrewarm(
+        limit: 2, workers: 1, documents: documents, rasters: rasters, sizes: sizes)
+      prewarm.note(
+        .init(palette: palette, width: 120, scale: 2, raster: raster, wrapsCode: wrapsCode))
+      let key = MessageTextDocumentKey(
+        text: markdown, piece: 0, style: palette.style, linked: [], math: [])
+      prewarm.prioritize([markdown], at: [0])
+      for _ in 0..<200 {
+        if let document = documents.cached(key),
+          sizes.size(document: document.serial, width: 120) != nil
+        {
+          break
+        }
+        try await Task.sleep(for: .milliseconds(10))
+      }
+      let document = try #require(documents.cached(key))
+      #expect(document.run.needsHorizontalScroll(width: 120, wrapsCode: wrapsCode))
+      #expect(!document.run.needsHorizontalScroll(width: 800, wrapsCode: true))
+      #expect(sizes.size(document: document.serial, width: 120) != nil)
+      #expect(!rasters.contains(.init(document: document.serial, width: 120, scale: 2)))
+    }
+
     @Test("An oversized table measured just ahead of the viewport keeps its scrollable view")
     func measuredWideTable() async throws {
       let conversation = collectionSession(turns: 20)

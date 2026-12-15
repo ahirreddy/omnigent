@@ -23,6 +23,7 @@
       var width: CGFloat
       var scale: CGFloat
       var raster: MessageTextRasterStyle
+      var wrapsCode = true
     }
 
     /// What it builds, shared with the queue's workers.
@@ -52,6 +53,7 @@
       queue.setContext(context) { current in
         current.width == context.width && current.scale == context.scale
           && current.palette.style == context.palette.style
+          && current.wrapsCode == context.wrapsCode
       }
     }
 
@@ -99,17 +101,19 @@
           return builder.document(blocks)
         }
         let width = context.width
-        if draws {
+        let run = document.run
+        // Sideways blocks mount their own views. Only their layout is reusable.
+        if draws && !run.needsHorizontalScroll(width: width, wrapsCode: context.wrapsCode) {
           let rasterKey = MessageTextRasterKey(
             document: document.serial, width: width, scale: context.scale)
           guard store.rasters.raster(for: rasterKey) == nil else { continue }
           let raster = MessageTextRaster.make(
-            document.run, width: width, scale: context.scale, style: context.raster)
+            run, width: width, scale: context.scale, style: context.raster)
           store.rasters.store(raster, for: rasterKey)
           store.sizes.store(raster.size, document: document.serial, width: width)
         } else if store.sizes.size(document: document.serial, width: width) == nil {
           store.sizes.store(
-            MessageTextSize.measure(document.run, width: width), document: document.serial,
+            MessageTextSize.measure(run, width: width), document: document.serial,
             width: width)
         }
       }
