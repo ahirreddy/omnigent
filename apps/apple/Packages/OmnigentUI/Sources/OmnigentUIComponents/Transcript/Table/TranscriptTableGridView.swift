@@ -48,6 +48,7 @@ import OmnigentPlatform
     let gridContainer = TranscriptTablePanel(.grid)
     let grid = MacMarkdownTable.Scroll(measurement: nil)
     private let controls: MessageTableControlsView
+    private var rowID: String?
     private var width: CGFloat = 0
     private(set) var piece = -1
     var markdownTable: MarkdownTable? { controls.table }
@@ -72,8 +73,15 @@ import OmnigentPlatform
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func show(_ block: MarkdownBlock, piece: Int, width: CGFloat) {
+    func show(_ block: MarkdownBlock, rowID: String?, piece: Int, width: CGFloat) {
       guard case .table(let table) = block, let textStyle = style.style else { return }
+      if self.rowID != rowID || self.piece != piece {
+        self.rowID = rowID
+        if grid.contentView.bounds.minX != 0 {
+          grid.contentView.scroll(to: .zero)
+          grid.reflectScrolledClipView(grid.contentView)
+        }
+      }
       self.piece = piece
       self.width = width
       apply(textStyle.tableColors)

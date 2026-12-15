@@ -301,7 +301,9 @@
           body.sizeChanged = { [weak self] in self?.resized() }
           addSubview(body)
         }
-        body.show(root.message, pieces: split.pieces, style: style, width: root.width)
+        body.show(
+          root.message.body, error: root.message.error, rowID: root.id, pieces: split.pieces,
+          style: style, width: root.width)
       } else {
         clearBody()
         let host = rich ?? TranscriptTablePieceView(rootView: root)

@@ -28,15 +28,7 @@ import OmnigentPlatform
     }
 
     func show(
-      _ message: OutboundSessionMessage, pieces: [MessageTextPiece],
-      style: TranscriptTableTextStyle,
-      width: CGFloat
-    ) {
-      show(message.body, error: message.error, pieces: pieces, style: style, width: width)
-    }
-
-    func show(
-      _ source: String, error: String? = nil, pieces: [MessageTextPiece],
+      _ source: String, error: String? = nil, rowID: String? = nil, pieces: [MessageTextPiece],
       style: TranscriptTableTextStyle, width: CGFloat
     ) {
       guard let values = style.environment.values, let textStyle = style.style else { return }
@@ -76,7 +68,7 @@ import OmnigentPlatform
         case .block(let block):
           let grid = old?.view as? TranscriptTableGridView ?? TranscriptTableGridView(style: style)
           grid.sizeChanged = { [weak self] in self?.invalidateIntrinsicContentSize() }
-          grid.show(block, piece: piece.id, width: width)
+          grid.show(block, rowID: rowID, piece: piece.id, width: width)
           run = .block(grid)
         }
         if old?.view !== run.view {

@@ -121,7 +121,7 @@
         MacMarkdownTable.supports(table)
       {
         let grid = kept as? TranscriptTableGridView ?? TranscriptTableGridView(style: style)
-        grid.show(block, piece: piece, width: width)
+        grid.show(block, rowID: shown?.id, piece: piece, width: width)
         view = grid
       } else {
         let host =

@@ -34,6 +34,25 @@
         .segment(SegmentEntry(segment: .item(.message(message)), decorations: [:], duration: nil)))
     }
 
+    @Test("Reusing a table for a different answer starts at its leading column")
+    func reusedTablePosition() throws {
+      let cell = TranscriptTableTextCell(style: textStyle())
+      let value = String(repeating: "description ", count: 8)
+      let source = "| Summary | Notes |\n| --- | --- |\n| \(value) | \(value) |"
+      let first = row(TranscriptFixture.answer("first", source))
+      cell.show(first, version: 0, width: 340)
+      let block = try #require(cell.runs.first?.view as? TranscriptTableGridView)
+      let scroll = block.grid
+      scroll.contentView.scroll(to: CGPoint(x: 85, y: 0))
+      scroll.reflectScrolledClipView(scroll.contentView)
+      #expect(scroll.contentView.bounds.minX > 0)
+      cell.show(first, version: 1, width: 350)
+      #expect(scroll.contentView.bounds.minX > 0)
+      cell.show(row(TranscriptFixture.answer("second", source)), version: 1, width: 350)
+      let next = try #require(cell.runs.first?.view as? TranscriptTableGridView)
+      #expect(next.grid.contentView.bounds.minX == 0)
+    }
+
     @Test("An answer's height is its text's TextKit measurement plus the row's spacing")
     func answerSizing() throws {
       let style = textStyle()
