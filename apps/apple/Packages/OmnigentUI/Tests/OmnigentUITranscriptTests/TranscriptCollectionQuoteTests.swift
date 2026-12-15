@@ -61,8 +61,15 @@
       text.copy(nil)
       #expect(UIPasteboard.general.string == selected)
       UIControl().sendAction(send)
-      await screen.settle(.milliseconds(450))
+      await waitForTransition(in: screen) { !log.entries.isEmpty }
       #expect(log.entries == [(sideChat ? "ask " : "reply ") + selected])
+    }
+
+    private func waitForTransition(in screen: CollectionScreen, until ready: () -> Bool) async {
+      let deadline = ContinuousClock.now + .seconds(3)
+      repeat {
+        await screen.settle(.milliseconds(20))
+      } while !ready() && ContinuousClock.now < deadline
     }
 
     private func openSelectedWord(in screen: CollectionScreen, requirePresentation: Bool)
@@ -80,7 +87,10 @@
       #expect(
         row.messageAccessibilityActions().contains { $0.name == TranscriptQuotePicker.actionTitle })
       UIControl().sendAction(open)
-      await screen.settle(.milliseconds(450))
+      await waitForTransition(in: screen) {
+        guard let sheet = screen.controller.quoteSheet else { return false }
+        return !sheet.isBeingPresented && sheet.transitionCoordinator == nil
+      }
       let sheet = try #require(
         screen.controller.quoteSheet?.topViewController as? TranscriptQuotePicker)
       let presented = try #require(sheet.navigationController)
