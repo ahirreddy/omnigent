@@ -20,6 +20,20 @@
     /// Text pieces and message accessories in display order.
     let entries: [Entry]
 
+    /// Limit speculative layout to one small grid. Larger tables wait for normal measurement.
+    var tableForLookahead: (piece: Int, table: MarkdownTable)? {
+      guard role == .answer, markdown.utf8.count <= 8 * 1024 else { return nil }
+      let cellLimit = 48
+      for piece in split.pieces {
+        guard case .block(.table(let table)) = piece.content else { continue }
+        guard table.rows.count <= cellLimit,
+          table.rows.reduce(table.header.count, { $0 + $1.count }) <= cellLimit
+        else { return nil }
+        return (piece.id, table)
+      }
+      return nil
+    }
+
     /// One thing the message stacks.
     enum Entry {
       /// A control or status beside the text, such as a prompt toggle or attachment.

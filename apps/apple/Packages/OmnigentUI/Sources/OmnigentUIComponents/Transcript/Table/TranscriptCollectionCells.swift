@@ -214,10 +214,16 @@
     weak var owner: TranscriptCollectionController?
 
     override func layoutSubviews() {
+      let previous = owner?.laidOutOffset ?? bounds.minY
+      let offset = bounds.minY
+      let deadline = CACurrentMediaTime() + 0.001
       let resized = owner?.willLayout() ?? false
       super.layoutSubviews()
       // UIKit can clamp the initial offset using the old height when the decision dock appears.
       if resized, let owner, !owner.isJumpingToEnd { owner.landAtEnd() }
+      if !resized, previous != offset, owner?.follow.isUserScrolling == true {
+        owner?.prepareNextTable(above: offset < previous, until: deadline)
+      }
     }
   }
 #endif

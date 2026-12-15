@@ -260,15 +260,53 @@
       MessageTextRunPrewarm.prompts.prioritize(prompts.texts, at: prompts.positions)
     }
 
+    /// Use a light scroll pass to recover a recycled row or lay out its grid, never both.
+    func prepareNextTable(above: Bool, until deadline: CFTimeInterval) {
+      guard !isAdjusting, isShown, textStyle.isEnabled, itemCount == model.rows.count,
+        offsets.count == itemCount, CACurrentMediaTime() < deadline
+      else { return }
+      let shown = collectionView.bounds
+      let reach = shown.height * Self.lookahead
+      let start = above ? shown.minY - reach : shown.maxY
+      let rows = offsets.rows(from: start, to: start + reach)
+      for distance in 0..<rows.count {
+        let index = above ? rows.upperBound - 1 - distance : rows.lowerBound + distance
+        guard CACurrentMediaTime() < deadline else { return }
+        guard model.rows[index].kind == .answer, !model.needsMeasure(at: index),
+          !frame(ofRow: index).intersects(shown),
+          let message = textMessage(at: index), message.split.separatesTable,
+          message.tableForLookahead != nil
+        else { continue }
+        let row = model.rows[index]
+        if pool.parkedCell(for: row.id) != nil {
+          guard let grid = pendingTable(at: index) else { continue }
+          grid.layoutIfNeeded()
+        } else {
+          guard message.split.cited.isEmpty, realizedHost(at: index) == nil,
+            textStyle.readyToMeasure(message, width: model.width),
+            cellKind(at: index) == .text(.answer), CACurrentMediaTime() < deadline
+          else { continue }
+          let host = keptView(at: index)
+          host.show(row, version: model.version(at: index), width: model.width)
+          pool.park(host)
+        }
+        return
+      }
+    }
+
+    private func pendingTable(at index: Int) -> TranscriptCollectionFigures? {
+      guard
+        let view = pool.parkedCell(for: model.rows[index].id) as? TranscriptCollectionTextView,
+        view.message?.split.separatesTable == true, let figures = view.figures,
+        figures.height <= collectionView.bounds.height, figures.layer.needsLayout()
+      else { return nil }
+      return figures
+    }
+
     /// Once nearby heights have settled, mount small grids in the remaining idle time.
-    /// A measured row can still have an empty grid when it first scrolls into view.
     func prepareParkedTables(in area: CGRect, until deadline: CFTimeInterval) -> Bool {
       for index in offsets.rows(from: area.minY, to: area.maxY) {
-        guard
-          let view = pool.parkedCell(for: model.rows[index].id) as? TranscriptCollectionTextView,
-          view.message?.split.separatesTable == true, let figures = view.figures,
-          figures.height <= collectionView.bounds.height, figures.layer.needsLayout()
-        else { continue }
+        guard let figures = pendingTable(at: index) else { continue }
         guard CACurrentMediaTime() < deadline else { return false }
         figures.layoutIfNeeded()
       }
