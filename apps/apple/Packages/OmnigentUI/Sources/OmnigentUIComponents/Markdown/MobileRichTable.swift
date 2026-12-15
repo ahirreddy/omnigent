@@ -9,7 +9,26 @@
     private struct Value {
       let text: NSAttributedString
       let naturalSize: CGSize
-      let hasLinks: Bool
+      let wholeLink: URL?
+      let needsTextView: Bool
+
+      init(_ text: NSMutableAttributedString) {
+        self.text = text
+        naturalSize = text.size()
+        let links = MessageTextDocument.links(in: text)
+        if links.count == 1, links[0].range.length == text.length,
+          naturalSize.width <= MessageTableColumns.maximum,
+          !text.string.contains(where: \.isNewline)
+        {
+          // The cell routes the tap. Keep the selection editor free of system link actions.
+          text.removeAttribute(.link, range: links[0].range)
+          wholeLink = links[0].url
+          needsTextView = false
+        } else {
+          wholeLink = nil
+          needsTextView = !links.isEmpty
+        }
+      }
     }
 
     private var rows: [[Value]] = []
@@ -44,6 +63,7 @@
       let style = MessageTextStyle(environment: context, code: MessageCodeFont())
       let enabledChanged = self.context.isEnabled != context.isEnabled
       self.context = context
+      openURL = context.openURL
       guard self.table != table || self.style != style || enabledChanged else { return }
       self.table = table
       self.style = style
@@ -53,6 +73,7 @@
       let source = [table.header] + table.rows
       var widths = Array(
         repeating: MessageTableColumns.minimum, count: source.map(\.count).max() ?? 0)
+      var hasWholeLinks = false
       rows = source.enumerated().map { index, row in
         row.enumerated().map { column, value in
           let text = builder.inline(
@@ -66,14 +87,14 @@
           let result = NSMutableAttributedString(attributedString: text)
           result.addAttribute(
             .paragraphStyle, value: paragraph, range: NSRange(location: 0, length: result.length))
-          let size = result.size()
+          let cell = Value(result)
           widths[column] = max(
-            widths[column], min(MessageTableColumns.maximum, ceil(size.width)))
-          return Value(
-            text: result, naturalSize: size,
-            hasLinks: !MessageTextDocument.links(in: result).isEmpty)
+            widths[column], min(MessageTableColumns.maximum, ceil(cell.naturalSize.width)))
+          if cell.wholeLink != nil { hasWholeLinks = true }
+          return cell
         }
       }
+      updateLinkGesture(enabled: hasWholeLinks)
       naturalWidths = widths
       backgroundColor = colors.grid
       measuredWidth = nil
@@ -135,7 +156,7 @@
     }
 
     private func fieldHeight(_ value: Value, width: CGFloat) -> CGFloat {
-      if !value.hasLinks, value.naturalSize.width <= width {
+      if !value.needsTextView, value.naturalSize.width <= width {
         return ceil(value.naturalSize.height)
       }
       measuringField.attributedText = value.text
@@ -183,7 +204,7 @@
       for (column, value) in values.enumerated() {
         let old = previous.indices.contains(column) ? previous[column] : nil
         let child: UIView
-        if value.hasLinks {
+        if value.needsTextView {
           let field = old as? UITextView ?? Self.makeField()
           field.delegate = self
           if field.attributedText != value.text { field.attributedText = value.text }
@@ -192,7 +213,7 @@
         } else {
           let cell = old as? MobileMarkdownTable.Cell ?? MobileMarkdownTable.Cell()
           cell.scroll = self
-          cell.showRichText(value.text, heading: index == 0)
+          cell.showRichText(value.text, link: value.wholeLink, heading: index == 0)
           child = cell
         }
         child.isUserInteractionEnabled = context.isEnabled

@@ -55,14 +55,16 @@
         if let selection { configure(selection, replacingLink: wasLinked) }
       }
 
-      func showRichText(_ text: NSAttributedString, heading: Bool) {
+      func showRichText(_ text: NSAttributedString, link: URL?, heading: Bool) {
+        self.link = link
         numberOfLines = 0
         if richText != text {
           richText = text
           attributedText = text
         }
         accessibilityLabel = text.string
-        accessibilityTraits = heading ? [.header, .staticText] : .staticText
+        accessibilityTraits = link == nil ? .staticText : .link
+        if heading { accessibilityTraits.insert(.header) }
         if let selection { configure(selection) }
       }
 

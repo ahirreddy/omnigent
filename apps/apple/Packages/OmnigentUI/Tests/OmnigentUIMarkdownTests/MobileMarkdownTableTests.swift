@@ -142,7 +142,9 @@
       await window.settle()
       #expect(!window.views(UILabel.self).contains { $0.text == "New row" })
     }
+  }
 
+  extension MobileMarkdownTableTests {
     @Test func richCellsOnlyMountEditorsForEmbeddedLinksOrSelection() async throws {
       let report = Report()
       let first = try #require(URL(string: "https://example.test/one"))
@@ -165,6 +167,41 @@
       #expect(next !== field)
       #expect(next.frame.minX < field.frame.minX)
       #expect(window.views(MobileMarkdownTable.Cell.self).contains { $0.text == "Text" })
+    }
+
+    @Test func richTableRoutesSingleLineLinksAndKeepsMixedLinksSelectable() async throws {
+      let report = Report()
+      let url = try #require(URL(string: "https://example.test/report"))
+      let link = MarkdownAutolink.link("Read", to: url)
+      report.table = MarkdownTable(
+        header: ["Report", "Details"], rows: [[link, link + " more"]], alignments: [.center])
+      var visits: [URL] = []
+      let context = NativeViewContext().setting(\.openURL, { visits.append($0) })
+      let window = try InProcessWindow(
+        view: Screen(report: report, context: context), width: 390, height: 560)
+      defer { window.close() }
+      await window.settle()
+      let grid = try #require(window.views(MobileRichTable.self).first)
+      #expect(window.views(UITextView.self).map(\.text) == ["Read more"])
+      let cell = try #require(
+        window.views(MobileMarkdownTable.Cell.self).first { $0.text == "Read" })
+      #expect(cell.accessibilityTraits.contains(.link))
+      let bounds = cell.convert(cell.bounds, to: grid)
+      let center = CGPoint(x: bounds.midX, y: bounds.midY)
+      #expect(grid.openLink(at: center))
+      #expect(!grid.openLink(at: CGPoint(x: bounds.minX + 1, y: bounds.midY)))
+      #expect(cell.accessibilityActivate())
+      let select = try #require(cell.accessibilityCustomActions?.first { $0.name == "Select Text" })
+      #expect(select.actionHandler?(select) == true)
+      let editor = try #require(window.views(MessageTextSelectionView.self).first)
+      #expect(editor.copiedText == "Read")
+      #expect(MessageTextDocument.links(in: editor.attributedText).isEmpty)
+      #expect(editor.resignFirstResponder())
+      report.table.rows[0][0] = "Read"
+      await window.settle()
+      #expect(!cell.accessibilityTraits.contains(.link))
+      #expect(!grid.openLink(at: center))
+      #expect(visits == [url, url])
     }
 
     @Test func wideTableRetainsSelectionOffsetAndToolbar() async throws {

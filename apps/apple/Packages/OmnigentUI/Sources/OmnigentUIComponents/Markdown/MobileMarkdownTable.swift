@@ -75,6 +75,7 @@
     /// Both grids use a single gesture recognizer and only focus one selection editor at a time.
     class SelectionScroll: UIScrollView, UIGestureRecognizerDelegate {
       private weak var activeCell: Cell?
+      private var linkTap: UITapGestureRecognizer?
       final var openURL: (@MainActor (URL) -> Void)?
 
       override init(frame: CGRect) {
@@ -91,7 +92,34 @@
       @available(*, unavailable)
       required init?(coder: NSCoder) { nil }
 
+      final func updateLinkGesture(enabled: Bool) {
+        if enabled && linkTap == nil {
+          let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
+          tap.delegate = self
+          addGestureRecognizer(tap)
+          linkTap = tap
+        } else if !enabled, let linkTap {
+          removeGestureRecognizer(linkTap)
+          self.linkTap = nil
+        }
+      }
+
+      private func linkCell(at point: CGPoint) -> Cell? {
+        guard let cell = hitTest(point, with: nil) as? Cell,
+          cell.containsLink(at: convert(point, to: cell))
+        else { return nil }
+        return cell
+      }
+
+      @discardableResult
+      func openLink(at point: CGPoint) -> Bool { linkCell(at: point)?.openLink() ?? false }
+
+      @objc private func tapped(_ gesture: UITapGestureRecognizer) {
+        openLink(at: gesture.location(in: self))
+      }
+
       override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+        if gesture === linkTap { return linkCell(at: gesture.location(in: self)) != nil }
         guard gesture is UILongPressGestureRecognizer else {
           return super.gestureRecognizerShouldBegin(gesture)
         }
@@ -123,7 +151,6 @@
     final class Scroll: SelectionScroll {
       private let header = CALayer()
       private let rules = CAShapeLayer()
-      private var linkTap: UITapGestureRecognizer?
       private var table: MarkdownTable?
       private var style: MessageTextStyle?
       private var columns: [CGFloat] = []
@@ -240,37 +267,6 @@
         CATransaction.commit()
         let clamped = min(max(0, offset.x), max(0, width - bounds.width))
         if contentOffset.x != clamped { contentOffset.x = clamped }
-      }
-
-      private func updateLinkGesture(enabled: Bool) {
-        if enabled && linkTap == nil {
-          let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
-          tap.delegate = self
-          addGestureRecognizer(tap)
-          linkTap = tap
-        } else if !enabled, let linkTap {
-          removeGestureRecognizer(linkTap)
-          self.linkTap = nil
-        }
-      }
-
-      private func linkCell(at point: CGPoint) -> Cell? {
-        guard let cell = hitTest(point, with: nil) as? Cell,
-          cell.containsLink(at: convert(point, to: cell))
-        else { return nil }
-        return cell
-      }
-
-      @discardableResult
-      func openLink(at point: CGPoint) -> Bool { linkCell(at: point)?.openLink() ?? false }
-
-      @objc private func tapped(_ gesture: UITapGestureRecognizer) {
-        openLink(at: gesture.location(in: self))
-      }
-
-      override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
-        if gesture === linkTap { return linkCell(at: gesture.location(in: self)) != nil }
-        return super.gestureRecognizerShouldBegin(gesture)
       }
     }
   }
