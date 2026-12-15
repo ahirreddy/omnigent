@@ -35,8 +35,9 @@
       #expect(!controller.model.needsMeasure(at: row))
     }
 
-    @Test("Warming older rows preserves the same text under the viewport")
-    func warmingKeepsViewport() async throws {
+    @Test(
+      "Warming older rows preserves the same text under the viewport", arguments: [false, true])
+    func warmingKeepsViewport(coldHistory: Bool) async throws {
       func turns(_ range: Range<Int>) -> [Row] {
         range.flatMap { turn in
           [
@@ -48,10 +49,10 @@
           ]
         }
       }
-      let source = LiveRowsSource(turns(100..<125))
+      let source = LiveRowsSource(turns(coldHistory ? 0..<625 : 100..<125))
       let conversation = LiveConversation.rowless(hasMore: true)
       let (driver, controller) = try await screen(conversation, rows: source, surface: .textKit)
-      source.prepend(turns(0..<100))
+      if !coldHistory { source.prepend(turns(0..<100)) }
       try #require(await driver.screen.waitUntil { controller.model.index(of: "u0") != nil })
       controller.jumpToLatest()
       defer { driver.screen.close() }

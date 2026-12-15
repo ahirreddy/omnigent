@@ -48,21 +48,6 @@ import OmnigentPlatform
       return origin
     }
 
-    /// AppKit can move the clip without asking it to constrain the proposed origin.
-    func prewarmFromViewport() {
-      let top = clipView.bounds.minY
-      let height = clipView.bounds.height
-      guard top != prewarmTop, height > 0, model.width > 0, !model.rows.isEmpty else { return }
-      let upward = prewarmTop.map { top < $0 } ?? true
-      prewarmTop = top
-      let edge = upward ? top : top + height
-      let reach = height * (Self.lookahead + Self.prewarmReach)
-      focusPrewarms(at: Double(edge), direction: upward ? -1 : 1)
-      prewarmAnswers(
-        in: NSRect(x: 0, y: upward ? edge - reach : edge, width: model.width, height: reach),
-        upward: upward)
-    }
-
     @objc func clipBoundsChanged(_ note: Notification) {
       clipDidMove()
     }

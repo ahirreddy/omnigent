@@ -174,17 +174,19 @@
       }
       let count = model.rows.count
       var waits = false
-      while CACurrentMediaTime() < deadline, !waits, cursor.above >= 0 || cursor.below < count {
-        if cursor.below < count { waits = step(&cursor.below, by: 1, end: count, visit) }
-        if !waits, cursor.above >= 0 { waits = step(&cursor.above, by: -1, end: -1, visit) }
+      preservingReadingPosition {
+        while CACurrentMediaTime() < deadline, !waits, cursor.above >= 0 || cursor.below < count {
+          if cursor.below < count { waits = step(&cursor.below, by: 1, end: count, visit) }
+          if !waits, cursor.above >= 0 { waits = step(&cursor.above, by: -1, end: -1, visit) }
+        }
+        // The reader is still. Prioritize answers nearest the viewport in either direction.
+        focusPrewarms(at: Double(shown.midY), direction: 0)
+        prewarmAnswers(in: kept)
+        offerCLI(in: reach, around: shown.midY)
+        prioritizeAwaited(awaited, at: awaitedAt)
       }
       prefetchCursor = cursor
       noteHeights(noted)
-      // The reader is still: answers nearest the viewport, either way, go first.
-      focusPrewarms(at: Double(shown.midY), direction: 0)
-      prewarmAnswers(in: kept)
-      offerCLI(in: reach, around: shown.midY)
-      prioritizeAwaited(awaited, at: awaitedAt)
       guard cursor.above >= 0 || cursor.below < model.rows.count else { return }
       // An answer being laid out ahead is measured once it is, a moment later.
       MainRunLoop.perform(after: awaited.isEmpty ? 0 : Self.prewarmWait) { [weak self] in
@@ -287,6 +289,39 @@
 
     /// How many viewports past the measured lookahead a scroll lays answers out ahead.
     static let prewarmReach: CGFloat = 2
+
+    /// A distant rect query can replace a page of AppKit height estimates and clamp the clip
+    /// to the new bottom. Keep that temporary position out of the follow and history callbacks.
+    private func preservingReadingPosition(_ warm: () -> Void) {
+      let wasAdjusting = isAdjusting
+      isAdjusting = true
+      defer { isAdjusting = wasAdjusting }
+      let top = clipView.bounds.minY
+      let anchor = readingAnchor()
+      let oldHeight = tableView.frame.height
+      warm()
+      if tableView.frame.height != oldHeight, let anchor {
+        move(to: top, keeping: anchor)
+        prewarmTop = clipView.bounds.minY
+      }
+    }
+
+    /// AppKit can move the clip without asking it to constrain the proposed origin.
+    func prewarmFromViewport() {
+      let top = clipView.bounds.minY
+      let height = clipView.bounds.height
+      guard top != prewarmTop, height > 0, model.width > 0, !model.rows.isEmpty else { return }
+      let upward = prewarmTop.map { top < $0 } ?? true
+      prewarmTop = top
+      let edge = upward ? top : top + height
+      let reach = height * (Self.lookahead + Self.prewarmReach)
+      preservingReadingPosition {
+        focusPrewarms(at: Double(edge), direction: upward ? -1 : 1)
+        prewarmAnswers(
+          in: NSRect(x: 0, y: upward ? edge - reach : edge, width: model.width, height: reach),
+          upward: upward)
+      }
+    }
 
     /// Hands the settled answers in `rect` that a text cell draws to the prewarm, each once per
     /// version, at its place, so they lay out off the main thread before they scroll in, nearest
