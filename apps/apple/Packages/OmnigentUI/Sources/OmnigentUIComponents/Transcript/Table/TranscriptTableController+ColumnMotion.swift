@@ -56,9 +56,14 @@
       scheduleColumnMotionEnd(after: Self.columnMotionLimit)
     }
 
-    /// The viewport took a width step while a column slides: the slide ends once the steps
-    /// stop.
+    /// Divider drags change width without toggling a split item's collapsed state.
     func columnMotionStepped() {
+      if widthHolds.isEmpty, Self.holdsColumnMotion, let window = unsafe scrollView.window,
+        (window.firstResponder as? WorkspaceDividerGrip)?.isDraggingColumn == true
+          || (!columnWatches.isEmpty && window.currentEvent?.type == .leftMouseDragged)
+      {
+        holdWidths(.columnMotion, true)
+      }
       guard widthHolds.contains(.columnMotion) else { return }
       scheduleColumnMotionEnd(after: Self.columnMotionQuiet)
     }

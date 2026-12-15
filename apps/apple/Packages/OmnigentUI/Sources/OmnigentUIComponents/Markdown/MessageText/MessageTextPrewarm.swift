@@ -161,18 +161,22 @@
     /// drawn: for a run built on the main actor, which shows as a live text view until then.
     func draw(
       _ document: MessageTextDocument, width: CGFloat, scale: CGFloat,
-      style: MessageTextRasterStyle
+      style: MessageTextRasterStyle, ifNeeded: (@Sendable () -> Bool)? = nil
     ) {
       let key = MessageTextRasterKey(document: document.serial, width: width, scale: scale)
+      // A speculative draw must never prevent an unconditional request for the same width.
       guard !store.rasters.contains(key),
-        drawingKeys.withLock({ $0.insert(key).inserted })
+        ifNeeded != nil || drawingKeys.withLock({ $0.insert(key).inserted })
       else { return }
       drawing.async { [self] in
+        defer {
+          if ifNeeded == nil { _ = drawingKeys.withLock { $0.remove(key) } }
+        }
+        guard ifNeeded?() != false, !store.rasters.contains(key) else { return }
         let raster = MessageTextRaster.make(
           document.run, width: width, scale: scale, style: style)
         store.rasters.store(raster, for: key)
         store.sizes.store(raster.size, document: document.serial, width: width)
-        _ = drawingKeys.withLock { $0.remove(key) }
       }
     }
 

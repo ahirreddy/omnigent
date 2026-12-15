@@ -79,6 +79,69 @@
       }
     }
 
+    @Test("Only the next resize width is prepared for a settled answer, until reuse")
+    func prepareNextWidth() async throws {
+      let style = textCellStyle(textCellEnvironment())
+      style.surface = .raster
+      style.setScale(2)
+      style.setLiveResizing(true)
+      let cell = TranscriptTableTextCell(style: style)
+      let screen = OffscreenWindow(NSView(), width: 700, height: 500)
+      defer { screen.close() }
+      let answer = textCellRow(
+        TranscriptFixture.answer(
+          "long", String(repeating: "A longer answer to resize. ", count: 65)))
+      cell.show(answer, version: 0, width: 650)
+      cell.show(answer, version: 0, width: 640)
+      #expect(cell.nextResizeWidth == nil)
+      screen.host.addSubview(cell)
+      cell.show(answer, version: 0, width: 638)
+      let next = style.metrics(width: 638 - TranscriptTableTextStyle.liveResizeSnap).columnWidth
+      let prediction = { [weak target = cell.nextResizeWidth] in target?.width }
+      #expect(prediction() == next)
+      let document = try #require(cell.runs.first?.document)
+      let ready = await screen.waitUntil(idleRecheck: .milliseconds(20)) {
+        style.raster(for: document, width: next) != nil
+      }
+      #expect(ready)
+      cell.show(answer, version: 0, width: 640)
+      #expect(prediction() == nil)
+      #expect(cell.nextResizeWidth?.width == style.metrics(width: 672).columnWidth)
+      cell.show(textCellRow(TranscriptFixture.answer("other", "New row")), version: 0, width: 650)
+      #expect(cell.nextResizeWidth == nil)
+    }
+
+    @Test("Dragging a workspace divider holds text widths and restores the exact reading position")
+    func splitDrag() async throws {
+      let width = PaneWidth(500)
+      let (driver, controller) = try await open(width)
+      let window = driver.screen
+      defer { window.close() }
+      let anchor = try #require(controller.middleAnchor())
+      let overlay = WorkspaceDividerOverlay(frame: window.host.bounds)
+      window.host.addSubview(overlay)
+      overlay.update(
+        .classic(0.5), source: .classic(0.5), color: .separatorColor,
+        drag: { _, share in width.value = 1000 * share }, commit: { _, _ in })
+      let end = CGPoint(x: 595, y: 300)
+      try window.dragGesture(from: CGPoint(x: 500, y: 300), through: [end], releases: false)
+      await window.settleTasks()
+      let dragged = controller.model.width
+      #expect(dragged > 550)
+      #expect(controller.widthHolds.contains(.columnMotion))
+      #expect(controller.heldTextDiffers(at: dragged))
+      #expect(try drift(of: anchor, controller) < 2)
+
+      try window.sendMouse(.leftMouseUp, end)
+      window.run(for: TranscriptTableController.columnMotionQuiet + 0.2)
+      #expect(controller.widthHolds.isEmpty)
+      #expect(!controller.heldTextDiffers(at: dragged))
+      #expect(try drift(of: anchor, controller) < 2)
+      width.value = 540
+      try await letTasksRun(window)
+      #expect(controller.widthHolds.isEmpty)
+    }
+
     @Test("A reader at the top stays there through a new width; one following stays at the end")
     func widthKeepsTheEnds() async throws {
       let width = PaneWidth(Self.wide)

@@ -6,6 +6,41 @@
     /// less drawn once than as a live view.
     static let drawsNowBelow = 1_200
 
+    /// One pending width per visible cell. Reversing a drag invalidates queued work.
+    nonisolated final class ResizeWidth: Sendable {
+      let width: CGFloat
+      init(_ width: CGFloat) { self.width = width }
+    }
+
+    /// A drag crosses the same narrow band for several frames. Draw the next band off-thread
+    /// while the current one is still on screen.
+    func prepareResize(to width: CGFloat) {
+      guard style.isLiveResizing, MessageTextPrewarm.isEnabled, style.drawsAhead,
+        let rasterStyle = style.rasterStyle,
+        let old = shown?.width, message?.role == .answer, message?.row.isStreaming == false,
+        unsafe window != nil
+      else {
+        nextResizeWidth = nil
+        return
+      }
+      guard old != width else { return }
+      let step = TranscriptTableTextStyle.liveResizeSnap
+      let next = style.metrics(width: width + (old < width ? step : -step)).columnWidth
+      guard next != nextResizeWidth?.width else { return }
+      nextResizeWidth = nil
+      guard next > 0, next != style.metrics(width: width).columnWidth else { return }
+      for run in runs {
+        guard let document = run.document, document.text.length >= Self.drawsNowBelow,
+          !style.liveDocuments.contains(document.serial)
+        else { continue }
+        let target = nextResizeWidth ?? ResizeWidth(next)
+        nextResizeWidth = target
+        MessageTextPrewarm.shared.draw(
+          document, width: next, scale: style.scale, style: rasterStyle,
+          ifNeeded: { [weak target] in target != nil })
+      }
+    }
+
     /// A new run for `document`: its raster (drawn now when the run is short), else a live view,
     /// drawn ahead for next time.
     func makeRun(
@@ -32,7 +67,7 @@
         addSubview(view)
         return .raster(view)
       }
-      if canDraw, let rasterStyle = style.rasterStyle {
+      if canDraw, !style.isLiveResizing, let rasterStyle = style.rasterStyle {
         MessageTextPrewarm.shared.draw(
           document, width: width, scale: style.scale, style: rasterStyle)
       }

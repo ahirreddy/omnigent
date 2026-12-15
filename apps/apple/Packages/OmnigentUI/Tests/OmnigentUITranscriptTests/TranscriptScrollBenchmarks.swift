@@ -27,6 +27,7 @@
       let window: OffscreenWindow<NSView>
       let scroll: NSScrollView
       let conversation: LiveConversation
+      let pane: TranscriptPane
     }
 
     private func open(
@@ -41,12 +42,11 @@
       if streaming { rows[rows.count - 1].isStreaming = true }
       let conversation = LiveConversation(
         TranscriptBenchmarks.conversation(rows, running: streaming))
+      let pane = TranscriptPane(width: Self.width, dock: 68)
       let window = transcriptScreen(
         { context in
-          DockedTranscriptHost(
-            conversation: conversation, pane: TranscriptPane(width: Self.width, dock: 68),
-            list: list
-          ).makeView(in: context)
+          DockedTranscriptHost(conversation: conversation, pane: pane, list: list)
+            .makeView(in: context)
         },
         width: Self.width, height: Self.height)
       window.settle(0.5)
@@ -56,7 +56,7 @@
         _ = try #require(
           (scrollView.documentView as? NSTableView)?.delegate as? TranscriptTableController)
       }
-      return Mounted(window: window, scroll: scrollView, conversation: conversation)
+      return Mounted(window: window, scroll: scrollView, conversation: conversation, pane: pane)
     }
 
     /// Moves the clip view by `step`, then runs a frame of the main run loop, as a scroll event
@@ -173,6 +173,33 @@
         #expect(abs((current?.offset ?? .infinity) - anchor.offset) < 0.5)
       }
       summary("200-item page ahead of 500+ turns", times)
+    }
+
+    @Test(
+      "benchmark: resizing the pane in the middle of 500 turns",
+      .enabled(if: TranscriptBenchmarks.isEnabled))
+    func resizeTranscript() async throws {
+      let mounted = try await open(turns: 500)
+      let window = mounted.window
+      defer { window.close() }
+      let controller = try #require(TranscriptScrollDriver(screen: window).tableController)
+      _ = try readMiddle(window, scroll: mounted.scroll, controller: controller)
+      let anchor = try #require(controller.middleAnchor())
+      let widths = Array(stride(from: 890, through: 450, by: -8))
+      controller.liveResizeChanged(true)
+      var times = [Double]()
+      for width in widths + widths.reversed().dropFirst() {
+        let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        mounted.pane.width = CGFloat(width)
+        runFrame()
+        await Task.yield()
+        times.append(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e6)
+      }
+      controller.liveResizeChanged(false)
+      window.settle(0.1)
+      #expect(abs(controller.model.width - 890) < 1)
+      #expect(controller.middleAnchor()?.id == anchor.id)
+      summary("live pane resize, 500 turns", times)
     }
 
     private func measureSteps() async throws {

@@ -96,6 +96,7 @@
     private var divider: PaneDivider? { placement?.divider }
     private var color = NSColor.separatorColor
     private var gesture: WorkspaceDividerDrag?
+    var isDraggingColumn: Bool { gesture != nil && divider?.axis == .columns }
     private var owner: WorkspaceDividerOverlay? { unsafe superview as? WorkspaceDividerOverlay }
 
     override var isFlipped: Bool { true }

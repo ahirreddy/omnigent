@@ -16,6 +16,7 @@
     private(set) var message: TranscriptTableTextMessage?
     /// One view per run of text blocks, top to bottom.
     var runs: [TranscriptTableTextRun] = []
+    var nextResizeWidth: ResizeWidth?
     /// Accessory views in display order.
     private(set) var accessoryViews: [any TranscriptTableAccessorySurface] = []
     /// The runs shown as live text views.
@@ -100,6 +101,7 @@
         return
       }
       let isNewRow = next.id != shown?.id || next.version != shown?.version
+      if isNewRow { nextResizeWidth = nil } else { prepareResize(to: width) }
       let previousMessage = self.message
       let sameStyle = styleSerial == style.serial
       shown = next
@@ -115,12 +117,7 @@
         for: message, previous: previousMessage, sameStyle: sameStyle, in: textStyle,
         width: textWidth)
       adoptAccessories(message.accessories, rowID: message.row.id, width: textWidth)
-      let openURL = style.environment.values.map(Self.openURL(in:))
-      let copy = style.environment.values?.copyFileCitation
-      for run in runs {
-        run.setOpenURL(openURL)
-        run.setCopyFileCitation(copy)
-      }
+      configureTextLinks()
       setAccessibilityIdentifier("message-\(message.row.id)")
       setAccessibilityLabel(message.speaker)
       if message.role == .answer {
@@ -276,6 +273,7 @@
 
     /// Hands the text views back for the next cell that shows their documents.
     func releaseContent() {
+      nextResizeWidth = nil
       typesetting?.cancel()
       typesetting = nil
       stopLinkCheck()
@@ -309,6 +307,15 @@
   }
 
   extension TranscriptTableTextCell {
+    private func configureTextLinks() {
+      let openURL = style.environment.values.map(Self.openURL(in:))
+      let copy = style.environment.values?.copyFileCitation
+      for run in runs {
+        run.setOpenURL(openURL)
+        run.setCopyFileCitation(copy)
+      }
+    }
+
     /// Lets the drawn runs' bitmaps go once the cell leaves the table: the rasters' cache keeps
     /// them under its memory budget, and showing the cell again takes them back from it.
     func releaseBitmaps() {

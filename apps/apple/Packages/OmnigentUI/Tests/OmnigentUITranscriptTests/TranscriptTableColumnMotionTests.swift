@@ -51,7 +51,6 @@
       let window = transcriptScreen(transcript(conversation()), width: start, height: Self.height)
       defer { window.close() }
       try await letTasksRun(window, milliseconds: 200)
-      let scrollView = try #require(TranscriptScrollDriver(screen: window).scrollView)
       let controller = try #require(TranscriptScrollDriver(screen: window).tableController)
 
       controller.columnMotionBegan()
@@ -60,8 +59,9 @@
       let steps = 16
       for step in 1...steps {
         let width = start - Self.slide * CGFloat(step) / CGFloat(steps)
-        scrollView.setFrameSize(NSSize(width: width, height: scrollView.frame.height))
+        window.window.setContentSize(NSSize(width: width, height: Self.height))
         window.settle(0.016)
+        #expect(abs(controller.model.width - width) < 1)
         let shown = answerWidths(controller)
         #expect(!shown.isEmpty)
         #expect(shown.allSatisfy { $0.truncatingRemainder(dividingBy: 32) == 0 }, "\(shown)")
@@ -86,7 +86,6 @@
       let window = transcriptScreen(transcript(conversation()), width: start, height: Self.height)
       defer { window.close() }
       try await letTasksRun(window, milliseconds: 200)
-      let scrollView = try #require(TranscriptScrollDriver(screen: window).scrollView)
       let controller = try #require(TranscriptScrollDriver(screen: window).tableController)
       let before = Set(answerWidths(controller))
       #expect(before.count == 1)
@@ -95,8 +94,9 @@
       let steps = 16
       for step in 1...steps {
         let width = start + Self.slide * CGFloat(step) / CGFloat(steps)
-        scrollView.setFrameSize(NSSize(width: width, height: scrollView.frame.height))
+        window.window.setContentSize(NSSize(width: width, height: Self.height))
         window.settle(0.016)
+        #expect(abs(controller.model.width - width) < 1)
         #expect(Set(answerWidths(controller)) == before, "at \(width)")
       }
 
@@ -113,14 +113,14 @@
       let window = transcriptScreen(transcript(conversation()), width: wide, height: Self.height)
       defer { window.close() }
       try await letTasksRun(window, milliseconds: 200)
-      let scrollView = try #require(TranscriptScrollDriver(screen: window).scrollView)
       let controller = try #require(TranscriptScrollDriver(screen: window).tableController)
 
       controller.columnMotionBegan()
       for step in 1...8 {
         let width = wide - Self.slide * CGFloat(step) / 8
-        scrollView.setFrameSize(NSSize(width: width, height: scrollView.frame.height))
+        window.window.setContentSize(NSSize(width: width, height: Self.height))
         window.settle(0.016)
+        #expect(abs(controller.model.width - width) < 1)
       }
       let serial = controller.textStyle.serial
       window.run(for: TranscriptTableController.columnMotionQuiet + 0.2)

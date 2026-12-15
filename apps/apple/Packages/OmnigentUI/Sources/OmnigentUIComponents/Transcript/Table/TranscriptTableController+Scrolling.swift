@@ -10,11 +10,14 @@ import OmnigentPlatform
     /// beyond in the direction it moves, are measured first, and the origin moves with the
     /// row under the viewport's top when rows above it change height.
     func clipWillMove(to proposed: NSPoint) -> NSPoint {
-      guard !isAdjusting, !model.rows.isEmpty, model.width > 0, !tableView.isSettingFrameSize
+      // AppKit constrains the old viewport before the new width restores its reading anchor.
+      guard !isAdjusting, resizeAnchor == nil, !model.rows.isEmpty, model.width > 0,
+        !tableView.isSettingFrameSize
       else { return proposed }
       isAdjusting = true
       defer { isAdjusting = false }
-      let deadline = CACurrentMediaTime() + Self.lookaheadBudget
+      // Only the visible rows need laying out at a transient drag width.
+      let deadline = textStyle.isLiveResizing ? 0 : CACurrentMediaTime() + Self.lookaheadBudget
       let height = clipView.bounds.height
       let upward = proposed.y < clipView.bounds.minY
       var origin = proposed
