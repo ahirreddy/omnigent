@@ -101,7 +101,13 @@ final class TabStripSurface: NativeLayoutView {
     guard let model else { return }
     background.place(in: rect)
     bottom.place(in: CGRect(x: rect.minX, y: rect.maxY - 1, width: rect.width, height: 1))
-    var region = rect.insetBy(dx: model.isInTitlebar ? 0 : Theme.Spacing.small, dy: 0)
+    #if os(macOS)
+      // Keep the first and last tab inside the rounded ends of the toolbar group.
+      let inset = model.isInTitlebar ? Theme.Spacing.extraSmall : Theme.Spacing.small
+    #else
+      let inset = model.isInTitlebar ? 0 : Theme.Spacing.small
+    #endif
+    var region = rect.insetBy(dx: min(inset, rect.width / 2), dy: 0)
     let spacing = Theme.Spacing.extraSmall
     if let controls {
       let width = controls.contentSizeThatFits(width: region.width).width

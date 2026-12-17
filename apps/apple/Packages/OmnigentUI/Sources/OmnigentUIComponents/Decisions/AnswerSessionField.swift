@@ -18,14 +18,13 @@ final class AnswerSessionField: NativeSlot {
   private var search: Task<Void, Never>?
 
   init(
-    text: NativeValue<String>, tags: NativeValue<[AnswerSessionTag]>,
-    directory: AnswerSessionDirectory,
-    in context: NativeViewContext
+    editor: ContentField, text: NativeValue<String>, tags: NativeValue<[AnswerSessionTag]>,
+    directory: AnswerSessionDirectory
   ) {
     _text = text
     _tags = tags
     self.directory = directory
-    editor = ContentField("Other answer", text: text, lines: 1...6, in: context).navigatingWithTab()
+    self.editor = editor
     super.init(frame: .zero)
     content = NativeStack(spacing: Theme.Spacing.tiny, views: [editor, results])
     results.isHidden = true

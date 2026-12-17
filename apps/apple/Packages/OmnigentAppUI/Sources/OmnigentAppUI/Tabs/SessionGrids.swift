@@ -91,7 +91,7 @@ extension SessionTabGroups {
       _ = group(id)
       setViewMode(grid.terminalSessions.contains(id) ? .terminal : .chat, for: id)
     }
-    chrome(grid.lastActive).panel.isShown = grid.showsWorkspace
+    chrome(grid.lastActive).panel.startsShown(grid.showsWorkspace)
   }
 
   func stepGridCell(_ step: Int) {
@@ -136,10 +136,11 @@ extension SessionTabGroups {
     }
     let shown = currentSessionID.map { chrome($0).panel.isShown } ?? grid.showsWorkspace
     gridFocus = id
-    chrome(id).panel.isShown = shown
+    let destination = chrome(id).panel
+    destination.startsShown(shown)
     gridLibrary.update(grid.id, in: account) {
       $0.lastActive = id
-      $0.showsWorkspace = shown
+      $0.showsWorkspace = destination.isShown
     }
   }
 
@@ -183,9 +184,10 @@ extension SessionTabGroups {
     let active = remaining.focus(retaining: closingFocus ?? grid.lastActive, from: grid.layout)
     var showsWorkspace = grid.showsWorkspace
     if let closingFocus {
-      showsWorkspace = chrome(closingFocus).panel.isShown
       gridFocus = active
-      chrome(active).panel.isShown = showsWorkspace
+      let destination = chrome(active).panel
+      destination.startsShown(chrome(closingFocus).panel.isShown)
+      showsWorkspace = destination.isShown
     }
     gridLibrary.update(grid.id, in: account) {
       $0.layout = remaining

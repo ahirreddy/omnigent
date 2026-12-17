@@ -34,38 +34,66 @@
     }
   }
 
+  /// AppKit also posts divider notifications during ordinary layout. Save only a user drag.
+  private final class InspectorSplitView: NSSplitView {
+    var didDrag: (() -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+      let commit = didDrag
+      let before = arrangedSubviews.last?.frame.width
+      super.mouseDown(with: event)
+      if before != arrangedSubviews.last?.frame.width { commit?() }
+    }
+  }
+
   final class InspectorSplitController: NSSplitViewController {
     let main = ConversationColumn(frame: .zero)
     let inspector = NativeLayoutView(frame: .zero)
     let sizing = InspectorWindowSize.Probe()
     private let relay = InspectorColumnRelay()
+    private let divider = InspectorSplitView()
+    private lazy var slide = SidebarSlide(
+      self, mode: SidebarSlideMode.launchValue == .instant ? .instant : .prerendered,
+      inspector: column)
+    private static let initialWidth: CGFloat = 360
+    private lazy var width = inspector.widthAnchor.constraint(equalToConstant: Self.initialWidth)
+    private var session: String?
     private var collapse: NSKeyValueObservation?
     private var defaults: NativeDefaultsObservation?
-    private var initialWidth = true
     private var enabled = false
-    private var width: CGFloat = 360
     private var column: NSSplitViewItem { splitViewItems[1] }
 
     func install(_ content: NSView) {
+      splitView = divider
       splitView.isVertical = true
       splitView.dividerStyle = .thin
+      splitView.wantsLayer = true
+      main.wantsLayer = true
+      inspector.wantsLayer = true
       let primary = NSViewController()
       primary.view = main
       main.content = content
       let mainItem = NSSplitViewItem(viewController: primary)
       mainItem.minimumThickness = 1
+      let readable = main.widthAnchor.constraint(
+        greaterThanOrEqualToConstant: UnmeasuredMinimum.column.width)
+      readable.priority = .init(NSLayoutConstraint.Priority.required.rawValue - 1)
+      readable.isActive = true
       addSplitViewItem(mainItem)
       let secondary = NSViewController()
       secondary.view = inspector
       let item = NSSplitViewItem(inspectorWithViewController: secondary)
-      item.minimumThickness = 260
-      item.maximumThickness = 600
+      item.minimumThickness = 180
+      item.maximumThickness = NSSplitViewItem.unspecifiedDimension
       item.canCollapse = true
+      item.canCollapseFromWindowResize = false
       // The workspace owns window growth. This nested split stays inside the chat column.
       item.collapseBehavior = .preferResizingSiblingsWithFixedSplitView
-      item.holdingPriority = .defaultHigh
+      // Keep the preferred width through window resizes, below AppKit's divider drag priority.
+      inspector.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+      width.priority = .init(item.holdingPriority.rawValue + 1)
+      width.isActive = true
       addSplitViewItem(item)
-      inspector.sizeDidChange = { [weak self] in self?.updateWidth() }
       collapse = item.observe(\.isCollapsed, options: [.new]) { [weak self] _, change in
         guard let collapsed = change.newValue else { return }
         MainActor.assumeIsolated { self?.relay.report(!collapsed) }
@@ -76,30 +104,49 @@
       }
     }
 
+    override func splitView(
+      _ splitView: NSSplitView, effectiveRect proposedEffectiveRect: NSRect,
+      forDrawnRect drawnRect: NSRect, ofDividerAt dividerIndex: Int
+    ) -> NSRect {
+      let area = super.splitView(
+        splitView, effectiveRect: proposedEffectiveRect, forDrawnRect: drawnRect,
+        ofDividerAt: dividerIndex)
+      guard !area.isEmpty else { return area }
+      return area.union(drawnRect.insetBy(dx: -5, dy: 0))
+    }
+
     private func readPreference() {
       let next = UserDefaults.standard.bool(forKey: InterfacePreferences.widenWindowForInspectorKey)
       guard enabled != next else { return }
       enabled = next
-      updateWidth()
+      updateWindowSize()
     }
 
-    func setColumn(_ model: WorkspaceInspectorPresentation, visible: Bool) {
+    func setColumn(_ model: WorkspaceInspectorPresentation, visible: Bool, allowsSlide: Bool) {
+      let id = model.state.header.id
+      let choice = model.preferredWidth
+      if choice != nil || session != id {
+        let requested = choice?.value ?? Self.initialWidth
+        if width.constant != requested { width.constant = requested }
+      }
+      divider.didDrag = { [weak self] in
+        guard let self, session == id, !column.isCollapsed else { return }
+        width.constant = inspector.frame.width
+        choice?.value = width.constant
+        updateWindowSize()
+      }
       let presented = model.isPresented
       relay.hand(NativeValue(get: { visible }, set: { presented.value = $0 }))
-      let next = !relay.isPresented
-      if column.isCollapsed != next { column.isCollapsed = next }
+      slide.setInspectorCollapsed(!relay.isPresented, animated: allowsSlide && session == id)
+      session = allowsSlide ? id : nil
       relay.report(!column.isCollapsed)
-      updateWidth()
+      updateWindowSize()
     }
 
-    func updateWidth() {
-      let presented = !column.isCollapsed
-      if presented && splitView.bounds.width > 360 && initialWidth {
-        initialWidth = false
-        splitView.setPosition(splitView.bounds.width - 360, ofDividerAt: 0)
-      }
-      if presented && inspector.frame.width >= 260 { width = inspector.frame.width }
-      sizing.update(InspectorWindowSize(isPresented: presented, width: width, enabled: enabled))
+    private func updateWindowSize() {
+      sizing.update(
+        InspectorWindowSize(
+          isPresented: !column.isCollapsed, width: width.constant, enabled: enabled))
     }
   }
 #endif

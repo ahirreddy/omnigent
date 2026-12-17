@@ -108,8 +108,8 @@
         return
       }
       let field = try #require(fields.first { $0.allowsCustom })
-      drafts.binding(question.id).value.custom[field.key] = "Other"
-      await screen.settleTasks()
+      try await checkOtherAnswer(
+        editor, in: screen, draft: drafts.binding(question.id), field: field)
       #expect(editor.isDescendant(of: cell))
       viewport.setFooter(frame.offsetBy(dx: 0, dy: -frame.height))
       await screen.settleTasks()
@@ -123,6 +123,21 @@
       environment.values = values
       await screen.settleTasks()
       #expect(try !cancelButton(for: question.id, in: screen).isEnabled)
+    }
+
+    private func checkOtherAnswer(
+      _ editor: AnswerSessionField, in screen: OffscreenWindow<NSView>,
+      draft: NativeValue<FormDraft>, field: FormField
+    ) async throws {
+      try screen.click(editor)
+      let input = try #require(screen.activeWindow.firstResponder as? NSTextView)
+      #expect(input.isDescendant(of: editor))
+      let initialAnswer = try #require(draft.value.custom[field.key])
+      #expect(initialAnswer.isEmpty)
+      try screen.type("Other")
+      await screen.settleTasks()
+      #expect(draft.value.custom[field.key] == "Other")
+      #expect(screen.activeWindow.firstResponder === input)
     }
 
     private func cancelButton(for id: String, in screen: OffscreenWindow<NSView>) throws -> NSButton

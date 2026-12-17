@@ -17,6 +17,8 @@ public import OmnigentPlatform
   public var onSubmit: (@MainActor () -> Void)?
   /// Reports the selected text range, or nil when multiline editing ends.
   public var onSelection: (@MainActor (NSRange?) -> Void)?
+  /// Activates an associated choice when the user clicks into the multiline editor.
+  var onActivate: (@MainActor () -> Void)?
   private var binding: NativeValue<String>
   private let observation = NativeObservation()
   private let lines: ClosedRange<Int>
@@ -50,7 +52,7 @@ public import OmnigentPlatform
     placeholder = contentLabel(prompt, font: font, color: .secondaryText, lines: 1)
     #if os(macOS)
       field = secure ? NSSecureTextField() : NSTextField()
-      editor = self.lines.upperBound > 1 ? NSTextView(frame: .zero) : nil
+      editor = self.lines.upperBound > 1 ? MultilineEditor(frame: .zero) : nil
     #else
       editor = self.lines.upperBound > 1 ? MultilineEditor(frame: .zero, textContainer: nil) : nil
     #endif
@@ -131,33 +133,6 @@ public import OmnigentPlatform
     if let editor { editor.isEditable = enabled } else { field.isEnabled = enabled }
   }
 
-  /// Retains edits locally while an owner publishes its next snapshot.
-  public convenience init(
-    _ prompt: String, value: String, secure: Bool = false,
-    lines: ClosedRange<Int> = 1...1, in context: NativeViewContext,
-    onEdit: @escaping @MainActor (String) -> Void
-  ) {
-    self.init(
-      prompt, text: Self.buffer(value, onEdit: onEdit), secure: secure, lines: lines, in: context)
-  }
-
-  /// Applies an external value and replaces the callback for subsequent edits.
-  public func update(value: String, onEdit: @escaping @MainActor (String) -> Void) {
-    bind(Self.buffer(value, onEdit: onEdit))
-  }
-
-  private static func buffer(_ value: String, onEdit: @escaping @MainActor (String) -> Void)
-    -> NativeValue<String>
-  {
-    var buffer = value
-    return NativeValue(
-      get: { buffer },
-      set: {
-        buffer = $0
-        onEdit($0)
-      })
-  }
-
   private var current: String {
     #if os(macOS)
       editor?.string ?? field.stringValue
@@ -227,6 +202,22 @@ public import OmnigentPlatform
       }
     #endif
   }
+
+  #if os(macOS)
+    /// The placeholder covers the first line of the editor, including its empty space.
+    public override func hitTest(_ point: NSPoint) -> NSView? {
+      let hit = super.hitTest(point)
+      if let editor, hit?.isDescendant(of: placeholder) == true { return editor }
+      return hit
+    }
+
+    private final class MultilineEditor: NSTextView {
+      override func mouseDown(with event: NSEvent) {
+        if isEditable { (delegate as? ContentField)?.onActivate?() }
+        super.mouseDown(with: event)
+      }
+    }
+  #endif
 
   public override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let width = limit.width ?? max(160, field.intrinsicContentSize.width)
@@ -366,6 +357,7 @@ extension ContentField {
     public func textViewDidChange(_ textView: UITextView) { changed() }
     /// Reports the selection when multiline editing starts.
     public func textViewDidBeginEditing(_ textView: UITextView) {
+      onActivate?()
       onSelection?(textView.selectedRange)
     }
     /// Forwards changes to the active text view's selection.

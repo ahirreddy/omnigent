@@ -101,7 +101,9 @@ struct ChromeWindow {
     return server
   }
 
-  static func open(width: CGFloat = 1_300) async throws -> Self {
+  static func open(width: CGFloat = 1_300, preferences stored: UserDefaults? = nil) async throws
+    -> Self
+  {
     let server = server()
     let connection = try await signedInStore(server)
     try await eventually("the session list") { connection.sessionList.isLoaded }
@@ -116,7 +118,7 @@ struct ChromeWindow {
       connection: connection, opener: ExternalURLOpener { _ in true },
       remoteBrowser: FixtureRemoteBrowser(latency: .milliseconds(1)))
     let (probe, browser) = (SessionCommandsProbe(), FakeBrowserHost())
-    let preferences = try scratchDefaults()
+    let preferences = try stored ?? scratchDefaults()
     let root = AppWindowRoot(
       session: session, selection: WindowSelection(.session(shown)),
       tabContext: TabWindowContext(browser: browser), preferences: preferences)
@@ -254,9 +256,14 @@ struct ChromeWindow {
     return split.arrangedSubviews[1]
   }
 
-  /// Waits for the right panel's column to finish opening, at least its minimum width.
+  /// Waits for the right panel's column to finish opening.
   func settleUntilPanelOpen(_ why: String = "the right panel to open") async throws {
-    try await settle(screen, until: why) { (panelColumn?.frame.width ?? 0) >= 260 }
+    try await settle(screen, until: why) {
+      guard let controller = panelSplit?.delegate as? InspectorSplitController,
+        let item = controller.splitViewItems.last, let panelColumn
+      else { return false }
+      return panelColumn.frame.width >= item.minimumThickness
+    }
   }
 
   /// Waits for the right panel's column to finish closing.

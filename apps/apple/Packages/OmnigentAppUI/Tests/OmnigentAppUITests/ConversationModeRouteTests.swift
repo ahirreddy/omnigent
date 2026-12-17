@@ -1,3 +1,4 @@
+import Foundation
 import OmnigentPlatform
 import OmnigentUIComponents
 import Testing
@@ -65,6 +66,39 @@ struct ConversationModeRouteTests {
     let untouched = ConversationPanelRoute()
     untouched.isShown = false
     #expect(untouched.choice == nil)
+  }
+
+  @Test func panelRestoresVisibilityAndWidthPerSessionAndAccount() throws {
+    let defaults = try scratchDefaults()
+    func panel(_ id: String, viewer: String = "viewer", server: String = "https://example.com")
+      -> ConversationPanelRoute
+    {
+      let route = ConversationPanelRoute()
+      route.remember(
+        sessionID: id,
+        account: .init(server: server, viewerID: viewer, confirmedSingleUser: false),
+        defaults: defaults)
+      return route
+    }
+
+    let first = panel("first")
+    #expect(first.choice == nil)
+    first.isShown = true
+    first.preferredWidth = 730.5
+    let second = panel("second")
+    second.isShown = true
+    second.preferredWidth = 215
+    second.isShown = false
+
+    let reopened = panel("first", server: "https://example.com/")
+    #expect(reopened.isShown)
+    #expect(reopened.preferredWidth == 730.5)
+    let hidden = panel("second")
+    hidden.startsShown(true)
+    #expect(!hidden.isShown)
+    #expect(hidden.preferredWidth == 215)
+    #expect(panel("first", viewer: "someone-else").preferredWidth == nil)
+    #expect(!panel("first", server: "https://other.example.com").isShown)
   }
 
   @Test func forkSheetBindingCancelsOnlyOnDismiss() {

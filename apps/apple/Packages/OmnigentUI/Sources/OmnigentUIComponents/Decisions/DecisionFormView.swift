@@ -13,6 +13,7 @@ import OmnigentPlatform
 struct FormDraft: Hashable {
   var text: [String: String] = [:]
   var selected: [String: [String]] = [:]
+  /// An empty entry means Other is selected and waiting for the user to type.
   var custom: [String: String] = [:]
   var sessionTags: [String: [AnswerSessionTag]] = [:]
   var booleans: [String: Bool] = [:]
@@ -228,23 +229,7 @@ struct DecisionFormFields {
     let column = NativeStack(spacing: Theme.Spacing.tiny)
     let prefix = context.decisionIDPrefix
     appendOptions(for: field, to: column, in: context)
-    if field.allowsCustom {
-      let custom: NativeView
-      if !field.isSecret, isQuestion, let directory = context.answerSessionDirectory {
-        custom = AnswerSessionField(
-          text: customBinding(field),
-          tags: NativeValue(
-            get: { draft.sessionTags[field.key, default: []] },
-            set: { draft.sessionTags[field.key] = $0 }), directory: directory, in: context)
-      } else {
-        custom = ContentField(
-          "Other answer", text: customBinding(field), secure: field.isSecret, lines: 1...6,
-          in: context
-        ).navigatingWithTab()
-      }
-      custom.describeContent("Other answer for \(field.title)")
-      column.append(custom)
-    }
+    if field.allowsCustom { column.append(otherAnswer(field, in: context)) }
     if let hint = FormFieldHint.choices(field) {
       column.append(contentLabel(hint, font: context.font(.caption1), color: .secondaryText))
     }
@@ -341,15 +326,47 @@ struct DecisionFormFields {
       })
   }
 
-  private func customBinding(_ field: FormField) -> NativeValue<String> {
-    NativeValue(
+  private func otherAnswer(_ field: FormField, in context: NativeViewContext) -> NativeView {
+    let text = NativeValue(
       get: { draft.custom[field.key, default: ""] },
-      set: { newValue in
-        draft.custom[field.key] = newValue
-        draft.sessionTags[field.key]?.removeAll {
-          ComposerTokens.mentions(in: newValue, paths: [$0.label]).isEmpty
-        }
-        if field.kind == .singleChoice, !newValue.isEmpty { draft.selected[field.key] = [] }
-      })
+      set: { draft.setCustom($0, for: field) })
+    let editor = ContentField(
+      "Type your answer", text: text, secure: field.isSecret, lines: 1...6, in: context
+    ).navigatingWithTab()
+    let id = "\(context.decisionIDPrefix)request-field-other-\(cardID)-\(field.key)"
+    editor.identifyEditor("\(id)-input")
+    editor.describeContent("Other answer for \(field.title)")
+    editor.onActivate = {
+      if draft.custom[field.key] == nil { draft.setCustom("", for: field) }
+    }
+
+    let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+    row.append(
+      ObservedContent(
+        reading: { draft.custom[field.key] != nil },
+        render: { selected in
+          OptionRow(
+            option: FormOption(value: "Other"), isMultiple: field.kind == .multipleChoice,
+            isSelected: selected
+          ) {
+            if field.kind == .multipleChoice, draft.custom[field.key] != nil {
+              draft.setCustom(nil, for: field)
+            } else {
+              editor.onActivate?()
+              editor.focus()
+            }
+          }.makeView(in: context).named(id)
+        }))
+    if !field.isSecret, isQuestion, let directory = context.answerSessionDirectory {
+      row.append(
+        AnswerSessionField(
+          editor: editor, text: text,
+          tags: NativeValue(
+            get: { draft.sessionTags[field.key, default: []] },
+            set: { draft.sessionTags[field.key] = $0 }), directory: directory), share: 1)
+    } else {
+      row.append(editor, share: 1)
+    }
+    return row
   }
 }

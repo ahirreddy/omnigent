@@ -25,9 +25,13 @@ final class WorkspacePanelDefaults {
     }
     guard workspace !== owner else { return }
     owner = workspace
+    var attaching = true
     documents.bind {
       workspace?.document?.tabID
     } update: { opened in
+      defer { attaching = false }
+      // Returning to a session with a retained document is not a new open request.
+      if attaching, choice.value == .collapsed { return }
       if opened != nil, choice.value != .open { choice.value = .open }
     }
   }

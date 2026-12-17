@@ -215,3 +215,32 @@ final class ContentFormHost<Input>: NativeSlot {
     }
   }
 #endif
+
+extension ContentField {
+  /// Retains edits locally while an owner publishes its next snapshot.
+  public convenience init(
+    _ prompt: String, value: String, secure: Bool = false,
+    lines: ClosedRange<Int> = 1...1, in context: NativeViewContext,
+    onEdit: @escaping @MainActor (String) -> Void
+  ) {
+    self.init(
+      prompt, text: Self.buffer(value, onEdit: onEdit), secure: secure, lines: lines, in: context)
+  }
+
+  /// Applies an external value and replaces the callback for subsequent edits.
+  public func update(value: String, onEdit: @escaping @MainActor (String) -> Void) {
+    bind(Self.buffer(value, onEdit: onEdit))
+  }
+
+  private static func buffer(_ value: String, onEdit: @escaping @MainActor (String) -> Void)
+    -> NativeValue<String>
+  {
+    var buffer = value
+    return NativeValue(
+      get: { buffer },
+      set: {
+        buffer = $0
+        onEdit($0)
+      })
+  }
+}

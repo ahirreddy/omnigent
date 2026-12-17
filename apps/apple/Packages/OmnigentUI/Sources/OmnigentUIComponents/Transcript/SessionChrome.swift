@@ -1,3 +1,4 @@
+public import Foundation
 public import OmnigentPlatform
 
 extension NativeViewContext {
@@ -22,6 +23,7 @@ public struct SessionChrome {
   let actions: ConversationActions
   let mode: NativeValue<SessionViewMode>
   let showsInspector: NativeValue<Bool>
+  let inspectorWidth: NativeValue<CGFloat?>?
   let inspectorTab: NativeValue<InspectorTab>
   let fork: NativeValue<ForkViewState?>
   var harnessMenus: SessionHarnessMenus?
@@ -33,11 +35,13 @@ public struct SessionChrome {
   ///   - actions: What the right panel opens.
   ///   - mode: Chat or Terminal.
   ///   - showsInspector: Whether the right panel shows.
+  ///   - inspectorWidth: The width the user last chose for this session's right panel.
   ///   - inspectorTab: The right panel's tab.
   ///   - fork: The Fork dialog's state; non-`nil` shows it.
   public init(
     state: ConversationViewState, extras: ConversationExtras, actions: ConversationActions,
     mode: NativeValue<SessionViewMode>, showsInspector: NativeValue<Bool>,
+    inspectorWidth: NativeValue<CGFloat?>? = nil,
     inspectorTab: NativeValue<InspectorTab>, fork: NativeValue<ForkViewState?>
   ) {
     self.state = state
@@ -45,6 +49,7 @@ public struct SessionChrome {
     self.actions = actions
     self.mode = mode
     self.showsInspector = showsInspector
+    self.inspectorWidth = inspectorWidth
     self.inspectorTab = inspectorTab
     self.fork = fork
   }

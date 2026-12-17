@@ -61,6 +61,46 @@
       #expect(narrow.context.width < wide.context.width, "the context line gives way")
     }
 
+    @Test("A split gives the model and permissions a full row before shortening the model")
+    func fullModelInSplit() throws {
+      var state = ComposerSamples.idle
+      let name = "example.provider.long-context-reasoning-model"
+      state.configuration?.selectedModelId = name
+      state.configuration?.usesModelReport = true
+      state.configuration?.baseModel = name
+      var context = NativeViewContext()
+      context.composerLayoutStyle = .card
+      context.layoutWidth = .compact
+      let screen = OffscreenWindow(
+        ComposerView(draft: .constant(""), state: state, actions: log.actions).makeView(
+          in: context),
+        width: 574, height: 300)
+      defer { screen.close() }
+      let button = try #require(screen.allViews.compactMap { $0 as? MacConfigurationButton }.first)
+      let labels = button.subviews.compactMap { $0 as? NSTextField }
+      let model = try #require(labels.first { $0.stringValue == name })
+      let effort = try #require(labels.first { $0.stringValue == "High (configured)" })
+      for width: CGFloat in [574, 900, 574] {
+        screen.window.setContentSize(.init(width: width, height: 300))
+        screen.settle()
+        let fullWidth = try #require(model.cell?.cellSize.width)
+        #expect(model.frame.width >= fullWidth)
+        #expect(effort.frame.width >= effort.intrinsicContentSize.width)
+        try screen.withAccessibilityTree {
+          let host = try screen.accessibilityFrame("composer-context")
+          let config = try screen.accessibilityFrame("composer-configuration")
+          let approval = try screen.accessibilityFrame("composer-approval-mode")
+          #expect(config.maxX <= approval.minX && approval.maxX <= width)
+          #expect(abs(config.midY - approval.midY) < 4)
+          if width < 600 {
+            #expect(host.maxY <= config.minY)
+          } else {
+            #expect(abs(host.midY - config.midY) < 4)
+          }
+        }
+      }
+    }
+
     @Test(
       "In a split pane the draft and running-session controls stay within reach",
       arguments: [220, 320, 520])

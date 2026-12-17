@@ -12,6 +12,18 @@ import OmnigentPlatform
 // The core still checks every rule.
 
 extension FormDraft {
+  mutating func setCustom(_ answer: String?, for field: FormField) {
+    custom[field.key] = answer
+    guard let answer else {
+      sessionTags[field.key] = nil
+      return
+    }
+    if field.kind == .singleChoice { selected[field.key] = [] }
+    sessionTags[field.key]?.removeAll {
+      ComposerTokens.mentions(in: answer, paths: [$0.label]).isEmpty
+    }
+  }
+
   /// The notes to send: trimmed and non-blank, on fields that take one.
   func notes(for fields: [FormField]) -> [String: String] {
     var kept: [String: String] = [:]
@@ -32,8 +44,7 @@ extension FormDraft {
   /// The option whose preview a choice shows: the first option with one until something is
   /// chosen, then the chosen option's; `nil` for a choice without a preview or a typed answer.
   func previewedOption(for field: FormField) -> FormOption? {
-    let typed = custom[field.key, default: ""].trimmingCharacters(in: .whitespacesAndNewlines)
-    if field.allowsCustom, !typed.isEmpty { return nil }
+    if field.allowsCustom, custom[field.key] != nil { return nil }
     let chosen = selection(for: field)
     let withPreview = field.options.filter { !$0.preview.isEmpty }
     if chosen.isEmpty { return withPreview.first }
@@ -246,14 +257,16 @@ extension DecisionFormFields {
     } else {
       for option in field.options {
         column.append(
-          ObservedContent {
-            OptionRow(
-              option: option, isMultiple: field.kind == .multipleChoice,
-              isSelected: draft.selection(for: field).contains(option.value)
-            ) {
-              toggle(option.value, in: field)
-            }.makeView(in: context)
-          })
+          ObservedContent(
+            reading: { draft.selection(for: field).contains(option.value) },
+            render: { selected in
+              OptionRow(
+                option: option, isMultiple: field.kind == .multipleChoice,
+                isSelected: selected
+              ) {
+                toggle(option.value, in: field)
+              }.makeView(in: context)
+            }))
       }
     }
   }
@@ -262,8 +275,7 @@ extension DecisionFormFields {
     var current = draft.selection(for: field)
     if field.kind == .singleChoice {
       current = [value]
-      draft.custom[field.key] = nil
-      draft.sessionTags[field.key] = nil
+      draft.setCustom(nil, for: field)
     } else if let index = current.firstIndex(of: value) {
       current.remove(at: index)
     } else {

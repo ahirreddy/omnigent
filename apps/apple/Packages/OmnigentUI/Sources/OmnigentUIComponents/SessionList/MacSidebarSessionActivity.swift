@@ -20,6 +20,9 @@
         case .unread:
           tint = Theme.unread.resolve(in: values)
           (fill, surface) = (nil, nil)
+        case .working, .background:
+          tint = Theme.success.resolve(in: values)
+          (fill, surface) = (nil, nil)
         case .sandboxOff:
           tint = marker.disconnectedTint(contrast: values.colorSchemeContrast)
           (fill, surface) = (nil, nil)
@@ -90,24 +93,29 @@
           width: ceil(textWidth + Theme.Spacing.small * 2),
           height: ceil(title.size().height + NeedsYouCapsule.verticalPadding * 2))
         image.isHidden = true
-      case .working: showSymbol("progress.indicator", size: 13)
-      case .background: showSymbol("terminal", size: 13)
-      case .failed: showSymbol("exclamationmark.circle", size: 13)
-      case .disconnected, .sandboxOff: showSymbol(SidebarMarker.disconnectedSymbol, size: 13)
-      case .unread: showSymbol("circle.fill", size: 6)
+      case .working: showSymbol("progress.indicator")
+      case .background: showSymbol("terminal")
+      case .failed: showSymbol("exclamationmark.circle.fill")
+      case .disconnected, .sandboxOff: showSymbol(SidebarMarker.disconnectedSymbol)
+      case .unread: showSymbol("circle.fill")
       }
       refreshSpinner()
       needsLayout = true
       needsDisplay = true
     }
 
-    private func showSymbol(_ name: String, size: CGFloat) {
+    private func showSymbol(_ name: String) {
       image.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)
       image.contentTintColor =
         markerAppearance?.tint == .secondaryText
         ? .secondaryLabelColor : markerAppearance.map { $0.tint }
       image.isHidden = false
-      idealSize = CGSize(width: size, height: size)
+      idealSize = CGSize(width: Theme.Control.icon, height: Theme.Control.icon)
+    }
+
+    static func symbolFrame(in slot: CGRect, unread: Bool) -> CGRect {
+      let side = min(unread ? 9 : 14, slot.width, slot.height)
+      return CGRect(x: slot.midX - side / 2, y: slot.midY - side / 2, width: side, height: side)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -130,8 +138,9 @@
 
     override func layout() {
       super.layout()
-      image.frame = bounds
-      spinner?.frame = bounds
+      let frame = Self.symbolFrame(in: bounds, unread: marker == .unread)
+      image.frame = frame
+      spinner?.frame = frame
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
@@ -169,7 +178,7 @@
         indicator.controlSize = .mini
         indicator.setAccessibilityElement(false)
         addSubview(indicator)
-        indicator.frame = bounds
+        indicator.frame = Self.symbolFrame(in: bounds, unread: false)
         indicator.startAnimation(nil)
         spinner = indicator
         image.isHidden = true

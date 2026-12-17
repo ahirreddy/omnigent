@@ -71,7 +71,7 @@ final class SessionChromeContainer: NativeLayoutView {
     var initial = true
     display.start { [weak self] in
       let surface = self?.surface
-      let active = tabs.selected?.content.showsConversation ?? true
+      let active = surface != nil && (tabs.selected?.content.showsConversation ?? true)
       let model = surface?.chrome
       let shortcuts = active ? nil : surface?.commands(for: model)
       return (surface, active, model, shortcuts)
@@ -108,6 +108,10 @@ final class SessionChromeContainer: NativeLayoutView {
     guard let sessionID = session.tabs.currentSessionID, var chat = wiring.chat(sessionID)
     else { return nil }
     let kept = session.tabs.chrome(sessionID)
+    if let account = TabRestorationBinding.scope(for: session) {
+      kept.panel.remember(
+        sessionID: sessionID, account: account, defaults: context.settingsDefaults)
+    }
     chat.context = context
     chat.workspaceViews = kept.views
     var linked: ConversationContainer?
@@ -148,7 +152,7 @@ struct SessionSurface {
     SessionChrome(
       state: state, extras: extras, actions: actions,
       mode: NativeValue(get: { kept.mode }, set: { kept.mode = $0 }),
-      showsInspector: kept.panelIsShown,
+      showsInspector: kept.panelIsShown, inspectorWidth: kept.panelWidth,
       inspectorTab: NativeValue(get: { kept.inspectorTab }, set: { kept.inspectorTab = $0 }),
       fork: NativeValue(get: { kept.forkFlow.sheet }, set: { kept.forkFlow.sheet = $0 }))
   }

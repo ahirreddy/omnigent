@@ -158,10 +158,15 @@
       hover?.frame = bounds
     }
 
+    private var tabShape: NSBezierPath {
+      let inBar = environment.tabsInTitlebar
+      let rect = bounds.insetBy(dx: 0.25, dy: inBar ? 1.25 : 0.25)
+      let radius = inBar ? rect.height / 2 : Theme.Radius.small
+      return NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+    }
+
     override func draw(_ dirtyRect: NSRect) {
-      let shape = NSBezierPath(
-        roundedRect: bounds.insetBy(dx: 0.25, dy: 0.25),
-        xRadius: Theme.Radius.small, yRadius: Theme.Radius.small)
+      let shape = tabShape
       base.setFill()
       shape.fill()
       if isHovered {
@@ -174,8 +179,7 @@
     }
 
     override func drawFocusRingMask() {
-      NSBezierPath(roundedRect: bounds, xRadius: Theme.Radius.small, yRadius: Theme.Radius.small)
-        .fill()
+      tabShape.fill()
     }
 
     override func mouseEntered(with event: NSEvent) { setHovered(true) }

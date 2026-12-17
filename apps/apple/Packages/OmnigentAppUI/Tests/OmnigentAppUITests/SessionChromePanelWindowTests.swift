@@ -19,12 +19,13 @@ extension SessionChromeWindowTests {
   func panelFromABrowserTab() async throws {
     let window = try await ChromeWindow.open()
     defer { window.screen.close() }
+    try await window.loadPanelWorkspace()
     try await window.show(.browser(browserID: UUID()))
     #expect(window.panelColumn == nil, "the panel starts hidden")
 
     try window.click(control: ChromeWindow.panelToggle)
     #expect(window.chrome.panel.isShown)
-    try await settle(window.screen, untilShowing: "alpha-notes.txt")
+    try await window.waitForPanelFile("alpha-notes.txt")
     try await window.settleUntilPanelOpen()
     let panel = try window.panelFrame()
     #expect(panel.maxX == window.screen.host.bounds.maxX, "at the window's trailing edge: \(panel)")
@@ -49,9 +50,10 @@ extension SessionChromeWindowTests {
   func fileOpenInThePanel() async throws {
     let window = try await ChromeWindow.open()
     defer { window.screen.close() }
+    try await window.loadPanelWorkspace()
     let page = try await window.show(.browser(browserID: UUID()))
     try window.click(control: ChromeWindow.panelToggle)
-    try await settle(window.screen, untilShowing: "alpha-notes.txt")
+    try await window.waitForPanelFile("alpha-notes.txt")
     // As the file's row in the panel opens it.
     let workspace = try #require(window.session.workspace(of: ChromeWindow.shown))
     await workspace.open(.file(path: "alpha-notes.txt", line: nil))
@@ -63,18 +65,27 @@ extension SessionChromeWindowTests {
     try window.click(control: ChromeWindow.panelToggle)
     try await window.settleUntilPanelClosed()
     #expect(!window.chrome.panel.isShown)
+
+    window.session.tabs.show(.session(ChromeWindow.sideChat))
+    try await settle(window.screen, until: "the other workspace") {
+      window.session.workspace(of: ChromeWindow.sideChat) != nil
+    }
+    window.session.tabs.show(.session(ChromeWindow.shown))
+    await window.screen.settleTasks()
+    #expect(!window.chrome.panel.isShown, "a retained file does not reopen its closed panel")
   }
 
   @Test("In a split, the panel is one column at the trailing edge whichever pane has the focus")
   func panelBesideBothPanes() async throws {
     let window = try await ChromeWindow.open(width: 1_600)
     defer { window.screen.close() }
+    try await window.loadPanelWorkspace()
     let page = try await window.show(.browser(browserID: UUID()))
     try await window.split(with: page, focus: .trailing)
     #expect(window.sessionControls == ChromeWindow.controls, "with the browser's pane focused")
 
     try window.click(control: ChromeWindow.panelToggle)
-    try await settle(window.screen, untilShowing: "alpha-notes.txt")
+    try await window.waitForPanelFile("alpha-notes.txt")
     try await window.settleUntilPanelOpen()
     for focus in [TabPane.trailing, .leading] {
       window.tabs.focus(focus)
@@ -83,13 +94,13 @@ extension SessionChromeWindowTests {
         let maxX = column.map { $0.convert($0.bounds, to: window.screen.host).maxX }
         return maxX == window.screen.host.bounds.maxX && window.panelSplits == 1
           && window.sessionControls == ChromeWindow.controls
-          && (try? window.screen.shows("alpha-notes.txt")) == true
+          && window.showsPanelFile("alpha-notes.txt")
       }
       let panel = try window.panelFrame()
       #expect(panel.maxX == window.screen.host.bounds.maxX, "\(focus): \(panel)")
       #expect(window.panelSplits == 1, "\(focus): the window's one panel, no pane's own")
       #expect(window.sessionControls == ChromeWindow.controls, "with \(focus) focused")
-      #expect(try window.screen.shows("alpha-notes.txt"))
+      #expect(window.showsPanelFile("alpha-notes.txt"))
     }
 
     window.tabs.focus(.trailing)
@@ -103,8 +114,9 @@ extension SessionChromeWindowTests {
   func panelInASinglePane() async throws {
     let window = try await ChromeWindow.open()
     defer { window.screen.close() }
+    try await window.loadPanelWorkspace()
     try window.click(control: ChromeWindow.panelToggle)
-    try await settle(window.screen, untilShowing: "alpha-notes.txt")
+    try await window.waitForPanelFile("alpha-notes.txt")
     try await window.settleUntilPanelOpen()
     let panel = try window.panelFrame()
     #expect(panel.maxX == window.screen.host.bounds.maxX, "\(panel)")
@@ -115,17 +127,16 @@ extension SessionChromeWindowTests {
     try await settle(window.screen, until: "the incoming workspace") {
       window.session.workspace(of: next) != nil
     }
+    try await window.loadPanelWorkspace(next)
     window.session.tabs.chrome(next).panel.isShown = true
     try await window.settleUntilPanelOpen()
-    try await settle(window.screen, untilShowing: "beta-notes.txt")
+    try await window.waitForPanelFile("beta-notes.txt")
     window.session.tabs.show(.session(ChromeWindow.shown))
-    try await settle(window.screen, untilShowing: "alpha-notes.txt")
+    try await window.waitForPanelFile("alpha-notes.txt")
     window.session.tabs.show(.session(next))
-    window.screen.settle(0.01)
-    let column = try #require(window.panelColumn)
-    let files = try window.screen.shownText(under: column)
-    #expect(!files.contains("alpha-notes.txt"))
-    try await settle(window.screen, untilShowing: "beta-notes.txt")
+    await window.screen.settleTasks()
+    #expect(!window.showsPanelFile("alpha-notes.txt"))
+    try await window.waitForPanelFile("beta-notes.txt")
     window.session.tabs.chrome(next).panel.isShown = false
     try await Task.sleep(for: .milliseconds(100))
     try await window.settleUntilPanelClosed("for the other session, by its own choice")
@@ -134,10 +145,34 @@ extension SessionChromeWindowTests {
     #expect(try window.panelFrame().maxX == window.screen.host.bounds.maxX)
   }
 
+  @Test("A rebuilt window restores a closed panel and uses its session width on reopening")
+  func restoredPanel() async throws {
+    let defaults = try scratchDefaults()
+    do {
+      let window = try await ChromeWindow.open(preferences: defaults)
+      defer { window.screen.close() }
+      window.chrome.panel.isShown = true
+      try await window.settleUntilPanelOpen()
+      window.chrome.panelWidth.value = 653
+      window.chrome.panel.isShown = false
+      try await window.settleUntilPanelClosed()
+    }
+    defaults.set(
+      WorkspacePanelDefault.open.rawValue, forKey: InterfacePreferences.workspacePanelKey)
+    let rebuilt = try await ChromeWindow.open(preferences: defaults)
+    defer { rebuilt.screen.close() }
+    #expect(rebuilt.chrome.panel.choice == .collapsed)
+    #expect(rebuilt.panelColumn == nil)
+    try rebuilt.click(control: ChromeWindow.panelToggle)
+    try await rebuilt.settleUntilPanelOpen()
+    #expect(try rebuilt.panelFrame().width == 653)
+  }
+
   @Test("With its chat focused, the chat's own menu commands reach the window's panel")
   func chatCommandsReachTheWindowsPanel() async throws {
     let window = try await ChromeWindow.open()
     defer { window.screen.close() }
+    try await window.loadPanelWorkspace()
     let openChanges = try #require(window.probe.commands?.openChanges, "the chat's command")
     openChanges()
     try await window.settleUntilPanelOpen()
@@ -153,6 +188,7 @@ extension SessionChromeWindowTests {
   func pullRequestsFollowTheSession() async throws {
     let window = try await ChromeWindow.open()
     defer { window.screen.close() }
+    try await window.loadPanelWorkspace()
     try await settle(window.screen, until: "the pull requests") {
       !window.server.requests("GET", ChromeWindow.pullRequests).isEmpty
     }
@@ -225,6 +261,41 @@ extension SessionChromeWindowTests {
     #expect(window.sessionControls == ChromeWindow.controls)
     #expect(window.chrome.panel.isShown, "the page left the session's own choice alone")
     try await window.settleUntilPanelOpen("the session's panel, back as it was")
+  }
+}
+
+extension ChromeWindow {
+  /// The native row draws its name directly, with no child text field.
+  fileprivate func showsPanelFile(_ name: String) -> Bool {
+    guard let column = panelColumn else { return false }
+    return screen.allViews.contains {
+      $0.accessibilityIdentifier() == "workspace.tree.row." + name && $0.isDescendant(of: column)
+        && !$0.isHiddenOrHasHiddenAncestor && !$0.visibleRect.isEmpty
+    }
+  }
+
+  fileprivate func waitForPanelFile(_ name: String) async throws {
+    try await settle(screen, until: "the file row \(name)") { showsPanelFile(name) }
+  }
+
+  /// The mock stream sends no session detail. Files require that detail's workspace grant.
+  fileprivate func loadPanelWorkspace(_ id: String = ChromeWindow.shown) async throws {
+    try await settle(screen, until: "the opened chat") {
+      session.connection.conversations[id]?.hasOpened == true
+    }
+    let store = try #require(session.connection.conversations[id])
+    server.route(
+      "/v1/sessions/\(id)/resources/environments/default",
+      .json(
+        #"{"id":"default","type":"environment","name":"workspace","metadata":{"root":"/work/\#(id)"}}"#
+      ))
+    var header = ConversationFixtures.header()
+    header.id = id
+    header.workspaceFilesAllowed = true
+    store.apply(
+      revision: store.revision + 1,
+      change: TranscriptChange(rows: [], header: header, sections: []))
+    await screen.settleTasks()
   }
 }
 

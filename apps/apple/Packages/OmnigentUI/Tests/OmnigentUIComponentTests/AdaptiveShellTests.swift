@@ -194,7 +194,17 @@
       #expect(
         items.map(\.itemIdentifier.rawValue).filter { $0.hasPrefix("workspace.") }
           == ["workspace.sidebar", "workspace.separator", "workspace.tabs", "workspace.controls"])
-      #expect(items.first { $0.itemIdentifier.rawValue == "workspace.tabs" }?.view != nil)
+      let strip = try #require(items.first { $0.itemIdentifier.rawValue == "workspace.tabs" }?.view)
+      let tab = try #require(
+        screen.visibleToolbarControls.compactMap { $0 as? MacTabStripButton }.first)
+      let frame = tab.convert(tab.bounds, to: strip)
+      #expect(frame.minX >= Theme.Spacing.extraSmall)
+      #expect(frame.maxX <= strip.bounds.maxX - Theme.Spacing.extraSmall)
+      let sidebar = try #require(screen.allViews.compactMap { $0 as? SidebarPane }.first)
+      let header = try #require(screen.allViews.compactMap { $0 as? MacSidebarHeaderView }.first)
+      let top = screen.window.contentLayoutRect.maxY
+      #expect(sidebar.convert(sidebar.bounds, to: nil).maxY > top)
+      #expect(header.convert(header.bounds, to: nil).maxY <= top)
       #expect(items.first { $0.itemIdentifier.rawValue == "workspace.controls" }?.view != nil)
       #expect(try screen.shows("detail of nothing"))
     }

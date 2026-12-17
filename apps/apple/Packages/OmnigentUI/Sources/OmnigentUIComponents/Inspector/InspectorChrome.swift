@@ -15,6 +15,7 @@ struct WorkspaceInspectorPresentation {
   let tab: NativeValue<InspectorTab>
   var hasSession = true
   var holdsTabSize = true
+  var preferredWidth: NativeValue<CGFloat?>?
 
   func makeView(content: NativeView, in context: NativeViewContext = .init()) -> NativeView {
     InspectorChrome(content: content, model: self, in: context)
@@ -120,16 +121,20 @@ final class InspectorChrome: NativeLayoutView {
 
   private func refresh() {
     let presented = model.isPresented.value && !context.isTabContentHidden
-    if !presented { maximized = false }
+    if !presented || session != model.state.header.id { maximized = false }
+    #if os(macOS)
+      let controller = split.control
+      controller.main.hiddenTab = model.holdsTabSize && context.isTabContentHidden
+      controller.setColumn(
+        model, visible: presented && !maximized,
+        allowsSlide: model.hasSession && !context.isTabContentHidden && !maximized)
+    #endif
     if !presented || session != model.state.header.id {
       panel?.removeFromSuperview()
       panel = nil
       session = model.state.header.id
     }
     #if os(macOS)
-      let controller = split.control
-      controller.main.hiddenTab = model.holdsTabSize && context.isTabContentHidden
-      controller.setColumn(model, visible: presented && !maximized)
       escape.isActive =
         maximized && handlesShortcuts && model.slots.visibleDocuments?.selected != nil
       if presented {
@@ -162,7 +167,6 @@ final class InspectorChrome: NativeLayoutView {
   override func arrange(in rect: CGRect) {
     #if os(macOS)
       split.place(in: rect)
-      split.control.updateWidth()
       if maximized { panel?.place(in: rect) }
     #else
       let inline = panel != nil && !compact && !maximized

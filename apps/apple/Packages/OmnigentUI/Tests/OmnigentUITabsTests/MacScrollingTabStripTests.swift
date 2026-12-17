@@ -109,6 +109,16 @@
       #expect(!section.needsLayout)
       #expect(viewports.allSatisfy { !$0.needsLayout })
       #expect(!rail.needsLayout)
+      button.layoutSubtreeIfNeeded()
+      let face = try #require(button.subviews.compactMap { $0 as? MacTabFaceView }.first)
+      let mark = try #require(face.subviews.compactMap { $0 as? NSImageView }.first)
+      let attention = try #require(mark.image)
+      let slot = mark.frame
+      chat.status = .unread
+      show()
+      button.layoutSubtreeIfNeeded()
+      #expect(!mark.isHidden && mark.image != nil && mark.image !== attention)
+      #expect(mark.frame == slot && !slot.isEmpty)
       show(TabDrag(id: chat.id, offset: 14))
       section.layoutSubtreeIfNeeded()
       #expect(button.frame.minX == start.minX + 14)

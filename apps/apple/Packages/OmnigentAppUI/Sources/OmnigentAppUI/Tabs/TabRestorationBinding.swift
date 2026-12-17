@@ -18,7 +18,9 @@ struct TabRestorationBinding {
   }
 
   /// The connected server, or the one whose saved sessions show offline.
-  var scope: Scope? {
+  var scope: Scope? { Self.scope(for: session) }
+
+  static func scope(for session: ServerSession) -> Scope? {
     let connection = session.connection
     if let server = connection.connectedServer {
       return Scope(

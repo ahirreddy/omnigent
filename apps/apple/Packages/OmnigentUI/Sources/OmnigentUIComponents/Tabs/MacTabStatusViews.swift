@@ -48,11 +48,16 @@
       showActivity(mark, in: parent, environment: environment)
       image.isHidden = spinner != nil || mark == .terminalActivity || mark == .none
       switch mark {
-      case .needsYou, .unread:
+      case .needsYou:
+        if lastMark != mark {
+          image.image = MacTabFaceView.symbol("hand.raised.fill", size: 11)
+        }
+        image.contentTintColor = Theme.attention.resolve(in: environment)
+        width = 12
+      case .unread:
         if lastMark != mark { image.image = Self.dot }
-        image.contentTintColor = (mark == .needsYou ? Theme.attention : Theme.unread).resolve(
-          in: environment)
-        width = 7
+        image.contentTintColor = Theme.unread.resolve(in: environment)
+        width = 12
       case .failed, .exited:
         if lastMark != mark {
           image.image = MacTabFaceView.symbol(
@@ -62,7 +67,7 @@
           mark == .failed ? Theme.failure.resolve(in: environment) : .secondaryLabelColor
         width = 12
       case .running, .loading: width = 12
-      case .terminalActivity: width = 7
+      case .terminalActivity: width = 12
       case .none: width = 0
       }
       lastMark = mark
@@ -71,7 +76,7 @@
     func layout(in frame: NSRect) {
       image.frame = frame
       spinner?.frame = frame
-      live?.frame = frame
+      live?.frame = CGRect(x: frame.midX - 3.5, y: frame.midY - 3.5, width: 7, height: 7)
     }
 
     private static let dot: NSImage = {

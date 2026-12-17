@@ -233,10 +233,10 @@ final class ComposerStatus: NativeSlot {
       return
     }
     #if os(macOS)
-      let width = menu.isCompact ? Theme.Control.compactModelWidth : Theme.Control.modelWidth
+      // Let the footer measure the full label before deciding whether to use a second row.
       let style: MacConfigurationMenu.Style =
         cli
-        ? .statusLine(points: CLIFontSize(context).points) : .footer(modelWidth: width)
+        ? .statusLine(points: CLIFontSize(context).points) : .footer(modelWidth: nil)
       model.mount(MacConfigurationMenu(menu: menu, style: style), in: values)
     #else
       model.content =

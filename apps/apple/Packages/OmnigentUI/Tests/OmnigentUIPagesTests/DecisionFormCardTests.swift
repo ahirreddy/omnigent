@@ -173,7 +173,7 @@
     ]
 
     @Test("One choice replaces the last, and shows as selected")
-    func singleChoice() throws {
+    func singleChoice() async throws {
       let field = FormField(key: "pick", title: "Pick", kind: .singleChoice, options: options)
       let screen = open([field])
       defer { screen.close() }
@@ -181,57 +181,29 @@
       #expect(try screen.shows("Go fast"))
       try screen.tapButton(0)
       try screen.tapButton(1)
+      await screen.settleTasks()
       #expect(try !screen.shows("Choose an answer for Pick."))
       try submit(screen)
       #expect(log.responses == [.form(values: ["pick": .text(value: "m")])])
     }
 
     @Test("Several choices toggle, and send in the order offered")
-    func multipleChoice() throws {
+    func multipleChoice() async throws {
       let field = FormField(key: "pick", title: "Pick", kind: .multipleChoice, options: options)
       let screen = open([field])
       defer { screen.close() }
       try screen.tapButton(1)
       try screen.tapButton(0)
+      await screen.settleTasks()
       try submit(screen)
       try screen.tapButton(1)
+      await screen.settleTasks()
       try submit(screen)
       #expect(
         log.responses == [
           .form(values: ["pick": .textList(values: ["s", "m"])]),
           .form(values: ["pick": .textList(values: ["s"])]),
         ])
-    }
-
-    @Test("Writing another answer replaces a single choice, and choosing clears what was written")
-    func customSingle() throws {
-      let field = FormField(
-        key: "pick", title: "Pick", kind: .singleChoice, options: options, allowsCustom: true)
-      let screen = open([field])
-      defer { screen.close() }
-      #expect(try screen.shows("Other answer"))
-      try screen.tapButton(0)
-      try screen.type("Mine", intoField: 0)
-      screen.settle(0.05)
-      try submit(screen)
-      #expect(log.responses.last == .form(values: ["pick": .text(value: "Mine")]))
-      try screen.tapButton(1)
-      #expect(screen.fields.first?.stringValue.isEmpty == true)
-      try submit(screen)
-      #expect(log.responses.last == .form(values: ["pick": .text(value: "m")]))
-    }
-
-    @Test("Writing another answer adds to several choices")
-    func customMultiple() throws {
-      let field = FormField(
-        key: "pick", title: "Pick", kind: .multipleChoice, options: options, allowsCustom: true)
-      let screen = open([field])
-      defer { screen.close() }
-      try screen.tapButton(0)
-      try screen.type("Mine", intoField: 0)
-      screen.settle(0.05)
-      try submit(screen)
-      #expect(log.responses == [.form(values: ["pick": .textList(values: ["s", "Mine"])])])
     }
 
     // MARK: The core's validator
@@ -280,6 +252,59 @@
       defer { screen.close() }
       #expect(try screen.shows("Read-only access cannot respond to this request."))
       #expect(screen.fields.isEmpty || screen.fields.allSatisfy { !$0.isEnabled })
+    }
+  }
+
+  extension DecisionFormCardTests {
+    @Test("Writing another answer replaces a single choice, and choosing clears what was written")
+    func customSingle() async throws {
+      let field = FormField(
+        key: "pick", title: "Pick", kind: .singleChoice, options: options, allowsCustom: true)
+      let screen = open([field])
+      defer { screen.close() }
+      try screen.tapButton(0)
+      await screen.settleTasks()
+      let other = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityLabel() == "Other"
+        })
+      try screen.click(other)
+      await screen.settleTasks()
+      let input = try #require(screen.activeWindow.firstResponder as? NSTextView)
+      #expect(input.accessibilityIdentifier() == "request-field-other-card-pick-input")
+      #expect(try screen.shows("Choose an answer for Pick."))
+      try screen.type("Mine")
+      await screen.settleTasks()
+      #expect(screen.activeWindow.firstResponder === input)
+      try submit(screen)
+      #expect(log.responses.last == .form(values: ["pick": .text(value: "Mine")]))
+      try screen.tapButton(1)
+      await screen.settleTasks()
+      #expect(input.string.isEmpty)
+      try submit(screen)
+      #expect(log.responses.last == .form(values: ["pick": .text(value: "m")]))
+    }
+
+    @Test("Writing another answer adds to several choices")
+    func customMultiple() async throws {
+      let field = FormField(
+        key: "pick", title: "Pick", kind: .multipleChoice, options: options, allowsCustom: true)
+      let screen = open([field])
+      defer { screen.close() }
+      try screen.tapButton(0)
+      let input = try #require(
+        screen.allViews.first {
+          $0.accessibilityIdentifier() == "request-field-other-card-pick-input"
+        })
+      try screen.click(input)
+      try screen.type("Mine")
+      await screen.settleTasks()
+      try submit(screen)
+      #expect(log.responses == [.form(values: ["pick": .textList(values: ["s", "Mine"])])])
+      try screen.tapButton(2)
+      await screen.settleTasks()
+      try submit(screen)
+      #expect(log.responses.last == .form(values: ["pick": .textList(values: ["s"])]))
     }
   }
 #endif

@@ -30,6 +30,11 @@ struct SessionGridTests {
     tabs.focusGridCell("a")
     #expect(tabs.currentSessionID == "a")
     #expect(tabs.shownPanel.value)
+    tabs.shownPanel.value = false
+    tabs.focusGridCell("b")
+    #expect(tabs.shownPanel.value, "the other session's explicit open choice survives")
+    tabs.focusGridCell("a")
+    #expect(!tabs.shownPanel.value, "the first session stays closed")
     tabs.renameGrid(id, to: "  Investigation  ")
     let restored = SessionTabGroups()
     restored.gridLibrary = SessionGridLibrary(defaults: defaults)

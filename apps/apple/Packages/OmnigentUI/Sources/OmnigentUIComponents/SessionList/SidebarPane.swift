@@ -63,6 +63,9 @@ final class SidebarPane: NativeLayoutView {
   private let footer = NativeSlot(frame: .zero)
   #if os(macOS)
     private let material = NSVisualEffectView()
+    var titlebarInset: CGFloat = 0 {
+      didSet { if titlebarInset != oldValue { needsLayout = true } }
+    }
   #endif
   private let backdrop = ThemeBackdrop(.sidebar, in: .init())
   private let forms = ProjectFormPresenter()
@@ -81,9 +84,11 @@ final class SidebarPane: NativeLayoutView {
       material.blendingMode = .behindWindow
       material.state = .active
       addSubview(material)
+      addSubview(backdrop)
+    #else
+      stack.backdrop = backdrop
     #endif
     addSubview(stack)
-    stack.backdrop = backdrop
     headerArea.append(header)
     stack.append(headerArea)
     #if os(macOS)
@@ -210,6 +215,13 @@ final class SidebarPane: NativeLayoutView {
   }
 
   #if os(macOS)
+    // Carry the sidebar material through the window controls without covering the header.
+    override func arrange(in rect: CGRect) {
+      material.place(in: rect)
+      backdrop.place(in: rect)
+      stack.place(in: ContentInsets(top: titlebarInset).inset(rect, rtl: isLayoutRightToLeft))
+    }
+
     override func mouseEntered(with event: NSEvent) { pointer(inside: true) }
     override func mouseExited(with event: NSEvent) { pointer(inside: false) }
 

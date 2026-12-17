@@ -375,14 +375,11 @@
         cell.interactions.compactMap { $0 as? UIContextMenuInteraction }.first)
       #expect(
         cell.contextMenuInteraction(interaction, configurationForMenuAtLocation: .zero) != nil)
+      let center = CGPoint(x: cell.textView.frame.midX, y: cell.textView.frame.midY)
       #expect(
-        cell.contextMenuInteraction(
-          interaction,
-          configurationForMenuAtLocation:
-            CGPoint(x: cell.textView.frame.midX, y: cell.textView.frame.midY)) == nil)
+        cell.contextMenuInteraction(interaction, configurationForMenuAtLocation: center) == nil)
     }
-  }
-  extension TranscriptCollectionSizesTests {
+
     @Test("The hinged transcript uses the pane width once and keeps the composer inset")
     func hingedViewport() async throws {
       let surroundings = CollectionSurroundings()

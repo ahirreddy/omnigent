@@ -30,22 +30,6 @@
     private var markKey: AgentHarnessImageKey?
     private var tail: Tail?
     private var tailColor: NSColor?
-    private enum Tail: Equatable {
-      case symbol(String)
-      case unread, time, none
-
-      init(_ indicator: SessionQuietIndicator) {
-        self =
-          switch indicator {
-          case .disconnected: .symbol(SidebarMarker.disconnectedSymbol)
-          case .unread: .unread
-          case .draft: .symbol("pencil")
-          case .muted: .symbol("bell.slash")
-          case .age: .time
-          case .none: .none
-          }
-      }
-    }
 
     override init(frame: NSRect) {
       super.init(frame: frame)
@@ -54,6 +38,7 @@
         addSubview(child)
       }
       age.textColor = .secondaryLabelColor
+      age.alignment = .center
       marker.contentTintColor = .secondaryLabelColor
       marker.imageScaling = .scaleProportionallyDown
       setAccessibilityElement(true)
@@ -250,13 +235,14 @@
         activity.frame = slot(trailing, width, size.height)
       } else if hasAge {
         let size = age.intrinsicContentSize
-        let width = ceil(size.width)
+        let width = max(Theme.Control.icon, ceil(size.width))
         trailing -= width
         age.frame = slot(trailing, width, size.height)
       } else if !marker.isHidden {
-        let width: CGFloat = tail == .unread ? 6 : 13
+        let width = Theme.Control.icon
         trailing -= width
-        marker.frame = slot(trailing, width, width)
+        marker.frame = MacSidebarSessionActivity.symbolFrame(
+          in: slot(trailing, width, width), unread: tail == .unread)
       }
       if let sharingMark, !sharingMark.isHidden {
         if trailing < end { trailing -= Theme.Spacing.extraSmall }
@@ -271,6 +257,23 @@
   }
 
   extension MacSidebarSessionFace {
+    private enum Tail: Equatable {
+      case symbol(String)
+      case unread, time, none
+
+      init(_ indicator: SessionQuietIndicator) {
+        self =
+          switch indicator {
+          case .disconnected: .symbol(SidebarMarker.disconnectedSymbol)
+          case .unread: .unread
+          case .draft: .symbol("pencil")
+          case .muted: .symbol("bell.slash")
+          case .age: .time
+          case .none: .none
+          }
+      }
+    }
+
     private func updateLabels(
       _ row: SessionRow, display next: Display, in environment: NativeViewContext
     ) {

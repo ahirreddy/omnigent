@@ -228,8 +228,14 @@
           return height > 0 ? height + 1 / window.backingScaleFactor : 0
         } ?? 0
       let top = min(rect.height, max(safeAreaInsets.top, covered))
-      content?.place(
-        in: CGRect(x: rect.minX, y: rect.minY + top, width: rect.width, height: rect.height - top))
+      if let sidebar = content as? SidebarPane {
+        sidebar.titlebarInset = top
+        sidebar.place(in: rect)
+      } else {
+        content?.place(
+          in: CGRect(x: rect.minX, y: rect.minY + top, width: rect.width, height: rect.height - top)
+        )
+      }
       widthChanged?(rect.width)
     }
   }

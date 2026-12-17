@@ -32,6 +32,7 @@
 
     weak var controller: NSSplitViewController?
     let mode: SidebarSlideMode
+    private weak var sidebarItem: NSSplitViewItem?
     private var watch: NSKeyValueObservation?
     private var start: Start?
     private var transitions: [CALayer] = []
@@ -57,11 +58,19 @@
       var detail: NSRect
     }
 
-    init(_ controller: NSSplitViewController, mode: SidebarSlideMode) {
+    init(
+      _ controller: NSSplitViewController, mode: SidebarSlideMode,
+      inspector: NSSplitViewItem? = nil
+    ) {
       self.controller = controller
       self.mode = mode
+      if let inspector {
+        sidebarItem = inspector
+        return
+      }
       guard let sidebar = controller.splitViewItems.first(where: { $0.behavior == .sidebar })
       else { return }
+      sidebarItem = sidebar
       sidebar.animations = ["collapsed": Self.collapse]
       let options: NSKeyValueObservingOptions = [.prior, .old, .new]
       watch = sidebar.observe(\.isCollapsed, options: options) { [weak self] _, change in
@@ -85,8 +94,14 @@
       (item.animations["collapsed"] as? CAAnimation)?.duration == 0
     }
 
-    private var sidebarItem: NSSplitViewItem? {
-      controller?.splitViewItems.first { $0.behavior == .sidebar }
+    /// A session handoff or a divider drag changes the inspector without playing a toggle.
+    func setInspectorCollapsed(_ collapsed: Bool, animated: Bool) {
+      guard let sidebarItem else { return }
+      if !animated { finish() }
+      guard sidebarItem.isCollapsed != collapsed else { return }
+      if animated { willSlide() }
+      sidebarItem.isCollapsed = collapsed
+      if animated { didSlide() }
     }
 
     private var detailItem: NSSplitViewItem? {
@@ -97,10 +112,12 @@
     /// starts from.
     private func willSlide() {
       finish()
-      start = nil
       // Animating individual views would lay out the window every frame of the slide.
-      Self.holdsAnimations = true
-      Self.holdAnimationGroup()
+      let isInspector = sidebarItem?.behavior == .inspector
+      if !isInspector {
+        Self.holdsAnimations = true
+        Self.holdAnimationGroup()
+      }
       guard mode == .prerendered, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
         let controller, controller.isViewLoaded,
         let window = unsafe controller.view.window, window.isVisible, !window.inLiveResize,
@@ -108,8 +125,8 @@
       else { return }
       start = Start(hides: !sidebar.isCollapsed, detail: detail.convert(detail.bounds, to: nil))
       // Capture the old composition on the render server before AppKit changes the model layers.
-      for layer in [controller.splitView.layer, Self.titlebar(in: window)?.layer].compactMap({ $0 })
-      {
+      let titlebar = isInspector ? nil : Self.titlebar(in: window)?.layer
+      for layer in [controller.splitView.layer, titlebar].compactMap({ $0 }) {
         let transition = CATransition()
         transition.type = .fade
         transition.duration = Self.duration
@@ -125,7 +142,7 @@
       MainRunLoop.perform { [weak self] in
         MainActor.assumeIsolated {
           self?.animate()
-          Self.settle()
+          if self?.sidebarItem?.behavior != .inspector { Self.settle() }
         }
       }
     }
@@ -189,7 +206,10 @@
       if !start.hides, let sidebar = sidebarItem?.viewController.view,
         let sidebarLayer = sidebar.layer
       {
-        slide(sidebarLayer, from: -sidebar.convert(sidebar.bounds, to: nil).maxX, timing: timing)
+        let frame = sidebar.convert(sidebar.bounds, to: nil)
+        let bounds = controller.splitView.convert(controller.splitView.bounds, to: nil)
+        let offset = frame.midX > end.midX ? bounds.maxX - frame.minX : bounds.minX - frame.maxX
+        slide(sidebarLayer, from: offset, timing: timing)
       }
       CATransaction.commit()
     }
@@ -231,6 +251,7 @@
 
     /// Removes presentation animations and restores input at the final column positions.
     func finish() {
+      start = nil
       generation += 1
       for layer in moved { layer.removeAnimation(forKey: Self.animationKey) }
       moved = []

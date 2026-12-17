@@ -60,7 +60,7 @@
       row(SessionSummary(id: id, title: title))
     }
 
-    private func row(
+    func row(
       _ session: SessionSummary, details: Set<SessionRowDetail> = [],
       actions: SessionListActions = SessionListActions()
     ) -> SessionRow {

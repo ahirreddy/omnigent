@@ -239,7 +239,7 @@ struct DecisionFormShapeLogicTests {
     }
 
     @Test("A secret question's typed answer is masked and still sent")
-    func secretOther() throws {
+    func secretOther() async throws {
       let screen = open(
         form([
           FormField(
@@ -248,15 +248,16 @@ struct DecisionFormShapeLogicTests {
         ]))
       defer { screen.close() }
       #expect(screen.allViews.contains { $0 is NSSecureTextField })
-      try screen.type("hunter2", intoField: 0)
-      screen.settle(0.05)
+      try screen.tapButton(1)
+      try screen.type("hunter2")
+      await screen.settleTasks()
       #expect(try !screen.shows("hunter2"))
       try screen.tapButton(fromEnd: 1)
       #expect(log.responses == [.form(values: ["token": .text(value: "hunter2")])])
     }
 
     @Test("A question shows the chosen option's preview and sends a note with the answer")
-    func previewAndNote() throws {
+    func previewAndNote() async throws {
       let question = "Which layout should the settings screen use?"
       let screen = open(
         form([
@@ -273,12 +274,16 @@ struct DecisionFormShapeLogicTests {
       #expect(try screen.shows("Preview: Sidebar"))
       #expect(try screen.shows("[nav] | [body]"))
       try screen.tapButton(1)
-      screen.settle(0.05)
+      await screen.settleTasks()
       #expect(try screen.shows("Preview: Top bar"))
       #expect(try screen.shows("[nav] / [body]"))
-      // The typed "Other" answer, then the note.
-      try screen.type("Keep the tabs short.", intoField: 1)
-      screen.settle(0.05)
+      let notes = try #require(
+        screen.allViews.first {
+          $0.accessibilityIdentifier() == "request-field-notes-card-\(question)"
+        })
+      try screen.click(notes)
+      try screen.type("Keep the tabs short.")
+      await screen.settleTasks()
       try screen.tapButton(fromEnd: 1)
       #expect(
         log.responses == [

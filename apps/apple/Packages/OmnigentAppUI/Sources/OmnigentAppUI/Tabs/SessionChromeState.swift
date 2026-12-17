@@ -25,6 +25,7 @@ final class SessionChromeState {
   let views = WorkspacePanelViews()
   /// Keep projecting the panel’s bindings from making the whole window follow its visibility.
   let panelIsShown: NativeValue<Bool>
+  let panelWidth: NativeValue<CGFloat?>
   let panelChoice: NativeValue<WorkspacePanelDefault?>
   /// A linked file can belong to a child while the window shows its parent’s strip.
   var linkedFileSessionID: String?
@@ -56,6 +57,7 @@ final class SessionChromeState {
     panel.startsShown(WorkspacePanelDefault.stored().showsPanel(isSheet: false))
     self.panel = panel
     panelIsShown = NativeValue(get: { panel.isShown }, set: { panel.isShown = $0 })
+    panelWidth = NativeValue(get: { panel.preferredWidth }, set: { panel.preferredWidth = $0 })
     panelChoice = NativeValue(get: { panel.choice }, set: { panel.choice = $0 })
   }
 

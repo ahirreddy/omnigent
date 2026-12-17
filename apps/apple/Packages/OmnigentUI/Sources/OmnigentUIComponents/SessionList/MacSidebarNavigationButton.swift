@@ -19,9 +19,10 @@
       let selection: NativeColor
       let hover: NativeColor
       let outline: NativeColor?
-      let badge: NativeColor
+      let contrast: ThemeContrast.Key
     }
     private var style: Style?
+    private var badgeFill: NSColor = .clear
     private var press: @MainActor () -> Void = {}
     private var tracking: NSTrackingArea?
     private var hovered = false
@@ -61,6 +62,10 @@
       self.press = press
       self.source = source
       let selection = environment.appearsActive ? Theme.selection : ThemeColor.primary.opacity(0.08)
+      let contrast = ThemeContrast.Key(
+        palette: environment.omnigentTheme.palette(for: environment.colorScheme),
+        dark: environment.colorScheme == .dark,
+        increased: environment.colorSchemeContrast == .increased)
       let style = Style(
         item: source.item, selected: source.selected, fonts: fonts,
         canDeleteGrid: source.deleteGrid != nil, bold: environment.legibilityWeight == .bold,
@@ -69,38 +74,12 @@
         hover: ThemeColor.hover.resolve(in: environment),
         outline: environment.colorSchemeContrast == .increased
           ? ThemeColor.border.resolve(in: environment) : nil,
-        badge: (source.item == .filter(.needsResponse) ? Theme.attention : Theme.secondary).resolve(
-          in: environment))
+        contrast: contrast)
       toolTip = source.help
       setAccessibilityHelp(source.hint)
       guard self.style != style else { return }
       self.style = style
-      let weight: NSFont.Weight
-      if environment.legibilityWeight == .bold || (source.toggle != nil && source.selected) {
-        weight = .semibold
-      } else {
-        weight = source.item == .newSession ? .medium : .regular
-      }
-      let font = NSFont.systemFont(ofSize: fonts.body, weight: weight)
-      if name.font != font {
-        name.font = font
-        invalidateIntrinsicContentSize()
-      }
-      if symbol != source.label.symbol || symbolSize != fonts.body || symbolWeight != weight {
-        symbol = source.label.symbol
-        symbolSize = fonts.body
-        symbolWeight = weight
-        glyph.image = NSImage(systemSymbolName: source.label.symbol, accessibilityDescription: nil)?
-          .withSymbolConfiguration(.init(pointSize: fonts.body, weight: weight))
-      }
-      name.stringValue = source.label.title
-      isEnabled = environment.isEnabled
-      let ink = isEnabled ? NSColor.labelColor : .disabledControlTextColor
-      name.textColor = ink
-      glyph.contentTintColor = ink
-      count.font = .monospacedDigitSystemFont(
-        ofSize: fonts.badge, weight: source.toggle == nil ? .regular : .semibold)
-      count.textColor = source.toggle == nil ? .labelColor : style.badge
+      updateAppearance(for: source, style: style, in: environment)
       setAccessibilityIdentifier(source.label.identifier)
       setAccessibilityLabel(source.label.title)
       setAccessibilitySelected(source.selected)
@@ -187,12 +166,13 @@
         return
       }
       let iconWidth = min(ceil(symbolSize * 1.4), content.width)
+      let statusWidth = Theme.Control.icon + 2 * Theme.Spacing.extraSmall
       let badgeWidth =
         count.stringValue.isEmpty
         ? 0
         : min(
           content.width / 2, content.width - iconWidth,
-          count.intrinsicContentSize.width + (source?.toggle == nil ? 0 : 2 * Theme.Spacing.small))
+          max(statusWidth, ceil(count.intrinsicContentSize.width) + Theme.Spacing.extraSmall))
       let spacing = Theme.Spacing.small
       let reverse = style?.direction == .rightToLeft
       func rect(_ leading: CGFloat, _ width: CGFloat, _ height: CGFloat) -> NSRect {
@@ -207,7 +187,9 @@
         min(iconWidth + spacing, content.width),
         max(0, content.width - iconWidth - spacing - badgeWidth - (badgeWidth > 0 ? spacing : 0)),
         name.intrinsicContentSize.height)
-      count.frame = rect(content.width - badgeWidth, badgeWidth, count.intrinsicContentSize.height)
+      let overhang = min(Theme.Spacing.extraSmall, max(0, badgeWidth - statusWidth) / 2)
+      count.frame = rect(
+        content.width - badgeWidth + overhang, badgeWidth, count.intrinsicContentSize.height)
     }
 
     override func updateTrackingAreas() {
@@ -261,9 +243,9 @@
         outline.setStroke()
         fill.stroke()
       }
-      if source.toggle != nil, !count.stringValue.isEmpty {
+      if !count.stringValue.isEmpty {
         let capsule = count.frame.insetBy(dx: 0, dy: -Theme.Spacing.tiny)
-        hover.setFill()
+        badgeFill.setFill()
         NSBezierPath(roundedRect: capsule, xRadius: capsule.height / 2, yRadius: capsule.height / 2)
           .fill()
       }
@@ -271,6 +253,52 @@
   }
 
   extension MacSidebarNavigationButton {
+    private func updateAppearance(
+      for source: SidebarNavigationSource, style: Style, in environment: NativeViewContext
+    ) {
+      let fonts = style.fonts
+      let contrast = style.contrast
+      let weight: NSFont.Weight
+      if environment.legibilityWeight == .bold || (source.toggle != nil && source.selected) {
+        weight = .semibold
+      } else {
+        weight = source.item == .newSession ? .medium : .regular
+      }
+      let font = NSFont.systemFont(ofSize: fonts.body, weight: weight)
+      if name.font != font {
+        name.font = font
+        invalidateIntrinsicContentSize()
+      }
+      if symbol != source.label.symbol || symbolSize != fonts.body || symbolWeight != weight {
+        symbol = source.label.symbol
+        symbolSize = fonts.body
+        symbolWeight = weight
+        glyph.image = NSImage(systemSymbolName: source.label.symbol, accessibilityDescription: nil)?
+          .withSymbolConfiguration(.init(pointSize: fonts.body, weight: weight))
+      }
+      name.stringValue = source.label.title
+      isEnabled = environment.isEnabled
+      let ink = isEnabled ? NSColor.labelColor : .disabledControlTextColor
+      name.textColor = ink
+      glyph.contentTintColor = ink
+      count.font = .monospacedDigitSystemFont(ofSize: fonts.badge, weight: .semibold)
+      switch source.item {
+      case .inbox, .filter(.running):
+        let tint = source.item == .inbox ? Theme.unread : Theme.success
+        let badge = ThemeContrast.attention(
+          SRGB(tint.resolve(in: environment)), key: contrast,
+          minimum: ThemeContrast.textMinimum(increased: contrast.increased))
+        count.textColor = badge.color.color
+        badgeFill = badge.color.color.withAlphaComponent(badge.capsuleOpacity)
+      case .filter(.needsResponse):
+        count.textColor = Theme.attention.resolve(in: environment)
+        badgeFill = ThemeColor.attentionFill.resolve(in: environment)
+      default:
+        count.textColor = .secondaryLabelColor
+        badgeFill = .clear
+      }
+    }
+
     func gadgetMenu() -> NSMenu? {
       guard isEnabled, let source, let refresh = source.refreshPins else { return nil }
       let menu = NSMenu.sidebarMenu()

@@ -130,7 +130,7 @@ public final class SessionChromeView: NativeSlot {
       actions: chrome?.actions ?? ConversationActions(),
       slots: chrome?.extras.slots ?? WorkspaceSlots(),
       isPresented: shown, tab: chrome?.inspectorTab ?? noTab, hasSession: chrome != nil,
-      holdsTabSize: ownsSession)
+      holdsTabSize: ownsSession, preferredWidth: chrome?.inspectorWidth)
     if let mounted = inspector.content {
       config.update(mounted, in: context)
     } else {

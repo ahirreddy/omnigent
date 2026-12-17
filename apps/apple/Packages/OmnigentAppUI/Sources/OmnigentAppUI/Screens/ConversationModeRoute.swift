@@ -1,3 +1,4 @@
+import Foundation
 import Observation
 import OmnigentPlatform
 import OmnigentUIComponents
@@ -39,7 +40,43 @@ final class ConversationModeRoute {
 @Observable
 final class ConversationPanelRoute {
   /// The chat's own choice; `nil` until it shows or hides the panel.
-  var choice: WorkspacePanelDefault?
+  var choice: WorkspacePanelDefault? {
+    didSet {
+      if choice != oldValue { savePanel() }
+    }
+  }
+  @ObservationIgnored private var storage: (defaults: UserDefaults, key: String)?
+  @ObservationIgnored var preferredWidth: CGFloat? {
+    didSet {
+      if preferredWidth != oldValue { savePanel() }
+    }
+  }
+
+  /// A visited session keeps its panel even if another chat changes the new-chat default.
+  func remember(
+    sessionID: String, account: TabRestorationBinding.Scope, defaults: UserDefaults
+  ) {
+    guard storage == nil else { return }
+    let scope = TabPersistence.key(account.server, viewerID: account.viewerID)
+    let key = "omnigent:workspace-panel:\(scope):\(sessionID)"
+    let saved = defaults.dictionary(forKey: key)
+    if let width = saved?["width"] as? Double, width.isFinite, width > 0 {
+      preferredWidth = width
+    }
+    if choice == nil, let shown = saved?["shown"] as? Bool {
+      choice = shown ? .open : .collapsed
+    }
+    storage = (defaults, key)
+    if (saved?["shown"] as? Bool) != isShown { savePanel() }
+  }
+
+  private func savePanel() {
+    guard let storage else { return }
+    var record: [String: Any] = ["shown": isShown]
+    if let preferredWidth { record["width"] = Double(preferredWidth) }
+    storage.defaults.set(record, forKey: storage.key)
+  }
+
   /// Whether the panel shows before the chat chooses.
   private(set) var showsByDefault = false
 
@@ -71,6 +108,6 @@ final class ConversationPanelRoute {
   /// Sets whether the panel shows before the chat chooses; only a change is written.
   /// - Parameter shows: Whether it shows.
   func startsShown(_ shows: Bool) {
-    if showsByDefault != shows { showsByDefault = shows }
+    if storage == nil, showsByDefault != shows { showsByDefault = shows }
   }
 }

@@ -74,6 +74,7 @@ import OmnigentPlatform
     private var inset: CGSize = .zero
     private var rightToLeft = false
     private var idealSize = CGSize.zero
+    private var modelDrawingWidth: CGFloat = 0
     private var trailingWidth: CGFloat = 0
 
     override init(frame: CGRect) {
@@ -175,6 +176,7 @@ import OmnigentPlatform
     private func updateSize() {
       let oldSize = idealSize
       let modelSize = model.intrinsicContentSize
+      modelDrawingWidth = ceil(model.cell?.cellSize.width ?? modelSize.width)
       let indicatorSize = indicator?.intrinsicContentSize
       trailingWidth =
         (effort.isHidden ? 0 : effort.intrinsicContentSize.width + spacing)
@@ -217,7 +219,8 @@ import OmnigentPlatform
     }
 
     var maximumFooterWidth: CGFloat {
-      ceil(maximumModelWidth + trailingWidth + inset.width * 2)
+      guard maximumModelWidth.isFinite else { return idealSize.width }
+      return ceil(maximumModelWidth + trailingWidth + inset.width * 2)
     }
 
     override var intrinsicContentSize: CGSize { idealSize }
@@ -230,8 +233,9 @@ import OmnigentPlatform
       super.layout()
       var leading = inset.width
       let available = max(0, bounds.width - inset.width * 2)
-      func place(_ view: NSView, width: CGFloat, centered: Bool = false) {
-        let drawnWidth = centered ? min(width, view.intrinsicContentSize.width) : width
+      func place(_ view: NSView, width: CGFloat) {
+        // Let the cell's drawing margins use the button padding without displacing other controls.
+        let drawnWidth = view === model ? min(width + inset.width * 2, modelDrawingWidth) : width
         let height = view.intrinsicContentSize.height
         let originX = rightToLeft ? bounds.width - leading - width : leading
         view.frame = CGRect(
@@ -242,7 +246,7 @@ import OmnigentPlatform
       place(
         model,
         width: min(
-          maximumModelWidth, max(0, available - trailingWidth)), centered: true)
+          maximumModelWidth, max(0, available - trailingWidth)))
       if !effort.isHidden {
         place(
           effort,
