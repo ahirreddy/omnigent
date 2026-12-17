@@ -352,7 +352,8 @@ extension SidebarRowActionsTests {
     view.sessionListActions.fork?(try summary(session, "conv_w"))
     try await eventually("the sheet") { view.sidebarForkPresented.wrappedValue }
     let actions = view.sidebarForkActions
-    actions.selectionChanged?("ag_claude", "mac")
+    let choices = ForkChoices(agentID: "ag_claude", directory: "/repo", start: true, hostID: "mac")
+    actions.selectionChanged?(choices.selection)
     actions.cancel()
     #expect(!view.sidebarForkPresented.wrappedValue)
   }

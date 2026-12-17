@@ -1,6 +1,5 @@
 import Foundation
 import OmnigentCoreFFI
-import OmnigentServices
 import OmnigentStores
 import OmnigentTestSupport
 import OmnigentUIComponents
@@ -8,44 +7,7 @@ import Testing
 
 @testable import OmnigentAppUI
 
-private let forked = HttpResponse.json(
-  #"{"id":"conv_fork","status":"idle","created_at":5,"permission_level":4}"#, status: 201)
-
-@MainActor
-private func connectedForkStore(_ http: FakeHttpTransport) async throws -> ForkStore {
-  let core = try ClientCore(
-    http: http, streams: FakeEventStreamTransport(), sockets: FakeWebSocketTransport(),
-    clock: SystemClock(), scheduler: TaskScheduler(), secureStore: InMemorySecureStore(),
-    entropy: FixedEntropySource(), config: HostConfig(urlPolicy: .development, oidcRedirect: .none))
-  let connection = ConnectionStore(core: core)
-  await connection.connect(serverURL: "http://127.0.0.1:6767")
-  #expect(connection.isSignedIn, "phase: \(connection.phase)")
-  return try #require(connection.makeForkStore())
-}
-
-private func source() -> OmnigentCoreFFI.SessionSummary {
-  OmnigentCoreFFI.SessionSummary(
-    id: "conv_src", title: "Plan", preview: "", status: .idle, isReadOnly: false,
-    updatedAt: 1, workspace: "/work/project", agentName: "codex-native-ui",
-    isPinned: false, isArchived: false, permissionLevel: 4, failureMessage: nil,
-    canRename: true, canPin: true, canArchive: true,
-    configuration: SessionConfiguration(
-      agentId: "ag_clone", harness: "codex-native", wrapper: nil, modelOverride: nil,
-      baseModel: nil, effort: nil, modelReported: nil, effortReported: nil, models: [],
-      hostId: "host_a", hostOnline: true, runnerOnline: true, runnerBound: true,
-      hostResumable: nil, parentId: nil, routingMode: nil))
-}
-
-/// What the flow asked the app to show.
-@MainActor
-private final class Shown {
-  var viewer = "local"
-  var opened: [String] = []
-  var reports: [String] = []
-}
-
-/// The fork sheet's flow over a real core and a loopback server: what the hover action's sheet
-/// does after the user picks Fork.
+/// Forking through the real core against a loopback server.
 @MainActor
 @Suite("Fork flow")
 struct ForkFlowTests {
@@ -250,7 +212,9 @@ struct ForkFlowTests {
     requests.open(completion) { viewer.opened.append($0) }
     #expect(viewer.opened == ["conv_fork"])
   }
+}
 
+extension ForkFlowTests {
   @Test("A fork from a message opens the new session and closes the sheet")
   func opensTheFork() async throws {
     let store = try await connectedForkStore(
@@ -269,6 +233,38 @@ struct ForkFlowTests {
     #expect(shown.opened == ["conv_fork"])
     #expect(shown.reports.isEmpty)
     #expect(flow.viewState == nil, "the sheet stays open after the fork exists")
+  }
+
+  @Test("The copy opens before launch finishes and a failed launch only opens that copy")
+  func opensDuringLaunch() async throws {
+    let gate = RouteGate()
+    defer { gate.release() }
+    let http = forkServer(
+      fork: forked, launch: .json(#"{"detail":"Host busy"}"#, status: 409), launchGate: gate)
+    let store = try await connectedForkStore(http)
+    let flow = ForkFlow()
+    let requests = ForkRequests(presentsBanners: true)
+    await flow.begin(
+      ForkContext(source: source(), upToResponseID: nil, kind: .session),
+      requests: requests, makeStore: { store })
+    let shown = Shown()
+    let operation = Task {
+      await flow.fork(
+        agentID: "ag_clone", directory: "/work/project", start: true,
+        open: { shown.opened.append($0) }, report: { shown.reports.append($0) })
+    }
+    try await eventually("the runner request") { gate.arrivals == 1 }
+    #expect(shown.opened == ["conv_fork"])
+    #expect(flow.viewState == nil)
+    #expect(requests.notice == nil)
+    gate.release()
+    await operation.value
+    #expect(shown.opened == ["conv_fork"])
+    let notice = try #require(requests.notice)
+    #expect(notice.kind == .failed)
+    #expect(notice.banner.message.contains("Host busy"))
+    #expect(notice.destination == "conv_fork")
+    #expect(http.requests.filter { $0.url.hasSuffix("/fork") }.count == 1)
   }
 
   @Test("A fork that cannot start still opens, and the failure is reported outside the sheet")
@@ -311,6 +307,33 @@ struct ForkFlowTests {
 }
 
 extension ForkFlowTests {
+  @Test("A normal coding fork checks the path before writing and can be corrected in place")
+  func ordinaryDirectory() async throws {
+    let http = forkServer(fork: forked, launch: .json(#"{"runner_id":"runner_a"}"#))
+    let store = try await connectedForkStore(http)
+    let flow = ForkFlow()
+    await flow.begin(ForkContext(source: source(), upToResponseID: nil, kind: .session)) { store }
+    let shown = Shown()
+    func submit(_ path: String) async {
+      await flow.fork(
+        agentID: "ag_clone", directory: path, start: true,
+        open: { shown.opened.append($0) }, report: { shown.reports.append($0) })
+    }
+    await submit("relative")
+    #expect(!http.requests.contains { $0.url.contains("/filesystem") })
+    await submit("/missing")
+    #expect(flow.viewState?.rejectedDirectory == "/missing")
+    #expect(http.requests.allSatisfy { $0.method != "POST" })
+    await submit("~/repo/")
+    #expect(shown.opened == ["conv_fork"])
+    let probes = http.requests.filter { $0.url.contains("/filesystem") }
+    #expect(probes.count == 3)
+    #expect(probes.allSatisfy { $0.url.contains("limit=1") })
+    let launch = try #require(http.requests.last { $0.url.hasSuffix("/runners") })
+    #expect(
+      String(data: launch.body ?? Data(), encoding: .utf8)?.contains("/home/user/repo") == true)
+  }
+
   @Test("Directory recovery checks the host path before cloning and always starts a valid copy")
   func recoveryChecksDirectory() async throws {
     let http = forkServer(fork: forked, launch: .json(#"{"runner_id":"runner_a"}"#))
@@ -344,14 +367,16 @@ extension ForkFlowTests {
       String(data: launch.body ?? Data(), encoding: .utf8)?.contains("/home/user/repo") == true)
   }
 
-  @Test("A cancelled directory check cannot submit, including after reopening the same recovery")
-  func cancelRecoveryCheck() async throws {
+  @Test(
+    "A cancelled directory check cannot submit after reopening the same form",
+    arguments: [ForkViewState.Kind.anotherDirectory, .session])
+  func cancelRecoveryCheck(kind: ForkViewState.Kind) async throws {
     let gate = RouteGate()
     defer { gate.release() }
     let http = forkServer(fork: forked, launch: .json("{}"), directoryGate: gate)
     let store = try await connectedForkStore(http)
     let flow = ForkFlow()
-    let context = ForkContext(source: source(), upToResponseID: nil, kind: .anotherDirectory)
+    let context = ForkContext(source: source(), upToResponseID: nil, kind: kind)
     await flow.begin(context) { store }
     let shown = Shown()
     func recover() async {

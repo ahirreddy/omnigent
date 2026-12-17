@@ -159,6 +159,33 @@ struct SandboxFlowTests {
       configuration: ConversationFixtures.configuration())
   }
 
+  @Test("A sidebar fork loads saved permissions and preserves configured inference")
+  func sparseForkSettings() async throws {
+    let server = sandboxFlowServer()
+    server.route(
+      "/v1/sessions/conv_src",
+      .json(
+        #"""
+        {"id":"conv_src","created_at":1,"status":"idle","permission_level":4,
+        "agent_id":"agent","harness":"claude-native","inference_configured":true,
+        "labels":{"omnigent.wrapper":"claude-code-native-ui","omnigent.claude_native.permission_mode":"plan"}}
+        """#))
+    var source = forkSource()
+    source.configuration?.harness = nil
+    source.configuration?.modelReported = nil
+    let (flow, _) = try await forkFlow(server, source: source)
+    var choice = ForkChoices(agentID: "agent", directory: "", start: true)
+    choice.isSandbox = true
+    choice.sandboxProvider = "modal"
+    await flow.selectionChanged(choice.selection)
+    let options = try #require(flow.viewState?.options)
+    #expect(options.originalApprovalMode == "plan")
+    #expect(options.approvalModes["agent"]?.contains { $0.id == "plan" } == true)
+    #expect(options.modelSelection == choice.selection)
+    #expect(options.models.isEmpty == true)
+    #expect(options.modelNotice?.contains("keeps the original") == true)
+  }
+
   @Test("A sandbox fork starts on the original's pushed branches and its profile")
   func aForkSeedsItsRepositories() async throws {
     let (flow, store) = try await forkFlow(sandboxFlowServer())

@@ -219,10 +219,11 @@ extension ConversationWiringTests {
     wired.server.route(
       "/v1/sessions/conv_a/fork", method: "POST",
       .json(#"{"id":"conv_f","status":"idle","created_at":5,"permission_level":4}"#, status: 201))
+    wired.server.route("/v1/hosts/mac/filesystem/w", .json(#"{"data":[],"has_more":false}"#))
     wired.server.route(
       "/v1/hosts/mac/runners", method: "POST", .json(#"{"detail":"busy"}"#, status: 500))
     wired.container.forkSession?()
-    try await eventually("the sheet") { wired.container.forkFlow.viewState != nil }
+    try await eventually("the sheet") { wired.container.forkFlow.store?.catalog.value != nil }
     wired.container.forkActions.forkWith(
       ForkChoices(agentID: "ag_claude", directory: "/w", start: true, hostID: "mac"))
     try await eventually("the alert") { !wired.container.failures.isEmpty }

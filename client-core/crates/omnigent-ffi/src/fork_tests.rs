@@ -124,6 +124,13 @@ fn a_request_carries_each_field_to_the_core() {
         ..request()
     });
     assert!(bypass.codex_bypass);
+    let reset = core::ForkRequest::from(ForkRequest {
+        approval_mode: Some("ask-for-approval".into()),
+        agent: Some(agent("ag", "codex-native")),
+        ..request()
+    });
+    assert_eq!(reset.terminal_launch_args, Some(Vec::new()));
+    assert!(!reset.codex_bypass);
     assert_eq!(bypass.start.unwrap().branch.as_deref(), Some("topic"));
     assert_eq!(
         core::ForkRequest::from(request()).terminal_launch_args,

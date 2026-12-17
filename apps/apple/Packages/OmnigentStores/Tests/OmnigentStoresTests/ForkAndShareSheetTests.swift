@@ -40,7 +40,7 @@ struct ForkSheetTests {
     let agent = try #require(fork.catalog.value?.agents.first { $0.harness == "codex-native" })
 
     await fork.loadModels(agentID: agent.id, hostID: "host_a")
-    #expect(fork.models.value?.isEmpty == false)
+    #expect(fork.models.value?.models.isEmpty == false)
 
     await fork.loadModels(agentID: agent.id, hostID: nil)
     #expect(fork.models == .idle)

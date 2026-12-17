@@ -179,16 +179,16 @@ extension SessionChromeView {
       if sharing, let share = chrome?.extras.share {
         ShareSheet(state: share.state, actions: share.actions, done: sheetContext.dismiss)
           .update(content, in: sheetContext)
-      } else if let fork, let actions = chrome?.extras.forkActions, fork.id == forkID {
+      } else if let fork, fork.id == forkID, let actions = chrome?.extras.forkActions?() {
         ForkSheet(state: fork, actions: actions).update(content, in: sheetContext)
       }
-    } else if context.isShownTabPane, let fork, let actions = chrome?.extras.forkActions,
-      sheet == nil
+    } else if context.isShownTabPane, let fork, sheet == nil,
+      let actions = chrome?.extras.forkActions?()
     {
       let binding = chrome?.fork
       forkID = fork.id
       present(
-        title: fork.title, size: .init(width: 520, height: 460),
+        title: fork.title, size: ForkSheet.preferredSize,
         onDismiss: {
           if binding?.value?.id == fork.id { binding?.value = nil }
         },

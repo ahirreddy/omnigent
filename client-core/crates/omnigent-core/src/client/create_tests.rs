@@ -845,6 +845,43 @@ fn host_directory_lists_home_then_absolute_paths_with_parents() {
 }
 
 #[test]
+fn fork_probe_stops_after_one_entry_and_accepts_an_empty_directory() {
+    let transport = stub();
+    let home = "/v1/hosts/host_a/filesystem";
+    transport.ok(
+        home,
+        r#"{"data":[{"path":"/home/user/first"}],"has_more":true}"#,
+    );
+    transport.ok(
+        "/v1/hosts/host_a/filesystem/my%20repo",
+        r#"{"data":[],"has_more":false}"#,
+    );
+    let core = connected(transport);
+    assert_eq!(
+        block_on(core.probe_host_directory("host_a", None))
+            .unwrap()
+            .as_deref(),
+        Some("/home/user")
+    );
+    assert_eq!(
+        block_on(core.probe_host_directory("host_a", Some("/my repo")))
+            .unwrap()
+            .as_deref(),
+        Some("/my repo")
+    );
+    let probes = core
+        .transport()
+        .taken()
+        .into_iter()
+        .filter(|req| path_of(req).starts_with(home))
+        .collect::<Vec<_>>();
+    assert_eq!(probes.len(), 2);
+    for probe in probes {
+        assert_eq!(query_value(&probe, "limit").as_deref(), Some("1"));
+    }
+}
+
+#[test]
 fn host_entries_list_files_and_folders_of_an_absolute_directory() {
     let transport = stub();
     transport.ok(

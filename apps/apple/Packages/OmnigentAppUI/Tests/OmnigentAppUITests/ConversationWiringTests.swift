@@ -329,9 +329,9 @@ extension ConversationWiringTests {
     wired.container.forkSession?()
     try await Task.sleep(for: .milliseconds(30))
     let actions = wired.container.forkActions
-    actions.selectionChanged?("ag_claude", "mac")
-    actions.forkWith(
-      ForkChoices(agentID: "ag_claude", directory: "/w", start: false, hostID: "mac"))
+    let choices = ForkChoices(agentID: "ag_claude", directory: "/w", start: false, hostID: "mac")
+    actions.selectionChanged?(choices.selection)
+    actions.forkWith(choices)
     try await eventually("the copy") { wired.opened.sessions == ["conv_f"] }
     actions.cancel()
   }

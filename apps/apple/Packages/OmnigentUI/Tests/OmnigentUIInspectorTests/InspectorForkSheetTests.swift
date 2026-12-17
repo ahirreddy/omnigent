@@ -23,6 +23,10 @@
       recentDirectories: recent, isForking: isForking, errorMessage: error,
       startUnavailableReason: unavailable)
     state.options = options
+    if options.hosts.isEmpty && !options.offersSandbox && unavailable == nil {
+      state.options.hosts = [ForkHostOption(id: "h", name: "Box")]
+    }
+    state.options.sourceHostID = options.sourceHostID ?? state.options.hosts.first?.id
     return state
   }
 
@@ -33,7 +37,7 @@
         log.choices = $0
         log.calls.append("fork start=\($0.start)")
       },
-      selectionChanged: { log.calls.append("selection \($0) \($1 ?? "-")") },
+      selectionChanged: { log.calls.append("selection \($0.agentID) \($0.hostID ?? "-")") },
       cancel: { log.calls.append("cancel") })
     actions.sandboxSelected = { log.calls.append("sandbox \($0 ?? "-")") }
     return actions
@@ -41,7 +45,7 @@
 
   @MainActor
   func forkSheet(_ state: ForkViewState, _ actions: ForkActions) -> OffscreenWindow<NSView> {
-    let root = ComposerSheetHost(size: CGSize(width: 520, height: 460)) { context in
+    let root = ComposerSheetHost(size: ForkSheet.preferredSize) { context in
       ForkSheet(state: state, actions: actions).makeView(in: context)
     }
     return OffscreenWindow(root, width: 700, height: 800)
@@ -65,26 +69,30 @@
       let log = SheetLog()
       let screen = forkSheet(forkState(), forkActions(log))
       defer { screen.close() }
-      #expect(log.calls == ["selection a -"])
+      #expect(log.calls == ["selection a h"])
       #expect(try screen.shows("Clone session"))
-      // Cancel, Clone, Clone & start.
-      try screen.clickBar(fromLast: 2)
+      try screen.clickElement("fork-cancel")
       #expect(log.calls.last == "cancel")
     }
 
-    @Test("Clone copies without starting; Clone & start starts")
+    @Test("Only workspace sessions offer to start a runner")
     func cloneAndStart() throws {
       let log = SheetLog()
-      let screen = forkSheet(forkState(), forkActions(log))
-      defer { screen.close() }
-      #expect(try screen.shows("Clone"))
-      #expect(try screen.shows("Clone & start"))
-      try screen.clickBar(fromLast: 1)
-      #expect(log.choices?.start == false)
+      let coding = forkSheet(forkState(), forkActions(log))
+      defer { coding.close() }
+      #expect(try coding.tabButton("fork-clone").title == "Clone & start")
+      try coding.clickElement("fork-clone")
+      #expect(log.choices?.start == true)
       #expect(log.choices?.directory == "/repo")
       #expect(log.choices?.agentID == "a")
-      try screen.clickBar()
-      #expect(log.choices?.start == true)
+
+      var state = forkState()
+      state.needsDestination = false
+      let chat = forkSheet(state, forkActions(log))
+      defer { chat.close() }
+      #expect(try chat.tabButton("fork-clone").title == "Clone")
+      try chat.clickElement("fork-clone")
+      #expect(log.choices?.start == false)
     }
 
     @Test("From a message the verb is Fork")
@@ -92,7 +100,7 @@
       let screen = forkSheet(forkState(.fromMessage(rowID: "r")), forkActions(SheetLog()))
       defer { screen.close() }
       #expect(try screen.shows("Fork from this response"))
-      #expect(try screen.shows("Fork & start"))
+      #expect(try screen.shows("Clone & start"))
     }
 
     @Test("Directory recovery requires an available host and a directory on it")
@@ -127,52 +135,51 @@
       let log = SheetLog()
       let screen = forkSheet(forkState(), forkActions(log))
       defer { screen.close() }
-      try screen.pick("Agent B", in: try #require(screen.pickers.first))
+      try screen.pick("Agent B", in: screen.tabButton("fork-agent"))
       await screen.settleTasks()
-      #expect(log.calls == ["selection a -", "selection b -"])
+      #expect(log.calls == ["selection a h", "selection b h"])
       try screen.clickBar()
       #expect(log.choices?.agentID == "b")
     }
 
-    @Test("When it can't start, it says why and only Clone is left, with no directory")
+    @Test("An unavailable host explains why the copy cannot start")
     func unavailable() throws {
       let log = SheetLog()
       let screen = forkSheet(forkState(unavailable: "The host is offline."), forkActions(log))
       defer { screen.close() }
-      #expect(
-        try screen.shows("Clone copies the conversation without starting it. The host is offline."))
-      #expect(try !screen.shows("Directory"))
-      #expect(try !screen.shows("Clone & start"))
-      try screen.clickBar()
-      #expect(log.choices?.start == false)
+      #expect(try screen.shows("The host is offline."))
+      #expect(try !screen.tabButton("fork-clone").isEnabled)
+      #expect(log.choices == nil)
     }
 
-    @Test("A host's own reason counts once hosts are listed")
-    func hostReason() async throws {
-      let options = ForkOptions(hosts: [
+    @Test("The first available host is selected and unavailable hosts are disabled")
+    func hostReason() throws {
+      var options = ForkOptions(hosts: [
         ForkHostOption(id: "down", name: "Down box", unavailableReason: "It's asleep."),
         ForkHostOption(id: "up", name: "Up box"),
       ])
+      options.sourceHostID = "down"
       let log = SheetLog()
       let screen = forkSheet(forkState(options: options), forkActions(log))
       defer { screen.close() }
-      #expect(log.calls == ["selection a down"])
-      #expect(try screen.shows("Clone copies the conversation without starting it. It's asleep."))
-      try screen.pick("Up box", in: screen.pickers[1])
-      await screen.settleTasks()
-      #expect(log.calls.last == "selection a up")
-      #expect(try screen.shows("Directory"))
-      #expect(try screen.openMenu(screen.pickers[1]).item(named: "Down box (unavailable)") != nil)
+      #expect(log.calls == ["selection a up"])
+      #expect(try screen.shows("Choose a working directory."))
+      let menu = try screen.openMenu(try #require(screen.pickers.first))
+      #expect(menu.item(named: "Down box (unavailable)")?.isEnabled == false)
     }
 
     @Test("A host list that arrives after opening starts on the first host")
     func lateHosts() async throws {
       let log = SheetLog()
       var state = forkState()
+      state.options = ForkOptions()
+      state.isLoadingCatalog = true
       let actions = forkActions(log)
       let screen = forkSheet(state, actions)
       defer { screen.close() }
       let sheet = try #require(screen.window.attachedSheet?.contentView)
+      #expect(log.calls.isEmpty)
+      state.isLoadingCatalog = false
       state.options = ForkOptions(hosts: [ForkHostOption(id: "h", name: "Box")])
       let content = try #require(
         screen.allViews.first { $0.accessibilityIdentifier() == "fork-sheet" })
@@ -198,21 +205,42 @@
         busy.allViews.contains { String(describing: Swift.type(of: $0)).contains("Progress") })
     }
 
+  }
+
+  extension InspectorForkSheetTests {
+    @Test("A rejected source directory opens Advanced and can be checked again")
+    func retryDirectory() async throws {
+      var state = forkState(error: "The host did not answer.")
+      state.rejectedDirectory = state.directory
+      let log = SheetLog()
+      let screen = forkSheet(state, forkActions(log))
+      defer { screen.close() }
+      await screen.settleTasks()
+      #expect(try screen.shows("The host did not answer."))
+      #expect(try screen.shows("Name (optional)"))
+      try screen.clickElement("fork-clone")
+      #expect(log.choices?.directory == "/repo")
+    }
+
     @Test("A recent directory fills the field")
-    func recentDirectory() throws {
+    func recentDirectory() async throws {
       let log = SheetLog()
       let screen = forkSheet(forkState(recent: ["/one", "/two"]), forkActions(log))
       defer { screen.close() }
+      try screen.clickElement("fork-advanced")
+      await screen.settleTasks()
       try screen.pick("/two", in: screen.tabButton("fork-recent-directories"))
       try screen.clickBar()
       #expect(log.choices?.directory == "/two")
     }
 
     @Test("A typed directory is what forks")
-    func typedDirectory() throws {
+    func typedDirectory() async throws {
       let log = SheetLog()
       let screen = forkSheet(forkState(), forkActions(log))
       defer { screen.close() }
+      try screen.clickElement("fork-advanced")
+      await screen.settleTasks()
       let field = try #require(
         screen.allViews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "/repo" })
       try screen.click(field)
@@ -245,11 +273,13 @@
       let log = SheetLog()
       let screen = rootForm(forkState(), browsing(log))
       defer { screen.close() }
+      try screen.clickElement("fork-advanced")
+      await screen.settleTasks()
       try screen.clickElement("fork-browse-folders")
       #expect(screen.window.attachedSheet != nil)
       try await Task.sleep(for: .milliseconds(30))
       screen.settle(0.05)
-      #expect(log.calls.contains("browse - /repo"))
+      #expect(log.calls.contains("browse h /repo"))
       #expect(try screen.shows("Choose a Folder"))
       #expect(try screen.shows("sub"))
       let list = try #require(screen.list)
@@ -264,7 +294,9 @@
       try screen.clickControl(at: screen.controlFrames.count - 1)
       await screen.settleTasks()
       #expect(screen.window.attachedSheet == nil)
-      let directory = try #require(screen.firstTextField)
+      let directory = try #require(
+        screen.allViews.compactMap { $0 as? NSTextField }
+          .first { $0.accessibilityIdentifier() == "fork-directory" })
       #expect(directory.stringValue == "/repo/sub")
     }
 
@@ -273,6 +305,8 @@
       let log = SheetLog()
       let screen = rootForm(forkState(), browsing(log))
       defer { screen.close() }
+      try screen.clickElement("fork-advanced")
+      await screen.settleTasks()
       try screen.clickElement("fork-browse-folders")
       try await Task.sleep(for: .milliseconds(30))
       screen.settle(0.05)
@@ -291,7 +325,7 @@
       try screen.clickElement("fork-browse-folders")
       try await Task.sleep(for: .milliseconds(30))
       screen.settle(0.05)
-      #expect(log.calls.contains("browse - -"))
+      #expect(log.calls.contains("browse h -"))
     }
 
     @Test("The sheet's identity follows the fork in progress, and clearing it clears the fork")

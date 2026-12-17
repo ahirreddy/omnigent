@@ -497,6 +497,31 @@ impl<T: HttpTransport> ClientCore<T> {
         result
     }
 
+    /// Verifies a directory without walking every page. The home route identifies its
+    /// directory by the first entry's parent, just like the folder browser.
+    ///
+    /// # Errors
+    ///
+    /// The same path and listing errors as [`Self::host_directory`].
+    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
+    pub async fn probe_host_directory(
+        &self,
+        host_id: &str,
+        directory: Option<&str>,
+    ) -> Result<Option<String>, SessionError> {
+        let route = filesystem_route(host_id, directory)?;
+        let result = self.get_json(&route, &page_query(None, 1)?).await;
+        self.dispatch();
+        let page = raw_page(&result?, &route)?;
+        Ok(directory.map(str::to_owned).or_else(|| {
+            page.data
+                .first()?
+                .get("path")?
+                .as_str()
+                .and_then(parent_directory)
+        }))
+    }
+
     /// The git worktrees of the repository at `path` on `host_id`, main first; empty when `path`
     /// is not in a git repository (the server's 400).
     ///

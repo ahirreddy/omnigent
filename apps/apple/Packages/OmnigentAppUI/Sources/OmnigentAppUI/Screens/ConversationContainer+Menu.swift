@@ -299,7 +299,7 @@ extension ConversationContainer {
   func extras(sharing shareStore: ShareStore?) -> ConversationExtras {
     var extras = ConversationExtras(
       sessionActions: forkable(sessionActions), slots: workspaceSlots, sandbox: sandboxActions,
-      share: share(over: shareStore), forkActions: forkActions, navigation: navigation,
+      share: share(over: shareStore), forkActions: { self.forkActions }, navigation: navigation,
       menuContext: menuContext, exportTranscript: exportTranscript,
       shareOpened: { Task { await shareStore?.load() } })
     var liveness = SessionLivenessActions()

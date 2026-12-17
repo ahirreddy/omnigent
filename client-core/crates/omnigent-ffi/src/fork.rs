@@ -2,10 +2,13 @@
 //!
 //! The rules are `omnigent_core::fork`'s; the REST calls are the core client's.
 
+use std::sync::Arc;
+
 use omnigent_core::fork as core;
 use omnigent_core::sessions::SessionSummary as CoreSummary;
 
 use crate::client::ClientCore;
+use crate::configuration::{ModelChoice, SessionConfiguration};
 use crate::creation::{CreationAgent, CreationCatalog, CreationReceipt};
 use crate::errors::CoreError;
 use crate::sessions::SessionSummary;
@@ -121,6 +124,29 @@ pub struct ForkPlan {
     /// The server can fork onto a new managed sandbox.
     #[uniffi(default)]
     pub offers_sandbox: bool,
+    /// Whether the source has a workspace.
+    #[uniffi(default)]
+    pub is_coding: bool,
+    /// The original sandbox provider, when known.
+    #[uniffi(default)]
+    pub source_sandbox_provider: Option<String>,
+}
+
+/// Model and reasoning choices specific to the agent and destination of a copy.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ForkModelCatalog {
+    /// Models advertised at the destination.
+    pub models: Vec<ModelChoice>,
+    /// Original model, when applicable and available.
+    pub selected_model: Option<String>,
+    /// Original effort if supported.
+    pub selected_effort: Option<String>,
+    /// Efforts available with the default model.
+    pub default_efforts: Vec<String>,
+    /// Non-blocking explanation of an empty list.
+    pub notice: Option<String>,
+    /// A destination with no eligible models.
+    pub blocked_reason: Option<String>,
 }
 
 impl From<ForkRequest> for core::ForkRequest {
@@ -139,7 +165,19 @@ impl From<ForkRequest> for core::ForkRequest {
                 mode,
             ),
             terminal_launch_args: mode.and_then(|mode| {
-                omnigent_core::config::approval::launch_approval_args(wrapper.as_deref(), mode)
+                use omnigent_core::config::approval::{
+                    launch_approval_args, launch_approval_mode_menu,
+                };
+                // An explicit return to Default clears the source's launch flags.
+                if launch_approval_mode_menu(wrapper.as_deref())?
+                    .selected
+                    .as_deref()
+                    == Some(mode)
+                {
+                    Some(Vec::new())
+                } else {
+                    launch_approval_args(wrapper.as_deref(), mode)
+                }
             }),
             start: request.start.map(|start| core::ForkStart {
                 host_id: start.host_id,
@@ -199,6 +237,8 @@ impl From<core::ForkPlan> for ForkPlan {
                 })
                 .collect(),
             offers_sandbox: plan.offers_sandbox,
+            is_coding: plan.is_coding,
+            source_sandbox_provider: plan.source_sandbox_provider,
         }
     }
 }
@@ -218,8 +258,47 @@ pub fn fork_plan(source: SessionSummary, catalog: Option<CreationCatalog>) -> Fo
     core::fork_plan(&CoreSummary::from(&source), catalog.as_ref()).into()
 }
 
+/// The new session is ready to open, independently of its runner.
+#[uniffi::export(with_foreign)]
+#[async_trait::async_trait]
+pub trait ForkListener: Send + Sync {
+    /// Called exactly once after the server acknowledges the copy.
+    async fn created(&self, session_id: String);
+}
+
 #[uniffi::export]
 impl ClientCore {
+    /// Lists a fork's models on a host or, with no host, a fresh sandbox.
+    ///
+    /// # Errors
+    ///
+    /// The model catalog request errors.
+    pub async fn fork_models(
+        &self,
+        agent: CreationAgent,
+        source: Option<SessionConfiguration>,
+        host_id: Option<String>,
+        provider: Option<String>,
+    ) -> Result<ForkModelCatalog, CoreError> {
+        let catalog = self
+            .sessions()
+            .fork_models(
+                &agent.into(),
+                &source.map(Into::into).unwrap_or_default(),
+                host_id.as_deref(),
+                provider.as_deref(),
+            )
+            .await?;
+        Ok(ForkModelCatalog {
+            models: catalog.models.into_iter().map(Into::into).collect(),
+            selected_model: catalog.selected_model,
+            selected_effort: catalog.selected_effort,
+            default_efforts: catalog.default_efforts,
+            notice: catalog.notice,
+            blocked_reason: catalog.blocked_reason,
+        })
+    }
+
     /// Forks a session, truncated after `up_to_response_id` when set, then starts it on a host
     /// when `start` is set. Never retried: an unclear outcome is `delivery_uncertain`, and the
     /// fork may exist. Once the fork exists this returns `Ok`; a failed start is
@@ -232,13 +311,30 @@ impl ClientCore {
     /// `Forbidden`, `Unauthorized` and `DeliveryUncertain` from the fork `POST`; the host read
     /// errors.
     pub async fn fork_session(&self, request: ForkRequest) -> Result<ForkedSession, CoreError> {
+        self.fork_session_reporting(request, None).await
+    }
+
+    /// Reports the copy as soon as it exists and returns the eventual launch outcome.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::fork_session`].
+    pub async fn fork_session_reporting(
+        &self,
+        request: ForkRequest,
+        listener: Option<Arc<dyn ForkListener>>,
+    ) -> Result<ForkedSession, CoreError> {
         let mut request = core::ForkRequest::from(request);
         if let Some(sandbox) = request.sandbox.as_mut() {
             // Sent only to servers that ask clients to name a new sandbox's host.
             sandbox.host_id = Some(self.random_host_id()?);
         }
         self.sessions()
-            .fork_session(&request)
+            .fork_session_reporting(&request, |session_id| async move {
+                if let Some(listener) = listener {
+                    listener.created(session_id).await;
+                }
+            })
             .await
             .map(Into::into)
             .map_err(CoreError::from)

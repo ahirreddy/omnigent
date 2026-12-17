@@ -151,7 +151,9 @@ extension ConversationWiringTests {
     fork(summary)
     try await eventually("the sheet") { chrome.kept.forkFlow.sheet != nil }
     #expect(chrome.surface.chrome.fork.value?.id == chrome.kept.forkFlow.sheet?.id)
-    extras.forkActions?.cancel()
+    let actions = try #require(extras.forkActions?())
+    #expect(actions.browse != nil)
+    actions.cancel()
     #expect(chrome.kept.forkFlow.sheet == nil)
   }
 

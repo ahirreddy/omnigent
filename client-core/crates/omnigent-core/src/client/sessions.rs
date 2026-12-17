@@ -469,6 +469,7 @@ pub(crate) struct SessionProjection {
     agent_id: Field<String>,
     harness: Field<String>,
     model_override: Field<String>,
+    inference_configured: Field<bool>,
     base_model: Field<String>,
     reported_model: Field<String>,
     reported_reasoning_effort: Field<omnigent_protocol::sessions::NativeReasoningEffort>,
@@ -556,6 +557,7 @@ impl SessionProjection {
             agent_id: row.agent_id.clone(),
             harness: row.harness.clone(),
             model_override: Field::Absent,
+            inference_configured: Field::Absent,
             base_model: Field::Absent,
             reported_model: Field::Absent,
             reported_reasoning_effort: row.reported_reasoning_effort.clone(),
@@ -624,6 +626,7 @@ impl SessionProjection {
             agent_id: snapshot.agent_id.clone(),
             harness: snapshot.harness.clone(),
             model_override: snapshot.model_override.clone(),
+            inference_configured: snapshot.inference_configured.clone(),
             base_model: snapshot.llm_model.clone(),
             reported_model: snapshot.reported_model.clone(),
             reported_reasoning_effort: snapshot.reported_reasoning_effort.clone(),
@@ -945,6 +948,9 @@ impl SessionProjection {
                 .value()
                 .and_then(|labels| labels.get("omnigent.wrapper").cloned());
         }
+        self.inference_configured
+            .clone()
+            .apply_to(&mut configuration.inference_configured);
         if self.model_override.is_reported() {
             configuration.model_override = self.model_override.value().cloned();
             configuration.model_reported = Some(true);

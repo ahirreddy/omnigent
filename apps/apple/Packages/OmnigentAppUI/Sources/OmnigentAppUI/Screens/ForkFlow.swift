@@ -20,6 +20,8 @@ final class ForkFlow {
   @ObservationIgnored private var sourceLookup: UUID?
   private var directoryCheck: UUID?
   private var directoryProblem: String?
+  private var rejectedDirectory: String?
+  private var modelSelection: ForkSelection?
 
   /// What the open sheet copies; `nil` when no sheet shows.
   private(set) var context: ForkContext?
@@ -40,9 +42,24 @@ final class ForkFlow {
         nil
       }
     var state = ForkAdapter.state(
-      context: context, plan: store.plan(for: context.source), models: store.models.value ?? [],
+      context: context, plan: store.plan(for: context.source),
+      models: store.models.value?.models ?? [],
       isForking: directoryCheck != nil || !store.canFork,
-      errorMessage: directoryProblem ?? store.errorMessage ?? catalogError ?? modelsError)
+      errorMessage: directoryProblem ?? store.errorMessage ?? catalogError)
+    state.isLoadingCatalog = store.catalog == .loading
+    state.isCreating = store.phase == .forking
+    state.isCheckingDirectory = directoryCheck != nil
+    state.rejectedDirectory = rejectedDirectory
+    if let original = store.original {
+      state.options.originalApprovalMode = original.configuration?.approvalMode
+    }
+    state.options.modelSelection = modelSelection
+    state.options.isLoadingModels = store.models == .loading
+    state.options.modelNotice = modelsError ?? store.models.value?.notice
+    state.options.modelProblem = store.models.value?.blockedReason
+    state.options.selectedModel = store.models.value?.selectedModel
+    state.options.selectedEffort = store.models.value?.selectedEffort
+    state.options.defaultEfforts = store.models.value?.defaultEfforts ?? []
     applySandboxOptions(to: &state.options, store: store, sourceID: context.source.id)
     return state
   }
@@ -87,6 +104,9 @@ final class ForkFlow {
     if let requests { self.requests = requests }
     guard let owner = self.requests.owner() else { return }
     self.owner = owner
+    modelSelection = nil
+    directoryProblem = nil
+    rejectedDirectory = nil
     if let pending = self.requests.attach(context, owner: owner, to: self) {
       reattachedRoute = route
       self.store = pending
@@ -99,7 +119,7 @@ final class ForkFlow {
     sandbox = SandboxChoices()
     isSandboxSeeded = false
     self.context = context
-    await store.loadCatalog()
+    await store.loadCatalog(for: context.source)
   }
 
   /// Forks with the sheet's choices. Once the fork exists the sheet closes and `open` shows it;
@@ -119,11 +139,17 @@ final class ForkFlow {
       report: report)
   }
 
-  /// The agent or host changed in the sheet: loads that agent's models on that host.
-  func selectionChanged(agentID: String, hostID: String?) async {
-    guard let context, let store else { return }
+  /// Each provider and host advertises a separate catalog, even for the same agent.
+  func selectionChanged(_ selection: ForkSelection) async {
+    guard context != nil, let store, owner == requests.owner() else { return }
+    if modelSelection?.hostID != selection.hostID {
+      directoryProblem = nil
+      rejectedDirectory = nil
+    }
+    modelSelection = selection
     await store.loadModels(
-      agentID: agentID, hostID: hostID ?? store.plan(for: context.source).hostId)
+      agentID: selection.agentID, hostID: selection.hostID, newSandbox: selection.isSandbox,
+      provider: selection.provider)
   }
 
   /// Forks with every choice in the sheet; otherwise as ``fork(agentID:directory:start:open:report:)``.
@@ -138,24 +164,19 @@ final class ForkFlow {
     }
     let plan = store.plan(for: context.source)
     var choices = choices
-    if context.kind == .anotherDirectory {
+    if context.kind == .anotherDirectory { choices.start = true }
+    if choices.start || choices.isSandbox {
       guard let state = viewState else { return }
-      choices.hostID = choices.hostID ?? plan.hostId
-      directoryProblem = state.recoveryProblem(choices)
-      guard directoryProblem == nil, let host = choices.hostID else { return }
-      let check = UUID()
-      directoryCheck = check
-      let result = await recoveryDirectory(choices.directory, on: host, store: store, check: check)
-      guard directoryCheck == check else { return }
-      directoryCheck = nil
-      guard owner == requests.owner() else { return }
-      switch result {
-      case .success(let path): choices.directory = path
-      case .failure(let error):
-        directoryProblem = error.message
-        return
-      }
-      choices.start = true
+      if !choices.isSandbox { choices.hostID = choices.hostID ?? plan.hostId }
+      rejectedDirectory = nil
+      directoryProblem = state.startProblem(choices)
+      guard directoryProblem == nil else { return }
+    }
+    if choices.start && !choices.isSandbox {
+      guard let host = choices.hostID,
+        let path = await checkedPath(choices.directory, on: host, store: store)
+      else { return }
+      choices.directory = path
     }
     let coordinator = requests
     let route = ForkResultRoute(open: open, report: report)
@@ -167,42 +188,60 @@ final class ForkFlow {
     let pending = coordinator.start(context, owner: owner, store: store, flow: self)
     var request = ForkAdapter.request(context: context, plan: plan, choices: choices)
     if choices.isSandbox { request.sandbox = sandboxRequest(choices, store: store) }
-    let sessionID = await store.fork(request)
-    coordinator.finish(pending, sessionID: sessionID, route: route)
+    let sessionID = await store.fork(request) { id in
+      coordinator.created(pending, sessionID: id, route: route)
+    }
+    coordinator.finish(pending, sessionID: sessionID)
+  }
+
+  private func checkedPath(_ typed: String, on host: String, store: ForkStore) async -> String? {
+    let check = UUID()
+    directoryCheck = check
+    let result = await verifiedDirectory(typed, on: host, store: store, check: check)
+    guard directoryCheck == check else { return nil }
+    directoryCheck = nil
+    guard owner == requests.owner() else { return nil }
+    switch result {
+    case .success(let path): return path
+    case .failure(let error):
+      rejectedDirectory = typed
+      directoryProblem = error.message
+      return nil
+    }
   }
 
   /// Resolve the path on the selected host and check that it is listable before creating the copy.
-  private func recoveryDirectory(_ typed: String, on host: String, store: ForkStore, check: UUID)
+  private func verifiedDirectory(_ typed: String, on host: String, store: ForkStore, check: UUID)
     async
     -> Result<String, FolderBrowseError>
   {
     var path = HostMoveRules.resolvedWorkspace(typed, home: nil)
     if path == nil {
-      switch await store.directory(hostID: host, path: nil) {
-      case .success(let listing): path = HostMoveRules.resolvedWorkspace(typed, home: listing.path)
+      switch await store.probeDirectory(hostID: host, path: nil) {
+      case .success(let home): path = HostMoveRules.resolvedWorkspace(typed, home: home)
       case .failure(let error): return .failure(FolderBrowseError(message: error.message))
       }
     }
     guard directoryCheck == check, owner == requests.owner() else {
-      return .failure(FolderBrowseError(message: "The recovery form was closed."))
+      return .failure(FolderBrowseError(message: "The fork dialog was closed."))
     }
     guard let path else {
       return .failure(
         FolderBrowseError(
           message: "The host's home could not be resolved. Enter an absolute directory."))
     }
-    return await store.directory(hostID: host, path: path).map { _ in path }
+    return await store.probeDirectory(hostID: host, path: path).map { _ in path }
       .mapError {
         FolderBrowseError(message: "Could not verify \(path) on this host: \($0.message)")
       }
   }
 
-  func completed(_ sessionID: String, warning: String?, route: ForkResultRoute) {
+  func completed(_ sessionID: String, route: ForkResultRoute) -> ForkResultRoute {
     let destination = reattachedRoute ?? route
     reattachedRoute = nil
     context = nil
     destination.open(sessionID)
-    if let warning { destination.report(warning) }
+    return destination
   }
 
   /// The sheet's actions. The fork opens through `open`; a start that failed goes to `report`.
@@ -218,8 +257,11 @@ final class ForkFlow {
             await self.fork(choices, open: open, report: report)
           }
         },
-        selectionChanged: { agentID, hostID in
-          Task { await self.selectionChanged(agentID: agentID, hostID: hostID) }
+        selectionChanged: { selection in
+          Task {
+            guard self.store === sheetStore else { return }
+            await self.selectionChanged(selection)
+          }
         },
         cancel: { if sheetStore == nil || self.store === sheetStore { self.cancel() } }))
     actions.disappeared = {
@@ -243,7 +285,6 @@ final class ForkFlow {
     sourceLookup = nil
     guard context != nil else { return }
     directoryCheck = nil
-    directoryProblem = nil
     if let store { requests.detach(store, from: self) }
     context = nil
     reattachedRoute = nil

@@ -10,7 +10,7 @@ use super::fork::{
 };
 use super::sessions::SessionSummary;
 use super::test_support::{
-    LOCAL, Reply, RouteTransport, body_json, connected, path_of, record, still_pending,
+    LOCAL, Reply, RouteTransport, body_json, connected, path_of, query_value, record, still_pending,
 };
 use super::{ClientEvent, SessionError};
 use crate::config::session::SessionConfiguration;
@@ -235,11 +235,25 @@ fn starts_the_fork_on_the_host() {
         Reply::json(200, r#"{"runner_id":"runner_1","status":"launching"}"#),
     );
     let core = connected(transport);
-    let forked = block_on(core.fork_session(&ForkRequest {
-        start: Some(start()),
-        ..request()
-    }))
+    let events = record(&core);
+    let mut opened = Vec::new();
+    let forked = block_on(core.fork_session_reporting(
+        &ForkRequest {
+            start: Some(start()),
+            ..request()
+        },
+        |id| {
+            assert_eq!(posts(core.transport()), [FORK]);
+            assert!(events.take().iter().any(|event| matches!(
+                event,
+                ClientEvent::SessionsChanged { sessions } if sessions[0].id == id
+            )));
+            opened.push(id);
+            async {}
+        },
+    ))
     .unwrap();
+    assert_eq!(opened, ["conv_fork"]);
     assert_eq!(
         forked.launch,
         RunnerLaunch::Launched {
@@ -417,6 +431,36 @@ fn reconnecting_during_the_sandbox_binding_check_sends_no_fork() {
 }
 
 #[test]
+fn switching_accounts_on_open_never_starts_the_runner_on_the_new_connection() {
+    let transport = forking(Reply::json(201, FORKED));
+    transport.ok("/v1/hosts", hosts("online"));
+    let core = connected(transport);
+    let forked = block_on(core.fork_session_reporting(
+        &ForkRequest {
+            start: Some(start()),
+            ..request()
+        },
+        |_| async {
+            core.disconnect();
+            core.connect(
+                crate::auth::endpoint::ServerEndpoint::new(LOCAL).unwrap(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        },
+    ))
+    .unwrap();
+    assert_eq!(forked.receipt.session_id, "conv_fork");
+    assert_eq!(
+        forked.launch,
+        RunnerLaunch::Failed(SessionError::NotConnected)
+    );
+    assert_eq!(posts(core.transport()), [FORK]);
+}
+
+#[test]
 fn a_failed_launch_still_returns_the_fork() {
     let transport = forking(Reply::json(201, FORKED));
     transport.ok("/v1/hosts", hosts("online"));
@@ -516,6 +560,10 @@ fn catalog(status: &str, sandbox: Option<&str>) -> CreationCatalog {
 #[test]
 fn the_plan_offers_the_source_first_then_switch_targets() {
     let plan = fork_plan(&source(), Some(&catalog("online", None)));
+    assert!(plan.is_coding);
+    let mut chat = source();
+    chat.workspace.clear();
+    assert!(!fork_plan(&chat, None).is_coding);
     let ids: Vec<_> = plan.agents.iter().map(|agent| agent.id.as_str()).collect();
     assert_eq!(ids, ["ag_clone", "ag_claude"]);
     assert_eq!(plan.agents[0].name, "codex-native-ui (same as original)");
@@ -558,6 +606,12 @@ fn only_the_sources_online_sandbox_is_offered_when_reuse_is_supported() {
             .collect::<Vec<_>>()
     };
     assert_eq!(choices(&catalog), ["host_regular"]);
+    assert_eq!(
+        fork_plan(&source(), Some(&catalog))
+            .source_sandbox_provider
+            .as_deref(),
+        Some("modal")
+    );
     catalog.capabilities.sibling_sessions = true;
     assert_eq!(choices(&catalog), ["host_a", "host_regular"]);
     assert_eq!(
@@ -566,6 +620,86 @@ fn only_the_sources_online_sandbox_is_offered_when_reuse_is_supported() {
     );
     catalog.hosts[0].status = "offline".into();
     assert_eq!(choices(&catalog), ["host_regular"]);
+}
+
+#[test]
+fn fork_models_follow_the_destination_even_for_a_cloned_agent() {
+    let transport = RouteTransport::local();
+    transport.ok("/v1/info", r#"{"single_user":true,"accounts_enabled":false,
+        "sandbox_provider":"cloud","sandbox_provider_capabilities":{
+            "cloud":{"default_models":true},"bound":{"default_models":true,"inference_models":true}}}"#);
+    let host_path = "/v1/hosts/other/harnesses/codex-native/model-options";
+    let cloud_path = "/v1/sandbox-providers/cloud/harnesses/codex-native/model-options";
+    transport.ok(
+        host_path,
+        r#"{"models":[{"id":"a","model":"local","isDefault":true,
+        "supportedReasoningEfforts":[{"reasoningEffort":"high"}]}]}"#,
+    );
+    transport.ok(
+        cloud_path,
+        r#"{"models":[{"id":"remote"},{"id":"b","hidden":true}]}"#,
+    );
+    let core = connected(transport);
+    let agent = &fork_plan(&source(), None).agents[0];
+    let mut config = source().configuration.unwrap();
+    config.model_override = Some("a".into());
+    config.effort = Some("high".into());
+    let local = block_on(core.fork_models(agent, &config, Some("other"), None)).unwrap();
+    assert_eq!(local.selected_model.as_deref(), Some("local"));
+    assert_eq!(local.selected_effort.as_deref(), Some("high"));
+    assert_eq!(local.default_efforts, ["high"]);
+    let cloud = block_on(core.fork_models(agent, &config, None, Some("cloud"))).unwrap();
+    assert_eq!(cloud.models.len(), 1);
+    assert_eq!(cloud.models[0].id, "remote");
+    assert_eq!(cloud.selected_model, None);
+    assert_eq!(cloud.selected_effort, None);
+    let last = core.transport().taken().pop().unwrap();
+    assert_eq!(path_of(&last), cloud_path);
+    assert_eq!(query_value(&last, "agent_id").as_deref(), Some("ag_clone"));
+    for provider in ["bound", "legacy"] {
+        let kept = block_on(core.fork_models(agent, &config, None, Some(provider))).unwrap();
+        assert_eq!(kept.models, []);
+        assert!(kept.blocked_reason.is_none());
+    }
+    config.inference_configured = Some(true);
+    let original = block_on(core.fork_models(agent, &config, None, Some("cloud"))).unwrap();
+    assert!(original.notice.is_some());
+    assert_eq!(original.models, []);
+    assert_eq!(
+        core.transport()
+            .taken()
+            .iter()
+            .filter(|req| path_of(req).ends_with("model-options"))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn only_an_unsupported_sandbox_catalog_blocks_the_fork() {
+    for status in ["unsupported", "unavailable"] {
+        let transport = RouteTransport::local();
+        transport.ok(
+            "/v1/info",
+            r#"{"single_user":true,"accounts_enabled":false,
+            "sandbox_provider_capabilities":{"cloud":{"default_models":true}}}"#,
+        );
+        transport.ok(
+            "/v1/sandbox-providers/cloud/harnesses/codex-native/model-options",
+            json!({"status":status, "models":[], "error":"No models"}).to_string(),
+        );
+        let core = connected(transport);
+        let plan = fork_plan(&source(), None);
+        let preview = block_on(core.fork_models(
+            &plan.agents[0],
+            &source().configuration.unwrap(),
+            None,
+            Some("cloud"),
+        ))
+        .unwrap();
+        assert_eq!(preview.blocked_reason.is_some(), status == "unsupported");
+        assert_eq!(preview.notice.is_some(), status == "unavailable");
+    }
 }
 
 #[test]

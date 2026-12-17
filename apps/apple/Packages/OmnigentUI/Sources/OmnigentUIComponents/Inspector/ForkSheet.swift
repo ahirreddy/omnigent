@@ -6,11 +6,11 @@ public import OmnigentPlatform
   public import UIKit
 #endif
 
-/// The Fork dialog: "Clone session", "Fork from this response" or "Continue in another
-/// directory", with the agent, host (or a new sandbox), directory, model, effort and
-/// permissions, and under Advanced the title and a worktree branch. The buttons repeat the
-/// title's verb: Clone and Clone & start, Fork and Fork & start, or Continue.
+/// A single destination-first form for whole sessions, response forks and directory recovery.
 public struct ForkSheet {
+  /// The session menu and transcript use the same form size.
+  public static let preferredSize = CGSize(width: 512, height: 540)
+
   fileprivate let state: ForkViewState
   fileprivate let actions: ForkActions
 
@@ -47,41 +47,40 @@ private final class ForkSheetContent: NativeLayoutView {
   private let recent = NativeSlot()
   private let browse = NativeSlot()
   private let options: ForkOptionsContent
-  private let messages = NativeSlot()
   private let selection = NativeObservation()
   private let validation = NativeObservation()
-  private var selectedHost: String?
-  private var selectedAgent: String?
+  private var reported: ForkSelection?
   private var browser: NativeSheet?
-  private var reported = false
 
   init(_ input: ForkSheet, in context: NativeViewContext) {
     state = input.state
     actions = input.actions
     self.context = context
-    let binding = NativeValue<ForkChoices>.local(Self.initial(input.state))
+    let binding = NativeValue<ForkChoices>.local(input.state.initialChoices)
     _choices = binding
     field = ContentField("Directory", text: binding.directory, in: context)
-    options = ForkOptionsContent(choices: binding, in: context)
+    options = ForkOptionsContent(
+      choices: binding, namePlaceholder: state.namePlaceholder, in: context)
     super.init(frame: .zero)
     identify("fork-sheet")
     field.field.identify("fork-directory")
+    field.field.describeContent("Directory")
+    field.setVerbatim()
     field.setFont(.monospacedSystemFont(ofSize: context.font(.body).pointSize, weight: .regular))
     let row = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
     row.append(field, share: 1)
     row.append(recent)
     row.append(browse)
-    directory.content = context.formSection(views: [
-      ContentPair(contentLabel("Directory", font: context.font(.body)), row, minimumLeading: 90)
-    ])
-    for view in [setup, options, directory, messages] as [NativeView] { sheet.fields.append(view) }
+    directory.content = context.stackedField("Directory", row)
+    sheet.fields.append(setup)
+    sheet.fields.append(options)
     addSubview(sheet)
     attachmentDidChange = { [weak self] attached in
       guard let self else { return }
       if attached {
         self.reportSelection()
-      } else if self.reported {
-        self.reported = false
+      } else {
+        self.reported = nil
         self.actions.disappeared?()
       }
     }
@@ -98,26 +97,14 @@ private final class ForkSheetContent: NativeLayoutView {
   @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
 
-  private static func initial(_ state: ForkViewState) -> ForkChoices {
-    ForkChoices(
-      agentID: state.agentID, directory: state.directory, start: false,
-      hostID: state.options.hosts.first?.id)
-  }
-
-  /// Only rebuild option rows when their available choices might change.
+  /// Text edits must not remount the pickers or the editor with keyboard focus.
   private struct ChoiceSelection: Equatable {
-    let agent: String
-    let host: String?
-    let sandbox: Bool
-    let provider: String?
+    let destination: ForkSelection
     let model: String?
     let approvalMode: String?
 
     init(_ choices: ForkChoices) {
-      agent = choices.agentID
-      host = choices.hostID
-      sandbox = choices.isSandbox
-      provider = choices.sandboxProvider
+      destination = choices.selection
       model = choices.model
       approvalMode = choices.approvalMode
     }
@@ -125,152 +112,165 @@ private final class ForkSheetContent: NativeLayoutView {
 
   func show(_ input: ForkSheet, in context: NativeViewContext) {
     let changed = state.id != input.state.id
+    let waiting =
+      state.isLoadingCatalog
+      || (state.options.hosts.isEmpty && !state.options.offersSandbox)
     state = input.state
     actions = input.actions
     self.context = context
     if changed {
       browser?.dismiss()
-      choices = Self.initial(state)
-      reported = false
-    } else if choices.hostID == nil, !choices.isSandbox, let first = state.options.hosts.first {
-      choices.hostID = first.id
+      choices = state.initialChoices
+      options.expanded.value = false
+      reported = nil
+    } else if waiting, !state.isLoadingCatalog,
+      !state.options.hosts.isEmpty || state.options.offersSandbox
+    {
+      var initial = state.initialChoices
+      initial.title = choices.title
+      if choices.selection == initial.selection {
+        initial.directory = choices.directory
+        initial.branch = choices.branch
+      }
+      choices = initial
     }
     sheet.title(state.title, in: context)
+    reportSelection()
     refresh()
   }
 
   private func reportSelection() {
-    guard contentIsAttached else { return }
-    guard !reported || choices.hostID != selectedHost || choices.agentID != selectedAgent else {
-      return
-    }
-    if reported, state.kind == .anotherDirectory, selectedHost != nil,
-      choices.hostID != selectedHost
-    {
-      choices.directory = ""
-      choices.branch = ""
-      browser?.dismiss()
-    }
-    selectedHost = choices.hostID
-    selectedAgent = choices.agentID
-    reported = true
-    actions.selectionChanged?(choices.agentID, choices.hostID)
+    guard contentIsAttached, !state.isLoadingCatalog, !state.isForking else { return }
+    let next = choices.selection
+    guard next != reported else { return }
+    let differentHost =
+      reported?.hostID != next.hostID || reported?.isSandbox != next.isSandbox
+      || reported?.provider != next.provider
+    if differentHost { browser?.dismiss() }
+    reported = next
+    actions.selectionChanged?(next)
+    if next.isSandbox && differentHost { actions.sandboxSelected?(next.provider) }
+  }
+
+  private var startsInDirectory: Bool { state.needsDestination && !choices.isSandbox }
+
+  private var primaryDirectory: Bool {
+    state.kind == .anotherDirectory || choices.hostID != state.options.sourceHostID
+      || state.directory.isEmpty
   }
 
   private func refresh() {
     var enabled = context
     enabled.presentationAnchor = self
-    enabled.isEnabled = context.isEnabled && !state.isForking
-    let form = context.formSection()
-    if state.kind == .anotherDirectory {
-      let message =
-        "Choose an existing directory to continue this conversation in a new session, optionally in a new git worktree. Files from the missing workspace won’t be restored."
-      form.append(
-        contentLabel(message, font: enabled.font(.body)).named("fork-another-directory-description")
-      )
+    enabled.isEnabled = context.isEnabled && !state.isForking && !state.isLoadingCatalog
+    setup.isHidden = state.kind != .anotherDirectory
+    if !setup.isHidden {
+      setup.content = enabled.formDetail(
+        "Choose an existing directory for the copy. Files from the missing workspace won’t be restored."
+      ).named("fork-another-directory-description")
     }
-    form.append(
-      enabled.formChoice(
-        "Agent", selection: $choices.agentID,
-        options: state.agents.map { ($0.id, $0.name) }, identifier: "fork-agent"))
-    setup.content = form
+    let binding = $choices
+    let agent = NativeValue(
+      get: { binding.value.agentID }, set: { binding.value.selectAgent($0) })
+    options.agent.content = enabled.formChoice(
+      "Agent", selection: agent, options: state.agents.map { ($0.id, $0.name) },
+      identifier: "fork-agent", stacked: true)
     let input = ForkOptionsSections(
       options: state.options, actions: actions, startsOnHost: startsInDirectory,
-      harness: state.agents.first { $0.id == choices.agentID }?.harness, choices: $choices)
+      harness: state.agents.first { $0.id == choices.agentID }?.harness, choices: binding,
+      originalAgentID: state.agentID, originalDirectory: state.directory,
+      isRecovery: state.kind == .anotherDirectory, needsDestination: state.needsDestination)
     options.show(input, in: enabled)
     directory.isHidden = !startsInDirectory
     field.setEditable(enabled.isEnabled)
-    if !directory.isHidden { directoryActions(in: enabled) }
+    options.placeDirectory(directory, primary: primaryDirectory)
+    if startsInDirectory { directoryActions(in: enabled) }
+    if state.rejectedDirectory == choices.directory && !primaryDirectory {
+      options.expanded.value = true
+    }
     validation.bind { [weak self] in
-      guard let self else { return nil as String? }
-      return self.state.recoveryProblem(self.choices)
-    } update: { [weak self] problem in
-      self?.feedback(problem)
+      self?.validationMessage
+    } update: { [weak self] message in
+      guard let self, let message else { return }
+      self.feedback(message)
     }
   }
 
-  private func feedback(_ problem: String?) {
-    let list = NativeStack(spacing: Theme.Spacing.small)
-    if let problem {
-      list.append(
-        contentLabel(problem, font: context.font(.callout), color: .secondaryText)
-          .named("fork-recovery-problem"))
+  private struct ValidationMessage: Equatable {
+    let blocker: String?
+    let error: String?
+  }
+
+  private var validationMessage: ValidationMessage {
+    let relevant = state.rejectedDirectory == nil || state.rejectedDirectory == choices.directory
+    return ValidationMessage(
+      blocker: state.startProblem(choices), error: relevant ? state.errorMessage : nil)
+  }
+
+  private func feedback(_ message: ValidationMessage) {
+    let footer = NativeStack()
+    let status: NativeView?
+    if state.isCreating {
+      status = context.formDetail("Creating the copy… You can close this window and keep working.")
+    } else if state.isCheckingDirectory {
+      status = context.formDetail("Checking the directory…")
+    } else if let error = message.error {
+      status = contentCaption(
+        error, symbol: "exclamationmark.triangle.fill", in: context,
+        color: Theme.failure.resolve(in: context)
+      ).named("fork-error")
+    } else if let problem = message.blocker,
+      !(choices.isSandbox && (state.options.isCheckingBranches || state.options.isLoadingModels))
+    {
+      status = context.formDetail(problem).named("fork-recovery-problem")
+    } else {
+      status = nil
     }
-    if let error = state.errorMessage {
-      list.append(
-        contentCaption(
-          error, symbol: "exclamationmark.triangle.fill",
-          in: context, color: Theme.failure.resolve(in: context)
-        ).named("fork-error"))
+    if let status {
+      footer.append(
+        NativeStack(
+          insets: .init(
+            top: Theme.Spacing.medium, leading: Theme.Spacing.large, trailing: Theme.Spacing.large),
+          views: [status]))
     }
-    if let reason = startUnavailableReason, state.kind != .anotherDirectory, !choices.isSandbox {
-      list.append(
-        context.formDetail("\(state.verb) copies the conversation without starting it. \(reason)")
-          .named("fork-start-unavailable"))
-    }
-    messages.isHidden = list.subviews.isEmpty
-    messages.content = list
-    sheet.actions.content = bar(problem: problem)
+    footer.append(bar(problem: message.blocker))
+    sheet.actions.content = footer
   }
 
   private func bar(problem: String?) -> NativeView {
-    let row = InspectorFormSheet.strip()
-    row.append(
-      InspectorFormSheet.action(
-        "Cancel", id: "fork-cancel", cancel: true, in: context,
-        perform: actions.cancel))
-    row.appendSpace()
-    if state.isForking { row.append(inspectorSpinner(compact: true)) }
-    func commit(
-      _ title: String, id: String, start: Bool, primary: Bool = true, reason: String? = nil
-    ) {
-      let button = InspectorFormSheet.action(
-        title, id: id, primary: primary, in: context
-      ) { [weak self] in
-        guard let self else { return }
-        var chosen = choices
-        chosen.start = start
-        actions.forkWith(chosen)
-      }
-      button.isEnabled = context.isEnabled && !state.isForking && reason == nil
-      button.explain(reason)
-      row.append(button)
-    }
-    if state.kind == .anotherDirectory {
-      commit("Continue", id: "fork-continue", start: true, reason: problem)
-    } else if !startsInDirectory {
-      let reason =
-        sandboxBlocked ? (state.options.sandboxProblem ?? "Checking current branches…") : nil
-      commit(state.verb, id: "fork-clone", start: choices.isSandbox, reason: reason)
-    } else {
-      commit(state.verb, id: "fork-clone", start: false, primary: false)
-      commit("\(state.verb) & start", id: "fork-clone-start", start: true)
-    }
-    return row
+    let cancel = InspectorFormSheet.action(
+      state.isCreating ? "Close" : "Cancel", id: "fork-cancel", cancel: true,
+      in: context, perform: actions.cancel)
+    let recovery = state.kind == .anotherDirectory
+    let title = recovery ? "Continue" : (state.needsDestination ? "Clone & start" : "Clone")
+    let id = recovery ? "fork-continue" : "fork-clone"
+    let commit = InspectorFormSheet.action(
+      title, id: id, primary: true, in: context,
+      perform: { [weak self] in
+        guard let self, !state.isForking, state.startProblem(choices) == nil else { return }
+        var submitted = choices
+        submitted.start = state.needsDestination
+        actions.forkWith(submitted)
+      })
+    commit.isEnabled = context.isEnabled && !state.isForking && problem == nil
+    commit.explain(problem)
+    #if os(macOS)
+      let row = InspectorFormSheet.strip()
+      row.appendSpace()
+      if state.isForking { row.append(inspectorSpinner(compact: true)) }
+      row.append(cancel)
+      row.append(commit)
+      return row
+    #else
+      commit.configuration?.showsActivityIndicator = state.isForking
+      let actions = NativeStack(
+        spacing: Theme.Spacing.small,
+        insets: .init(horizontal: Theme.Spacing.large, vertical: Theme.Spacing.medium))
+      actions.append(commit, fixed: 44)
+      actions.append(cancel, fixed: 44)
+      return actions
+    #endif
   }
-
-  /// A new sandbox waits for the original's branches, and needs usable repositories and a
-  /// profile where its provider requires one.
-  private var sandboxBlocked: Bool {
-    choices.isSandbox
-      && (state.options.isCheckingBranches || state.options.sandboxProblem != nil)
-  }
-
-  /// Why the copy cannot start on the chosen host (or the source's, without a host list).
-  private var startUnavailableReason: String? {
-    guard !state.options.hosts.isEmpty else { return state.startUnavailableReason }
-    return state.options.hosts.first { $0.id == choices.hostID }?.unavailableReason
-      ?? (choices.hostID == nil ? state.startUnavailableReason : nil)
-  }
-
-  /// Continue always runs in the directory; a fork can when its start is available. A new
-  /// sandbox has no directory.
-  private var startsInDirectory: Bool {
-    if choices.isSandbox { return false }
-    if case .anotherDirectory = state.kind { return true }
-    return startUnavailableReason == nil
-  }
-
 }
 
 extension ForkSheetContent {

@@ -20,12 +20,15 @@ use super::requests::{acknowledgement, validate_identifier};
 use super::sessions::{SessionSummary, decode_snapshot_value};
 use super::{ClientCore, ClientEvent, SessionError, lock};
 use crate::attachments::policy::is_identifier;
-use crate::config::session::canonical_harness;
+use crate::config::session::{
+    ModelChoice, SessionConfiguration, canonical_harness, provider_family,
+};
 use crate::creation::{
     CreationAgent, CreationCatalog, CreationError, CreationGit, CreationHost, CreationReceipt,
     MAX_TITLE_CHARS,
 };
 use crate::http::HttpTransport;
+use crate::sandbox::SandboxModelStatus;
 
 /// Native harnesses whose runner rebuilds a resumable transcript from the copied items. Mirrors
 /// the server's `_FORK_HISTORY_NATIVE_HARNESSES`.
@@ -151,6 +154,10 @@ pub struct ForkPlan {
     pub hosts: Vec<ForkHost>,
     /// The server can fork onto a new managed sandbox.
     pub offers_sandbox: bool,
+    /// Sessions with a workspace need a destination even when that workspace is a label.
+    pub is_coding: bool,
+    /// Reuse a managed provider by default when it is still offered.
+    pub source_sandbox_provider: Option<String>,
 }
 
 /// Whether forking into `harness` keeps the source's history. Unknown harnesses do not.
@@ -232,36 +239,17 @@ pub fn fork_plan(source: &SessionSummary, catalog: Option<&CreationCatalog>) -> 
     let workspace = source.workspace.trim();
     let host_id = configuration.and_then(|configuration| configuration.host_id.clone());
     let start_unavailable_reason = start_unavailable_reason(host_id.as_deref(), catalog);
-    let mut hosts: Vec<ForkHost> = catalog
-        .map(|catalog| {
-            catalog
-                .hosts
-                .iter()
-                .filter(|host| {
-                    host.sandbox_provider.is_none()
-                        || (catalog.capabilities.sibling_sessions
-                            && host.status == "online"
-                            && Some(&host.host_id) == host_id.as_ref())
-                })
-                .map(|host| ForkHost {
-                    host_id: host.host_id.clone(),
-                    name: host.name.clone(),
-                    unavailable_reason: host_unavailable_reason(
-                        Some(host),
-                        catalog.capabilities.sibling_sessions,
-                    ),
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    hosts.sort_by_key(|host| {
-        (
-            host.unavailable_reason.is_some(),
-            Some(&host.host_id) != host_id.as_ref(),
-        )
+    let source_sandbox_provider = catalog.and_then(|catalog| {
+        catalog
+            .hosts
+            .iter()
+            .find(|host| Some(&host.host_id) == host_id.as_ref())
+            .and_then(|host| host.sandbox_provider.clone())
     });
     ForkPlan {
-        hosts,
+        hosts: fork_hosts(host_id.as_deref(), catalog),
+        is_coding: !workspace.is_empty(),
+        source_sandbox_provider,
         offers_sandbox: catalog.is_some_and(|catalog| catalog.capabilities.managed_sandboxes),
         agents,
         agent_id: source_agent_id,
@@ -273,6 +261,41 @@ pub fn fork_plan(source: &SessionSummary, catalog: Option<&CreationCatalog>) -> 
         host_id,
         start_unavailable_reason,
     }
+}
+
+fn fork_hosts(host_id: Option<&str>, catalog: Option<&CreationCatalog>) -> Vec<ForkHost> {
+    let Some(catalog) = catalog else {
+        return Vec::new();
+    };
+    let mut hosts: Vec<ForkHost> = catalog
+        .hosts
+        .iter()
+        .filter(|host| {
+            host.sandbox_provider.is_none()
+                || (catalog.capabilities.sibling_sessions
+                    && host.status == "online"
+                    && Some(host.host_id.as_str()) == host_id)
+        })
+        .map(|host| ForkHost {
+            host_id: host.host_id.clone(),
+            name: if host.sandbox_provider.is_some() {
+                "Same sandbox".into()
+            } else {
+                host.name.clone()
+            },
+            unavailable_reason: host_unavailable_reason(
+                Some(host),
+                catalog.capabilities.sibling_sessions,
+            ),
+        })
+        .collect();
+    hosts.sort_by_key(|host| {
+        (
+            host.unavailable_reason.is_some(),
+            Some(host.host_id.as_str()) != host_id,
+        )
+    });
+    hosts
 }
 
 fn start_unavailable_reason(
@@ -303,6 +326,144 @@ fn host_unavailable_reason(host: Option<&CreationHost>, source_sandbox: bool) ->
         return reason("Connect this host before starting the copy.");
     }
     None
+}
+
+/// The destination's visible choices and any original values they still support.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ForkModelCatalog {
+    /// Visible model rows for this agent and destination.
+    pub models: Vec<ModelChoice>,
+    /// Displayed selection only. Untouched values stay out of the fork request.
+    pub selected_model: Option<String>,
+    /// Supported original effort for the initially displayed model.
+    pub selected_effort: Option<String>,
+    /// Efforts offered without choosing an explicit model.
+    pub default_efforts: Vec<String>,
+    /// An advisory listing or inheritance message.
+    pub notice: Option<String>,
+    /// A provider's definitive refusal, distinct from an unavailable listing.
+    pub blocked_reason: Option<String>,
+}
+
+impl ForkModelCatalog {
+    fn for_agent(
+        agent: &CreationAgent,
+        source: &SessionConfiguration,
+        models: Vec<ModelChoice>,
+    ) -> Self {
+        let mut target = SessionConfiguration {
+            wrapper: agent.wrapper(),
+            models,
+            ..SessionConfiguration::default()
+        };
+        // Older Claude catalogs omit efforts. An explicit empty list still means none.
+        if agent.harness_id() == "claude-native" {
+            let fallback = SessionConfiguration {
+                wrapper: agent.wrapper(),
+                ..SessionConfiguration::default()
+            }
+            .efforts(None);
+            for row in &mut target.models {
+                row.supported_reasoning_efforts.get_or_insert_with(|| {
+                    fallback
+                        .iter()
+                        .map(|effort| crate::config::session::ReasoningChoice {
+                            reasoning_effort: effort.clone(),
+                            description: None,
+                        })
+                        .collect()
+                });
+            }
+        }
+        let family = provider_family(agent.harness.as_deref());
+        let inherits = source.agent_id.as_ref() == Some(&agent.id)
+            || (family.is_some() && family == provider_family(source.harness.as_deref()));
+        let selected_model = target
+            .models
+            .iter()
+            .find(|row| inherits && row.matches(source.model_override.as_deref()))
+            .map(|row| row.value().to_owned());
+        let efforts = target.efforts(selected_model.as_deref());
+        Self {
+            selected_model,
+            selected_effort: source
+                .effort
+                .clone()
+                .filter(|effort| inherits && efforts.contains(effort)),
+            default_efforts: target.efforts(None),
+            models: target.models,
+            ..Self::default()
+        }
+    }
+}
+
+impl<T: HttpTransport> ClientCore<T> {
+    /// A fork may keep a private or cloned agent absent from the new-session catalog.
+    /// Read the chosen host's harness directly, or the new sandbox's advertised defaults.
+    ///
+    /// # Errors
+    ///
+    /// Invalid identifiers and model listing errors. A failed read is advisory.
+    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
+    pub async fn fork_models(
+        &self,
+        agent: &CreationAgent,
+        source: &SessionConfiguration,
+        host_id: Option<&str>,
+        provider: Option<&str>,
+    ) -> Result<ForkModelCatalog, SessionError> {
+        if !agent.supports_model_preview() {
+            return Ok(ForkModelCatalog::default());
+        }
+        let models = if let Some(host_id) = host_id {
+            let result = self.models_for(agent, host_id).await;
+            self.dispatch();
+            result?
+        } else {
+            if source.inference_configured == Some(true) {
+                return Ok(ForkModelCatalog {
+                    notice: Some("The fork keeps the original session’s model settings.".into()),
+                    ..ForkModelCatalog::default()
+                });
+            }
+            let capabilities = self.creation_capabilities().await;
+            self.dispatch();
+            let capabilities = capabilities?;
+            let provider = provider.or(capabilities.default_sandbox_provider.as_deref());
+            let Some(provider) = capabilities
+                .default_model_providers
+                .iter()
+                .find(|candidate| Some(candidate.as_str()) == provider)
+            else {
+                return Ok(ForkModelCatalog::default());
+            };
+            let preview = self
+                .sandbox_model_preview(provider, &agent.harness_id(), &agent.id)
+                .await?;
+            match preview.status {
+                SandboxModelStatus::Unsupported => {
+                    let reason = preview.error.unwrap_or_else(|| {
+                        "No models are available here. Choose another agent or host.".into()
+                    });
+                    return Ok(ForkModelCatalog {
+                        blocked_reason: Some(reason),
+                        ..ForkModelCatalog::default()
+                    });
+                }
+                SandboxModelStatus::Unavailable => {
+                    let message = preview
+                        .error
+                        .unwrap_or_else(|| "The sandbox model list is unavailable.".into());
+                    return Ok(ForkModelCatalog {
+                        notice: Some(message),
+                        ..ForkModelCatalog::default()
+                    });
+                }
+                _ => preview.models,
+            }
+        };
+        Ok(ForkModelCatalog::for_agent(agent, source, models))
+    }
 }
 
 /// The `POST /v1/sessions/{id}/fork` body.
@@ -427,7 +588,21 @@ impl<T: HttpTransport> ClientCore<T> {
         reason = "Send-ness follows the host transport; WASM transports are !Send by design"
     )]
     pub async fn fork_session(&self, request: &ForkRequest) -> Result<ForkedSession, SessionError> {
-        let result = self.fork(request).await;
+        self.fork_session_reporting(request, |_| async {}).await
+    }
+
+    /// Publishes the copy before the host starts its runner, which may take minutes.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::fork_session`]. An uncertain or rejected copy never calls `created`.
+    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
+    pub async fn fork_session_reporting<F: Future<Output = ()>>(
+        &self,
+        request: &ForkRequest,
+        created: impl FnOnce(String) -> F,
+    ) -> Result<ForkedSession, SessionError> {
+        let result = self.fork(request, created).await;
         self.dispatch();
         result
     }
@@ -436,7 +611,11 @@ impl<T: HttpTransport> ClientCore<T> {
         clippy::future_not_send,
         reason = "Send-ness follows the host transport; WASM transports are !Send by design"
     )]
-    async fn fork(&self, request: &ForkRequest) -> Result<ForkedSession, SessionError> {
+    async fn fork<F: Future<Output = ()>>(
+        &self,
+        request: &ForkRequest,
+        created: impl FnOnce(String) -> F,
+    ) -> Result<ForkedSession, SessionError> {
         validate_request(request)?;
         let epoch = lock(&self.state).epoch;
         if let Some(start) = &request.start {
@@ -473,6 +652,8 @@ impl<T: HttpTransport> ClientCore<T> {
         let path = format!("/v1/sessions/{}/fork", request.source_id);
         let acknowledgement = self.fork_post(epoch, &path, &fork_body(request)).await?;
         let receipt = self.accept_fork(acknowledgement)?;
+        self.dispatch();
+        created(receipt.session_id.clone()).await;
         let launch = match &request.start {
             None => RunnerLaunch::NotRequested,
             Some(start) => match self.launch_runner(start, &receipt.session_id, epoch).await {
@@ -608,7 +789,12 @@ impl<T: HttpTransport> ClientCore<T> {
         }
         let path = format!("/v1/hosts/{host_id}/runners");
         let acknowledgement = self.fork_post(epoch, &path, &Value::Object(body)).await;
-        lock(&self.state).request_rehydration(session_id);
+        {
+            let mut state = lock(&self.state);
+            if state.epoch == epoch {
+                state.request_rehydration(session_id);
+            }
+        }
         let acknowledgement = acknowledgement?;
         let object = as_object(&acknowledgement, "runner launch")
             .map_err(|detail| SessionError::DeliveryUncertain { detail })?;

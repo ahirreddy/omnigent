@@ -95,7 +95,7 @@
       let model = model
       var extras = ConversationExtras(
         slots: .filled, share: (ShareViewState(), ShareActions()),
-        forkActions: ForkActions(forkWith: { _ in }, cancel: {}),
+        forkActions: { ForkActions(forkWith: { _ in }, cancel: {}) },
         menuContext: SessionMenuContext(
           projects: [SessionProject(id: "p1", name: "Work", sessionIds: [])]),
         exportTranscript: { model.log.append("export") },

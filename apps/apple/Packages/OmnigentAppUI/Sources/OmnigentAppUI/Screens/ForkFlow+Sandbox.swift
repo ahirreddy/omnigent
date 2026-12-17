@@ -15,17 +15,24 @@ extension ForkFlow {
     async let offers: Void = sandbox.load(store.catalog.value, sandboxes: store.sandboxes)
     async let repos: Void = seedRepos(store, sourceID: context.source.id)
     _ = await (offers, repos)
+    guard self.store === store, self.context == context, sandbox.provider == provider else {
+      return
+    }
     // The original's profile may be past the first page, or changed since it launched.
     await sandbox.checkChosenProfile(store.catalog.value, sandboxes: store.sandboxes)
   }
 
   private func seedRepos(_ store: ForkStore, sourceID: String) async {
     await store.sandboxes.loadForkDefaults(sourceID)
-    guard !isSandboxSeeded, let defaults = store.sandboxes.forkDefaults[sourceID] else { return }
+    guard self.store === store, context?.source.id == sourceID, !isSandboxSeeded,
+      let defaults = store.sandboxes.forkDefaults[sourceID]
+    else { return }
     switch defaults {
     case .loaded(let value):
       sandbox.repos = value.repos.map { SandboxRepoChoice(url: $0.url, branch: $0.branch) }
-      if sandbox.profile == nil, let profile = value.profile {
+      if sandbox.profile == nil, let profile = value.profile,
+        profile.provider == sandbox.profileProvider(store.catalog.value)
+      {
         sandbox.profile = SandboxChoices.profileOption(profile)
       }
       isSandboxSeeded = true
@@ -85,7 +92,12 @@ extension ForkFlow {
     actions.profiles = SandboxChoices.profileActions(
       sandbox.profileProvider(store.catalog.value), sandboxes: store.sandboxes
     ) { [self] in sandbox.profile = $0 }
-    actions.sandboxSelected = { [self] provider in Task { await sandboxSelected(provider) } }
+    actions.sandboxSelected = { [self] provider in
+      Task {
+        guard self.store === store else { return }
+        await sandboxSelected(provider)
+      }
+    }
     actions.browse = { [self] hostID, path in
       guard let hostID = hostID ?? context.flatMap({ store.plan(for: $0.source).hostId }) else {
         return .failure(FolderBrowseError(message: "Choose a host first."))

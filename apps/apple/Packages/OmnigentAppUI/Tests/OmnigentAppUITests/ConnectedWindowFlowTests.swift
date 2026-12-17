@@ -117,6 +117,7 @@ struct ConnectedWindowFlowTests {
       .replacingOccurrences(of: "\"host_id\"", with: "\"agent_id\":\"ag_claude\",\"host_id\"")
     server.route(
       "/v1/sessions", method: "GET", .json(#"{"object":"list","data":[\#(row)],"has_more":false}"#))
+    server.route("/v1/sessions/conv_a", .json(row))
     let mounted = try await mounted(server)
     mounted.view.beginSidebarFork("conv_a")
     try await settle(mounted.screen, until: "the sheet") {
@@ -143,11 +144,9 @@ struct ConnectedWindowFlowTests {
     try await settle(mounted.screen, until: "the submission") { gate.arrivals == 1 }
     mounted.view.sidebarForkPresented.wrappedValue = false
     gate.release()
-    try await settle(mounted.screen, until: "the detached result") {
-      mounted.session.forkRequests.notice?.destination == "conv_f"
-    }
+    try await settle(mounted.screen, untilShowing: "Session created")
+    #expect(mounted.session.forkRequests.notice?.destination == "conv_f")
     #expect(mounted.session.tabs.page == .session("conv_a"))
-    #expect(try mounted.screen.shows("Session created"))
     #expect(try mounted.screen.shows("Open"))
   }
 
@@ -173,25 +172,30 @@ struct ConnectedWindowFlowTests {
     server.route(
       "/v1/sessions/conv_a/fork", method: "POST",
       .json(#"{"id":"conv_f","status":"idle","created_at":5,"permission_level":4}"#, status: 201))
+    server.route("/v1/hosts/mac/filesystem/w", .json(#"{"data":[],"has_more":false}"#))
     server.route("/v1/hosts/mac/runners", method: "POST", .json(#"{"detail":"no"}"#, status: 500))
+    let runner = server.hold("/v1/hosts/mac/runners", method: "POST")
+    defer { runner.release() }
     let mounted = try await forkSheet(server)
-    // The failure's alert stays up, so the error it shows is still there to read.
-    SystemSideEffects.showAlertSheets()
-    defer {
-      mounted.screen.close()
-      SystemSideEffects.reset()
+    defer { mounted.screen.close() }
+    func cloneButton() -> NSButton? {
+      mounted.screen.drawnViews.first { $0.accessibilityIdentifier() == "fork-clone" } as? NSButton
     }
-    mounted.view.sidebarForkActions.forkWith(
-      ForkChoices(agentID: "ag_claude", directory: "/w", start: true, hostID: "mac"))
-    try await settle(mounted.screen, until: "the failure") {
-      mounted.session.connection.sessionList.editError != nil
+    try await settle(mounted.screen, until: "Clone & start") {
+      guard let models = mounted.view.sidebarModel.fork.store?.models else { return false }
+      return models != .idle && models != .loading && cloneButton()?.isEnabled == true
     }
-    #expect(
-      mounted.session.connection.sessionList.editError?.message
-        .hasPrefix("The fork was created but did not start") == true)
-    try await settle(mounted.screen, until: "the fork's chat") {
-      mounted.session.tabs.page == .session("conv_f")
+    try mounted.screen.click(#require(cloneButton()))
+    try await settle(mounted.screen, until: "the copy, before the runner replies") {
+      runner.arrivals == 1 && mounted.session.tabs.page == .session("conv_f")
     }
+    runner.release()
+    try await settle(mounted.screen, untilShowing: "did not start", contains: true)
+    let notice = try #require(mounted.session.forkRequests.notice)
+    #expect(notice.destination == "conv_f")
+    #expect(notice.banner.message.contains("did not start"))
+    #expect(mounted.session.tabs.page == .session("conv_f"))
+    #expect(server.requests("POST", "/v1/sessions/conv_a/fork").count == 1)
   }
 
   @Test("A signed-in account sits at the sidebar's foot, not in the toolbar, and signs out there")

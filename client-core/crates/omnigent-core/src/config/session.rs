@@ -168,6 +168,8 @@ pub struct SessionConfiguration {
     pub wrapper: Option<String>,
     /// Per-session model override.
     pub model_override: Option<String>,
+    /// A fork inherits saved inference settings instead of the destination's model catalog.
+    pub inference_configured: Option<bool>,
     /// The model the session is actually on (`llm_model`).
     pub base_model: Option<String>,
     /// Reasoning effort.
@@ -543,6 +545,11 @@ impl SessionConfiguration {
             self.host_resumable.map(Value::Bool),
         );
         put_opt(&mut object, "parentID", string(&self.parent_id));
+        put_opt(
+            &mut object,
+            "inferenceConfigured",
+            self.inference_configured.map(Value::Bool),
+        );
         put_opt(&mut object, "routingMode", string(&self.routing_mode));
         put_opt(&mut object, "approvalMode", string(&self.approval_mode));
         put_opt(&mut object, "gitBranch", string(&self.git_branch));
@@ -599,6 +606,7 @@ impl SessionConfiguration {
             routing_mode: opt_str(object, "routingMode")?,
             approval_mode: opt_str(object, "approvalMode")?,
             git_branch: opt_str(object, "gitBranch")?,
+            inference_configured: opt_bool(object, "inferenceConfigured")?,
             sandbox_launching: opt_bool(object, "sandboxLaunching")?,
             sandbox_launch: match object.get("sandboxLaunch") {
                 None | Some(Value::Null) => None,

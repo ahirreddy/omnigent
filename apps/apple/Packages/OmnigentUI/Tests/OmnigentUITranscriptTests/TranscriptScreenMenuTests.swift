@@ -215,7 +215,7 @@
         id: "f", kind: .anotherDirectory, agents: [], agentID: "", directory: "/work")
       let window = try await screen(
         conversation(),
-        extras: ConversationExtras(forkActions: ForkActions(forkWith: { _ in }, cancel: {})),
+        extras: ConversationExtras(forkActions: { ForkActions(forkWith: { _ in }, cancel: {}) }),
         fork: fork)
       defer { window.close() }
       #expect(window.window.attachedSheet != nil)

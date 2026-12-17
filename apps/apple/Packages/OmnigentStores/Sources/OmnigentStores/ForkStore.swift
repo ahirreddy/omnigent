@@ -16,6 +16,15 @@ public enum ForkPhase: Equatable, Sendable {
   case forked(sessionID: String, launchError: CoreError?)
 }
 
+/// Delivers the committed copy on the UI actor before the core starts its runner.
+private final class ForkReceipt: ForkListener {
+  let open: @MainActor (String) -> Void
+
+  init(_ open: @escaping @MainActor (String) -> Void) { self.open = open }
+
+  func created(sessionId: String) async { await open(sessionId) }
+}
+
 /// The fork sheet: the creation catalog for its choices, and one fork at a time that is never
 /// repeated.
 @Observable
@@ -24,8 +33,10 @@ public final class ForkStore {
   public private(set) var catalog: CreationLoad<CreationCatalog> = .idle
   /// The request state.
   public private(set) var phase: ForkPhase = .idle
-  /// Models the chosen host advertises for the chosen agent.
-  public private(set) var models: CreationLoad<[ModelChoice]> = .idle
+  /// The source settings, including fields omitted by the sidebar list.
+  public private(set) var original: SessionSummary?
+  /// The selected agent's models at the destination.
+  public private(set) var models: CreationLoad<ForkModelCatalog> = .idle
 
   /// What a fork onto a new sandbox can launch with.
   public let sandboxes: SandboxStore
@@ -56,36 +67,63 @@ public final class ForkStore {
 
   /// Loads the hosts and agents. A failure is kept in ``catalog`` and the plan says why a start
   /// is unavailable.
-  public func loadCatalog() async {
+  public func loadCatalog(for source: SessionSummary? = nil) async {
     catalog = .loading
+    async let session = resolvedSource(source)
+    let result: CreationLoad<CreationCatalog>
     do {
-      catalog = .loaded(try await core.creationCatalog())
+      result = .loaded(try await core.creationCatalog())
     } catch {
-      catalog = .failed(coreError(error))
+      result = .failed(coreError(error))
     }
+    original = await session
+    catalog = result
   }
 
-  /// The agent or host changed: loads the agent's models on the host. A newer choice
-  /// supersedes an older one's result; no host clears them.
-  /// - Parameters:
-  ///   - agentID: The agent.
-  ///   - hostID: The host, or `nil` for a new sandbox.
-  public func loadModels(agentID: String, hostID: String?) async {
+  private func resolvedSource(_ source: SessionSummary?) async -> SessionSummary? {
+    guard var source, let known = source.configuration,
+      known.harness == nil || known.modelReported != true || known.inferenceConfigured == nil,
+      let fresh = try? await core.configurationSnapshot(sessionId: source.id),
+      fresh.id == source.id, let settings = fresh.configuration, settings.agentId == known.agentId
+    else { return source }
+    source.configuration = settings
+    return source
+  }
+
+  /// Loads the destination's models. The original agent may be private to its session.
+  public func loadModels(
+    agentID: String, hostID: String?, newSandbox: Bool = false, provider: String? = nil
+  ) async {
     modelsGeneration += 1
     let generation = modelsGeneration
-    guard let hostID, !agentID.isEmpty else {
+    let agents = original.map { plan(for: $0).agents } ?? catalog.value?.agents
+    guard newSandbox || hostID != nil, !agentID.isEmpty,
+      let agent = agents?.first(where: { $0.id == agentID })
+    else {
       models = .idle
       return
     }
     models = .loading
-    let result: CreationLoad<[ModelChoice]>
+    let result: CreationLoad<ForkModelCatalog>
     do {
-      result = .loaded(try await core.creationModels(agentId: agentID, hostId: hostID))
+      result = .loaded(
+        try await core.forkModels(
+          agent: agent, source: original?.configuration,
+          hostId: newSandbox ? nil : hostID, provider: provider))
     } catch {
       result = .failed(coreError(error))
     }
     guard generation == modelsGeneration else { return }
     models = result
+  }
+
+  /// Verifies a path or resolves the host's home without listing a whole directory.
+  public func probeDirectory(hostID: String, path: String?) async -> Result<String?, CoreError> {
+    do {
+      return .success(try await core.probeHostDirectory(hostId: hostID, path: path))
+    } catch {
+      return .failure(coreError(error))
+    }
   }
 
   /// The directories in `path` on `hostID` (its home when `nil`), for the folder browser.
@@ -104,20 +142,22 @@ public final class ForkStore {
   /// - Parameter source: The session being forked.
   /// - Returns: The agents, defaults and why a start is unavailable.
   public func plan(for source: SessionSummary) -> ForkPlan {
-    forkPlan(source: source, catalog: catalog.value)
+    let resolved = original.flatMap { $0.id == source.id ? $0 : nil } ?? source
+    return forkPlan(source: resolved, catalog: catalog.value)
   }
 
   /// Forks, and starts the fork when `request.start` is set. Never retried: an unclear outcome
   /// becomes ``ForkPhase/uncertain(_:)``.
-  /// - Parameter request: What to fork.
-  /// - Returns: The new session's id once it exists (even when its start failed), else `nil`
-  ///   with the failure in ``phase``.
+  /// Calls `created` before any runner launch. Returns the id after the launch outcome is known.
   @discardableResult
-  public func fork(_ request: ForkRequest) async -> String? {
+  public func fork(
+    _ request: ForkRequest, created: @escaping @MainActor (String) -> Void = { _ in }
+  ) async -> String? {
     guard canFork else { return nil }
     phase = .forking
     do {
-      let forked = try await core.forkSession(request: request)
+      let forked = try await core.forkSessionReporting(
+        request: request, listener: ForkReceipt(created))
       let launchError: CoreError? =
         switch forked.launch {
         case .notRequested, .launched: nil

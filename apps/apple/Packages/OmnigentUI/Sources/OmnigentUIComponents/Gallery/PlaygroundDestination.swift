@@ -111,7 +111,7 @@ final class PlaygroundDestination: NativeSlot {
   private func conversation(_ values: NativeValue<PlaygroundModel>) -> ConversationScreen {
     let extras = ConversationExtras(
       sessionActions: model.sidebarActions.sessions, slots: slots(),
-      share: (model.share, model.shareActions), forkActions: model.forkActions)
+      share: (model.share, model.shareActions), forkActions: { [model] in model.forkActions })
     return ConversationScreen(
       state: model.conversation, composer: model.composer, draft: values.draft,
       showsInspector: separateInspector ? .constant(false) : values.showsInspector,

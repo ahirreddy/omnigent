@@ -21,8 +21,8 @@ public struct ConversationExtras {
   public var slots: WorkspaceSlots
   /// The Share sheet's state and actions; `nil` hides Share.
   public var share: (state: ShareViewState, actions: ShareActions)?
-  /// The Fork dialog's actions; the dialog shows while `fork` is non-`nil`.
-  public var forkActions: ForkActions?
+  /// Resolve actions after the dialog opens so they target the current fork.
+  public var forkActions: (@MainActor () -> ForkActions)?
   /// Previous and next session commands from the host's list.
   public var navigation: SessionCommandActions
   /// The session's projects and sharing, for Move session and the owner-only items.
@@ -66,7 +66,8 @@ public struct ConversationExtras {
     sessionActions: SessionListActions = SessionListActions(),
     slots: WorkspaceSlots = WorkspaceSlots(),
     sandbox: SandboxStatusActions = SandboxStatusActions(),
-    share: (state: ShareViewState, actions: ShareActions)? = nil, forkActions: ForkActions? = nil,
+    share: (state: ShareViewState, actions: ShareActions)? = nil,
+    forkActions: (@MainActor () -> ForkActions)? = nil,
     navigation: SessionCommandActions = SessionCommandActions(),
     menuContext: SessionMenuContext = SessionMenuContext(),
     exportTranscript: (@MainActor () -> Void)? = nil,

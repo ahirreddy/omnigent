@@ -701,6 +701,22 @@ impl ClientCore {
             .map_err(CoreError::from)
     }
 
+    /// Checks a directory with one listing entry, returning the home path when available.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::host_directory`].
+    pub async fn probe_host_directory(
+        &self,
+        host_id: String,
+        path: Option<String>,
+    ) -> Result<Option<String>, CoreError> {
+        self.sessions()
+            .probe_host_directory(&host_id, path.as_deref())
+            .await
+            .map_err(CoreError::from)
+    }
+
     /// The files and folders in the absolute `path` on `host_id`, for the new-session `@` menu.
     ///
     /// # Errors

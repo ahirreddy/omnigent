@@ -43,7 +43,7 @@
       defer { screen.close() }
       try screen.pick("New sandbox", in: try screen.tabButton("fork-host"))
       await screen.settleTasks()
-      #expect(try screen.shows("Profile"))
+      #expect(try screen.shows("Sandbox profile"))
       #expect(try !screen.shows("Checking current branches\u{2026}"))
       #expect(screen.firstTextField != nil)
 
@@ -84,9 +84,7 @@
       let log = SheetLog()
       let screen = forkSheet(forkState(), forkActions(log))
       defer { screen.close() }
-      try screen.click(
-        try #require(
-          screen.allViews.compactMap { $0 as? NSButton }.first { $0.title == "Advanced" }))
+      try screen.clickElement("fork-advanced")
       await screen.settleTasks()
       let fields = screen.allViews.compactMap { $0 as? NSTextField }
       let title = try #require(fields.first { $0.placeholderString == "Fork of the original" })
@@ -163,23 +161,96 @@
       let screen = forkSheet(forkState(options: options), forkActions(log))
       defer { screen.close() }
       #expect(try screen.shows("Asks first"))
-      // Agent, Model, Permissions.
+      // Host, Agent, Model, Permissions.
       let modelMenu = try screen.openMenu(try screen.tabButton("fork-model"))
       #expect(modelMenu.item(named: "hidden") == nil)
       #expect(modelMenu.item(named: "plain") != nil)
       try screen.choose("Opus", in: modelMenu)
       await screen.settleTasks()
-      // Agent, Model, Effort, Permissions.
-      #expect(screen.pickers.count == 4)
+      // Host, Agent, Model, Effort, Permissions.
+      #expect(screen.pickers.count == 5)
       try screen.pick("High", in: try screen.tabButton("fork-effort"))
       await screen.settleTasks()
       try screen.pick("Yolo", in: try screen.tabButton("fork-permissions"))
       await screen.settleTasks()
       #expect(try screen.shows(containing: "Danger: this fork runs the agent with Yolo"))
-      try screen.clickBar(fromLast: 1)
+      try screen.clickElement("fork-clone")
       #expect(log.choices?.model == "opus")
       #expect(log.choices?.effort == "high")
       #expect(log.choices?.approvalMode == "yolo")
+    }
+
+    @Test("The original settings are displayed without rewriting them on submit")
+    func inheritedPicks() async throws {
+      let log = SheetLog()
+      var options = ForkOptions(
+        models: [
+          ModelOption(id: "opus", displayName: "Opus", supportedReasoningEfforts: ["high"]),
+          ModelOption(id: "basic", displayName: "Basic"),
+        ],
+        approvalModes: [
+          "a": [
+            ApprovalModeOption(id: "ask", label: "Ask"),
+            ApprovalModeOption(id: "plan", label: "Plan"),
+          ]
+        ])
+      options.selectedModel = "opus"
+      options.selectedEffort = "high"
+      options.originalApprovalMode = "plan"
+      let screen = forkSheet(forkState(options: options), forkActions(log))
+      defer { screen.close() }
+      #expect(try screen.tabButton("fork-model").title == "Opus")
+      #expect(try screen.tabButton("fork-effort").title == "High")
+      #expect(try screen.tabButton("fork-permissions").title == "Plan")
+      try screen.clickElement("fork-clone")
+      let inherited = try #require(log.choices)
+      #expect(inherited.model == nil)
+      #expect(inherited.effort == nil)
+      #expect(inherited.approvalMode == nil)
+
+      await screen.settleTasks()
+      try screen.pick("Ask", in: screen.tabButton("fork-permissions"))
+      await screen.settleTasks()
+      #expect(try screen.tabButton("fork-permissions").title == "Ask")
+      try screen.pick("Basic", in: screen.tabButton("fork-model"))
+      await screen.settleTasks()
+      try screen.clickElement("fork-clone")
+      #expect(log.choices?.model == "basic")
+      #expect(log.choices?.effort == "default")
+      #expect(log.choices?.approvalMode == "ask")
+    }
+
+    @Test("Changing providers rejects stale catalogs and switching agents clears permission edits")
+    func destinationChanges() {
+      var options = ForkOptions(
+        hosts: [ForkHostOption(id: "h", name: "Box")], offersSandbox: true,
+        sandboxes: [
+          ForkSandboxOption(provider: "one", label: "One"),
+          ForkSandboxOption(provider: "two", label: "Two"),
+        ])
+      options.sourceSandboxProvider = "two"
+      var state = forkState(options: options)
+      var picks = state.initialChoices
+      #expect(picks.isSandbox)
+      #expect(picks.sandboxProvider == "two")
+      picks.model = "local"
+      picks.effort = "high"
+      picks.approvalMode = "plan"
+      state.options.modelSelection = picks.selection
+      state.options.modelNotice = "Could not read the model list."
+      #expect(state.startProblem(picks) == nil)
+      state.options.modelProblem = "Unsupported"
+      #expect(state.startProblem(picks) == "Unsupported")
+      picks.selectHost(nil, sandbox: true, provider: "one")
+      #expect(state.startProblem(picks) == "Loading models…")
+      #expect(picks.model == nil)
+      #expect(picks.effort == nil)
+      #expect(picks.approvalMode == "plan")
+      picks.selectAgent("b")
+      #expect(picks.approvalMode == nil)
+      picks.selectHost("h")
+      #expect(picks.directory.isEmpty)
+      #expect(state.startProblem(picks) == "Choose a working directory.")
     }
 
     @Test("Advanced has title and, when it starts on a host, branch")
@@ -187,12 +258,10 @@
       let log = SheetLog()
       let screen = forkSheet(forkState(), forkActions(log))
       defer { screen.close() }
-      #expect(try !screen.shows("Title"))
-      try screen.click(
-        try #require(
-          screen.allViews.compactMap { $0 as? NSButton }.first { $0.title == "Advanced" }))
+      #expect(try !screen.shows("Name (optional)"))
+      try screen.clickElement("fork-advanced")
       await screen.settleTasks()
-      let branchHint = "Creates a git worktree for a new branch so the copy does not share files"
+      let branchHint = "Enter a new branch name for a separate worktree."
       #expect(try screen.shows(containing: branchHint))
     }
   }

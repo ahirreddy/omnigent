@@ -32,6 +32,7 @@ final class ForkRequests {
     let key: Key
     let store: ForkStore
     weak var form: ForkFlow?
+    var reportStartFailure: (@MainActor (String) -> Void)?
 
     init(key: Key, store: ForkStore, form: ForkFlow) {
       self.key = key
@@ -58,7 +59,12 @@ final class ForkRequests {
   private var pending: [Key: Pending] = [:]
   private var notices: [Notice] = []
 
-  init(owner: @escaping @MainActor () -> String? = { "" }) { self.owner = owner }
+  private let presentsBanners: Bool
+
+  init(presentsBanners: Bool = false, owner: @escaping @MainActor () -> String? = { "" }) {
+    self.presentsBanners = presentsBanners
+    self.owner = owner
+  }
 
   var notice: Notice? { notices.first { $0.request.key.owner == owner() } }
 
@@ -93,40 +99,66 @@ final class ForkRequests {
         banner: TransientBanner(message: "Creating session…"), destination: nil))
   }
 
-  func finish(_ request: Pending, sessionID: String?, route: ForkResultRoute) {
+  /// An acknowledged copy can open even while the host is creating a worktree.
+  func created(_ request: Pending, sessionID: String, route: ForkResultRoute) {
     forget(request)
     notices.removeAll { $0.request === request }
-    let warning: String?
-    if case .forked(_, let error?) = request.store.phase {
-      warning = "The fork was created but did not start: \(error.message)"
-    } else {
-      warning = nil
-    }
-    if let form = request.form, form.store === request.store, form.context != nil,
-      request.key.owner == owner()
-    {
-      if let sessionID { form.completed(sessionID, warning: warning, route: route) }
+    if let form = attachedForm(request) {
+      let destination = form.completed(sessionID, route: route)
+      if !presentsBanners { request.reportStartFailure = destination.report }
       return
     }
+    releaseForm(request)
+    publish(request, kind: .created, message: "Session created", destination: sessionID)
+  }
+
+  func finish(_ request: Pending, sessionID: String?) {
+    if let sessionID {
+      guard case .forked(_, let error?) = request.store.phase else { return }
+      let warning = "The fork was created but did not start: \(error.message)"
+      if let report = request.reportStartFailure, request.key.owner == owner() {
+        report(warning)
+      } else {
+        // The source chat may be gone. The window can always reopen the existing copy.
+        notices.removeAll { $0.request === request }
+        publish(request, kind: .failed, message: warning, destination: sessionID)
+      }
+      return
+    }
+    forget(request)
+    notices.removeAll { $0.request === request }
+    guard attachedForm(request) == nil else { return }
     let message: String
-    if let warning {
-      message = warning
-    } else if sessionID != nil {
-      message = "Session created"
-    } else if case .uncertain(let error) = request.store.phase {
+    if case .uncertain(let error) = request.store.phase {
       message = error.message
     } else {
       message =
         "Couldn’t create the session: \(request.store.errorMessage ?? "The host did not confirm the request.")"
     }
+    releaseForm(request)
+    publish(request, kind: .failed, message: message, destination: nil)
+  }
+
+  private func attachedForm(_ request: Pending) -> ForkFlow? {
+    guard let form = request.form, form.store === request.store, form.context != nil,
+      request.key.owner == owner()
+    else { return nil }
+    return form
+  }
+
+  private func releaseForm(_ request: Pending) {
     if let form = request.form, form.store === request.store {
       form.cancel(acknowledgeUncertain: false)
     }
+  }
+
+  private func publish(
+    _ request: Pending, kind: NoticeKind, message: String, destination: String?
+  ) {
     let notice = Notice(
-      kind: sessionID != nil && warning == nil ? .created : .failed, request: request,
-      banner: TransientBanner(message: message, actionTitle: sessionID == nil ? nil : "Open"),
-      destination: sessionID)
-    // A long-running fork must not hide another fork's outcome.
+      kind: kind, request: request,
+      banner: TransientBanner(message: message, actionTitle: destination == nil ? nil : "Open"),
+      destination: destination)
     let position = notices.firstIndex { $0.kind == .creating } ?? notices.endIndex
     notices.insert(notice, at: position)
   }
@@ -137,8 +169,7 @@ final class ForkRequests {
         $0.banner.id == banner.id && $0.request.key.owner == owner()
       })
     else { return }
-    if item.kind == .creating { forget(item.request) }
-    notices.removeAll { $0.banner.id == banner.id }
+    notices.removeAll { $0.banner.id == item.banner.id }
   }
 
   func open(_ banner: TransientBanner, using show: (String) -> Void) {

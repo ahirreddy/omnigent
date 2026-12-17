@@ -97,6 +97,9 @@ pub struct SessionConfiguration {
     /// The sandbox launch the last session read reported: under way, waiting or failed.
     #[uniffi(default)]
     pub sandbox_launch: Option<SandboxLaunch>,
+    /// The session already has inference settings for a sandbox fork.
+    #[uniffi(default)]
+    pub inference_configured: Option<bool>,
 }
 
 /// A pending model and effort choice against the configuration it started from.
@@ -285,6 +288,7 @@ impl From<core::SessionConfiguration> for SessionConfiguration {
             git_branch: configuration.git_branch,
             sandbox_launching: configuration.sandbox_launching,
             sandbox_launch: configuration.sandbox_launch.map(Into::into),
+            inference_configured: configuration.inference_configured,
         }
     }
 }
@@ -313,6 +317,7 @@ impl From<SessionConfiguration> for core::SessionConfiguration {
             git_branch: configuration.git_branch,
             sandbox_launching: configuration.sandbox_launching,
             sandbox_launch: configuration.sandbox_launch.map(Into::into),
+            inference_configured: configuration.inference_configured,
         }
     }
 }

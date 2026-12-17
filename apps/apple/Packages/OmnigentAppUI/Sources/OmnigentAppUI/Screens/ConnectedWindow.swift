@@ -165,7 +165,7 @@ final class ConnectedWindow: NativeLayoutView {
         self?.fork.show(
           ForkSheet(state: state, actions: window.sidebarForkActions),
           id: ObjectIdentifier(form),
-          layout: ("Fork Session", CGSize(width: 520, height: 460)), in: context,
+          layout: (state.title, ForkSheet.preferredSize), in: context,
           onDismiss: { form.cancel() })
       } else {
         self?.fork.dismiss()

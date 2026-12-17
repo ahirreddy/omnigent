@@ -177,7 +177,7 @@ struct SessionSurface {
       sessionActions: sessionActions, slots: slots,
       sandbox: chat.sandboxActions,
       share: chat.share(over: kept.shareStore),
-      forkActions: kept.forkFlow.actions(open: open, report: report),
+      forkActions: { [flow = kept.forkFlow, open] in flow.actions(open: open, report: report) },
       menuContext: chat.menuContext,
       exportTranscript: {
         TranscriptExport.read(conversation, into: { kept.export = $0 }, report: report)

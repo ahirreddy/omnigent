@@ -94,10 +94,16 @@ extension NativeViewContext {
     return section
   }
 
+  /// Keeps a full-width editor and its label together in a compact form.
+  func stackedField(_ title: String, _ control: NativeView) -> NativeView {
+    let label = contentLabel(title, font: font(.callout), color: .secondaryText)
+    return NativeStack(spacing: Theme.Spacing.small, views: [label, control])
+  }
+
   /// Presents a labeled choice menu with each option's current availability.
   public func formChoice<Value: Equatable>(
     _ title: String, selection: NativeValue<Value>,
-    options: [(Value, String)], identifier: String? = nil,
+    options: [(Value, String)], identifier: String? = nil, stacked: Bool = false,
     enabled: @escaping @MainActor (Value) -> Bool = { _ in true }
   ) -> NativeView {
     #if os(macOS)
@@ -106,6 +112,10 @@ extension NativeViewContext {
       button.setAccessibilityLabel(title)
       button.isEnabled = isEnabled && !options.isEmpty
       button.bind(selection, options: options, enabled: enabled)
+      if stacked {
+        button.controlSize = .large
+        return stackedField(title, button)
+      }
       return ContentPair(contentLabel(title, font: font(.body)), button)
     #else
       ObservedContent(
@@ -124,6 +134,14 @@ extension NativeViewContext {
           }
           choice.identify(identifier)
           choice.describeContent("\(title), \(label)")
+          if stacked {
+            choice.contentHorizontalAlignment = .leading
+            choice.configuration?.imagePlacement = .trailing
+            choice.configuration?.background.backgroundColor = .tertiarySystemFill
+            choice.configuration?.contentInsets = .init(
+              top: 10, leading: 12, bottom: 10, trailing: 12)
+            return stackedField(title, choice)
+          }
           return ContentPair(contentLabel(title, font: font(.body)), choice)
         })
     #endif

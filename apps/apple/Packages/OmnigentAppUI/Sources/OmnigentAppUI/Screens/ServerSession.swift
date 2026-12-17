@@ -70,7 +70,7 @@ public final class ServerSession {
     designOutboxStorage: DesignOutboxStorage? = nil
   ) {
     self.connection = connection
-    forkRequests = ForkRequests { [weak connection] in
+    forkRequests = ForkRequests(presentsBanners: true) { [weak connection] in
       connection?.connectedServer.map { $0.baseUrl + "\n" + $0.userId }
     }
     designOutbox = DesignRequestOutbox(connection: connection, storage: designOutboxStorage)

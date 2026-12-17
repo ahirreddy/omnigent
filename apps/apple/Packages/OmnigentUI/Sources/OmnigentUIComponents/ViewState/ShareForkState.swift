@@ -149,6 +149,18 @@ nonisolated public struct ForkViewState: Hashable, Sendable, Identifiable {
   public var directory: String
   /// Recent directories.
   public var recentDirectories: [String]
+  /// Whether the copy needs a host or a fresh sandbox.
+  public var needsDestination = true
+  /// The initial list of hosts and agents is still loading.
+  public var isLoadingCatalog = false
+  /// The host is checking the chosen directory.
+  public var isCheckingDirectory = false
+  /// The server is creating the session and the dialog may close.
+  public var isCreating = false
+  /// Suggested name when no title has been entered.
+  public var namePlaceholder = "Fork of the original"
+  /// The path the host rejected, so editing it clears the inline error.
+  public var rejectedDirectory: String?
   /// The request is in flight.
   public var isForking: Bool
   /// The last attempt failed.
@@ -185,11 +197,33 @@ nonisolated public struct ForkViewState: Hashable, Sendable, Identifiable {
     self.startUnavailableReason = startUnavailableReason
   }
 
-  /// A directory recovery must start on an existing host the caller can use.
-  public func recoveryProblem(_ choices: ForkChoices) -> String? {
-    guard kind == .anotherDirectory else { return nil }
-    guard !choices.isSandbox, let host = options.hosts.first(where: { $0.id == choices.hostID })
-    else { return startUnavailableReason ?? "Choose a host to continue on." }
+  /// Validates the active destination before any copy can be submitted.
+  public func startProblem(_ choices: ForkChoices) -> String? {
+    guard needsDestination else { return nil }
+    if isLoadingCatalog { return "Loading hosts…" }
+    if choices.isSandbox {
+      guard kind != .anotherDirectory, options.offersSandbox else {
+        return "Choose an available host."
+      }
+      if options.isCheckingBranches { return "Checking current branches…" }
+      if let problem = options.sandboxProblem { return problem }
+      if let selection = options.modelSelection, selection != choices.selection {
+        return "Loading models…"
+      }
+      if options.isLoadingModels { return "Loading models…" }
+      return options.modelProblem
+    }
+    return hostProblem(choices)
+  }
+
+  private func hostProblem(_ choices: ForkChoices) -> String? {
+    guard let id = choices.hostID else {
+      return startUnavailableReason ?? "Choose a host to continue on."
+    }
+    guard let host = options.hosts.first(where: { $0.id == id }) else {
+      if options.hosts.isEmpty, let startUnavailableReason { return startUnavailableReason }
+      return "Choose an available host."
+    }
     if let reason = host.unavailableReason { return reason }
     let path = choices.directory.trimmingCharacters(in: .whitespacesAndNewlines)
     if path.isEmpty { return "Choose a working directory." }
@@ -222,8 +256,8 @@ public struct ForkActions {
   public var disappeared: (@MainActor () -> Void)?
   /// Fork with the dialog's choices; `start` begins work immediately ("Clone & start").
   public var forkWith: @MainActor (ForkChoices) -> Void
-  /// The agent or host changed: load that agent's models on that host.
-  public var selectionChanged: (@MainActor (_ agentID: String, _ hostID: String?) -> Void)?
+  /// Load models when the agent, host or sandbox provider changes.
+  public var selectionChanged: (@MainActor (ForkSelection) -> Void)?
   /// A new sandbox of the provider (`nil` for the default) was chosen: read its profiles and
   /// the original's repositories.
   public var sandboxSelected: (@MainActor (_ provider: String?) -> Void)?
@@ -248,7 +282,7 @@ public struct ForkActions {
   ///   - cancel: Close.
   public init(
     forkWith: @escaping @MainActor (ForkChoices) -> Void,
-    selectionChanged: (@MainActor (_ agentID: String, _ hostID: String?) -> Void)? = nil,
+    selectionChanged: (@MainActor (ForkSelection) -> Void)? = nil,
     cancel: @escaping @MainActor () -> Void
   ) {
     self.forkWith = forkWith

@@ -39,6 +39,11 @@ enum ForkAdapter {
       directory: context.kind == .anotherDirectory ? "" : plan.directory, isForking: isForking,
       errorMessage: errorMessage, startUnavailableReason: plan.startUnavailableReason)
     state.options = options(plan, models: models)
+    state.needsDestination = plan.isCoding || context.kind == .anotherDirectory
+    if !context.source.title.isEmpty {
+      state.namePlaceholder = "Fork of \(context.source.title)"
+    }
+    state.options.originalApprovalMode = context.source.configuration?.approvalMode
     if context.kind == .anotherDirectory { state.options.offersSandbox = false }
     return state
   }
@@ -59,6 +64,8 @@ enum ForkAdapter {
       },
       offersSandbox: plan.offersSandbox, models: NewSessionAdapter.models(models),
       approvalModes: modes)
+    options.sourceHostID = plan.hostId
+    options.sourceSandboxProvider = plan.sourceSandboxProvider
     options.harnessNames = harnessNames
     return options
   }
