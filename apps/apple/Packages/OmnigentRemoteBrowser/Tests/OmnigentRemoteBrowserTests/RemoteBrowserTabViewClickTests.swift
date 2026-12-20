@@ -62,11 +62,15 @@
       #expect(screen.controlFrames.allSatisfy { $0.maxY < 100 }, "only the toolbar has controls")
     }
 
-    @Test("Back, Forward and Reload each send their own navigation, and Stop while loading")
-    func toolbar() async throws {
-      let hosted = HostedStore()
+    @Test("Navigation offers Stop only on runners that support it", arguments: [false, true])
+    func toolbar(chrome: Bool) async throws {
+      let hosted =
+        chrome ? HostedStore(mode: .fitWindow, tabID: RemoteBrowserTabs.chromeTabID) : HostedStore()
       defer { hosted.finish() }
       var snapshot = HostedStore.snapshot()
+      if chrome {
+        snapshot.chrome = ChromeBrowserState(tabControls: true, selected: nil, pages: [])
+      }
       snapshot.nav?.canGoBack = true
       snapshot.nav?.canGoForward = true
       await hosted.hostSends(snapshot)
@@ -86,7 +90,8 @@
       await hosted.hostSends(snapshot)
       screen.settle()
       try screen.clickMiddle(of: try #require(screen.controlFrames.dropFirst(2).first))
-      #expect(navigations.last == "nav stop ")
+      #expect(navigations.count == 4)
+      #expect(navigations.last == (chrome ? "nav reload " : "nav stop "))
     }
 
     @Test("Take Over asks the host for control, and Hand Back gives it up")

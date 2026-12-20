@@ -117,14 +117,19 @@ enum TabAdapter {
     item.canDuplicate = false
     guard let store = session.remoteBrowsers?.existingStore(sessionID: sessionID, tabID: tabID)
     else {
-      item.title = tab.title ?? "Remote Browser"
+      item.title =
+        tab.title ?? (RemoteBrowserTabs.isChromeTab(tabID) ? "Remote Chrome" : "Remote Browser")
       return
     }
     let navigation = store.navigation
     let url = URL(string: navigation.url)
     item.title = pageTitle(navigation.title, url: url)
     item.link = url
-    item.agentControl = Self.remoteAgentControl(store.snapshot.control)
+    if store.isChrome {
+      if navigation.title.isEmpty && url?.host == nil { item.title = "Remote Chrome" }
+    } else {
+      item.agentControl = Self.remoteAgentControl(store.snapshot.control)
+    }
     if store.isEnded {
       item.status = .exited
     } else if case .failed = store.snapshot.connection {

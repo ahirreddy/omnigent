@@ -38,15 +38,29 @@ nonisolated public struct RemoteBrowserTabRecord: Codable, Hashable, Sendable {
 /// the tab exists so switching tabs keeps the stream, plus profiles and tab creation.
 @Observable
 public final class RemoteBrowserTabs {
+  /// A stable local tab key outside the host's namespace of per-page identifiers.
+  public nonisolated static let chromeTabID = "session:chrome"
+  /// Private SSH viewers must never reconnect through a server browser endpoint.
+  public nonisolated static let sandboxTabID = "session:sandbox-chrome"
+
+  /// Session-scoped Chrome viewers share the same tab controls.
+  public nonisolated static func isChromeTab(_ id: String) -> Bool {
+    id == chromeTabID || id == sandboxTabID
+  }
+
   /// The server's remote browsers.
   public let connector: any RemoteBrowserConnecting
   /// Profiles per session, once read.
   public private(set) var profiles: [String: [RemoteBrowserProfile]] = [:]
   /// The last failure of a create or profile read.
   public private(set) var lastError: String?
-  /// Whether the new-tab menus offer remote tabs: the server says so (`/v1/info.remote_browser`)
-  /// or a development switch forces it. Open remote tabs keep working either way.
-  public var offered: Bool
+  /// Protocol for new tabs. An open tab retains its own protocol.
+  public var backend: RemoteBrowserBackend?
+  /// Whether to offer remote tabs in new-tab menus.
+  public var offered: Bool {
+    get { backend != nil }
+    set { backend = newValue ? backend ?? .hostedTab : nil }
+  }
   // Observed, so tab titles update once a restored tab's store exists.
   private var stores: [String: RemoteBrowserStore] = [:]
 
@@ -56,7 +70,7 @@ public final class RemoteBrowserTabs {
   ///   - offered: Whether the new-tab menus offer remote tabs until the server is asked.
   public init(connector: any RemoteBrowserConnecting, offered: Bool = true) {
     self.connector = connector
-    self.offered = offered
+    backend = offered ? .hostedTab : nil
   }
 
   /// The live store for a tab, created on first use; attach it with ``attach(_:mode:hostID:)``.
@@ -98,6 +112,7 @@ public final class RemoteBrowserTabs {
   /// Reads a session's profiles into ``profiles``.
   /// - Parameter sessionID: The session.
   public func loadProfiles(sessionID: String) async {
+    guard backend != .chrome else { return }
     do {
       profiles[sessionID] = try await connector.profiles(sessionID: sessionID)
     } catch let error as CoreError {
@@ -137,7 +152,7 @@ public final class RemoteBrowserTabs {
   public func close(sessionID: String, tabID: String) async throws {
     let store = stores.removeValue(forKey: Self.key(sessionID, tabID))
     store?.detach()
-    guard store?.isEnded != true else { return }
+    guard !Self.isChromeTab(tabID), store?.isEnded != true else { return }
     try await connector.closeTab(sessionID: sessionID, tabID: tabID)
   }
 

@@ -224,12 +224,14 @@ extension WindowTabs {
       case .unknown: .unknown
       case .names(let declared): .declared(declared)
       }
-    let profiles = session.remoteBrowsers?.profiles[current] ?? []
+    let chrome = session.chromeTabID(in: current) != nil
+    let profiles = chrome ? [] : session.remoteBrowsers?.profiles[current] ?? []
     return NewTabPageState(
       sessionTitle: session.connection.sessionList.sessionWithoutActivity(current)?.title,
       canOpenBrowser: browser != nil, terminals: terminals,
       remoteBrowserProfiles: Self.profileNames(profiles.map(\.name)),
-      remoteBrowserIssue: session.remoteBrowserLaunchIssue)
+      usesRemoteChrome: chrome,
+      remoteBrowserIssue: session.remoteBrowserLaunchIssue(in: current))
   }
 
   /// The new-tab page's actions. Each replaces the page's tab `id` (or opens one when `nil`)
@@ -260,6 +262,11 @@ extension WindowTabs {
           .browser(browserID: page.id), in: current, replacing: id, browserState: page.state)
       }
     }
+    if session.chromeTabID(in: current) != nil,
+      session.remoteBrowserTarget(in: current, chrome: true)?.mode == .view
+    {
+      return actions
+    }
     let launch: @MainActor (String) -> Void = { profile in
       let target = id ?? groups.group(current).open(.newTab).id
       Task {
@@ -267,25 +274,14 @@ extension WindowTabs {
           in: current, profile: profile, replacing: target, requiring: .newTab)
       }
     }
-    switch session.remoteBrowserLaunchIssue {
+    switch session.remoteBrowserLaunchIssue(in: current) {
     case nil: actions.openRemoteBrowser = launch
-    case .unconfirmed, .serverDisabled: actions.recoverRemoteBrowser = { launch("default") }
+    case .unconfirmed, .serverDisabled, .sandboxUnavailable:
+      actions.recoverRemoteBrowser = { launch("default") }
     case .offline: actions.recoverRemoteBrowser = { session.reconnect() }
     case .missingConnector: break
     }
     return actions
-  }
-
-  /// The picker explicitly supplies the owning session, even if another was last on screen.
-  func openRemoteBrowserFromPicker(in sessionID: String) {
-    groups.show(.session(sessionID))
-    let id = groups.group(sessionID).open(.newTab).id
-    let actions = newTabActions(replacing: id)
-    if let open = actions.openRemoteBrowser {
-      open(newTabState.remoteBrowserProfile)
-    } else {
-      actions.recoverRemoteBrowser?()
-    }
   }
 
   /// Shows `content` in a session's group, in the tab `id` when it is still open there, else

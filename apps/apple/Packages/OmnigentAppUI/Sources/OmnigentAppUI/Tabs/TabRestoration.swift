@@ -46,6 +46,11 @@ enum TabRestoration {
     var snapshot = tabs.snapshot
     snapshot.tabs = try snapshot.tabs.map { tab in
       var tab = tab
+      if case .remoteBrowser(_, let id) = tab.content, RemoteBrowserTabs.isChromeTab(id) {
+        tab.title = "Remote Chrome"
+        tab.browserState = nil
+        return tab
+      }
       if let title = TabAdapter.cachedTitle(tab, session: session, browser: browser) {
         tab.title = title
       }
@@ -71,6 +76,10 @@ enum TabRestoration {
     encode: (RemoteBrowserTabRecord) throws -> Data = { try $0.encoded() }
   ) -> AppTab {
     guard case .remoteBrowser(let sessionID, let tabID) = tab.content, let remoteBrowsers else {
+      return tab
+    }
+    if RemoteBrowserTabs.isChromeTab(tabID) {
+      remoteBrowsers.detach(sessionID: sessionID, tabID: tabID)
       return tab
     }
     var tab = tab

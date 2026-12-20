@@ -140,7 +140,11 @@ final class InspectorChrome: NativeLayoutView {
       if presented {
         let view = updatePanel(in: context)
         let parent: NativeView = maximized ? self : controller.inspector
-        if unsafe view.superview !== parent { parent.addSubview(view) }
+        if unsafe view.superview !== parent {
+          parent.addSubview(view)
+          // Reopening or switching sessions can replace the panel without resizing its column.
+          parent.needsLayout = true
+        }
       }
     #else
       updatePresentation(presented: presented, compact: compact && !maximized)

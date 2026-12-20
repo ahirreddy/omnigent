@@ -32,6 +32,7 @@ nonisolated final class RecordingBrowserDriver: RemoteBrowserDriverProtocol {
   }
 
   func start() { record("start") }
+  func chromeTab(action: ChromeBrowserAction) { record("chrome \(action)") }
   func stop() { record("stop") }
   func foreground() { record("foreground") }
   func setVisible(visible: Bool) { record("visible \(visible)") }
@@ -113,6 +114,7 @@ nonisolated final class RecordingBrowserListener: RemoteBrowserListener {
     if frame.keyframe { keyframes.withLock { $0.append(frame.streamId) } }
   }
   func onStill(still: StillImage) {}
+  func onChromeFrame(frame: ChromeBrowserFrame) {}
   func onClosed(reason: RemoteTabClosedReason?) {}
   func onNotice(notice: RemoteBrowserNotice) { notices.withLock { $0.append(notice) } }
   func onClipboard(op operation: RemoteEditOp, text: String) {}

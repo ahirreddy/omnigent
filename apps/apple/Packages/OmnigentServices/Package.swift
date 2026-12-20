@@ -28,6 +28,7 @@ let package = Package(
         .product(name: "OmnigentCoreFFI", package: "OmnigentCoreFFI"),
         .product(name: "OmnigentPlatform", package: "OmnigentPlatform"),
       ],
+      resources: [.copy("Resources/sandbox_chrome.py")],
       swiftSettings: strictSwiftSettings
     ),
     .testTarget(

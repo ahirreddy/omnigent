@@ -148,7 +148,14 @@
       selection
     }
 
-    func selected(_ destination: SidebarDestination?) {}
+    func selected(_ destination: SidebarDestination?) {
+      // Removing the tab strip exposes the window title left by the previous tab.
+      switch destination {
+      case .newSession: titlebar.title("New Session", subtitle: "")
+      case .nestedSession: titlebar.title("Add Nested Agent", subtitle: "")
+      default: break
+      }
+    }
 
     func showSidebar(_ input: SidebarView, in context: NativeViewContext) {
       sidebar.showSidebar(input, in: context)

@@ -989,9 +989,104 @@ fn failure(error: core::AttachFailure) -> RemoteBrowserFailure {
     }
 }
 
+/// A direct Sandbox viewer. Only a session identifier crosses the phone relay.
+#[uniffi::export(with_foreign)]
+pub trait SandboxChromeTransport: Send + Sync {
+    /// Starts resolving the authenticated session and opening its private Chrome stream.
+    ///
+    /// # Errors
+    ///
+    /// The host transport is unavailable.
+    fn open_sandbox_chrome(
+        &self,
+        session_id: String,
+        account_id: String,
+        sink: Arc<crate::host::MessageSink>,
+    ) -> Result<Arc<dyn crate::host::WebSocketHandle>, crate::http::TransportError>;
+}
+
+/// The preferred protocol for new remote tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum RemoteBrowserBackend {
+    /// A session's Chrome stream.
+    Chrome,
+    /// The individually allocated v1 tabs.
+    HostedTab,
+}
+
+/// A Chrome page belonging to the current session.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ChromeBrowserPage {
+    /// Opaque host identifier.
+    pub id: String,
+    /// Page title.
+    pub title: String,
+    /// Page address.
+    pub url: String,
+}
+
+/// Page controls on the current Chrome connection.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ChromeBrowserState {
+    /// The host can create and close pages.
+    pub tab_controls: bool,
+    /// Currently shown page.
+    pub selected: Option<String>,
+    /// Available pages.
+    pub pages: Vec<ChromeBrowserPage>,
+}
+
+impl From<&core::ChromeState> for ChromeBrowserState {
+    fn from(chrome: &core::ChromeState) -> Self {
+        Self {
+            selected: chrome.selected.clone(),
+            tab_controls: chrome.tab_controls,
+            pages: chrome
+                .pages
+                .iter()
+                .map(|page| ChromeBrowserPage {
+                    id: page.id.clone(),
+                    title: page.title.clone(),
+                    url: page.url.clone(),
+                })
+                .collect(),
+        }
+    }
+}
+
+/// A user operation on the host's Chrome pages.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum ChromeBrowserAction {
+    /// Open a blank page.
+    New,
+    /// Show this page.
+    Select {
+        /// The page's opaque identifier.
+        id: String,
+    },
+    /// Close this page.
+    Close {
+        /// The page's opaque identifier.
+        id: String,
+    },
+}
+
+/// A self-contained frame from headless Chrome.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ChromeBrowserFrame {
+    /// CSS width.
+    pub width: u32,
+    /// CSS height.
+    pub height: u32,
+    /// Encoded JPEG.
+    pub jpeg: Vec<u8>,
+}
+
 /// Everything the tab view shows, sent whole on every change.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct RemoteBrowserSnapshot {
+    /// Page controls on the session-scoped Chrome stream.
+    pub chrome: Option<ChromeBrowserState>,
     /// The connection.
     pub connection: RemoteBrowserConnection,
     /// The mode the host granted, once attached.
@@ -1318,6 +1413,8 @@ pub trait RemoteBrowserListener: Send + Sync {
     fn on_state(&self, snapshot: RemoteBrowserSnapshot);
     /// A video frame to decode.
     fn on_video(&self, frame: VideoFrame);
+    /// A Chrome frame. A slow decoder may skip directly to the newest one.
+    fn on_chrome_frame(&self, frame: ChromeBrowserFrame);
     /// A JPEG still or thumbnail.
     fn on_still(&self, still: StillImage);
     /// The tab ended (after `on_state` reports `Closed`).
@@ -1422,8 +1519,7 @@ impl ClientCore {
             .map_err(remote_browser_error)
     }
 
-    /// Whether the server offers remote browser tabs (`/v1/info.remote_browser`, on while its
-    /// `agent_browser_devtools` feature is). Servers without the field offer none.
+    /// Whether the server offers remote browser tabs.
     ///
     /// # Errors
     ///
@@ -1433,6 +1529,79 @@ impl ClientCore {
             .remote_browsers_offered()
             .await
             .map_err(CoreError::from)
+    }
+
+    /// The server's preferred remote browser protocol, if supported.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::Session`] on a failed or malformed server info read.
+    pub async fn remote_browser_backend(&self) -> Result<Option<RemoteBrowserBackend>, CoreError> {
+        Ok(self
+            .sessions()
+            .remote_browser_backend()
+            .await?
+            .map(|backend| match backend {
+                core::BrowserBackend::Chrome => RemoteBrowserBackend::Chrome,
+                core::BrowserBackend::HostedTab => RemoteBrowserBackend::HostedTab,
+            }))
+    }
+
+    /// Online managed hosts, for the Sandbox browser option.
+    ///
+    /// # Errors
+    ///
+    /// The host list could not be read.
+    pub async fn sandbox_chrome_host_ids(
+        &self,
+        provider: String,
+    ) -> Result<Vec<String>, CoreError> {
+        Ok(self.sessions().sandbox_chrome_host_ids(&provider).await?)
+    }
+
+    /// Check the session and resolve its Sandbox on the authenticated Mac before each launch.
+    ///
+    /// # Errors
+    ///
+    /// The account changed or a server read failed.
+    pub async fn sandbox_chrome_host(
+        &self,
+        session_id: String,
+        account_id: String,
+        provider: String,
+    ) -> Result<Option<String>, CoreError> {
+        Ok(self
+            .sessions()
+            .sandbox_chrome_host(&session_id, &account_id, &provider)
+            .await?)
+    }
+
+    /// A private, session-scoped Sandbox Chrome viewer.
+    pub fn sandbox_chrome_attach(
+        &self,
+        session_id: String,
+        transport: Arc<dyn SandboxChromeTransport>,
+        listener: Arc<dyn RemoteBrowserListener>,
+    ) -> Arc<RemoteBrowserDriver> {
+        self.browser_driver(
+            session_id,
+            None,
+            RemoteBrowserMode::Control,
+            None,
+            Some(transport),
+            listener,
+        )
+    }
+
+    /// A session's Chrome viewer, idle until `start`.
+    pub fn chrome_browser_attach(
+        &self,
+        session_id: String,
+        mode: RemoteBrowserMode,
+        host_id: Option<String>,
+        listener: Arc<dyn RemoteBrowserListener>,
+    ) -> Arc<RemoteBrowserDriver> {
+        self.browser_driver(session_id, None, mode, host_id, None, listener)
     }
 
     /// An attach driver for `tab_id` of `session_id`, idle until `start`. `host_id` routes the
@@ -1445,6 +1614,20 @@ impl ClientCore {
         host_id: Option<String>,
         listener: Arc<dyn RemoteBrowserListener>,
     ) -> Arc<RemoteBrowserDriver> {
+        self.browser_driver(session_id, Some(tab_id), mode, host_id, None, listener)
+    }
+}
+
+impl ClientCore {
+    fn browser_driver(
+        &self,
+        session_id: String,
+        tab_id: Option<String>,
+        mode: RemoteBrowserMode,
+        host_id: Option<String>,
+        sandbox: Option<Arc<dyn SandboxChromeTransport>>,
+        listener: Arc<dyn RemoteBrowserListener>,
+    ) -> Arc<RemoteBrowserDriver> {
         driver::spawn(
             self.inner.host.clone(),
             Arc::clone(&self.inner.sessions),
@@ -1452,6 +1635,7 @@ impl ClientCore {
             driver::Target {
                 session_id,
                 tab_id,
+                sandbox,
                 options: core::AttachOptions {
                     mode: mode.into(),
                     slice_key: host_id,

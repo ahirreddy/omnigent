@@ -8,8 +8,7 @@ public import OmnigentPlatform
 
 /// The glass the components use, from the environment's theme and accessibility settings.
 nonisolated enum GlassStyle {
-  /// How much of the theme's surface tints the glass. Increase Contrast tints it nearly opaque;
-  /// ``contrastBackgrounds(canvas:surface:foreground:increased:)`` checks text against the result.
+  /// Tint for material fallbacks and Increase Contrast. Standard glass uses the system tint.
   static func tintOpacity(increased: Bool) -> Double {
     increased ? 0.85 : 0.4
   }
@@ -107,7 +106,14 @@ public final class ThemeBackdrop: NativeView {
     let palette = next.palette
     if next.style == .sidebar {
       let canvas = next.solid ? palette.canvas ?? ThemeColor.surface.resolve(in: context) : nil
-      background.backgroundColor = (palette.sidebarTint ?? canvas)?.cgColor
+      var tint = palette.sidebarTint ?? canvas
+      #if os(macOS)
+        // NSSplitViewItem supplies the sidebar's material beneath the theme.
+        if !next.solid && !next.contrast && !next.flat {
+          tint = tint?.applyingOpacity(0.24)
+        }
+      #endif
+      background.backgroundColor = tint?.cgColor
       if let wash = palette.sidebarWash {
         let tint = CAGradientLayer()
         tint.colors = [NativeColor.clear.cgColor, wash.cgColor]
@@ -200,7 +206,7 @@ public final class ThemeBackdrop: NativeView {
       } else {
         let effect = NSGlassEffectView()
         effect.cornerRadius = appearance.radius
-        effect.tintColor = tint
+        if appearance.contrast { effect.tintColor = tint }
         if #available(macOS 27, *) { effect.effectIsInteractive = interactive }
         material = effect
       }
@@ -211,13 +217,14 @@ public final class ThemeBackdrop: NativeView {
         material = effect
       } else {
         let glass = UIGlassEffect(style: .regular)
-        glass.tintColor = tint
+        if appearance.contrast { glass.tintColor = tint }
         glass.isInteractive = interactive
         let effect = UIVisualEffectView(effect: glass)
         effect.cornerConfiguration = .corners(radius: .fixed(appearance.radius))
         material = effect
       }
     #endif
+    background.masksToBounds = appearance.flat
     if let material { addSubview(material) }
   }
 

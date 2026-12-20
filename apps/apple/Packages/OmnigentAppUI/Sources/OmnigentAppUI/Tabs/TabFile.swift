@@ -1,4 +1,5 @@
 import Foundation
+import OmnigentRemoteBrowser
 import OmnigentUIComponents
 
 /// One server's saved tabs: each session's group and each window's page. Format 1 saved whole
@@ -249,7 +250,15 @@ nonisolated private struct LenientTab: Decodable {
 
   init(from decoder: any Decoder) throws {
     do {
-      tab = try AppTab(from: decoder)
+      var decoded = try AppTab(from: decoder)
+      // Private viewers used to include the local provider in their reserved tab id.
+      if case .remoteBrowser(let sessionID, let id) = decoded.content,
+        id.hasPrefix("session:"), id.hasSuffix("-chrome")
+      {
+        decoded.content = .remoteBrowser(
+          sessionID: sessionID, tabID: RemoteBrowserTabs.sandboxTabID)
+      }
+      tab = decoded
       problem = nil
     } catch {
       tab = nil

@@ -166,8 +166,9 @@ extension NativeComposerView {
       context.layoutWidth == .compact
       ? CGFloat.infinity : context.transcriptAppearance.contentWidth.maxWidth
     for column in [messageColumn, cardColumn, belowColumn] {
-      column.maximum = maximum
-      column.insets = .init(leading: sides.leading, trailing: sides.trailing)
+      column.maximum = input.isStartCard ? .infinity : maximum
+      column.insets =
+        input.isStartCard ? .zero : .init(leading: sides.leading, trailing: sides.trailing)
     }
     band.backdrop =
       cli
@@ -177,8 +178,10 @@ extension NativeComposerView {
     stack.spacing = cli ? Theme.Spacing.extraSmall : Theme.Spacing.small
     stack.insets = .init(
       horizontal: 0,
-      vertical: cli ? 0 : (touch ? ComposerBarMetrics.outerPadding : Theme.Spacing.medium))
-    pill.usesPill = !touch && !cli
+      vertical: cli || input.isStartCard
+        ? 0 : (touch ? ComposerBarMetrics.outerPadding : Theme.Spacing.medium))
+    pill.usesPill = !touch && !cli && !input.isStartCard
+    pill.minimumEditorHeight = input.isStartCard ? max(52, context.font(.body).pointSize * 3.5) : 0
     pill.spacing = touch ? Theme.Spacing.tiny : Theme.Spacing.extraSmall
   }
 
@@ -240,13 +243,15 @@ extension NativeComposerView {
   }
 
   private func collapsed(_ edit: ComposerEditing.Edit) -> Bool {
-    context.composerLayoutStyle == .touch && input.state.purpose == .session
-      && !edit.focused && !edit.expanded && !editing.rules(edit).hasContent
+    guard context.composerLayoutStyle == .touch, input.state.purpose == .session,
+      !edit.expanded
+    else { return false }
+    return context.usesCompactHeightComposer || (!edit.focused && !editing.rules(edit).hasContent)
   }
 
   private func decorate(_ edit: ComposerEditing.Edit) {
     surface.configure(
-      in: context, cli: input.isCLI,
+      in: context, cli: input.isCLI, startCard: input.isStartCard,
       collapsed: collapsed(edit) && !context.usesPhonePortraitComposer, targeted: targeted,
       edit: edit)
   }
@@ -294,13 +299,15 @@ extension NativeComposerView {
         footer.content = source.makeView(in: context)
       }
     } else if !touch {
+      let target = input.isStartCard ? buttons.startFooter : footer
+      if input.isStartCard { footer.content = nil } else { buttons.startFooter.content = nil }
       let source = ComposerFooter(
         state: state, actions: actions, isEditable: editing.isEditable,
-        showsContextDetails: input.showsContextDetails)
-      if let current = footer.content as? ComposerStatus, current.kind == .footer {
+        showsContextDetails: input.showsContextDetails, startCard: input.isStartCard)
+      if let current = target.content as? ComposerStatus, current.kind == .footer {
         source.update(current, in: context)
       } else {
-        footer.content = source.makeView(in: context)
+        target.content = source.makeView(in: context)
       }
     } else {
       footer.content = nil

@@ -272,3 +272,45 @@ struct SandboxStatusAdapterTests {
     for phase in resting { #expect(!SandboxAdapter.isAlive(phase), "\(phase)") }
   }
 }
+
+extension SandboxStatusAdapterTests {
+  @Test("only the owner of a top-level managed sandbox can inspect the current runtime")
+  func sandboxRuntime() async throws {
+    let profile = SandboxProfileName(provider: "example", name: "x86")
+    let managed = settings { $0.sandboxProfile = profile }
+    let owner = try await ConversationFixtures.store(header: header(managed))
+    let target = try #require(
+      SandboxAdapter.runtimeTarget(
+        owner, accountID: "user", expectedProvider: "example", environment: listed))
+    #expect(target.hostID == "sbx" && target.accountID == "user")
+    #expect(
+      SandboxAdapter.runtimeTarget(
+        owner, accountID: "user", expectedProvider: "other", environment: listed) == nil)
+    let legacy = try await ConversationFixtures.store(header: header(settings()))
+    #expect(
+      SandboxAdapter.runtimeTarget(
+        legacy, accountID: "user", expectedProvider: "example", environment: listed) == nil)
+    #expect(
+      SandboxAdapter.runtimeTarget(legacy, accountID: "user", expectedProvider: "example") { _ in
+        .sandbox(label: "Example Sandbox")
+      }?.hostID == "sbx")
+    for invalid in [
+      header(managed, permissionLevel: 3), header(managed, readOnly: true),
+      header(
+        settings {
+          $0.parentId = "parent"
+          $0.sandboxProfile = profile
+        }),
+    ] {
+      let restricted = try await ConversationFixtures.store(header: invalid)
+      #expect(
+        SandboxAdapter.runtimeTarget(
+          restricted, accountID: "user", expectedProvider: "example", environment: listed) == nil)
+    }
+    let actions = SandboxAdapter.actions(owner, manage: { "inspected" })
+    #expect(await actions.perform?(SandboxAdapter.runtime.id) == "inspected")
+    let stale = SandboxAdapter.actions(owner)
+    #expect(
+      await stale.perform?(SandboxAdapter.runtime.id) == "This action is no longer available.")
+  }
+}

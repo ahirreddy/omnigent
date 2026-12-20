@@ -9,6 +9,7 @@
     private var documents: InspectorDocuments?
     private var environment = NativeViewContext()
     private var pendingReveal: String?
+    private var viewportWidth: CGFloat = 0
 
     // NSCollectionView enables a scroller when its document grows. Its overlay would
     // cover the controls in this single, 24-point row.
@@ -60,10 +61,20 @@
           if let index = collection.indexPath(for: item)?.item { configure(item, index) }
         }
       }
-      if previous?.selected != next.selected {
+      if contentsChanged || previous?.selected != next.selected {
         pendingReveal = next.selected
-        revealSelection()
+        needsLayout = true
       }
+    }
+
+    override func layout() {
+      super.layout()
+      // The collection can still have the previous viewport when its model changes.
+      if contentSize.width != viewportWidth {
+        viewportWidth = contentSize.width
+        pendingReveal = documents?.selected
+      }
+      revealSelection()
     }
 
     private func revealSelection() {
@@ -72,7 +83,7 @@
         self.pendingReveal = nil
         return
       }
-      guard contentSize.width > 0,
+      guard contentSize.width > 0, index < collection.numberOfItems(inSection: 0),
         let frame = collection.collectionViewLayout?.layoutAttributesForItem(
           at: IndexPath(item: index, section: 0))?.frame, !frame.isEmpty,
         collection.bounds.contains(frame)
@@ -99,7 +110,9 @@
       _ collectionView: NSCollectionView, layout: NSCollectionViewLayout,
       sizeForItemAt path: IndexPath
     ) -> NSSize {
-      let title = documents?.tabs[path.item].title ?? ""
+      // AppKit may still be measuring an outgoing item while a group of tabs closes.
+      guard let documents, documents.tabs.indices.contains(path.item) else { return .zero }
+      let title = documents.tabs[path.item].title
       let titleWidth = title.size(withAttributes: [.font: DocumentChip.font]).width
       let labelWidth = min(160, ceil(titleWidth) + 22)
       return CGSize(

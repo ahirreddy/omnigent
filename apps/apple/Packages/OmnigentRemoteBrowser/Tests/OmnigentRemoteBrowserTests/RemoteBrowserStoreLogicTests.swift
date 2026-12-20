@@ -1,9 +1,16 @@
 import CoreGraphics
 import Foundation
 import OmnigentCoreFFI
+import QuartzCore
 import Testing
 
 @testable import OmnigentRemoteBrowser
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 @MainActor
 @Suite("Remote browser store")
@@ -26,6 +33,89 @@ struct RemoteBrowserStoreLogicTests {
     return condition()
   }
 
+  @Test("Chrome decodes a full-density frame with the correct input scale and drops stale sizes")
+  func chromePictures() async throws {
+    let url = try #require(
+      Bundle.module.url(forResource: "thumbnail_320x200", withExtension: "jpg"))
+    let jpeg = try Data(contentsOf: url)
+    let stale = ChromeBrowserFrame(width: 320, height: 320, jpeg: jpeg)
+    #expect(try await ChromePicture.decode(stale) == nil)
+    let bad = ChromeBrowserFrame(width: 320, height: 200, jpeg: Data([0xff, 0xd8]))
+    await #expect(throws: ChromePicture.DecodeError.self) {
+      try await ChromePicture.decode(bad)
+    }
+    let store = RemoteBrowserStore(sessionID: "s", tabID: RemoteBrowserTabs.chromeTabID)
+    let connector = RecordingConnector()
+    store.attach(using: connector, mode: .control, hostID: nil)
+    let listener = try #require(connector.listener)
+    listener.onState(snapshot: snapshot())
+    let frame = ChromeBrowserFrame(width: 160, height: 100, jpeg: jpeg)
+    listener.onChromeFrame(frame: frame)
+    #expect(try await eventually { store.picture != nil })
+    #expect(store.picture?.image.width == 320)
+    #expect(store.picture?.viewport.width == 160)
+    #expect(store.still == nil)
+    let surface = RemoteBrowserView(store: store)
+    surface.frame = CGRect(x: 0, y: 0, width: 640, height: 480)
+    surface.relayout()
+    let root: CALayer? = surface.layer
+    let picture = try #require(root?.sublayers?.first { $0.contents != nil })
+    #expect(!picture.isHidden)
+    #expect(picture.frame == CGRect(x: 0, y: 40, width: 640, height: 400))
+    let center = CGPoint(x: 320, y: 240)
+    #expect(surface.displayGeometry?.cssPoint(for: center) == CGPoint(x: 80, y: 50))
+    #expect(surface.displayGeometry?.cssPoint(for: .zero) == nil)
+    store.setVisible(false)
+    #expect(store.picture == nil && picture.contents == nil)
+    listener.onChromeFrame(frame: frame)
+    store.setVisible(true)
+    let next = ChromeBrowserFrame(width: 320, height: 200, jpeg: jpeg)
+    listener.onChromeFrame(frame: next)
+    #expect(try await eventually { store.picture?.viewport.width == 320 })
+    #expect(picture.contents != nil)
+    #expect(surface.displayGeometry?.cssPoint(for: center) == CGPoint(x: 160, y: 100))
+    store.detach()
+    #expect(store.picture == nil && picture.contents == nil)
+  }
+
+  @Test("Chrome receives text once when native composition finishes, and never after cancellation")
+  func chromeComposition() async throws {
+    let store = RemoteBrowserStore(sessionID: "s", tabID: RemoteBrowserTabs.chromeTabID)
+    let connector = RecordingConnector()
+    store.attach(using: connector, mode: .control, hostID: nil)
+    defer { store.detach() }
+    try await send(snapshot(), to: store, via: connector)
+    let marked = ImeInput(op: .setComposition, text: "日", selection: nil, replacement: nil)
+    let finish = ImeInput(op: .finish, text: nil, selection: nil, replacement: nil)
+    store.send(marked)
+    store.send(finish)
+    store.send(finish)
+    store.send(marked)
+    store.send(ImeInput(op: .cancel, text: nil, selection: nil, replacement: nil))
+    store.send(finish)
+    #expect(connector.driver.ime.map(\.op) == [.commit])
+    #expect(connector.driver.ime.map(\.text) == ["日"])
+  }
+
+  @Test("Chrome page commands respect the runner's tab controls")
+  func chromeCommands() {
+    var chrome = ChromeBrowserState(
+      tabControls: false, selected: "a",
+      pages: [
+        ChromeBrowserPage(id: "a", title: "", url: "https://example.org/page"),
+        ChromeBrowserPage(id: "b", title: "Other", url: "about:blank"),
+      ])
+    let menu = ChromePageCommand.menu(chrome)
+    #expect(menu.map(\.title) == ["example.org", "Other"])
+    #expect(menu.map(\.selected) == [true, false])
+    #expect(menu.map(\.action) == [.select(id: "a"), .select(id: "b")])
+    chrome.tabControls = true
+    #expect(ChromePageCommand.menu(chrome).suffix(2).map(\.action) == [.new, .close(id: "a")])
+  }
+
+}
+
+extension RemoteBrowserStoreLogicTests {
   /// A store attached to a recording connector, its pasteboard kept off the system's.
   private func attached(lastURL: String = "") -> (RemoteBrowserStore, RecordingConnector) {
     let connector = RecordingConnector()

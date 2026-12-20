@@ -17,12 +17,13 @@ nonisolated public enum NewTabTerminals: Hashable, Sendable {
 
 /// Why a streamed browser cannot be opened immediately.
 nonisolated public enum RemoteBrowserLaunchIssue: Hashable, Sendable {
-  case unconfirmed, serverDisabled, offline, missingConnector
+  case unconfirmed, serverDisabled, sandboxUnavailable, offline, missingConnector
 
   var menuTitle: String {
     switch self {
     case .unconfirmed: "Remote Browser (check availability)"
     case .serverDisabled: "Remote Browser (unavailable on this server)"
+    case .sandboxUnavailable: "Remote Chrome (requires a running sandbox)"
     case .offline: "Remote Browser (reconnect)"
     case .missingConnector: "Remote Browser (unavailable in this build)"
     }
@@ -33,6 +34,7 @@ nonisolated public enum RemoteBrowserLaunchIssue: Hashable, Sendable {
     switch self {
     case .unconfirmed: "Check this server and open a live browser on the session’s host."
     case .serverDisabled: "Enable remote browser streaming on the server, then try again."
+    case .sandboxUnavailable: "Open one of your own running sandbox sessions to use Remote Chrome."
     case .offline: "Reconnect to this server to open a live browser."
     case .missingConnector: "This build cannot stream a remote browser."
     }
@@ -49,6 +51,8 @@ nonisolated public struct NewTabPageState: Hashable, Sendable {
   public var terminals: NewTabTerminals
   /// The remote browser profiles on the agent's machine; empty offers the default profile.
   public var remoteBrowserProfiles: [String]
+  /// The host shares its session Chrome instead of creating a tab in a profile.
+  public var usesRemoteChrome: Bool
   /// The reason the remote entry offers recovery or instructions.
   public var remoteBrowserIssue: RemoteBrowserLaunchIssue?
   /// The server explicitly declined remote browser support.
@@ -63,17 +67,20 @@ nonisolated public struct NewTabPageState: Hashable, Sendable {
   ///   - canOpenBrowser: Browser tabs are available.
   ///   - terminals: The session's declared terminals.
   ///   - remoteBrowserProfiles: Remote browser profiles.
+  ///   - usesRemoteChrome: Offer the session's Chrome stream.
   ///   - remoteBrowserUnavailable: The server does not offer streamed browsing.
   ///   - remoteBrowserIssue: The availability or recovery message for the streamed browser.
   public init(
     sessionTitle: String? = nil, canOpenBrowser: Bool = false,
     terminals: NewTabTerminals = .unknown, remoteBrowserProfiles: [String] = [],
+    usesRemoteChrome: Bool = false,
     remoteBrowserUnavailable: Bool = false, remoteBrowserIssue: RemoteBrowserLaunchIssue? = nil
   ) {
     self.sessionTitle = sessionTitle
     self.canOpenBrowser = canOpenBrowser
     self.terminals = terminals
     self.remoteBrowserProfiles = remoteBrowserProfiles
+    self.usesRemoteChrome = usesRemoteChrome
     self.remoteBrowserIssue =
       remoteBrowserIssue ?? (remoteBrowserUnavailable ? .serverDisabled : nil)
   }

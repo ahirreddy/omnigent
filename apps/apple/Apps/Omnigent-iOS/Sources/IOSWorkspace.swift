@@ -168,11 +168,24 @@ import UIKit
     _ next: ConfirmedPhonePairing?, opening destination: SidebarDestination? = nil
   ) {
     guard pairing?.id != next?.id else { return }
-    pairingTask?.cancel()
-    pairedSession?.connection.disconnect()
-    pairedSession = next.map(ServerSession.paired)
     pairing = next
     selection = destination
+    openPairing(next)
+  }
+
+  func retryPairing() {
+    guard let pairing, pairing.id == confirmedPairing?.id, pairedSession?.isSignedIn == false else {
+      return
+    }
+    openPairing(pairing)
+  }
+
+  // A late failure from the old core must not replace the next attempt’s progress or workspace.
+  private func openPairing(_ next: ConfirmedPhonePairing?) {
+    pairingTask?.cancel()
+    pairingTask = nil
+    pairedSession?.connection.disconnect()
+    pairedSession = next.map(ServerSession.paired)
     if let session { restoreTabs(in: session) }
     if let next, let pairedSession {
       pairingTask = Task {

@@ -12,6 +12,7 @@ struct ComposerFooter {
   let actions: ComposerActions
   let isEditable: Bool
   let showsContextDetails: Bool
+  var startCard = false
 
   private var tray: ComposerTrayView {
     ComposerTrayView(
@@ -52,6 +53,7 @@ struct ComposerFooter {
   }
 
   private func row(_ status: ComposerStatus, in context: NativeViewContext) -> NativeView {
+    if startCard { return startControls(status, in: context) }
     let actions = status.menus.forwarded
     let leading = NativeStack(.horizontal, spacing: Theme.Spacing.medium, alignment: .center)
     if let hosts = choosableHosts {
@@ -90,6 +92,23 @@ struct ComposerFooter {
       footer.append(trailing)
     }
     return footer.named("composer-footer")
+  }
+
+  private func startControls(_ status: ComposerStatus, in context: NativeViewContext) -> NativeView
+  {
+    let leading = NativeStack(.horizontal, spacing: Theme.Spacing.medium, alignment: .center)
+    if let hosts = choosableHosts, !showsContextDetails {
+      leading.append(
+        HostChip(hosts: hosts, actions: status.menus.forwarded.extras).makeView(in: context))
+    } else if tray.hasLeadingItems {
+      leading.append(tray.leadingItems(status, in: context))
+    }
+    if state.approvalModes != nil { leading.append(status.approvals) }
+    leading.identify("composer-tray")
+    let width = leading.contentSizeThatFits().width
+    return ContentPair(
+      leading, status.model, minimumLeading: width, spacing: Theme.Spacing.small
+    ).named("composer-footer")
   }
 }
 
@@ -133,16 +152,17 @@ final class ComposerCardSurface: NativeSlot {
   @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
 
-  func configure(
-    in context: NativeViewContext, cli: Bool, collapsed: Bool, targeted: Bool,
-    edit: ComposerEditing.Edit
+  private func configureSpacing(
+    _ context: NativeViewContext, cli: Bool, startCard: Bool, collapsed: Bool
   ) {
-    let shell = edit.shell != nil && !cli
-    let fills = context.composerFillsWindow
     let touch = context.composerLayoutStyle == .touch
     if cli {
       card.insets = .init(
         horizontal: 0, vertical: touch ? ComposerBarMetrics.outerPadding : CLIMetrics.bandPadding)
+    } else if startCard {
+      card.insets = .init(
+        top: Theme.Spacing.medium, leading: Theme.Spacing.medium, bottom: Theme.Spacing.small,
+        trailing: Theme.Spacing.medium)
     } else if touch {
       card.insets =
         collapsed
@@ -153,12 +173,33 @@ final class ComposerCardSurface: NativeSlot {
       card.insets = .init(ComposerPillMetrics.padding)
     }
     card.spacing = collapsed || context.usesPhonePortraitComposer ? 0 : Theme.Spacing.small
-    let radius: CGFloat = cli || fills ? 0 : Theme.Radius.composer
+  }
+
+  func configure(
+    in context: NativeViewContext, cli: Bool, startCard: Bool = false, collapsed: Bool,
+    targeted: Bool,
+    edit: ComposerEditing.Edit
+  ) {
+    let shell = edit.shell != nil && !cli
+    let fills = context.composerFillsWindow
+    configureSpacing(context, cli: cli, startCard: startCard, collapsed: collapsed)
+    let radius: CGFloat =
+      cli || fills ? 0 : (startCard ? Theme.Radius.large : Theme.Radius.composer)
     let style: ThemeBackdrop.Style =
-      cli
-      ? .card(tint: .system(context.cliPalette.composerBand.color)) : .glass()
+      cli ? .card(tint: .system(context.cliPalette.composerBand.color)) : .glass()
     if fills && !cli {
       if card.backdrop != nil { card.backdrop = nil }
+    } else if startCard && !cli {
+      #if os(macOS)
+        if let surface = card.backdrop as? NewSessionSurface {
+          surface.configure(in: context, focused: edit.focused)
+        } else {
+          card.backdrop = NewSessionSurface(.prompt, in: context, focused: edit.focused)
+        }
+      #else
+        background.configure(.card(), in: context, radius: radius)
+        card.backdrop = background
+      #endif
     } else {
       background.configure(style, in: context, radius: radius)
       if card.backdrop !== background { card.backdrop = background }
@@ -170,11 +211,21 @@ final class ComposerCardSurface: NativeSlot {
     layer.cornerCurve = .continuous
     let stroke: ThemeColor = shell ? .accent : (targeted ? Theme.focus : .border)
     layer.borderColor = stroke.resolve(in: context).cgColor
-    layer.borderWidth = shell || targeted ? 1.5 : (fills || cli ? 0 : (edit.focused ? 1 : 0.5))
+    let fallback = context.flattensGlass || context.accessibilityReduceTransparency
+    layer.borderWidth =
+      shell || targeted ? 1.5 : (!startCard && !fills && !cli && edit.focused ? 1 : 0)
     layer.shadowColor = NativeColor.black.cgColor
     layer.shadowRadius = 10
     layer.shadowOffset = .init(width: 0, height: 3)
-    layer.shadowOpacity = fills || cli ? 0 : (context.isDark ? 0.3 : 0.08)
+    if startCard && !cli {
+      layer.shadowColor =
+        (context.isDark ? NativeColor.black : ThemeColor.accent.resolve(in: context)).cgColor
+      layer.shadowRadius = context.isDark ? 8 : 18
+      layer.shadowOpacity =
+        context.isDark ? (edit.focused ? 0.42 : 0.34) : (edit.focused ? 0.16 : 0.12)
+    } else {
+      layer.shadowOpacity = fallback && !fills && !cli ? (context.isDark ? 0.3 : 0.08) : 0
+    }
     hud.content = edit.mode.map { ApprovalModeHUD(option: $0).makeView(in: context) }
   }
 

@@ -1484,3 +1484,207 @@ fn an_unencodable_message_is_reported_not_sent() {
     queue_encoded(AttemptId(1), Err(error.clone()), &mut out);
     assert_eq!(out, [AttachOutput::Notice(Notice::MalformedMessage(error))]);
 }
+
+fn chrome_viewer(mode: AttachMode, read_only: bool) -> Harness {
+    let mut viewer = Harness {
+        machine: RemoteBrowserAttach::new_chrome(
+            AttachConfig::default(),
+            options(mode, Some("host_a")),
+            FixedJitter(0),
+        ),
+        now: 1_000,
+    };
+    viewer.run(AttachInput::Start);
+    let opened = viewer.open();
+    assert_eq!(sent(&opened), []);
+    assert!(timer(&opened, TimerKind::Ping).is_none());
+    let welcome = serde_json::json!({"type":"ready","read_only":read_only});
+    let ready = viewer.recv(SocketMessage::Text(welcome.to_string()));
+    assert!(matches!(
+        state(&ready),
+        Some(ConnectionState::Attached { .. })
+    ));
+    viewer
+}
+
+#[test]
+fn chrome_waits_for_a_picture_then_allows_an_idle_page_and_acks_stale_frames() {
+    let mut viewer = chrome_viewer(AttachMode::Control, false);
+    let timer = viewer.machine.watchdog_timer.unwrap();
+    viewer.now += viewer.machine.config.silence_timeout_ms;
+    let expired = viewer.run(AttachInput::TimerFired { token: timer });
+    assert!(matches!(
+        state(&expired),
+        Some(ConnectionState::Reconnecting { .. })
+    ));
+
+    let mut viewer = chrome_viewer(AttachMode::Control, false);
+    let timer = viewer.machine.watchdog_timer.unwrap();
+    let frame = |seq| {
+        let header = serde_json::json!({"seq":seq,"width":480,"height":360}).to_string();
+        let mut bytes = u32::try_from(header.len()).unwrap().to_be_bytes().to_vec();
+        bytes.extend_from_slice(header.as_bytes());
+        bytes.extend_from_slice(&[0xff, 0xd8, 0xff, 0xd9]);
+        SocketMessage::Binary(bytes)
+    };
+    let first = viewer.recv(frame(3));
+    assert!(
+        first
+            .iter()
+            .any(|output| matches!(output, AttachOutput::ChromeFrame { .. }))
+    );
+    for seq in [2, 3] {
+        let old = viewer.recv(frame(seq));
+        assert_eq!(
+            chrome_sent(&old),
+            [serde_json::json!({"type":"frame_ack","seq":seq})]
+        );
+        assert_eq!(old.len(), 1);
+    }
+    viewer.now += viewer.machine.config.silence_timeout_ms;
+    assert_eq!(viewer.run(AttachInput::TimerFired { token: timer }), []);
+}
+
+fn chrome_sent(outputs: &[AttachOutput]) -> Vec<serde_json::Value> {
+    outputs
+        .iter()
+        .filter_map(|output| match output {
+            AttachOutput::Send {
+                message: SocketMessage::Text(text),
+                ..
+            } => Some(serde_json::from_str(text).unwrap()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn chrome_input_uses_page_coordinates_and_preserves_native_text() {
+    use omnigent_protocol::remote_browser::{ImeOp, modifiers};
+    let mut viewer = chrome_viewer(AttachMode::Control, false);
+    let send = |viewer: &mut Harness, input| chrome_sent(&viewer.run(input)).pop().unwrap();
+    let mut down = mouse(MouseKind::Down, 23.5);
+    down.modifiers = modifiers::ALT | modifiers::SHIFT | modifiers::LEFT_BUTTON;
+    let press = send(&mut viewer, AttachInput::Mouse(down));
+    assert_eq!(press["x"], 23.5);
+    assert_eq!(press["buttons"], 1);
+    assert_eq!(press["modifiers"], 9);
+    assert_eq!(press["button"], "left");
+    let mut wheel = mouse(MouseKind::Wheel, 10.0);
+    wheel.dy = Some(72.0);
+    let mut events = viewer.run(AttachInput::Mouse(wheel));
+    events.extend(viewer.run(AttachInput::Key(key(KeyKind::RawKeyDown))));
+    events.extend(viewer.run(AttachInput::Key(key(KeyKind::Char))));
+    events.extend(viewer.run(AttachInput::Key(key(KeyKind::KeyUp))));
+    let inputs = chrome_sent(&events);
+    assert_eq!(inputs[0]["delta_y"], 72.0);
+    assert_eq!(inputs[1]["key_code"], 65);
+    assert!(inputs[1].get("text").is_none());
+    assert_eq!(inputs[2], serde_json::json!({"type":"text","text":"a"}));
+    assert_eq!(inputs[3]["event"], "up");
+    let commit = ImeEvent {
+        op: ImeOp::Commit,
+        text: Some("日".into()),
+        selection: None,
+        replacement: None,
+    };
+    assert_eq!(send(&mut viewer, AttachInput::Ime(commit))["text"], "日");
+    let nav = NavCommand {
+        op: NavOp::Navigate,
+        url: Some("https://example.org".into()),
+    };
+    assert_eq!(send(&mut viewer, AttachInput::Nav(nav))["type"], "navigate");
+}
+
+#[test]
+fn read_only_chrome_allows_frame_sizing_but_never_control() {
+    for (requested, read_only) in [(AttachMode::Control, true), (AttachMode::View, false)] {
+        let mut viewer = chrome_viewer(requested, read_only);
+        assert!(!viewer.machine.tab().holds_control());
+        for action in [
+            AttachInput::Key(key(KeyKind::RawKeyDown)),
+            AttachInput::Mouse(mouse(MouseKind::Up, 1.0)),
+            AttachInput::TakeControl,
+            AttachInput::ChromeTab(ChromeTabAction::New),
+            AttachInput::Nav(NavCommand {
+                op: NavOp::Reload,
+                url: None,
+            }),
+        ] {
+            assert_eq!(
+                chrome_sent(&viewer.run(action)),
+                Vec::<serde_json::Value>::new()
+            );
+        }
+        let size = AttachInput::SetViewport(Some(mobile_request()));
+        assert_eq!(
+            chrome_sent(&viewer.run(size.clone())),
+            [serde_json::json!({
+                "type":"resize","width":390,"height":664,"device_scale_factor":2.0
+            })]
+        );
+        assert_eq!(viewer.run(size), []);
+    }
+}
+
+#[test]
+fn chrome_discards_truncated_frames_and_stale_sockets_and_resends_the_size() {
+    let mut viewer = chrome_viewer(AttachMode::Control, false);
+    let old = viewer.attempt();
+    for bytes in [
+        vec![],
+        vec![0xff; 4],
+        vec![0, 0, 0, 5, 1],
+        vec![0, 0, 0, 1, 1],
+    ] {
+        let outputs = viewer.recv(SocketMessage::Binary(bytes));
+        assert!(matches!(
+            outputs.as_slice(),
+            [AttachOutput::Notice(Notice::MalformedMessage(_))]
+        ));
+    }
+    let invalid = viewer.recv(SocketMessage::Text("{".into()));
+    assert!(matches!(
+        invalid.as_slice(),
+        [AttachOutput::Notice(Notice::MalformedMessage(_))]
+    ));
+    viewer.run(AttachInput::SetViewport(Some(mobile_request())));
+    let hidden = viewer.run(AttachInput::SetVisible { visible: false });
+    assert!(
+        hidden
+            .iter()
+            .any(|o| matches!(o, AttachOutput::Close { .. }))
+    );
+    viewer.run(AttachInput::SetVisible { visible: true });
+    assert_ne!(viewer.attempt(), old);
+    viewer.open();
+    let ready = SocketMessage::Text(r#"{"type":"ready","read_only":false}"#.into());
+    assert_eq!(
+        viewer.run(AttachInput::Message {
+            attempt: old,
+            message: ready.clone()
+        }),
+        []
+    );
+    assert_eq!(chrome_sent(&viewer.recv(ready))[0]["type"], "resize");
+    let lost = viewer.close(4503, "offline");
+    assert!(timer(&lost, TimerKind::Reconnect).is_some());
+}
+
+#[test]
+fn missing_or_private_chrome_is_not_treated_as_a_deleted_tab() {
+    for code in [4403, 4404, 4460, 4461, 4462, 4463] {
+        let mut viewer = chrome_viewer(AttachMode::Control, false);
+        let result = viewer.close(code, "");
+        assert!(matches!(
+            state(&result),
+            Some(ConnectionState::Failed { .. })
+        ));
+        assert!(timer(&result, TimerKind::Reconnect).is_none());
+        assert!(
+            !result
+                .iter()
+                .any(|o| matches!(o, AttachOutput::TabEnded { .. }))
+        );
+    }
+}

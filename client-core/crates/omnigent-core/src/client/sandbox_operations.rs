@@ -1,15 +1,118 @@
-//! What a client can ask of a sandbox session: wake it (`retry_session`) or stop its agent
-//! (`stop_session`). One request each, never retried.
+//! Owner checks for local runtime controls, and the server's wake and stop operations.
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::json::{as_object, opt_bool};
 use super::requests::{acknowledgement, error_code, refused_write, rejection_message};
 use super::{ClientCore, SessionError, lock};
+use crate::creation::CreationHost;
 use crate::http::HttpTransport;
 use crate::sandbox_state::{SandboxOperation, SandboxOperationOutcome};
 
+/// Match the trusted local CLI's provider and a server-generated numeric machine name.
+pub(super) fn managed_sandbox(host: &CreationHost, provider: &str) -> bool {
+    !provider.is_empty()
+        && host.sandbox_provider.as_deref() == Some(provider)
+        && host
+            .name
+            .strip_prefix("omnigent-")
+            .and_then(|name| name.strip_prefix(provider))
+            .and_then(|suffix| suffix.strip_prefix('-'))
+            .is_some_and(|number| {
+                (1..=20).contains(&number.len()) && number.bytes().all(|byte| byte.is_ascii_digit())
+            })
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum SandboxUse<'a> {
+    Chrome,
+    Runtime(&'a str),
+}
+
 impl<T: HttpTransport> ClientCore<T> {
+    /// Recheck the owner and the exact managed host before a local runtime operation.
+    /// A stopped machine can change compute size, even though it cannot run Chrome.
+    ///
+    /// # Errors
+    ///
+    /// The account changed, or reading the session or host failed.
+    #[allow(
+        clippy::future_not_send,
+        reason = "The host transport need not be Send on WASM"
+    )]
+    pub async fn sandbox_runtime_host(
+        &self,
+        session_id: &str,
+        account_id: &str,
+        expected_host_id: &str,
+        provider: &str,
+    ) -> Result<Option<String>, SessionError> {
+        self.owned_sandbox_host(
+            session_id,
+            account_id,
+            provider,
+            SandboxUse::Runtime(expected_host_id),
+        )
+        .await
+    }
+
+    #[allow(
+        clippy::future_not_send,
+        reason = "The host transport need not be Send on WASM"
+    )]
+    pub(super) async fn owned_sandbox_host(
+        &self,
+        session_id: &str,
+        account_id: &str,
+        provider: &str,
+        purpose: SandboxUse<'_>,
+    ) -> Result<Option<String>, SessionError> {
+        let epoch = self.paired_workspace_generation(account_id)?;
+        if !lock(&self.state).routes_by_host() {
+            return Ok(None);
+        }
+        let result = self.browser_session(session_id).await;
+        self.dispatch();
+        let session = result?;
+        if !self.is_current_epoch(epoch) {
+            return Err(SessionError::NotConnected);
+        }
+        if session.get("id").and_then(Value::as_str) != Some(session_id)
+            || session.get("permission_level").and_then(Value::as_i64)
+                != Some(crate::terminal::OWNER_LEVEL)
+            || (matches!(purpose, SandboxUse::Chrome)
+                && session.get("host_online").and_then(Value::as_bool) == Some(false))
+        {
+            return Ok(None);
+        }
+        let Some(host_id) = session.get("host_id").and_then(Value::as_str) else {
+            return Ok(None);
+        };
+        if let SandboxUse::Runtime(expected) = purpose
+            && (host_id != expected
+                || session.get("archived").and_then(Value::as_bool) == Some(true)
+                || session.get("read_only").and_then(Value::as_bool) == Some(true)
+                || session
+                    .get("parent_session_id")
+                    .is_some_and(|id| !id.is_null()))
+        {
+            return Ok(None);
+        }
+        let hosts = self.hosts().await?;
+        if !self.is_current_epoch(epoch) {
+            return Err(SessionError::NotConnected);
+        }
+        Ok(hosts
+            .into_iter()
+            .find(|host| {
+                host.host_id == host_id
+                    && managed_sandbox(host, provider)
+                    && (host.status == "online"
+                        || (matches!(purpose, SandboxUse::Runtime(_)) && host.status == "offline"))
+            })
+            .map(|host| host.name))
+    }
+
     /// Asks the server for `operation` on `session_id` with one event: `retry_session` wakes the
     /// sandbox (or relaunches it) and starts its agent, `stop_session` ends the agent's process.
     ///

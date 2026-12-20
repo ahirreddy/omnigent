@@ -24,6 +24,118 @@ fn workspace(transport: RouteTransport) -> super::ClientCore<RouteTransport> {
     core
 }
 
+#[test]
+fn remote_browser_sandbox_requires_an_owned_session_and_its_online_managed_host() {
+    let transport = RouteTransport::with_prefix(MOUNT, false);
+    transport.ok(
+        &format!("{MOUNT}/v1/hosts"),
+        r#"{"hosts":[
+            {"host_id":"host_a","status":"online","name":"omnigent-example-123","sandbox_provider":"example"},
+            {"host_id":"host_b","status":"offline","name":"omnigent-example-456","sandbox_provider":"example"},
+            {"host_id":"host_c","status":"online","name":"omnigent-example-789"},
+            {"host_id":"host_d","status":"online","name":"omnigent-example-1/x","sandbox_provider":"example"},
+            {"host_id":"host_e","status":"online","name":"omnigent-other-123","sandbox_provider":"other"},
+            {"host_id":"host_f","status":"online","name":"omnigent-example-123","sandbox_provider":"other"}
+        ]}"#,
+    );
+    transport.enqueue(
+        "GET",
+        &format!("{MOUNT}/v1/sessions/conv_a"),
+        vec![
+            Reply::json(
+                200,
+                r#"{"id":"conv_a","permission_level":4,"host_id":"host_a"}"#,
+            ),
+            Reply::json(
+                200,
+                r#"{"id":"conv_a","permission_level":3,"host_id":"host_a"}"#,
+            ),
+            Reply::json(
+                200,
+                r#"{"id":"conv_b","permission_level":4,"host_id":"host_a"}"#,
+            ),
+            Reply::json(
+                200,
+                r#"{"id":"conv_a","permission_level":4,"host_id":"host_b"}"#,
+            ),
+            Reply::json(
+                200,
+                r#"{"id":"conv_a","permission_level":4,"host_online":false,"host_id":"host_a"}"#,
+            ),
+        ],
+    );
+    let core = workspace(transport);
+    let account = core.connected_server().unwrap().scope.account_id();
+    assert_eq!(
+        block_on(core.sandbox_chrome_host_ids("example")).unwrap(),
+        ["host_a"]
+    );
+    assert_eq!(
+        block_on(core.sandbox_chrome_host("conv_a", "other", "example")),
+        Err(SessionError::NotConnected)
+    );
+    let resolve = || block_on(core.sandbox_chrome_host("conv_a", &account, "example")).unwrap();
+    assert_eq!(resolve().as_deref(), Some("omnigent-example-123"));
+    for _ in 0..4 {
+        assert_eq!(resolve(), None);
+    }
+}
+
+#[test]
+fn sandbox_runtime_rechecks_the_exact_owned_host_including_stopped_machines() {
+    let transport = RouteTransport::with_prefix(MOUNT, false);
+    transport.ok(
+        &format!("{MOUNT}/v1/hosts"),
+        r#"{"hosts":[
+            {"host_id":"live","status":"online","name":"omnigent-example-12","sandbox_provider":"example"},
+            {"host_id":"idle","status":"offline","name":"omnigent-example-34","sandbox_provider":"example"},
+            {"host_id":"other","status":"offline","name":"omnigent-example-56"},
+            {"host_id":"invalid","status":"offline","name":"--help","sandbox_provider":"example"}
+        ]}"#,
+    );
+    for (id, fields) in [
+        ("active", r#""host_id":"live","permission_level":4"#),
+        (
+            "asleep",
+            r#""host_id":"idle","permission_level":4,"host_online":false"#,
+        ),
+        ("shared", r#""host_id":"idle","permission_level":3"#),
+        ("unknown", r#""host_id":"idle""#),
+        (
+            "archived",
+            r#""host_id":"idle","permission_level":4,"archived":true"#,
+        ),
+        ("unmanaged", r#""host_id":"other","permission_level":4"#),
+        ("unsafe_name", r#""host_id":"invalid","permission_level":4"#),
+    ] {
+        transport.ok(
+            &format!("{MOUNT}/v1/sessions/{id}"),
+            format!(r#"{{"id":"{id}",{fields}}}"#),
+        );
+    }
+    let core = workspace(transport);
+    let account = core.connected_server().unwrap().scope.account_id();
+    let resolve =
+        |id, host| block_on(core.sandbox_runtime_host(id, &account, host, "example")).unwrap();
+    assert_eq!(
+        resolve("active", "live").as_deref(),
+        Some("omnigent-example-12")
+    );
+    assert_eq!(
+        resolve("asleep", "idle").as_deref(),
+        Some("omnigent-example-34")
+    );
+    for id in ["active", "shared", "unknown", "archived"] {
+        assert_eq!(resolve(id, "idle"), None);
+    }
+    assert_eq!(resolve("unmanaged", "other"), None);
+    assert_eq!(resolve("unsafe_name", "invalid"), None);
+    assert_eq!(
+        block_on(core.sandbox_runtime_host("active", "other", "live", "example")),
+        Err(SessionError::NotConnected)
+    );
+}
+
 fn listed(transport: &RouteTransport) {
     transport.ok(
         &format!("{MOUNT}/v1/sessions"),
@@ -712,6 +824,7 @@ fn paired_workspace_routing_uses_only_hosts_learned_on_the_mac() {
     let account = server.scope.account_id();
     let generation = core.paired_workspace_generation(&account).unwrap();
     let socket_root = base.replacen("https:", "wss:", 1);
+    let chrome_path = "/v1/sessions/conv_a/resources/chrome_browser/attach";
     for (kind, root, path, key) in [
         (Http, &base, "/v1/sessions/conv_a/items", Some("host_a")),
         (
@@ -732,6 +845,7 @@ fn paired_workspace_routing_uses_only_hosts_learned_on_the_mac() {
             "/v1/sessions/updates",
             Some("host_a"),
         ),
+        (WebSocket, &socket_root, chrome_path, Some("host_a")),
         (
             WebSocket,
             &socket_root,

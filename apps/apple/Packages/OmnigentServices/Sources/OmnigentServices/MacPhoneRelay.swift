@@ -26,16 +26,19 @@
       let authorize:
         (@MainActor (PairedTransportRequest.Kind, HttpRequest) async throws -> HttpRequest)?
       let available: @MainActor () -> Bool
+      let sandbox: (chrome: MacSandboxChrome, accountID: String)?
       let handle: @MainActor (PairedWorkspaceRequest) async -> PairedWorkspaceReply
       /// Binds requests and liveness checks to one account.
       public init(
         available: @escaping @MainActor () -> Bool,
+        sandbox: (chrome: MacSandboxChrome, accountID: String)? = nil,
         authorize: (
           @MainActor (PairedTransportRequest.Kind, HttpRequest) async throws -> HttpRequest
         )? = nil,
         handle: @escaping @MainActor (PairedWorkspaceRequest) async -> PairedWorkspaceReply
       ) {
         self.authorize = authorize
+        self.sandbox = sandbox
         self.available = available
         self.handle = handle
       }
@@ -174,21 +177,38 @@
       }
     }
 
-    private func listen(
-      _ serverURL: URL, target: PhoneRelayTarget, interface: NWInterface?
-    ) throws {
-      let host = try interface.map { try Self.pairingHost(on: $0.name) } ?? "relay.local"
-      let provisional = try PhoneRelayLink(
-        serverURL: serverURL, host: host, port: 1, key: PhoneRelayLink.generateKey(),
-        sharesAccount: workspace != nil)
+    private static func makeListener(
+      for provisional: PhoneRelayLink, interface: NWInterface?
+    ) throws -> NWListener {
+      let nearbyID = provisional.nearbyID
       let parameters = NWParameters(tls: provisional.tlsOptions(), tcp: NWProtocolTCP.Options())
       parameters.acceptLocalOnly = true
-      if let interface {
+      if nearbyID != nil {
+        // Pinning the Wi-Fi adapter by name excludes the peer-to-peer interface.
+        parameters.requiredInterfaceType = .wifi
+        parameters.includePeerToPeer = true
+      } else if let interface {
         parameters.requiredInterface = interface
       } else {
         parameters.requiredInterfaceType = .loopback
       }
       let listener = try NWListener(using: parameters)
+      if let nearbyID {
+        listener.service = NWListener.Service(
+          name: nearbyID.uuidString, type: PairedWorkspaceChannel.serviceType, domain: "local.")
+      }
+      return listener
+    }
+
+    private func listen(
+      _ serverURL: URL, target: PhoneRelayTarget, interface: NWInterface?
+    ) throws {
+      let host = try interface.map { try Self.pairingHost(on: $0.name) } ?? "relay.local"
+      let nearbyID = workspace != nil && interface?.type == .wifi ? UUID() : nil
+      let provisional = try PhoneRelayLink(
+        serverURL: serverURL, host: host, port: 1, key: PhoneRelayLink.generateKey(),
+        sharesAccount: workspace != nil, nearbyID: nearbyID)
+      let listener = try Self.makeListener(for: provisional, interface: interface)
       self.listener = listener
       self.interface = interface
       listener.stateUpdateHandler = { [weak self, weak listener] state in
@@ -259,7 +279,8 @@
       guard link?.host != host || link?.port != port else { return }
       link = try PhoneRelayLink(
         serverURL: provisional.serverURL, host: host, port: port,
-        key: provisional.key, sharesAccount: provisional.sharesAccount)
+        key: provisional.key, sharesAccount: provisional.sharesAccount,
+        nearbyID: provisional.nearbyID)
       isStarting = false
       deadline?.cancel()
       deadline = nil

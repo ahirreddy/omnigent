@@ -72,18 +72,18 @@ final class ChangeSummary: WorkspaceSurface {
       }
       leading += span
     }
-    place(title, title.intrinsicContentSize.width)
+    place(title, title.workspaceLineWidth)
     leading += 10
     for (icon, label) in badges where !label.value.isEmpty {
-      let size = label.intrinsicContentSize.width
+      let size = label.workspaceLineWidth
       fit(18 + size)
       place(icon, 14)
       leading += 4
       place(label, size)
       leading += 10
     }
-    let plus = added.intrinsicContentSize.width
-    let minus = removed.intrinsicContentSize.width
+    let plus = added.workspaceLineWidth
+    let minus = removed.workspaceLineWidth
     fit(plus + minus + 4)
     leading = max(leading, end - plus - minus - 4)
     place(added, plus)

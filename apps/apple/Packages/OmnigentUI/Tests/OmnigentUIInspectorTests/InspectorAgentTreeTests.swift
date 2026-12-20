@@ -81,13 +81,21 @@
     }
 
     @Test("Folding an agent hides what's under it, and unfolding brings it back")
-    func folding() throws {
+    func folding() async throws {
       let screen = panel(tree)
       defer { screen.close() }
+      let table = try #require(screen.allViews.compactMap { $0 as? AgentTreeTableView }.first)
+      let outgoing = table.numberOfRows - 1
       try screen.click(button("agents.fold-child", in: screen))
+      await screen.settleTasks()
+      #expect(table.numberOfRows == outgoing)
+      #expect(table.delegate?.tableView?(table, heightOfRow: outgoing) == table.rowHeight)
+      #expect(table.delegate?.tableView?(table, shouldSelectRow: outgoing) == false)
+      #expect(table.delegate?.tableView?(table, viewFor: nil, row: outgoing) == nil)
       #expect(!showsRowText("Reader", in: screen))
       #expect(showsRowText("Tester", in: screen))
       try screen.click(button("agents.fold-child", in: screen))
+      await screen.settleTasks()
       #expect(showsRowText("Reader", in: screen))
     }
 

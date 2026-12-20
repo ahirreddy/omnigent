@@ -63,6 +63,7 @@ fn connected() -> Harness {
 pub(crate) struct Recorder {
     states: Mutex<Vec<RemoteBrowserSnapshot>>,
     video: Mutex<Vec<VideoFrame>>,
+    chrome: Mutex<Vec<crate::remote_browser::ChromeBrowserFrame>>,
     stills: Mutex<Vec<StillImage>>,
     closed: Mutex<Vec<Option<RemoteTabClosedReason>>>,
     notices: Mutex<Vec<String>>,
@@ -76,6 +77,9 @@ impl RemoteBrowserListener for Recorder {
     }
     fn on_video(&self, frame: VideoFrame) {
         lock(&self.video).push(frame);
+    }
+    fn on_chrome_frame(&self, frame: crate::remote_browser::ChromeBrowserFrame) {
+        lock(&self.chrome).push(frame);
     }
     fn on_still(&self, still: StillImage) {
         lock(&self.stills).push(still);
@@ -111,6 +115,118 @@ fn mouse(kind: MouseKind) -> MouseInput {
         dx: 0.0,
         dy: 0.0,
     }
+}
+
+#[test]
+fn sandbox_chrome_routes_viewer_controls_without_an_authenticated_http_upgrade() {
+    use crate::remote_browser::{ChromeBrowserAction, SandboxChromeTransport};
+    use crate::test_support::FakeSocket;
+
+    #[derive(Default)]
+    struct Direct(Arc<FakeSocket>);
+    impl SandboxChromeTransport for Direct {
+        fn open_sandbox_chrome(
+            &self,
+            session_id: String,
+            account_id: String,
+            sink: Arc<crate::host::MessageSink>,
+        ) -> Result<Arc<dyn crate::host::WebSocketHandle>, crate::http::TransportError> {
+            assert_eq!(session_id, "conv_a");
+            assert_ne!(account_id, "");
+            sink.opened();
+            sink.message(SocketMessage::Text {
+                text: r#"{"type":"ready","read_only":false,"tab_controls":true}"#.into(),
+            });
+            Ok(self.0.clone())
+        }
+    }
+
+    let mut harness = connected();
+    let transport = Arc::new(Direct::default());
+    let opened = lock(&harness.sockets.opened).len();
+    let driver = harness.core.sandbox_chrome_attach(
+        "conv_a".into(),
+        transport.clone(),
+        Arc::new(Recorder::default()),
+    );
+    driver.start();
+    harness.pump();
+    driver.chrome_tab(ChromeBrowserAction::New);
+    harness.pump();
+    assert!(
+        lock(&transport.0.sent)
+            .iter()
+            .any(|text| text.contains("new_tab"))
+    );
+    assert_eq!(lock(&harness.sockets.opened).len(), opened);
+    driver.stop();
+    harness.pump();
+    assert_eq!(lock(&transport.0.closes).len(), 1);
+}
+
+#[test]
+fn chrome_stream_uses_one_session_socket_and_acknowledges_each_picture() {
+    use crate::remote_browser::ChromeBrowserAction;
+    let mut harness = connected();
+    let recorder = Arc::new(Recorder::default());
+    let driver = harness.core.chrome_browser_attach(
+        "conv_a".into(),
+        RemoteBrowserMode::Control,
+        None,
+        recorder.clone(),
+    );
+    driver.start();
+    harness.pump();
+    let (request, sink, socket) = harness.sockets.last();
+    assert!(
+        request
+            .url
+            .ends_with("/v1/sessions/conv_a/resources/chrome_browser/attach")
+    );
+    sink.opened();
+    harness.pump();
+    assert!(lock(&socket.sent).is_empty());
+    for text in [
+        r#"{"type":"state","url":"https://example.org","title":"Test","tab_id":"a","tabs":[{"id":"a"},{"id":"b","title":"Other"}]}"#,
+        r#"{"type":"ready","read_only":false,"tab_controls":true}"#,
+        r#"{"type":"notice","message":"The page is busy."}"#,
+    ] {
+        sink.message(SocketMessage::Text { text: text.into() });
+    }
+    let header = br#"{"seq":7,"width":480,"height":360}"#;
+    let mut bytes = u32::try_from(header.len()).unwrap().to_be_bytes().to_vec();
+    bytes.extend_from_slice(header);
+    let jpeg = [0xff, 0xd8, 0xff, 0xd9];
+    bytes.extend_from_slice(&jpeg);
+    sink.message(SocketMessage::Binary { bytes });
+    harness.pump();
+    let snapshot = recorder.last();
+    assert_eq!(snapshot.control.unwrap().holder, ControlHolder::This);
+    assert_eq!(snapshot.nav.unwrap().title, "Test");
+    let chrome = snapshot.chrome.unwrap();
+    assert_eq!(chrome.selected.as_deref(), Some("a"));
+    assert_eq!(chrome.pages[1].title, "Other");
+    assert!(chrome.tab_controls);
+    assert_eq!(lock(&recorder.user_notices)[0], "The page is busy.");
+    assert_eq!(lock(&recorder.chrome)[0].jpeg, jpeg);
+    driver.chrome_tab(ChromeBrowserAction::Select { id: "b".into() });
+    driver.chrome_tab(ChromeBrowserAction::Close { id: "gone".into() });
+    driver.chrome_tab(ChromeBrowserAction::New);
+    driver.chrome_tab(ChromeBrowserAction::Close { id: "a".into() });
+    harness.pump();
+    let messages: Vec<serde_json::Value> = lock(&socket.sent)
+        .iter()
+        .map(|text| serde_json::from_str(text).unwrap())
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            serde_json::json!({"type":"frame_ack","seq":7}),
+            serde_json::json!({"type":"select_tab","id":"b"}),
+            serde_json::json!({"type":"new_tab"}),
+            serde_json::json!({"type":"close_tab","id":"a"}),
+        ]
+    );
 }
 
 #[test]

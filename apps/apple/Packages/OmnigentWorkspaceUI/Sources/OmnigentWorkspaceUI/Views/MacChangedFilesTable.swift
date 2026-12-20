@@ -19,6 +19,7 @@
       lazy var scroll: NSScrollView = {
         table.headerView = nil
         table.style = .plain
+        table.backgroundColor = .clear
         table.intercellSpacing = .zero
         table.usesAutomaticRowHeights = false
         table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
@@ -29,6 +30,7 @@
         table.dataSource = self
         table.setAccessibilityLabel("Changed files")
         let scroll = NSScrollView()
+        scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.documentView = table
@@ -79,7 +81,8 @@
       func numberOfRows(in tableView: NSTableView) -> Int { files.count }
 
       func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        files[row].path.contains("/") ? 34 : 26
+        guard files.indices.contains(row) else { return tableView.rowHeight }
+        return files[row].path.contains("/") ? 34 : 26
       }
 
       func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int)

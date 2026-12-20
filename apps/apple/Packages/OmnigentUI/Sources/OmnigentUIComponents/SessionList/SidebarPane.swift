@@ -62,7 +62,6 @@ final class SidebarPane: NativeLayoutView {
   private let notice = NativeSlot(frame: .zero)
   private let footer = NativeSlot(frame: .zero)
   #if os(macOS)
-    private let material = NSVisualEffectView()
     var titlebarInset: CGFloat = 0 {
       didSet { if titlebarInset != oldValue { needsLayout = true } }
     }
@@ -79,15 +78,7 @@ final class SidebarPane: NativeLayoutView {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    #if os(macOS)
-      material.material = .sidebar
-      material.blendingMode = .behindWindow
-      material.state = .active
-      addSubview(material)
-      addSubview(backdrop)
-    #else
-      stack.backdrop = backdrop
-    #endif
+    addSubview(backdrop)
     addSubview(stack)
     headerArea.append(header)
     stack.append(headerArea)
@@ -170,9 +161,6 @@ final class SidebarPane: NativeLayoutView {
   }
 
   private func updateChrome(_ sidebar: SidebarView) {
-    #if os(macOS)
-      material.isHidden = context.isSidebarPeek || context.accessibilityReduceTransparency
-    #endif
     backdrop.isHidden = context.isSidebarPeek
     backdrop.configure(.sidebar, in: context)
     relay.latest = sidebar.$searchText
@@ -217,7 +205,6 @@ final class SidebarPane: NativeLayoutView {
   #if os(macOS)
     // Carry the sidebar material through the window controls without covering the header.
     override func arrange(in rect: CGRect) {
-      material.place(in: rect)
       backdrop.place(in: rect)
       stack.place(in: ContentInsets(top: titlebarInset).inset(rect, rtl: isLayoutRightToLeft))
     }
@@ -230,6 +217,16 @@ final class SidebarPane: NativeLayoutView {
       current.memory.behavior.pointer(inside: inside, sessions: current.state.list.sessions)
     }
   #else
+    override func arrange(in rect: CGRect) {
+      backdrop.place(in: rect)
+      stack.place(in: rect.inset(by: safeAreaInsets))
+    }
+
+    override func safeAreaInsetsDidChange() {
+      super.safeAreaInsetsDidChange()
+      setNeedsLayout()
+    }
+
     private func updateMobile(
       _ sidebar: SidebarView, inputs: SidebarInputs, standard: SidebarHeader
     ) {

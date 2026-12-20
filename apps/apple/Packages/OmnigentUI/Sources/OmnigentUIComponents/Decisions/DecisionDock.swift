@@ -52,6 +52,7 @@ private final class DecisionDockControl: NativeSlot {
     let enabled: Bool
     let owner: CommandReturnOwner?
     let width: LayoutWidth
+    let short: Bool
     let size: InterfaceTextSize
     let dark: Bool
     let drafts: ObjectIdentifier
@@ -111,7 +112,8 @@ private final class DecisionDockControl: NativeSlot {
       selected: model.selected?.id, expanded: expanded, readOnly: state.header.readOnly,
       enabled: source.actions.respond != nil && context.isEnabled,
       owner: context.commandReturnOwner,
-      width: context.layoutWidth, size: context.dynamicTypeSize, dark: context.isDark,
+      width: context.layoutWidth, short: context.usesCompactHeightComposer,
+      size: context.dynamicTypeSize, dark: context.isDark,
       drafts: ObjectIdentifier(drafts))
     guard next != display else { return }
     if next.cards != display?.cards {
@@ -146,6 +148,19 @@ private final class DecisionDockControl: NativeSlot {
       target, on: .dock, owner: context.commandReturnOwner
     )
     .setting(\.decisionIDPrefix, "dock-")
+    describeContent(model.headline)
+    identify("decision-dock")
+    if values.usesCompactHeightComposer {
+      requestList = nil
+      let cards = model.state.pendingDecisions
+      let selection = cards.count == 1 ? cards.first?.id : nil
+      let review = ContentAction("Review", symbol: "hand.raised.fill", in: values) { [weak self] in
+        self?.open(selection)
+      }
+      review.describeContent(model.headline)
+      content = review.named("decision-dock-review")
+      return
+    }
     let stack = NativeStack(insets: .init(top: Theme.Spacing.small))
     if model.dockCards.isEmpty {
       stack.append(summary(model, in: values))
@@ -155,8 +170,6 @@ private final class DecisionDockControl: NativeSlot {
       stack.append(compact(model, in: values))
     }
     if !model.isExpanded || model.dockCards.count < 2 { requestList = nil }
-    describeContent(model.headline)
-    identify("decision-dock")
     content = stack
   }
 
@@ -276,12 +289,21 @@ private final class DecisionDockControl: NativeSlot {
       open: { [weak self] in self?.open(card.id) })
   }
 
+}
+
+extension DecisionDockControl {
   private func open(_ id: String?) {
     guard let source else { return }
     if context.layoutWidth == .compact {
       guard sheet == nil else { return }
+      #if os(iOS)
+        window?.endEditing(true)
+        let title = ""  // DecisionSheetControl provides its own navigation header.
+      #else
+        let title = "Requests"
+      #endif
       sheet = context.presentSheet(
-        "Requests", size: CGSize(width: 580, height: 560), showsDone: false,
+        title, size: CGSize(width: 580, height: 560), showsDone: false,
         onDismiss: { [weak self] in
           self?.sheet = nil
           self?.requests = nil

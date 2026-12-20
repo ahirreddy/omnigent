@@ -16,6 +16,24 @@
   struct AppShellBelowTitlebarTests {
     private typealias Screen = OffscreenWindow<NSView>
 
+    @Test("New Session replaces the last tab's window title and subtitle")
+    func newSessionTitle() async throws {
+      let selection = NativeValue<SidebarDestination?>.local(.session("one"))
+      let shell = AppShell(
+        sidebar: SidebarSamples.empty, selection: selection, searchText: .constant(""),
+        actions: SidebarActions(sessions: SessionListActions())
+      ) { _, _ in NSView() }
+      let screen = titledShell(shell.makeView(in: .init()), width: 1_100)
+      defer { screen.close() }
+      screen.settle()
+      screen.window.title = "Previous page"
+      screen.window.subtitle = "Previous session"
+      selection.value = .newSession
+      let changed = await screen.waitUntil { screen.window.title == "New Session" }
+      #expect(changed)
+      #expect(screen.window.subtitle.isEmpty)
+    }
+
     /// The shell over `detail` in a window with a title bar, once its toolbar holds the tabs. The
     /// root takes the window's size from it: a fixed frame would overflow the title bar's inset.
     private func window(_ detail: NSView) async throws -> Screen {

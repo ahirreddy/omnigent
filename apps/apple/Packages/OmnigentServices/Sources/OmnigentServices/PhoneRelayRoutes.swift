@@ -17,6 +17,7 @@ public final class PhoneRelayRoutes: Sendable {
   private struct Installation {
     let id = UUID()
     let link: PhoneRelayLink
+    let route = PairedWorkspaceRoute()
   }
 
   private struct State {
@@ -124,12 +125,12 @@ public final class PhoneRelayRoutes: Sendable {
     }
     let id = UUID()
     let task = try state.withLock { state in
-      guard state.links[target.origin]?.link == link else {
+      guard let installation = state.links[target.origin], installation.link == link else {
         throw TransportError.Offline(message: "Scan the Mac sharing code to reconnect.")
       }
       let task = Task {
         try await PairedWorkspaceChannel.exchange(
-          request, link: link, host: workspaceHost ?? .init(link.host))
+          request, link: link, host: workspaceHost ?? .init(link.host), route: installation.route)
       }
       state.traffic[target, default: Traffic()].requests[id] = { task.cancel() }
       return task
@@ -299,21 +300,33 @@ extension PhoneRelayRoutes {
       -> PhoneWorkspaceExchange
     {
       do {
+        let scoped = try PairedTransportRequest(
+          request: request, kind: kind, serverURL: link.serverURL)
+        return try open(.transport(scoped), body: request.body)
+      } catch let error as PairedTransportError {
+        throw .Other(message: error.localizedDescription)
+      } catch {
+        throw TransportErrorMapping.map(error)
+      }
+    }
+
+    func open(_ request: PairedWorkspaceRequest, body: Data? = nil) throws(TransportError)
+      -> PhoneWorkspaceExchange
+    {
+      do {
         guard link.sharesAccount, let installation, let target = try Target(link.serverURL) else {
           throw TransportError.Offline(message: "Scan the Mac sharing code to reconnect.")
         }
-        let scoped = try PairedTransportRequest(
-          request: request, kind: kind, serverURL: link.serverURL)
         let id = UUID()
         return try routes.state.withLock { state in
-          guard state.links[target.origin]?.id == installation else {
+          guard let active = state.links[target.origin], active.id == installation else {
             throw TransportError.Offline(message: "Scan the Mac sharing code to reconnect.")
           }
-          let connection = try PairedWorkspaceChannel.connect(
-            through: link, host: routes.workspaceHost)
-          state.traffic[target, default: Traffic()].requests[id] = { connection.forceCancel() }
+          let channel = try PairedWorkspaceConnection(
+            link: link, host: routes.workspaceHost, route: active.route)
+          state.traffic[target, default: Traffic()].requests[id] = { channel.cancel() }
           return PhoneWorkspaceExchange(
-            request: scoped, body: request.body, connection: connection,
+            request: request, body: body, channel: channel,
             isActive: { routes.state.withLock { $0.traffic[target]?.requests[id] != nil } },
             remove: { routes.state.withLock { $0.traffic[target]?.requests[id] = nil } })
         }

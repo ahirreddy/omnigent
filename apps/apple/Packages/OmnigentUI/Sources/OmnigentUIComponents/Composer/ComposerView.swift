@@ -14,6 +14,7 @@ public struct ComposerView {
   let focusRequest: Int
   let showsContextDetails: Bool
   var isCLI = false
+  var isStartCard = false
   var hasTextChanged: (@MainActor (Bool) -> Void)?
 
   /// Binds the editor to a draft, conversation state, actions and focus requests.

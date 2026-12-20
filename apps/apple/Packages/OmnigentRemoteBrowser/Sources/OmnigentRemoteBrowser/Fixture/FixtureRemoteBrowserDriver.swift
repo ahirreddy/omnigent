@@ -48,6 +48,9 @@ public final class FixtureRemoteBrowserDriver: RemoteBrowserDriverProtocol {
   /// What the driver received, oldest first, for tests and the gallery.
   public nonisolated var inputLog: [String] { state.withLock { $0.inputLog } }
 
+  /// The recorded v1 host has no session-scoped pages.
+  public nonisolated func chromeTab(action: ChromeBrowserAction) {}
+
   /// Connects and starts playing.
   public nonisolated func start() {
     let snapshot = state.withLock { state -> RemoteBrowserSnapshot? in

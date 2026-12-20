@@ -1,5 +1,7 @@
 import Foundation
+import OmnigentCoreFFI
 import OmnigentRemoteBrowser
+import OmnigentStores
 import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
@@ -9,6 +11,23 @@ import Testing
 
 @Suite("Remote browser tabs")
 struct RemoteBrowserTabTests {
+  @Test("Saved private viewers retain their tab identity and never become hosted tabs")
+  func restorePrivateViewer() throws {
+    let viewer = AppTab(content: .remoteBrowser(sessionID: "a", tabID: "session:example-chrome"))
+    let hosted = AppTab(content: .remoteBrowser(sessionID: "a", tabID: "page-chrome"))
+    let shared = AppTab(
+      content: .remoteBrowser(sessionID: "a", tabID: RemoteBrowserTabs.chromeTabID))
+    let snapshot = TabWindowSnapshot(
+      tabs: [viewer, hosted, shared], selectedID: viewer.id, closed: [viewer])
+    let data = try JSONEncoder().encode(snapshot)
+    let restored = try JSONDecoder().decode(TabWindowSnapshot.self, from: data)
+    var expected = viewer
+    expected.content = .remoteBrowser(sessionID: "a", tabID: RemoteBrowserTabs.sandboxTabID)
+    #expect(restored.tabs == [expected, hosted, shared])
+    #expect(restored.selectedID == viewer.id)
+    #expect(restored.closed == [expected])
+  }
+
   @Test("A remote tab belongs to its session, focuses an existing tab, and round-trips")
   func content() throws {
     let content = AppTabContent.remoteBrowser(sessionID: "conv_a", tabID: "btab_1")
@@ -48,6 +67,77 @@ struct RemoteBrowserTabTests {
 }
 
 extension WindowTabsActionsTests {
+  @Test("Sandbox Chrome is offered only on a matching host and opens one private viewer")
+  func sandboxLaunch() async throws {
+    let window = try await window()
+    let session = window.session
+    session.tabs.open(.chat(sessionID: "conv_a"))
+    let remote = try #require(session.remoteBrowsers)
+    remote.backend = nil
+    session.remoteBrowserOfferAccount = session.connection.connectedServer?.accountId
+    session.sandboxChromeProvider = "example"
+    session.sandboxChromeHosts = ["other"]
+    #expect(window.tabs.newTabState.remoteBrowserIssue == .sandboxUnavailable)
+    #expect(window.tabs.sessionlessTabOptions().isEmpty)
+    session.sandboxChromeHosts = ["mac"]
+    #expect(window.tabs.newTabState.usesRemoteChrome)
+    #expect(window.tabs.newTabState.remoteBrowserIssue == nil)
+    #expect(window.tabs.newTabActions(replacing: nil).openRemoteBrowser != nil)
+    let group = session.tabs.group("conv_a")
+    for _ in 0..<2 {
+      let tab = group.open(.newTab)
+      await window.tabs.openRemoteBrowser(
+        in: "conv_a", profile: "default", replacing: tab.id, requiring: .newTab)
+      #expect(
+        group.selected?.content
+          == .remoteBrowser(
+            sessionID: "conv_a", tabID: RemoteBrowserTabs.sandboxTabID))
+      #expect(group.tabs.count == 2)
+    }
+    session.remoteBrowserOfferAccount = "other"
+    #expect(session.chromeTabID(in: "conv_a") == nil)
+    #expect(window.tabs.newTabState.remoteBrowserIssue == .unconfirmed)
+    session.remoteBrowserOfferAccount = session.connection.connectedServer?.accountId
+    remote.backend = .chrome
+    #expect(session.chromeTabID(in: "conv_a") == RemoteBrowserTabs.chromeTabID)
+    remote.backend = .hostedTab
+    #expect(session.chromeTabID(in: "conv_a") == nil)
+    #expect(window.failures.messages.isEmpty)
+    _ = remote.store(sessionID: "conv_a", tabID: RemoteBrowserTabs.sandboxTabID, record: nil)
+    session.connection.disconnect()
+    try await eventually("the previous sign-in's Sandbox viewer to detach") {
+      remote.existingStore(sessionID: "conv_a", tabID: RemoteBrowserTabs.sandboxTabID) == nil
+    }
+    #expect(session.sandboxChromeHosts.isEmpty)
+    #expect(session.remoteBrowserOfferAccount == nil)
+    #expect(remote.backend == nil)
+  }
+
+  @Test("Remote Chrome focuses one stream per session without a legacy create request")
+  func chromeStreamLaunch() async throws {
+    let window = try await window()
+    window.session.tabs.open(.chat(sessionID: "conv_a"))
+    window.server.route("/v1/info", .json(#"{"features":{"chrome_browser":true}}"#))
+    await window.session.loadRemoteBrowserProfiles("conv_a")
+    let remote = try #require(window.session.remoteBrowsers)
+    #expect(remote.backend == .chrome)
+    #expect(window.tabs.newTabState.usesRemoteChrome)
+    #expect(window.tabs.newTabActions(replacing: nil).openRemoteBrowser != nil)
+    #expect(window.session.remoteBrowserTarget(in: "conv_a", chrome: true)?.mode == .control)
+    let group = window.session.tabs.group("conv_a")
+    let expected = AppTabContent.remoteBrowser(
+      sessionID: "conv_a", tabID: RemoteBrowserTabs.chromeTabID)
+    for _ in 0..<2 {
+      let page = group.open(.newTab)
+      await window.tabs.openRemoteBrowser(
+        in: "conv_a", profile: "default", replacing: page.id, requiring: .newTab)
+      #expect(group.selected?.content == expected)
+      #expect(group.tabs.count == 2)
+      #expect(group.remoteBrowserLaunchErrors.isEmpty)
+    }
+    #expect(window.failures.messages.isEmpty)
+  }
+
   @Test("A refused launch can retry in the same New Tab page")
   func retryRemoteLaunch() async throws {
     let window = try await window()

@@ -41,6 +41,15 @@ struct SessionHarnessMenus {
 }
 
 extension NativeViewContext {
+  var usesCompactHeightComposer: Bool {
+    get { self[CompactHeightComposer.self] }
+    set { self[CompactHeightComposer.self] = newValue }
+  }
+
+  private enum CompactHeightComposer: NativeContextKey {
+    static let defaultValue = false
+  }
+
   var usesPhonePortraitComposer: Bool {
     get { self[UsesPhonePortraitComposerOption.self] }
     set { self[UsesPhonePortraitComposerOption.self] = newValue }

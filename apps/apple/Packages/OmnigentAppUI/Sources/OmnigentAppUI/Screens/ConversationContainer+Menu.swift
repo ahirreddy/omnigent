@@ -187,6 +187,9 @@ extension ConversationContainer {
     state.isShared = ConversationAdapter.isShared(
       owner: summary?.owner, viewer: viewer, grants: loadedGrants)
     state.sandbox = SandboxAdapter.state(conversation, environment: hostEnvironment)
+    if state.sandbox != nil, manageRuntime != nil {
+      state.sandbox?.operations.append(SandboxAdapter.runtime)
+    }
     state.chatPullRequestReferences = PullRequestAdapter.chatReferences(panel)
     state.browserTarget = BrowserTargetAdapter.state(panel, isShared: state.isShared)
     if let terminals { state.terminal = TerminalAdapter.status(terminals.terminals.harness) }

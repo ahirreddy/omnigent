@@ -85,7 +85,59 @@ extension NativeViewContext {
 }
 
 #if os(iOS)
+  /// Fades scrolling text under the status cluster without masking the entire transcript.
+  @MainActor final class StatusCornerShade {
+    private var gradient: CAGradientLayer?
+
+    func show(_ corner: CGRect?, above list: UIView, in context: NativeViewContext) {
+      guard let corner, let parent = list.superview else {
+        gradient?.removeFromSuperlayer()
+        gradient = nil
+        return
+      }
+      let palette = context.omnigentTheme.palette(for: context.colorScheme)
+      let color = (palette.canvas ?? .systemBackground).resolvedColor(with: parent.traitCollection)
+      let left = corner.minX == parent.bounds.minX
+      let shade = gradient ?? CAGradientLayer()
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      shade.type = .radial
+      shade.startPoint = CGPoint(x: left ? 0 : 1, y: 0)
+      shade.endPoint = CGPoint(x: left ? 1 : 0, y: 1)
+      shade.colors = [color.cgColor, color.cgColor, color.withAlphaComponent(0).cgColor]
+      shade.locations = [0, 0.62, 1]
+      shade.frame = corner
+      if gradient == nil {
+        parent.layer.insertSublayer(shade, above: list.layer)
+        gradient = shade
+      }
+      CATransaction.commit()
+    }
+  }
+
   extension UIView {
+    /// The status cluster only occupies a corner of the cover display.
+    var topCornerOcclusions: [CGRect] {
+      guard #available(iOS 27.1, *) else { return [] }
+      return reservedRegions(kind: .occlusion).compactMap { region in
+        guard region.isActive else { return nil }
+        let frame = bounds.intersection(region.frame)
+        guard !frame.isEmpty, frame.minY == bounds.minY, frame.maxY < bounds.maxY,
+          frame.width < bounds.width / 2, frame.minX == bounds.minX || frame.maxX == bounds.maxX
+        else { return nil }
+        return frame
+      }
+    }
+
+    func belowCornerInsets(_ safe: UIEdgeInsets) -> UIEdgeInsets {
+      var content = safe
+      for frame in topCornerOcclusions {
+        if frame.minX == bounds.minX { content.left = 0 }
+        if frame.maxX == bounds.maxX { content.right = 0 }
+      }
+      return content
+    }
+
     /// An unfolded device's vertical hinge in local coordinates.
     public func sideBySideHinge() -> CGRect? {
       guard #available(iOS 27.1, *) else { return nil }

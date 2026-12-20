@@ -117,8 +117,9 @@ fn idle_loop(harness: &Harness) -> (Loop, UnboundedReceiver<Msg>) {
     let (tx, rx) = mpsc::unbounded();
     let (wake, _woken) = mpsc::unbounded::<()>();
     let target = Target {
+        sandbox: None,
         session_id: "conv_a".into(),
-        tab_id: "btab_7f3a9c2e".into(),
+        tab_id: Some("btab_7f3a9c2e".into()),
         options: core::AttachOptions {
             mode: wire::AttachMode::Control,
             slice_key: None,

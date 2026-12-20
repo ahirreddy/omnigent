@@ -101,6 +101,7 @@ final class ComposerPillLayout: NativeLayoutView {
   let trailing = NativeSlot(frame: .zero)
   var spacing: CGFloat = Theme.Spacing.extraSmall
   var usesPill = true
+  var minimumEditorHeight: CGFloat = 0
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -125,7 +126,7 @@ final class ComposerPillLayout: NativeLayoutView {
     let width = proposal ?? controlWidth + 320
     let stacked = controlWidth > 0 && width - controlWidth < 96
     let editorWidth = max(0, stacked ? width : width - controlWidth)
-    let measured = editor.contentSizeThatFits(width: editorWidth).height
+    let measured = max(minimumEditorHeight, editor.contentSizeThatFits(width: editorWidth).height)
     let padding = usesPill ? Theme.Spacing.small - Theme.Spacing.tiny : 0
     let line = max(usesPill ? ComposerPillMetrics.row : 0, measured + 2 * padding)
     let available = max(0, width - left.width - leadingGap)

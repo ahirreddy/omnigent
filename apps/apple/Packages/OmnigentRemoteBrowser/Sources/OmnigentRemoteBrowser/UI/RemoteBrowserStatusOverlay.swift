@@ -59,7 +59,12 @@ final class RemoteBrowserStatusOverlay: RemotePlatformView {
     switch store.snapshot.connection {
     case .idle, .connecting: return .connecting
     case .reconnecting: return .reconnecting(store.wasAttached)
+    case .attached where store.isChrome && store.snapshot.viewport == nil: return .connecting
     case .attached, .stopped: return .live
+    case .closed where store.isChrome:
+      return .stopped(
+        title: "Chrome disconnected", detail: "Reconnect to see this session’s tabs.",
+        button: "Reconnect", id: "unavailable")
     case .closed:
       let url = store.lastURL
       return .stopped(
@@ -71,10 +76,14 @@ final class RemoteBrowserStatusOverlay: RemotePlatformView {
         title: "Can’t reconnect to this browser",
         detail: "Check the connection to the session’s host and try again.",
         button: "Retry", id: "unavailable")
+    case .failed(.serverError(let reason), _, false) where store.isChrome:
+      return .stopped(
+        title: "Chrome Unavailable", detail: reason, button: "Retry", id: "unavailable")
     case .failed(_, let message, let signIn):
       return .stopped(
         title: "Remote Browser Unavailable",
-        detail: signIn ? "\(message) Sign in again to continue." : message, button: nil,
+        detail: signIn ? "\(message) Sign in again to continue." : message,
+        button: store.isChrome && !signIn ? "Retry" : nil,
         id: "unavailable")
     }
   }
@@ -179,6 +188,10 @@ final class RemoteBrowserStatusOverlay: RemotePlatformView {
   }
 
   @objc private func pressed() {
+    if store.isChrome {
+      store.retryConnection()
+      return
+    }
     switch store.snapshot.connection {
     case .closed: reopen?(store.lastURL)
     case .failed(.reconnectBudgetExhausted, _, false): store.foreground()

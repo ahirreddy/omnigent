@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import OmnigentCoreFFI
 import OmnigentServices
@@ -58,6 +59,25 @@ private struct PlainFailure: Error, CustomStringConvertible {
 
 @Suite("The connection's remote tabs")
 struct RemoteBrowserTabsTests {
+  @Test(
+    "A Chrome viewer attaches and detaches without touching legacy tabs or profiles",
+    arguments: [RemoteBrowserTabs.chromeTabID, RemoteBrowserTabs.sandboxTabID])
+  func chromeSession(id: String) async throws {
+    let connector = ScriptedConnector()
+    let tabs = RemoteBrowserTabs(connector: connector)
+    tabs.backend = .chrome
+    await tabs.loadProfiles(sessionID: "s")
+    #expect(tabs.profiles.isEmpty)
+    let store = tabs.store(sessionID: "s", tabID: id, record: nil)
+    tabs.attach(store, mode: .control, hostID: nil)
+    #expect(store.isChrome)
+    #expect(store.viewportMode == .fitWindow)
+    try await tabs.close(sessionID: "s", tabID: id)
+    #expect(tabs.existingStore(sessionID: "s", tabID: id) == nil)
+    #expect(connector.driver.log.contains("stop"))
+    #expect(connector.closedTabs.isEmpty)
+  }
+
   @Test("a session's profiles are read, and a failed read says why")
   func profiles() async {
     let connector = ScriptedConnector()
@@ -163,15 +183,16 @@ struct CoreConnectorTests {
     }
   }
 
-  @Test("a connected core's tab calls carry the server's answers")
-  func connectedCalls() async throws {
+  private func connectedCore(sockets: FakeWebSocketTransport, info: String) async throws
+    -> (ClientCore, FakeHttpTransport)
+  {
     let resources = "/v1/sessions/s/resources"
     let tab = """
       {"id":"t","type":"browser","session_id":"s","name":"Page","metadata":{"url":"https://a.test/"}}
       """
     let http = FakeHttpTransport(routes: [
       "/.well-known/omnigent.json": .json(ManifestFixtures.localNoAuth),
-      "/v1/info": .json(#"{"single_user":true,"accounts_enabled":false}"#),
+      "/v1/info": .json(info),
       "/v1/me": .json(#"{"user_id":"local"}"#),
       "/v1/sessions": .json(#"{"object":"list","data":[],"has_more":false}"#),
       "\(resources)/browser_profiles": .json(#"{"data":[{"name":"work","running":true}]}"#),
@@ -179,11 +200,66 @@ struct CoreConnectorTests {
       "\(resources)/browsers/t": .json(#"{"deleted":true,"id":"t"}"#),
     ])
     let core = try ClientCore(
-      http: http, streams: FakeEventStreamTransport(), sockets: FakeWebSocketTransport(),
+      http: http, streams: FakeEventStreamTransport(), sockets: sockets,
       clock: SystemClock(), scheduler: TaskScheduler(), secureStore: InMemorySecureStore(),
       entropy: FixedEntropySource(),
       config: HostConfig(urlPolicy: .development, oidcRedirect: .none))
     _ = try await core.connect(serverUrl: "http://127.0.0.1:6767", expectedUserId: nil)
+    return (core, http)
+  }
+
+  @Test("A Chrome frame reaches the renderer through the core and is acknowledged on its socket")
+  func chromeTransport() async throws {
+    let sockets = FakeWebSocketTransport()
+    let (core, _) = try await connectedCore(
+      sockets: sockets,
+      info: #"{"single_user":true,"accounts_enabled":false,"features":{"chrome_browser":true}}"#)
+    #expect(try await core.remoteBrowserBackend() == .chrome)
+    let store = RemoteBrowserStore(sessionID: "s", tabID: RemoteBrowserTabs.chromeTabID)
+    let renderer = RemoteVideoRenderer()
+    var width: Int?
+    renderer.showPicture = { image, _ in width = image?.width }
+    store.renderer = renderer
+    store.attach(using: CoreRemoteBrowserConnector(core: core), mode: .control, hostID: nil)
+    defer { store.detach() }
+    let path = "/v1/sessions/s/resources/chrome_browser/attach"
+    try #require(
+      try await eventually(seconds: 5) {
+        sockets.openedSockets.contains { $0.request.url.hasSuffix(path) }
+      })
+    let socket = try #require(sockets.openedSockets.first { $0.request.url.hasSuffix(path) })
+    socket.sink.opened()
+    socket.sink.message(message: .text(text: #"{"type":"state","title":"Example","tab_id":"one"}"#))
+    socket.sink.message(message: .text(text: #"{"type":"ready","read_only":false}"#))
+    let url = try #require(
+      Bundle.module.url(forResource: "thumbnail_320x200", withExtension: "jpg"))
+    let info = Data(#"{"seq":7,"width":320,"height":200}"#.utf8)
+    let frame = try Data([0, 0, 0, UInt8(info.count)]) + info + Data(contentsOf: url)
+    socket.sink.message(message: .binary(bytes: frame))
+    try #require(
+      try await eventually(seconds: 5) { width == 320 && !socket.handle.sentTexts.isEmpty })
+    #expect(store.navigation.title == "Example")
+    #expect(store.snapshot.chrome?.selected == "one")
+    #expect(store.canSendInput)
+    let ack = try #require(socket.handle.sentTexts.first)
+    let value = try #require(
+      try JSONSerialization.jsonObject(with: Data(ack.utf8)) as? [String: Any])
+    #expect(value["type"] as? String == "frame_ack")
+    #expect(value["seq"] as? Int == 7)
+    store.setVisible(false)
+    #expect(try await eventually(seconds: 5) { !socket.handle.closes.isEmpty })
+    store.setVisible(true)
+    #expect(
+      try await eventually(seconds: 5) {
+        sockets.openedSockets.filter { $0.request.url.hasSuffix(path) }.count == 2
+      })
+  }
+
+  @Test("a connected core's tab calls carry the server's answers")
+  func connectedCalls() async throws {
+    let (core, http) = try await connectedCore(
+      sockets: FakeWebSocketTransport(), info: #"{"single_user":true,"accounts_enabled":false}"#)
+    #expect(try await core.remoteBrowserBackend() == nil)
     let connector = CoreRemoteBrowserConnector(core: core)
     #expect(try await connector.profiles(sessionID: "s").map(\.name) == ["work"])
     let created = try await connector.createTab(sessionID: "s", url: nil, profile: nil)

@@ -3,6 +3,7 @@ import OmnigentAppUI
 import OmnigentCoreFFI
 import OmnigentDesktop
 import OmnigentPlatform
+import OmnigentServices
 import OmnigentStores
 import OmnigentUIComponents
 
@@ -231,6 +232,7 @@ extension ServerWorkspaceView {
     context.windowRestoresTabs = true
     context.windowSidebarVisibility = workspace.sidebarVisibility
     context.useThisMachine = root.useThisMachine
+    configureRuntime(available: services.desktop.localServer.capability.isAvailable)
     context.remoteHostLaunching(
       available: services.desktop.localServer.capability.isAvailable,
       browser: services.browser)
@@ -257,5 +259,112 @@ extension ServerWorkspaceView {
       pane = view
       settings.show(view, in: context)
     }
+  }
+}
+
+extension ServerWorkspaceView {
+  private func configureRuntime(available: Bool) {
+    guard available, let executable = MacSandboxCLI.executable else {
+      context.manageSandbox = nil
+      return
+    }
+    let runtime = SandboxRuntime(executable: executable)
+    context.manageSandbox = (
+      runtime.provider,
+      { [weak self] target in
+        guard let self else { return "The workspace closed." }
+        return await manageSandbox(target, runtime: runtime)
+      }
+    )
+  }
+
+  /// Bind both reads to the initially selected account, session and host.
+  private func manageSandbox(_ target: SandboxRuntimeTarget, runtime: SandboxRuntime) async
+    -> String?
+  {
+    guard let window = unsafe self.window, let core = session.connection.core else {
+      return "Reconnect the workspace and try again."
+    }
+    func host() async throws -> String {
+      guard
+        let name = try await core.sandboxRuntimeHost(
+          sessionId: target.sessionID, accountId: target.accountID, expectedHostId: target.hostID,
+          provider: runtime.provider)
+      else { throw SandboxRuntime.Failure.changed }
+      return name
+    }
+    let result = NSAlert()
+    do {
+      let name = try await host()
+      let status = try await runtime.status(of: name)
+      guard unsafe self.window === window, window.isVisible,
+        session.connection.connectedServer?.accountId == target.accountID
+      else { return "The workspace changed. Check the runtime again." }
+      let prompt = Self.sandboxPrompt(status)
+      let response = await prompt.beginSheetModal(for: window)
+      guard response == .alertFirstButtonReturn, let action = status.action else { return nil }
+      guard try await host() == name, unsafe self.window === window, window.isVisible else {
+        throw SandboxRuntime.Failure.changed
+      }
+      try await runtime.apply(status)
+      Self.showRuntimeChange(action, name: name, in: result)
+    } catch {
+      result.alertStyle = .warning
+      result.messageText = "Couldn’t confirm the sandbox runtime"
+      result.informativeText = (error as? CoreError)?.message ?? error.localizedDescription
+    }
+    guard unsafe self.window === window, window.isVisible else { return nil }
+    await result.beginSheetModal(for: window)
+    return nil
+  }
+
+  private static func showRuntimeChange(
+    _ action: SandboxRuntime.Action, name: String, in result: NSAlert
+  ) {
+    result.messageText =
+      switch action {
+      case .keepAwake: "Sandbox extended for 24 hours"
+      case .longRunning: "Long Running enabled"
+      case .standard: "Standard size restored"
+      }
+    result.informativeText =
+      switch action {
+      case .keepAwake: "\(name) will stay awake while idle for 24 hours."
+      case .longRunning, .standard:
+        "\(name) will use the new size the next time it wakes. The session’s original launch profile is unchanged."
+      }
+  }
+
+  private static func sandboxPrompt(_ status: SandboxRuntime.Status) -> NSAlert {
+    let prompt = NSAlert()
+    prompt.messageText = "Sandbox runtime"
+    let label = status.flavor == "small" ? "Long Running" : status.flavor.capitalized
+    var detail = "\(status.name) · \(status.state.capitalized) · \(label)\n\n"
+    switch status.action {
+    case .keepAwake:
+      detail +=
+        "Keep this machine awake while idle for 24 hours. For Long Running, let it stop first or fork a new session with that profile."
+      prompt.addButton(withTitle: "Keep Awake for 24 Hours")
+    case .longRunning:
+      detail +=
+        "Switch this stopped sandbox to 4 vCPUs and 32 GiB of memory. It will stay up while idle after it wakes. Your account needs access to this size."
+      prompt.addButton(withTitle: "Use Long Running")
+    case .standard:
+      detail +=
+        "This stopped sandbox already uses Long Running. Switching back to Standard restores automatic idle shutdown."
+      prompt.addButton(withTitle: "Switch to Standard")
+    case nil:
+      detail +=
+        status.flavor == "small"
+        ? "Long Running is enabled. This sandbox stays up while idle."
+        : "Long Running is available for stopped x86 sandboxes. You can also fork into a new Long Running sandbox."
+    }
+    if status.action != nil {
+      detail +=
+        "\n\nThis affects every session on this sandbox. The saved launch profile stays the same."
+      prompt.addButton(withTitle: "Cancel")
+    }
+    prompt.informativeText = detail
+    return prompt
   }
 }

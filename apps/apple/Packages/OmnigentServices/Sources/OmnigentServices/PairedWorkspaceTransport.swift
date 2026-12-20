@@ -10,9 +10,12 @@ public struct PairedWorkspaceIdentity: Codable, Sendable, Equatable {
   private let accountID: String
   private let mode: String
   private let unsupportedMode: String?
+  /// Older sharing hosts omit this capability.
+  public let sandboxChromeProvider: String?
 
   /// Copies the display and account identity fields from the core.
-  public init(server: ConnectedServer) {
+  public init(server: ConnectedServer, sandboxChromeProvider: String? = nil) {
+    self.sandboxChromeProvider = sandboxChromeProvider
     baseURL = server.baseUrl
     name = server.serverName
     userID = server.userId

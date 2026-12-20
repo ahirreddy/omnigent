@@ -16,7 +16,7 @@ pub enum PairedRequestKind {
     Http,
     /// A session event stream.
     EventStream,
-    /// A session-updates or terminal socket.
+    /// Session updates, a terminal, or a session's Chrome stream.
     WebSocket,
 }
 
@@ -189,6 +189,16 @@ fn workspace_target(
 }
 
 fn query_allowed(path: &[&str], name: &str, value: &str) -> bool {
+    if matches!(
+        path,
+        ["sessions", _, "resources", "chrome_browser", "attach"]
+    ) {
+        return match name {
+            super::SLICE_KEY_QUERY => is_identifier(value),
+            "read_only" => matches!(value, "true" | "false"),
+            _ => false,
+        };
+    }
     match name {
         "scope" => (path == ["agents"] && value == "user") || value == "workspace",
         super::SLICE_KEY_QUERY => is_identifier(value),
@@ -262,9 +272,14 @@ fn route_allowed(kind: PairedRequestKind, method: &str, path: &[&str]) -> bool {
         (
             PairedRequestKind::WebSocket,
             "GET",
+            ["sessions", id, "resources", "chrome_browser", "attach"],
+        )
+        | (PairedRequestKind::EventStream, "GET", ["sessions", id, "stream"]) => is_identifier(id),
+        (
+            PairedRequestKind::WebSocket,
+            "GET",
             ["sessions", id, "resources", "terminals", terminal, "attach"],
         ) => is_identifier(id) && is_identifier(terminal),
-        (PairedRequestKind::EventStream, "GET", ["sessions", id, "stream"]) => is_identifier(id),
         (PairedRequestKind::Http, _, _) => http_route_allowed(method, path),
         _ => false,
     }

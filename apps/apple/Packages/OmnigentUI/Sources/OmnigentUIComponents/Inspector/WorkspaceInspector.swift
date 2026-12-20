@@ -117,7 +117,13 @@ final class InspectorPanelView: NativeLayoutView {
     var environment = context
     environment.presentationAnchor = self
     environment.conversationActions = source.actions
-    surface.configure(.card(tint: .surface), in: environment)
+    #if os(macOS)
+      let inline = source.maximized?.value != true
+      surface.configure(
+        inline ? .glass() : .canvas, in: environment, radius: inline ? Theme.Radius.large : 0)
+    #else
+      surface.configure(.card(tint: .surface), in: environment)
+    #endif
     observation.observe { [weak self] in self?.refresh(source, in: environment) }
   }
 

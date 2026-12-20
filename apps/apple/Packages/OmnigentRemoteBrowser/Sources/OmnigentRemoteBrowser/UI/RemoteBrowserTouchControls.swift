@@ -73,7 +73,7 @@
         let navigation = store.navigation
         return State(
           url: navigation.url, loading: navigation.loading, progress: navigation.progress,
-          ended: store.isEnded)
+          ended: store.navigationDisabled)
       } update: { [weak self] in
         self?.update($0)
       }
@@ -126,16 +126,16 @@
         address.isEmpty ? "Search or enter website" : "Address, \(address.domain)"
       domain.accessibilityValue = address.isSecure ? "Secure" : nil
       domain.isEnabled = !state.ended
-      if state.loading {
+      if state.loading && !store.isChrome {
         reload.remoteButton("Stop", icon: "xmark", id: "stop")
       } else {
         reload.remoteButton("Reload", icon: "arrow.clockwise", id: "reload")
       }
-      reload.isEnabled = state.loading || !state.ended
+      reload.isEnabled = !state.ended
       progress.update(loading: state.loading, progress: state.progress)
     }
 
-    @objc private func load() { store.navigate(store.navigation.loading ? .stop : .reload) }
+    @objc private func load() { store.navigate(store.loadAction) }
 
     @objc private func beginEditing() {
       let url = store.navigation.url
@@ -189,6 +189,7 @@
     private let control = UIButton()
     private let observation = NativeObservation()
     private var glass = false
+    var toggleKeyboard: (() -> Void)?
     var buttons: [UIButton] { [back, forward, share, control] }
 
     private struct State: Equatable {
@@ -199,8 +200,8 @@
 
       init(store: RemoteBrowserStore) {
         let navigation = store.navigation
-        back = navigation.canGoBack && !store.isEnded
-        forward = navigation.canGoForward && !store.isEnded
+        back = navigation.canGoBack && !store.navigationDisabled
+        forward = navigation.canGoForward && !store.navigationDisabled
         link = RemoteAddressDisplay(url: navigation.url).isEmpty ? nil : URL(string: navigation.url)
         status = store.controlStatus
       }
@@ -211,8 +212,10 @@
       back.addAction(UIAction { _ in store.navigate(.back) }, for: .primaryActionTriggered)
       forward.addAction(UIAction { _ in store.navigate(.forward) }, for: .primaryActionTriggered)
       control.addAction(
-        UIAction { _ in
-          if store.controlStatus.kind == .inControl {
+        UIAction { [weak self] _ in
+          if store.isChrome {
+            self?.toggleKeyboard?()
+          } else if store.controlStatus.kind == .inControl {
             store.releaseControl()
           } else if store.controlStatus.canTakeOver {
             store.takeControl()
@@ -250,6 +253,12 @@
       back.isEnabled = state.back
       forward.isEnabled = state.forward
       share.isEnabled = state.link != nil
+      if store.isChrome {
+        control.remoteButton(
+          "Toggle Keyboard", icon: "keyboard", id: "keyboardToggle", glass: glass)
+        control.isEnabled = store.canSendInput
+        return
+      }
       let status = state.status
       if status.kind == .inControl {
         control.remoteButton(

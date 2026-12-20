@@ -30,7 +30,9 @@ const VIDEO_QUEUE_FRAMES: usize = 4;
 /// The tab an attach targets.
 pub(super) struct Target {
     pub(super) session_id: String,
-    pub(super) tab_id: String,
+    /// Absent for a session-scoped Chrome viewer.
+    pub(super) tab_id: Option<String>,
+    pub(super) sandbox: Option<Arc<dyn super::SandboxChromeTransport>>,
     pub(super) options: core::AttachOptions,
 }
 
@@ -182,6 +184,18 @@ impl Loop {
                     });
                 }
             }
+            O::ChromeFrame {
+                width,
+                height,
+                jpeg,
+            } => {
+                self.flush_state();
+                self.listener.on_chrome_frame(super::ChromeBrowserFrame {
+                    width,
+                    height,
+                    jpeg,
+                });
+            }
             O::Still { kind, pts_us, jpeg } => {
                 self.flush_state();
                 self.listener.on_still(StillImage {
@@ -214,38 +228,58 @@ impl Loop {
         }
     }
 
-    fn connect(&mut self, attempt: AttemptId, options: &core::AttachOptions) {
-        let failed = |message: String| core::AttachInput::ConnectFailed {
-            attempt,
-            error: omnigent_core::http::TransportError::Other { message },
-        };
-        let Some(transport) = self.transport.clone() else {
-            self.handle(failed(
-                "remote browsers are not available in the offline demo".into(),
-            ));
-            return;
-        };
-        let request = match self.sessions.remote_browser_attach_request(
-            &self.target.session_id,
-            &self.target.tab_id,
-            options,
-        ) {
-            Ok(request) => request,
-            Err(error) => {
-                self.handle(failed(error.to_string()));
-                return;
-            }
-        };
+    fn sink_for(&self, attempt: AttemptId) -> Arc<MessageSink> {
         let tx = self.tx.clone();
-        let sink = MessageSink::new(move |event| {
+        MessageSink::new(move |event| {
             let input = match event {
                 SocketEvent::Opened => core::AttachInput::Opened { attempt },
                 SocketEvent::Message(message) => core::AttachInput::Message { attempt, message },
                 SocketEvent::Ended(end) => core::AttachInput::Ended { attempt, end },
             };
             post(&tx, Msg::Input(input));
-        });
-        let handle = match transport.open_socket(request.into(), sink) {
+        })
+    }
+
+    fn connect(&mut self, attempt: AttemptId, options: &core::AttachOptions) {
+        let failed = |message: String| core::AttachInput::ConnectFailed {
+            attempt,
+            error: omnigent_core::http::TransportError::Other { message },
+        };
+        let session = &self.target.session_id;
+        let sink = self.sink_for(attempt);
+        let opened = if let Some(sandbox) = &self.target.sandbox {
+            let Some(server) = self.sessions.connected_server() else {
+                self.handle(failed(
+                    "Connect to the workspace to use Remote Chrome.".into(),
+                ));
+                return;
+            };
+            sandbox.open_sandbox_chrome(session.clone(), server.scope.account_id(), sink)
+        } else {
+            let Some(transport) = &self.transport else {
+                self.handle(failed(
+                    "remote browsers are not available in the offline demo".into(),
+                ));
+                return;
+            };
+            let request = match &self.target.tab_id {
+                Some(tab) => self
+                    .sessions
+                    .remote_browser_attach_request(session, tab, options),
+                None => self
+                    .sessions
+                    .chrome_browser_attach_request(session, options),
+            };
+            let request = match request {
+                Ok(request) => request,
+                Err(error) => {
+                    self.handle(failed(error.to_string()));
+                    return;
+                }
+            };
+            transport.open_socket(request.into(), sink)
+        };
+        let handle = match opened {
             Ok(handle) => handle,
             Err(error) => {
                 self.handle(core::AttachInput::ConnectFailed {
@@ -309,6 +343,7 @@ fn snapshot(
         tab.cursor_keyword().to_owned()
     };
     let snapshot = RemoteBrowserSnapshot {
+        chrome: machine.chrome().map(Into::into),
         connection: machine.connection().clone().into(),
         mode: tab.mode.as_ref().map(mode_of),
         profile: tab.profile.clone(),
@@ -428,6 +463,12 @@ fn describe(notice: &core::Notice) -> RemoteBrowserNotice {
         };
     }
     let message = match notice {
+        N::ChromeNotice(message) => {
+            return RemoteBrowserNotice {
+                message: message.clone(),
+                user_facing: true,
+            };
+        }
         N::UnknownMessage { message_type } => {
             format!("ignored an unknown browser message {message_type:?}")
         }
@@ -506,6 +547,16 @@ impl RemoteBrowserDriver {
     /// Attaches (or reattaches after closing, stopping or failing) with a fresh reconnect budget.
     pub fn start(&self) {
         self.send(core::AttachInput::Start);
+    }
+
+    /// Operates on the session's pages while attached for control.
+    pub fn chrome_tab(&self, action: super::ChromeBrowserAction) {
+        use super::ChromeBrowserAction as Action;
+        self.send(core::AttachInput::ChromeTab(match action {
+            Action::New => core::ChromeTabAction::New,
+            Action::Select { id } => core::ChromeTabAction::Select(id),
+            Action::Close { id } => core::ChromeTabAction::Close(id),
+        }));
     }
 
     /// Detaches and closes the socket.
@@ -766,8 +817,12 @@ pub(super) fn spawn(
         client_name: format!("omnigent-native/{}", env!("CARGO_PKG_VERSION")),
         ..core::AttachConfig::default()
     };
-    let machine =
-        core::RemoteBrowserAttach::new(config, target.options.clone(), SplitMix64::new(seed));
+    let jitter = SplitMix64::new(seed);
+    let machine = if target.tab_id.is_some() {
+        core::RemoteBrowserAttach::new(config, target.options.clone(), jitter)
+    } else {
+        core::RemoteBrowserAttach::new_chrome(config, target.options.clone(), jitter)
+    };
     // Weak: the pipe holds the wake sender, so a strong one would keep this task, and with it the
     // listener, alive after the attach ends.
     let pipe = Arc::downgrade(&video);

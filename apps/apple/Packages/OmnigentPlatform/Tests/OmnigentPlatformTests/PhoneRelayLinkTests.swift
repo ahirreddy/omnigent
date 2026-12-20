@@ -34,6 +34,24 @@ struct PhoneRelayLinkTests {
     #expect(PhoneRelayLink.preferredLANAddress(in: ["mac.local", "2001:db8::1"]) == nil)
   }
 
+  @Test func nearbyServiceIsScopedToOneWorkspaceInvitation() throws {
+    let service = UUID()
+    let offer = try PhoneRelayLink(
+      serverURL: server, host: "mac.local", port: 4433, key: key,
+      sharesAccount: true, nearbyID: service)
+    let scanned = try PhoneRelayLink(scanned: offer.qrText)
+    #expect(scanned == offer)
+    #expect(scanned.nearbyID == service)
+    let lan = try PhoneRelayLink(
+      serverURL: server, host: "mac.local", port: 4433, key: key, sharesAccount: true)
+    #expect(try PhoneRelayLink(scanned: lan.qrText).nearbyID == nil)
+    #expect(lan != offer)
+    #expect(throws: PhoneRelayLink.LinkError.invalidLink) {
+      try PhoneRelayLink(
+        serverURL: server, host: "mac.local", port: 4433, key: key, nearbyID: service)
+    }
+  }
+
   @Test(arguments: [
     "127.0.0.1", "0.0.0.0", "2001:db8::1", "host.example", "foo..local",
     "sneaky.local/path", "-a.local", "fd00::1%en0",

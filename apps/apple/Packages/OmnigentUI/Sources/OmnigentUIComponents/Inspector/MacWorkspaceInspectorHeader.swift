@@ -82,30 +82,44 @@ import OmnigentPlatform
 
     override func layout() {
       super.layout()
-      row.frame = NSRect(x: 0, y: 0, width: bounds.width, height: rowHeight)
+      row.place(in: bounds)
       let pad = Theme.Spacing.small
       let width = max(0, bounds.width - 2 * pad)
-      let commandWidth = min(width, commands.intrinsicContentSize.width)
-      let tabWidth = min(
-        tabs.intrinsicContentSize.width, max(0, width - commandWidth - Theme.Spacing.extraSmall))
-      tabs.frame = NSRect(
-        x: rightToLeft ? bounds.width - pad - tabWidth : pad, y: pad, width: tabWidth,
-        height: tabs.intrinsicContentSize.height)
-      commands.frame = NSRect(
-        x: rightToLeft ? pad : bounds.width - pad - commandWidth,
-        y: (rowHeight - commands.intrinsicContentSize.height) / 2, width: commandWidth,
-        height: commands.intrinsicContentSize.height)
+      let size = commands.intrinsicContentSize
+      let commandWidth = min(width, size.width)
+      let reserved = commandWidth + Theme.Spacing.extraSmall
+      // On narrow panels the actions share the heading or the open-files strip instead.
+      let wrapped = width - reserved < tabs.minimumSymbolWidth
+      let tabWidth = min(tabs.intrinsicContentSize.width, wrapped ? width : width - reserved)
+      tabs.place(
+        in: NSRect(
+          x: rightToLeft ? bounds.width - pad - tabWidth : pad, y: bounds.height - rowHeight + pad,
+          width: tabWidth, height: tabs.intrinsicContentSize.height))
+      var commandCenter = rowHeight / 2
       var top = rowHeight
       if let documents {
-        documents.frame = NSRect(x: 0, y: top, width: bounds.width, height: 24)
+        let inset = wrapped && heading.isHidden ? reserved + pad : 0
+        if inset > 0 { commandCenter = top + 12 }
+        documents.place(
+          in: NSRect(
+            x: rightToLeft ? inset : 0, y: top, width: max(0, bounds.width - inset), height: 24))
         top += 24 + pad
       }
       if !heading.isHidden {
+        let inset = wrapped ? reserved : 0
+        if wrapped { commandCenter = top + heading.intrinsicContentSize.height / 2 }
         heading.alignment = rightToLeft ? .right : .left
-        heading.frame = NSRect(
-          x: Theme.Spacing.large, y: top, width: max(0, bounds.width - 2 * Theme.Spacing.large),
-          height: heading.intrinsicContentSize.height)
+        heading.place(
+          in: NSRect(
+            x: Theme.Spacing.large + (rightToLeft ? inset : 0), y: top,
+            width: max(0, bounds.width - 2 * Theme.Spacing.large - inset),
+            height: heading.intrinsicContentSize.height))
       }
+      commands.place(
+        in: NSRect(
+          x: rightToLeft ? pad : bounds.width - pad - commandWidth,
+          y: floor(bounds.height - commandCenter - size.height / 2),
+          width: commandWidth, height: size.height))
       divider.frame = NSRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1)
     }
   }

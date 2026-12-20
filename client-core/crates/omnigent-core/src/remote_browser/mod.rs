@@ -22,14 +22,23 @@ pub mod rest;
 pub mod state;
 pub mod viewport;
 
+/// Which protocol to use when opening a remote browser.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BrowserBackend {
+    /// A session's headless Chrome with a live JPEG stream.
+    Chrome,
+    /// An individually allocated tab with the remote browser v1 protocol.
+    HostedTab,
+}
+
 #[cfg(test)]
 #[allow(clippy::redundant_pub_crate, reason = "shared by sibling test modules")]
 mod test_support;
 
 pub use attach::{
-    AttachConfig, AttachFailure, AttachInput, AttachOptions, AttachOutput, ClosedReason,
-    ConnectionState, DropReason, InputKind, Notice, RemoteBrowserAttach, TimerKind, TimerToken,
-    ViewportRequest,
+    AttachConfig, AttachFailure, AttachInput, AttachOptions, AttachOutput, ChromePage, ChromeState,
+    ChromeTabAction, ClosedReason, ConnectionState, DropReason, InputKind, Notice,
+    RemoteBrowserAttach, TimerKind, TimerToken, ViewportRequest,
 };
 pub use codec::{
     AccessUnitAssembler, AvccUnit, CodecError, NalSplitter, ParameterSets, QueuePush, VideoDrop,

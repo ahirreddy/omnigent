@@ -18,13 +18,16 @@
   /// pressing the chrome's buttons.
   @MainActor
   struct TouchChrome {
-    let hosted = HostedStore()
+    let hosted: HostedStore
     let presses = ChromePresses()
     let screen: InProcessWindow
 
     init(
       _ snapshot: RemoteBrowserSnapshot = Self.page(), tablet: Bool = false
     ) async throws {
+      hosted =
+        snapshot.chrome == nil
+        ? HostedStore() : HostedStore(mode: .fitWindow, tabID: RemoteBrowserTabs.chromeTabID)
       let presses = presses
       let overview = UIButton(primaryAction: UIAction(title: "Tabs") { _ in presses.tabs += 1 })
       overview.accessibilityIdentifier = "test.tabs"
@@ -80,6 +83,23 @@
   @MainActor
   @Suite("Remote tab chrome on iPhone", .serialized)
   struct RemotePhoneChromeTests {
+    @Test(
+      "Session Chrome offers keyboard input without a remote focus event", arguments: [false, true])
+    func chromeKeyboard(tablet: Bool) async throws {
+      var state = TouchChrome.page()
+      state.chrome = ChromeBrowserState(tabControls: true, selected: nil, pages: [])
+      let chrome = try await TouchChrome(state, tablet: tablet)
+      defer { chrome.finish() }
+      let surface = try #require(
+        chrome.screen.element("remote-browser.surface") as? RemoteBrowserView)
+      #expect(!chrome.screen.shows("remote-browser.handBack"))
+      try await chrome.screen.activate("remote-browser.keyboardToggle")
+      #expect(surface.keyboardProxy.isFirstResponder)
+      surface.keyboardProxy.insertText("Example")
+      #expect(chrome.hosted.connector.driver.ime.last?.text == "Example")
+      #expect(surface.keyboardProxy.inputAccessoryView != nil)
+    }
+
     @Test("the phone has an address pill on top and a toolbar at the bottom")
     func bars() async throws {
       let chrome = try await TouchChrome()

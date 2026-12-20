@@ -17,7 +17,7 @@ public struct NewSessionPage {
   @NativeValue private var draft: String
   fileprivate let composer: ComposerViewState
   fileprivate let actions: ComposerActions
-  fileprivate let heading: String
+  fileprivate let heading: String?
   fileprivate let subtitle: String?
   fileprivate let importSessions: (@MainActor () -> Void)?
   fileprivate let showsContextDetails: Bool
@@ -31,18 +31,18 @@ public struct NewSessionPage {
   ///   - draft: The first message.
   ///   - composer: The composer (purpose `.start`), with its tray, hosts and modes.
   ///   - actions: Composer actions; `send` starts the session.
-  ///   - heading: The heading; servers and projects can replace it.
+  ///   - heading: A server or project's heading. An empty string hides the text.
   ///   - subtitle: A line under the heading, such as the session a nested agent joins.
   ///   - importSessions: "Import your recent sessions", shown when the list is empty.
   ///   - showsContextDetails: Open the execution-context details (playground captures).
-  ///   - options: The folder, worktree and repository chips under the composer.
+  ///   - options: The folder, worktree and repository choices.
   ///   - optionActions: Their actions.
   ///   - isFloating: Only the composer and its chips, floated over another page (a project's
   ///     board), without the heading.
   ///   - workflow: A saved workflow's run or planning chat: its review choice and Cancel.
   public init(
     draft: NativeValue<String>, composer: ComposerViewState, actions: ComposerActions,
-    heading: String = Self.defaultHeading, subtitle: String? = nil,
+    heading: String? = nil, subtitle: String? = nil,
     importSessions: (@MainActor () -> Void)? = nil, showsContextDetails: Bool = false,
     options: NewSessionOptions? = nil, optionActions: NewSessionOptionActions = .init(),
     isFloating: Bool = false, workflow: NewSessionWorkflowControls? = nil
@@ -66,6 +66,15 @@ public struct NewSessionPage {
   /// The web's new-session heading, when the server's branding sets none.
   public static let defaultHeading = "What should we build?"
 
+  static func greeting(hour: Int) -> String {
+    let period = hour < 12 ? "morning" : (hour < 17 ? "afternoon" : "evening")
+    return "Good \(period). \(defaultHeading)"
+  }
+
+  fileprivate func usesStartCard(in context: NativeViewContext) -> Bool {
+    !isFloating && context.composerLayoutStyle == .card && !context.composerFillsWindow
+  }
+
   /// Creates the session setup controls and draft editor.
   public func makeView(in context: NativeViewContext) -> NativeView { StartPage(self, in: context) }
 
@@ -77,8 +86,10 @@ public struct NewSessionPage {
   fileprivate func editor(in context: NativeViewContext) -> ComposerView {
     var state = composer
     if context.composerFillsWindow { state.submitWithCommandReturn = true }
-    return ComposerView(
+    var editor = ComposerView(
       draft: $draft, state: state, actions: actions, showsContextDetails: showsContextDetails)
+    editor.isStartCard = usesStartCard(in: context)
+    return editor
   }
 
   static func gaze(at location: CGPoint, in size: CGSize) -> CGSize {
@@ -96,10 +107,12 @@ private final class StartPage: NativeSlot {
   private let optionColumn: ContentColumn
   private let editor = NativeStack(.vertical, spacing: Theme.Spacing.small)
   private var layout: Layout?
+  private var home: ContentColumn?
 
   private struct Layout: Equatable {
     let floating: Bool
     let pinned: Bool
+    let startCard: Bool
     let poweredBy: Bool
     let imports: Bool
   }
@@ -109,8 +122,6 @@ private final class StartPage: NativeSlot {
     column = ContentColumn(composer, maximum: NewSessionPage.composerWidth)
     optionColumn = ContentColumn(options, maximum: Theme.transcriptWidth)
     super.init(frame: .zero)
-    editor.append(column)
-    editor.append(optionColumn)
     refresh(model, in: context, initial: true)
   }
 
@@ -119,7 +130,8 @@ private final class StartPage: NativeSlot {
 
   private func refreshOptions(_ model: NewSessionPage, in context: NativeViewContext) {
     if let value = model.options {
-      let bar = NewSessionOptionsBar(options: value, actions: model.optionActions)
+      let bar = NewSessionOptionsBar(
+        options: value, actions: model.optionActions, integrated: model.usesStartCard(in: context))
       if let view = options.content {
         bar.update(view, in: context)
       } else {
@@ -135,30 +147,47 @@ private final class StartPage: NativeSlot {
     let pinned =
       (context.layoutWidth == .compact || context.hasDeviceHinge)
       && context.composerLayoutStyle == .touch
-    let fullWidth = pinned || context.hasDeviceHinge
+    let startCard = model.usesStartCard(in: context)
+    let fullWidth = startCard || pinned || context.hasDeviceHinge
     column.maximum = fullWidth ? .greatestFiniteMagnitude : NewSessionPage.composerWidth
     optionColumn.maximum = fullWidth ? .greatestFiniteMagnitude : Theme.transcriptWidth
+    let gutter = context.hasDeviceHinge ? Theme.Spacing.small : Theme.Spacing.extraLarge
     optionColumn.insets = ContentInsets(
-      horizontal: context.hasDeviceHinge ? Theme.Spacing.small : Theme.Spacing.extraLarge,
-      vertical: 0)
+      horizontal: startCard ? Theme.Spacing.medium : gutter, vertical: 0)
     if !initial { model.editor(in: context).update(composer, in: context) }
     refreshOptions(model, in: context)
     let next = Layout(
-      floating: model.isFloating, pinned: pinned, poweredBy: context.appBranding?.poweredBy == true,
+      floating: model.isFloating, pinned: pinned, startCard: startCard,
+      poweredBy: context.appBranding?.poweredBy == true,
       imports: model.importSessions != nil)
     if !model.isFloating { hero.show(model, in: context) }
     guard next != layout else { return }
+    if layout?.startCard != startCard {
+      editor.spacing = startCard ? 0 : Theme.Spacing.small
+      editor.setViews(startCard ? [optionColumn, column] : [column, optionColumn])
+    }
+    home = nil
     layout = next
     identify(model.isFloating ? "new-session-floating" : "new-session-page")
     if model.isFloating {
       content = editor
       return
     }
+    buildPage(model, layout: next, in: context)
+  }
+
+  private func buildPage(
+    _ model: NewSessionPage, layout next: Layout, in context: NativeViewContext
+  ) {
+    let pinned = next.pinned
+    let startCard = next.startCard
     let page = NativeStack(.vertical)
     page.backdrop = ThemeBackdrop(.canvas, in: context)
     let center = NativeStack(
-      .vertical, spacing: Theme.Spacing.extraLarge,
-      insets: .init(horizontal: 0, vertical: pinned ? Theme.Spacing.large : Theme.Spacing.section),
+      .vertical, spacing: startCard ? 32 : Theme.Spacing.extraLarge,
+      insets: startCard
+        ? .zero
+        : .init(horizontal: 0, vertical: pinned ? Theme.Spacing.large : Theme.Spacing.section),
       alignment: .center)
     center.append(hero)
     if !pinned { center.append(editor) }
@@ -170,13 +199,24 @@ private final class StartPage: NativeSlot {
         ).named("new-session-import"))
     }
     if next.poweredBy && !pinned { center.append(PoweredByFooter().makeView(in: context)) }
-    let scroll = NativeScrollPane(content: center, centersShortContent: true)
+    if startCard { home = ContentColumn(center, maximum: 768) }
+    let scroll = NativeScrollPane(content: home ?? center, centersShortContent: !startCard)
     #if os(iOS)
       scroll.scrollView.keyboardDismissMode = .interactive
     #endif
     page.append(scroll, share: 1)
     if pinned { page.append(editor) }
     content = page
+  }
+
+  override func arrange(in rect: CGRect) {
+    if let home {
+      let narrow = rect.width < 680
+      let margin: CGFloat = narrow ? 20 : 40
+      let top = narrow ? 40 : min(104, max(48, floor(rect.height * 0.1)))
+      home.insets = .init(top: top, leading: margin, bottom: 40, trailing: margin)
+    }
+    super.arrange(in: rect)
   }
 }
 
@@ -187,6 +227,7 @@ private final class StarterHeading: NativeSlot {
 
   private struct Header: Equatable {
     let heading: String
+    let startCard: Bool
     let subtitle: String?
     let branding: AppBranding?
     let compact: Bool
@@ -197,40 +238,41 @@ private final class StarterHeading: NativeSlot {
 
   func show(_ model: NewSessionPage, in context: NativeViewContext) {
     self.context = context
+    let startCard = model.usesStartCard(in: context)
+    let heading =
+      model.heading
+      ?? (startCard
+        ? NewSessionPage.greeting(hour: Calendar.current.component(.hour, from: Date()))
+        : NewSessionPage.defaultHeading)
     let next = Header(
-      heading: model.heading, subtitle: model.subtitle, branding: context.appBranding,
+      heading: heading, startCard: startCard, subtitle: model.subtitle,
+      branding: context.appBranding,
       compact: context.layoutWidth == .compact, active: context.isActiveTabPane,
       pointSize: context.font(.body).pointSize, dark: context.isDark)
     guard key != next || model.workflow != nil else { return }
     key = next
     let view = NativeStack(
-      .vertical, spacing: Theme.Spacing.large,
+      .vertical, spacing: startCard ? Theme.Spacing.extraLarge : Theme.Spacing.large,
       insets: .init(horizontal: Theme.Spacing.extraLarge, vertical: 0),
       alignment: .center)
-    let mark: NativeView
-    if let branding = next.branding, let image = branding.logoImage {
-      #if os(macOS)
-        let logo = NSImageView()
-        logo.imageScaling = .scaleProportionallyUpOrDown
-      #else
-        let logo = UIImageView()
-        logo.contentMode = .scaleAspectFit
-      #endif
-      logo.image = image
-      logo.describeContent(branding.name)
-      mark = logo.named("new-session-logo")
-      mascot = nil
-    } else {
-      mark = OttoView().makeView(in: context)
-      mascot = mark
-    }
+    let mark = logo(next.branding)
     mark.fade(next.active ? 1 : 0)
-    view.append(SizedContent(mark, width: Theme.Control.mascot, height: Theme.Control.mascot))
-    if !model.heading.isEmpty {
-      let heading = contentLabel(
-        model.heading, font: context.font(next.compact ? .title2 : .largeTitle, weight: .medium))
+    let markSize: CGFloat = startCard ? 48 : Theme.Control.mascot
+    view.append(SizedContent(mark, width: markSize, height: markSize))
+    if !next.heading.isEmpty {
+      let font =
+        startCard
+        ? NativeFont.systemFont(ofSize: next.pointSize * (next.compact ? 1.65 : 2))
+        : context.font(next.compact ? .title2 : .largeTitle, weight: .medium)
+      let heading = contentLabel(next.heading, font: font)
       center(heading)
       #if os(macOS)
+        if startCard {
+          let text = NSMutableAttributedString(attributedString: heading.attributedStringValue)
+          text.addAttribute(
+            .kern, value: -0.03 * font.pointSize, range: NSRange(location: 0, length: text.length))
+          heading.attributedStringValue = text
+        }
         heading.setAccessibilityRole(.init(rawValue: "AXHeading"))
       #else
         heading.accessibilityTraits.insert(.header)
@@ -244,6 +286,25 @@ private final class StarterHeading: NativeSlot {
     }
     if let workflow = model.workflow { view.append(workflow.makeView(in: context)) }
     content = view
+  }
+
+  private func logo(_ branding: AppBranding?) -> NativeView {
+    if let branding, let image = branding.logoImage {
+      #if os(macOS)
+        let logo = NSImageView()
+        logo.imageScaling = .scaleProportionallyUpOrDown
+      #else
+        let logo = UIImageView()
+        logo.contentMode = .scaleAspectFit
+      #endif
+      logo.image = image
+      logo.describeContent(branding.name)
+      mascot = nil
+      return logo.named("new-session-logo")
+    }
+    let mascot = OttoView().makeView(in: context)
+    self.mascot = mascot
+    return mascot
   }
 
   private func center(_ label: ContentLabel) {

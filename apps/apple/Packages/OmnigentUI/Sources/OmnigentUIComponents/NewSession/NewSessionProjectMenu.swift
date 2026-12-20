@@ -18,7 +18,8 @@ struct NewSessionProjectMenu {
 
   func makeView(in context: NativeViewContext) -> NativeView {
     let menu = contentMenu(
-      project ?? "No project", symbol: "rectangle.stack", iconOnly: false, in: context
+      project ?? "No project", symbol: "rectangle.stack", iconOnly: false, sectionTitle: "Projects",
+      in: context
     ) {
       var items: [TabMenuEntry] = [.action(.init(title: "No Project") { select(nil) })]
       if !projects.isEmpty { items.append(.divider) }

@@ -27,7 +27,10 @@ final class IOSRootView: OmnigentCommandController {
   private var start: Task<Void, Never>?
   private weak var mountedServer: UIView?
   private var hinge = HingePosture.unavailable
-  private var extendsEdges = false
+  private var hostConstraints: [NSLayoutConstraint] = []
+  private var extendsEdges = false {
+    didSet { if oldValue != extendsEdges { pinHost() } }
+  }
   private var isConnected = false
   private var alertTints: [UIColor] = []
   private lazy var supervision = PhoneSupervisionScene(
@@ -50,8 +53,9 @@ final class IOSRootView: OmnigentCommandController {
   override func viewDidLoad() {
     super.viewDidLoad()
     view.backgroundColor = .systemBackground
-    view.keyboardLayoutGuide.usesBottomSafeArea = false
+    host.translatesAutoresizingMaskIntoConstraints = false
     view.addSubview(host)
+    pinHost()
     commandContext = { [weak self] in self?.commands ?? self?.fallback }
     host.trackHingePosture { [weak self] posture in
       self?.hinge = posture
@@ -88,16 +92,6 @@ final class IOSRootView: OmnigentCommandController {
     start = Task { [workspace] in
       if !Task.isCancelled { await workspace.start() }
     }
-  }
-
-  override func viewDidLayoutSubviews() {
-    super.viewDidLayoutSubviews()
-    var frame = extendsEdges ? view.bounds : view.safeAreaLayoutGuide.layoutFrame
-    let keyboard = view.keyboardLayoutGuide.layoutFrame
-    if keyboard.minY > frame.minY {
-      frame.size.height = min(frame.maxY, keyboard.minY) - frame.minY
-    }
-    host.place(in: frame)
   }
 
   @objc private func refresh() {
@@ -153,9 +147,14 @@ final class IOSRootView: OmnigentCommandController {
       show(reconnect)
     } else if let pair = workspace.pairing, workspace.confirmedPairing?.id != pair.id {
       show(LoadingCaptionView(title: "Opening Mac workspace…"))
-    } else if let pair = workspace.pairing, let paired = workspace.pairedSession, !paired.isSignedIn
-    {
-      show(pairedStatus(paired, pairing: pair, in: context))
+    } else if let paired = workspace.pairedSession, !paired.isSignedIn {
+      let status =
+        host.content as? MacWorkspaceStatus
+        ?? MacWorkspaceStatus(
+          in: context, retry: { [weak workspace] in workspace?.retryPairing() },
+          disconnect: { [weak workspace] in workspace?.disconnectPairing() })
+      status.update(paired.signIn.state.phase, in: context)
+      show(status)
     } else if let session,
       !(workspace.restoringServer != nil && session.signIn.state.phase == .disconnected)
     {
@@ -199,29 +198,6 @@ final class IOSRootView: OmnigentCommandController {
     body.append(contentLabel(message, font: context.font(.body), color: .secondaryText))
     body.appendSpace()
     return body
-  }
-
-  private func pairedStatus(
-    _ session: ServerSession, pairing: ConfirmedPhonePairing,
-    in context: NativeViewContext
-  ) -> UIView {
-    let problem: String? =
-      switch session.signIn.state.phase {
-      case .failed(_, let error): error.message
-      case .signInRequired: "Sign in on your Mac and start sharing the workspace again."
-      default: session.signIn.flowError?.message
-      }
-    guard let problem else { return LoadingCaptionView(title: "Opening Mac workspace…") }
-    let message = notice("Mac workspace unavailable", message: problem, in: context)
-    let actions = NativeStack(.horizontal, spacing: 16, alignment: .center)
-    actions.appendSpace()
-    actions.append(
-      ContentAction("Retry", in: context) {
-        session.signIn.connect(pairing.link.serverURL.absoluteString)
-      })
-    actions.append(ContentAction("Disconnect", in: context, action: workspace.disconnectPairing))
-    actions.appendSpace()
-    return NativeStack(spacing: 12, insets: .init(16), views: [message, actions])
   }
 
   func transition(to phase: SceneReturn.Phase) {
@@ -275,7 +251,94 @@ final class IOSRootView: OmnigentCommandController {
 
 }
 
+/// Keep both controls mounted when the Mac handshake gives way to the workspace request.
+final class MacWorkspaceStatus: NativeSlot {
+  private let spinner = UIActivityIndicatorView(style: .medium)
+  private let title = UILabel()
+  private let detail = UILabel()
+  private let retry: ContentAction
+  private let disconnect: ContentAction
+
+  init(
+    in context: NativeViewContext, retry: @escaping @MainActor () -> Void,
+    disconnect: @escaping @MainActor () -> Void
+  ) {
+    self.retry = ContentAction("Retry", in: context, action: retry)
+    self.disconnect = ContentAction("Disconnect", in: context, action: disconnect)
+    super.init(frame: .zero)
+    for label in [title, detail] {
+      label.numberOfLines = 0
+      label.textAlignment = .center
+    }
+    title.accessibilityTraits = .header
+    detail.textColor = .secondaryLabel
+    self.retry.identify("paired-workspace-retry")
+    self.disconnect.identify("paired-workspace-disconnect")
+    var style = UIButton.Configuration.filled()
+    style.title = "Retry"
+    style.image = UIImage(systemName: "arrow.clockwise")
+    style.imagePadding = 6
+    style.cornerStyle = .capsule
+    self.retry.configuration = style
+    let column = NativeStack(spacing: 12, insets: .init(24), alignment: .center)
+    column.append(spinner)
+    column.append(title)
+    column.append(detail)
+    for button in [self.retry, self.disconnect] {
+      column.append(SizedContent(button, width: 200, height: 48))
+    }
+    content = NativeScrollPane(content: column, centersShortContent: true)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  func update(_ phase: SignInPhase, in context: NativeViewContext) {
+    let problem: String?
+    switch phase {
+    case .failed(_, let error): problem = error.message
+    case .signInRequired: problem = "Sign in on your Mac and start sharing the workspace again."
+    default: problem = nil
+    }
+    title.font = context.font(.headline)
+    detail.font = context.font(.body)
+    retry.tintColor = context.controlAccent
+    disconnect.tintColor = context.controlAccent
+    if let problem {
+      spinner.stopAnimating()
+      title.text = "Mac workspace unavailable"
+      detail.text = problem
+    } else {
+      spinner.startAnimating()
+      if case .connecting = phase {
+        title.text = "Opening Mac workspace…"
+        detail.text = "Your Mac responded. Checking its workspace connection."
+      } else {
+        title.text = "Connecting to your Mac…"
+        detail.text = "Keep your Mac nearby with Wi-Fi and sharing on."
+      }
+    }
+    content?.requestLayout()
+  }
+}
+
 extension IOSRootView {
+  // The workspace handles its own keyboard. Sign-in and pairing need the unobscured area.
+  private func pinHost() {
+    let safe = view.safeAreaLayoutGuide
+    NSLayoutConstraint.deactivate(hostConstraints)
+    hostConstraints = [
+      host.leadingAnchor.constraint(
+        equalTo: extendsEdges ? view.leadingAnchor : safe.leadingAnchor),
+      host.trailingAnchor.constraint(
+        equalTo: extendsEdges ? view.trailingAnchor : safe.trailingAnchor),
+      host.topAnchor.constraint(equalTo: extendsEdges ? view.topAnchor : safe.topAnchor),
+      host.bottomAnchor.constraint(
+        equalTo: extendsEdges ? view.bottomAnchor : view.keyboardLayoutGuide.topAnchor),
+    ]
+    NSLayoutConstraint.activate(hostConstraints)
+  }
+
   /// Give UIKit alerts the control tint while preserving the window’s default keyboard focus ring.
   private func updateAlertTint(_ context: NativeViewContext) {
     let tints = [InterfaceScheme.light, .dark].map { scheme in

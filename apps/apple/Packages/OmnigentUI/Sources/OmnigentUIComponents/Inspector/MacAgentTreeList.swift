@@ -60,7 +60,7 @@
       }
       let visible = table.rows(in: table.visibleRect)
       guard visible.location != NSNotFound else { return }
-      for row in visible.location..<NSMaxRange(visible) {
+      for row in (visible.location..<NSMaxRange(visible)).clamped(to: rows.indices) {
         if let view = table.view(atColumn: 0, row: row, makeIfNecessary: false) {
           configure(view, row: rows[row])
         }
@@ -90,7 +90,10 @@
 
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
 
-    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat { height(rows[row]) }
+    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+      guard rows.indices.contains(row) else { return tableView.rowHeight }
+      return height(rows[row])
+    }
 
     private func height(_ row: AgentTreeListRow) -> CGFloat {
       if case .agent(let node) = row { return node.preview == nil ? 30 : 46 }
@@ -110,6 +113,7 @@
     }
 
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
+      guard rows.indices.contains(row) else { return false }
       if case .agent = rows[row] { return true }
       return false
     }
@@ -128,6 +132,7 @@
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int)
       -> NSView?
     {
+      guard rows.indices.contains(row) else { return nil }
       let item = rows[row]
       let identifier = NSUserInterfaceItemIdentifier(item.message == nil ? "agent" : "notice")
       let view: NSView

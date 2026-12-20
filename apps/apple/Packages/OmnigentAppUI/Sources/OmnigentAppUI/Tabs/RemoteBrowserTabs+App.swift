@@ -13,9 +13,8 @@ import os
 #endif
 
 /// Which remote browser connector this build uses, and whether the new-tab menus offer remote
-/// tabs. The server offers them (`/v1/info.remote_browser`, on with its `agent_browser_devtools`
-/// feature); a session's runner installs the browser on first use. Two user defaults (also launch
-/// arguments such as `-OmnigentRemoteBrowser YES`) remain for development:
+/// tabs. The server advertises a session Chrome stream or per-tab host in `/v1/info`.
+/// Two user defaults (also launch arguments such as `-OmnigentRemoteBrowser YES`) remain for development:
 /// - `OmnigentRemoteBrowser`: offer remote tabs whatever the server says.
 /// - `OmnigentRemoteBrowserFixture`: the in-process fixture host that plays recorded video, for
 ///   development, screenshots and UI tests.
@@ -28,14 +27,18 @@ public enum RemoteBrowserAvailability {
   /// The connector for a connection: the fixture host when its default is on, else the core's.
   /// - Parameters:
   ///   - core: The connection's core.
+  ///   - sandbox: Private viewer access through the paired or local Mac.
   ///   - defaults: Where the switches are read.
   /// - Returns: The connector, or `nil` without a core.
-  public static func connector(core: ClientCore?, defaults: UserDefaults = .standard)
+  public static func connector(
+    core: ClientCore?, sandbox: (any SandboxChromeTransport)? = nil,
+    defaults: UserDefaults = .standard
+  )
     -> (any RemoteBrowserConnecting)?
   {
     if defaults.bool(forKey: fixtureDefault) { return FixtureRemoteBrowser.shared }
     guard let core else { return nil }
-    return CoreRemoteBrowserConnector(core: core)
+    return CoreRemoteBrowserConnector(core: core, sandbox: sandbox)
   }
 
   /// Whether a development default offers remote tabs without asking the server.
@@ -54,7 +57,9 @@ extension ServerSession {
   /// - Parameter sessionID: The session, or `nil` for none.
   func loadRemoteBrowserProfiles(_ sessionID: String?) async {
     _ = await refreshRemoteBrowserOffer()
-    guard !Task.isCancelled, let sessionID, remoteBrowserLaunchIssue == nil else { return }
+    guard !Task.isCancelled, let sessionID, remoteBrowsers?.backend == .hostedTab,
+      remoteBrowserLaunchIssue == nil
+    else { return }
     await remoteBrowsers?.loadProfiles(sessionID: sessionID)
   }
 
@@ -65,13 +70,26 @@ extension ServerSession {
     guard let core = connection.core, let server = connection.connectedServer else {
       return .unknown
     }
+    let generation = connection.signedInGeneration
     do {
-      let offered = try await core.remoteBrowsersOffered()
-      guard !Task.isCancelled, connection.connectedServer == server else { return .unknown }
+      let backend = try await core.remoteBrowserBackend()
+      guard !Task.isCancelled, connection.connectedServer == server,
+        connection.signedInGeneration == generation
+      else { return .unknown }
+      let hosts: Set<String>
+      if backend == nil, let sandboxChromeProvider {
+        hosts = Set(try await core.sandboxChromeHostIds(provider: sandboxChromeProvider))
+      } else {
+        hosts = []
+      }
+      guard !Task.isCancelled, connection.connectedServer == server,
+        connection.signedInGeneration == generation
+      else { return .unknown }
+      sandboxChromeHosts = hosts
       remoteBrowserOfferAccount = server.accountId
-      remoteBrowsers.offered = offered
-      remoteBrowserUnavailable = !offered
-      return offered ? .available : .disabled
+      remoteBrowsers.backend = backend
+      remoteBrowserUnavailable = backend == nil
+      return backend == nil && hosts.isEmpty ? .disabled : .available
     } catch {
       Logger(subsystem: "ai.omnigent.remote-browser", category: "tabs")
         .error(
@@ -89,8 +107,46 @@ extension ServerSession {
     {
       return .unconfirmed
     }
-    if remoteBrowsers.offered { return nil }
+    if remoteBrowsers.offered || (sandboxChromeProvider != nil && !sandboxChromeHosts.isEmpty) {
+      return nil
+    }
     return remoteBrowserUnavailable ? .serverDisabled : .unconfirmed
+  }
+
+  /// Prefer the workspace protocol. A direct sandbox session has its own local tab identity.
+  func chromeTabID(in sessionID: String) -> String? {
+    if remoteBrowsers?.backend == .chrome { return RemoteBrowserTabs.chromeTabID }
+    guard remoteBrowsers?.backend == nil, sandboxChromeProvider != nil,
+      remoteBrowserOfferAccount == connection.connectedServer?.accountId,
+      let target = remoteBrowserTarget(in: sessionID, chrome: true), target.mode == .control,
+      let hostID = target.hostID, sandboxChromeHosts.contains(hostID)
+    else { return nil }
+    return RemoteBrowserTabs.sandboxTabID
+  }
+
+  func remoteBrowserLaunchIssue(in sessionID: String) -> RemoteBrowserLaunchIssue? {
+    if let issue = remoteBrowserLaunchIssue { return issue }
+    if remoteBrowsers?.backend == nil && chromeTabID(in: sessionID) == nil {
+      return .sandboxUnavailable
+    }
+    return nil
+  }
+
+  /// A restored Chrome tab may be visible before its conversation has opened.
+  func remoteBrowserTarget(in sessionID: String, chrome: Bool) -> (
+    mode: RemoteBrowserMode, hostID: String?
+  )? {
+    if let header = connection.openConversation(sessionID)?.header {
+      let hostID =
+        header.settings?.hostId
+        ?? connection.sessionList.sessionWithoutActivity(sessionID)?.configuration?.hostId
+      return (remoteBrowserMode(permissionLevel: header.permissionLevel), hostID)
+    }
+    guard chrome else { return nil }
+    let summary = connection.sessionList.sessionWithoutActivity(sessionID)
+    return (
+      remoteBrowserMode(permissionLevel: summary?.permissionLevel), summary?.configuration?.hostId
+    )
   }
 }
 
@@ -134,6 +190,23 @@ struct RemoteBrowserTabContainer: PageAdapter {
         local.view = view
         page.show(view)
       }
+    } else if RemoteBrowserTabs.isChromeTab(tabID),
+      session.remoteBrowserTarget(in: sessionID, chrome: true)?.mode == .view
+    {
+      page.unavailable(
+        "Chrome Unavailable", symbol: TabKind.remoteBrowser.systemImage,
+        message: "Only the session owner can open Chrome.")
+    } else if tabID == RemoteBrowserTabs.chromeTabID, session.remoteBrowsers?.backend == .hostedTab
+    {
+      page.unavailable(
+        "Chrome Unavailable", symbol: TabKind.remoteBrowser.systemImage,
+        message: "This server no longer offers session Chrome. Open a new Remote Browser tab.")
+    } else if tabID == RemoteBrowserTabs.sandboxTabID, session.remoteBrowserOfferAccount != nil {
+      page.unavailable(
+        "Sandbox Chrome Unavailable", symbol: TabKind.remoteBrowser.systemImage,
+        message:
+          "Check that your sandbox is running and its CLI is installed on the Mac, then reopen Remote Chrome."
+      )
     } else if session.remoteBrowserUnavailable {
       page.unavailable(
         "Remote Browser Unavailable", symbol: TabKind.remoteBrowser.systemImage,
@@ -152,13 +225,13 @@ struct RemoteBrowserTabContainer: PageAdapter {
       local.store = existing
       return
     }
-    guard remote.offered,
-      let header = session.connection.openConversation(sessionID)?.header
+    let chrome = RemoteBrowserTabs.isChromeTab(tabID)
+    guard chrome ? session.chromeTabID(in: sessionID) == tabID : remote.offered,
+      let target = session.remoteBrowserTarget(in: sessionID, chrome: chrome),
+      !chrome || target.mode == .control
     else { return }
     let store = remote.store(sessionID: sessionID, tabID: tabID, record: Self.record(tab))
-    remote.attach(
-      store, mode: remoteBrowserMode(permissionLevel: header.permissionLevel),
-      hostID: header.settings?.hostId)
+    remote.attach(store, mode: target.mode, hostID: target.hostID)
     local.store = store
   }
 
@@ -210,108 +283,5 @@ struct RemoteTabContent: NativeControlConfiguration {
     navigation.reopen = reopen
     navigation.showSessions = showSessions
     if let button = navigation.tabs { switcher.update(button, in: context.environment) }
-  }
-}
-
-extension WindowTabs {
-  /// A direct launch may add a tab; a UI action requires its original page.
-  func openRemoteBrowser(
-    in sessionID: String, profile: String, url: String? = nil, replacing requestedID: String?,
-    requiring content: AppTabContent? = nil,
-    encode: (RemoteBrowserTabRecord) throws -> Data = { try $0.encoded() }
-  ) async {
-    guard let remote = session.remoteBrowsers else { return }
-    let group = groups.group(sessionID)
-    let original = requestedID.flatMap(group.tab)
-    if let content, original?.content != content { return }
-    let id = original?.id
-    let launch = UUID()
-    guard group.beginRemoteBrowserLaunch(launch, for: id) else { return }
-    defer { group.finishRemoteBrowserLaunch(id, matching: launch) }
-    func report(_ message: String) {
-      reportRemoteBrowserError(message, in: group, pageID: content == .newTab ? id : nil)
-    }
-    let server = session.connection.connectedServer
-    if content == .newTab, let issue = session.remoteBrowserLaunchIssue {
-      let error = await remoteBrowserAvailabilityError(issue)
-      guard session.connection.connectedServer == server,
-        group.ownsRemoteBrowserLaunch(launch, replacing: original)
-      else { return }
-      if let error {
-        report(error)
-        return
-      }
-    }
-    let opened = await remote.open(sessionID: sessionID, url: url, profile: profile)
-    let canShow =
-      session.connection.connectedServer == server
-      && group.ownsRemoteBrowserLaunch(launch, replacing: original)
-    guard let opened else {
-      if canShow { report(remote.lastError ?? "The remote browser tab could not be created.") }
-      return
-    }
-    if canShow {
-      do {
-        let state = try encode(opened.record)
-        let content = AppTabContent.remoteBrowser(sessionID: sessionID, tabID: opened.tab.id)
-        group.open(content, replacing: id, browserState: state)
-        return
-      } catch {
-        report("The remote browser tab could not be saved: \(error)")
-      }
-    }
-    await discardRemoteBrowser(sessionID: sessionID, tabID: opened.tab.id)
-  }
-
-  private func reportRemoteBrowserError(_ message: String, in group: TabStore, pageID: String?) {
-    if let pageID {
-      group.remoteBrowserLaunchErrors[pageID] = message
-    } else {
-      fail(message)
-    }
-  }
-
-  private func remoteBrowserAvailabilityError(_ issue: RemoteBrowserLaunchIssue) async -> String? {
-    guard issue == .unconfirmed || issue == .serverDisabled else { return issue.detail }
-    switch await session.refreshRemoteBrowserOffer() {
-    case .available: return nil
-    case .disabled: return RemoteBrowserLaunchIssue.serverDisabled.detail
-    case .unknown: return "Couldn’t check remote browser availability. Try Remote Browser again."
-    }
-  }
-
-  private func discardRemoteBrowser(sessionID: String, tabID: String) async {
-    do {
-      try await session.remoteBrowsers?.close(sessionID: sessionID, tabID: tabID)
-    } catch {
-      fail("The unused remote browser tab could not be closed: \(error)")
-    }
-  }
-}
-
-extension TabStore {
-  func beginRemoteBrowserLaunch(_ launch: UUID, for id: String?) -> Bool {
-    guard let id else { return true }
-    guard openingRemoteBrowsers[id] == nil else { return false }
-    clearRemoteBrowserLaunchError(id)
-    openingRemoteBrowsers[id] = launch
-    return true
-  }
-
-  func ownsRemoteBrowserLaunch(_ launch: UUID, replacing original: AppTab?) -> Bool {
-    guard let original else { return true }
-    return openingRemoteBrowsers[original.id] == launch
-      && tab(original.id)?.content == original.content
-  }
-
-  func finishRemoteBrowserLaunch(_ id: String?, matching launch: UUID? = nil) {
-    guard let id, let current = openingRemoteBrowsers[id], launch == nil || launch == current else {
-      return
-    }
-    openingRemoteBrowsers.removeValue(forKey: id)
-  }
-
-  func clearRemoteBrowserLaunchError(_ id: String) {
-    if remoteBrowserLaunchErrors[id] != nil { remoteBrowserLaunchErrors.removeValue(forKey: id) }
   }
 }

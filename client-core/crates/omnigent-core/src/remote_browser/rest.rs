@@ -363,6 +363,31 @@ impl BrowserEndpoint {
         json_request("GET", self.url(&["browser_profiles"]), None)
     }
 
+    /// The session's Chrome stream. Its pages are multiplexed over one WebSocket.
+    ///
+    /// # Errors
+    ///
+    /// [`RemoteBrowserError::InvalidIdentifier`] for a malformed slice key.
+    pub fn chrome_attach_request(
+        &self,
+        options: &AttachOptions,
+    ) -> Result<HttpRequest, RemoteBrowserError> {
+        let mut url = websocket_url(self.url(&["chrome_browser", "attach"]))?;
+        if options.mode == AttachMode::View {
+            url.query_pairs_mut().append_pair("read_only", "true");
+        }
+        if let Some(key) = &options.slice_key {
+            identifier(key)?;
+            url.query_pairs_mut().append_pair("omnigent_slice_key", key);
+        }
+        Ok(HttpRequest {
+            method: "GET".to_owned(),
+            url: url.into(),
+            headers: Vec::new(),
+            body: None,
+        })
+    }
+
     /// The attach upgrade: `ws(s)://…/resources/browsers/{tab_id}/attach?mode=…&v=1`.
     ///
     /// # Errors

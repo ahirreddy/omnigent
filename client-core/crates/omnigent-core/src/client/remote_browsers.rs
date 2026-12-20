@@ -7,21 +7,74 @@
 
 use std::collections::BTreeSet;
 
+use serde_json::Value;
+
 use super::json::{as_object, opt_bool};
+use super::sandbox_operations::{SandboxUse, managed_sandbox};
 use super::terminals::Credentialed;
 use super::{ClientCore, SessionError};
 use crate::http::{HttpRequest, HttpResponse, HttpTransport, TransportError};
-use crate::remote_browser::AttachOptions;
 use crate::remote_browser::rest::{
     BrowserEndpoint, BrowserProfile, BrowserTab, DeleteOutcome, MAX_PAGE, RemoteBrowserError,
     create_response, delete_response, list_response, profiles_response,
 };
+use crate::remote_browser::{AttachOptions, BrowserBackend};
 
 pub(super) const fn invalid_request(detail: String) -> RemoteBrowserError {
     RemoteBrowserError::InvalidRequest { detail }
 }
 
 impl<T: HttpTransport> ClientCore<T> {
+    /// Online managed hosts for the Sandbox menu. Attaching rechecks the session and host.
+    ///
+    /// # Errors
+    ///
+    /// The host list could not be read or the account changed.
+    #[allow(
+        clippy::future_not_send,
+        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
+    )]
+    pub async fn sandbox_chrome_host_ids(
+        &self,
+        provider: &str,
+    ) -> Result<Vec<String>, SessionError> {
+        let epoch = {
+            let state = super::lock(&self.state);
+            if !state.routes_by_host() {
+                return Ok(Vec::new());
+            }
+            state.epoch
+        };
+        let hosts = self.hosts().await?;
+        if !self.is_current_epoch(epoch) {
+            return Err(SessionError::NotConnected);
+        }
+        Ok(hosts
+            .into_iter()
+            .filter(|host| host.status == "online" && managed_sandbox(host, provider))
+            .map(|host| host.host_id)
+            .collect())
+    }
+
+    /// Resolve an owned session to its managed host using only the Mac's authenticated connection.
+    ///
+    /// # Errors
+    ///
+    /// The account changed, or the session or host could not be read.
+    #[allow(
+        clippy::future_not_send,
+        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
+    )]
+    pub async fn sandbox_chrome_host(
+        &self,
+        session_id: &str,
+        account_id: &str,
+        provider: &str,
+    ) -> Result<Option<String>, SessionError> {
+        self.owned_sandbox_host(session_id, account_id, provider, SandboxUse::Chrome)
+            .await
+    }
+
     fn browser_request(
         &self,
         session_id: &str,
@@ -152,8 +205,7 @@ impl<T: HttpTransport> ClientCore<T> {
         self.send_browser(prepared, profiles_response).await
     }
 
-    /// Whether the server offers remote browser tabs: `/v1/info.remote_browser`, on while its
-    /// `agent_browser_devtools` feature is. Servers without the field offer none.
+    /// Whether the server offers a remote browser.
     ///
     /// # Errors
     ///
@@ -163,14 +215,49 @@ impl<T: HttpTransport> ClientCore<T> {
         reason = "Send-ness follows the host transport; WASM transports are !Send by design"
     )]
     pub async fn remote_browsers_offered(&self) -> Result<bool, SessionError> {
+        Ok(self.remote_browser_backend().await?.is_some())
+    }
+
+    /// Prefer the session Chrome stream when both protocols are available.
+    ///
+    /// # Errors
+    ///
+    /// The read errors and [`SessionError::MalformedResponse`] for a non-boolean flag.
+    #[allow(
+        clippy::future_not_send,
+        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
+    )]
+    pub async fn remote_browser_backend(&self) -> Result<Option<BrowserBackend>, SessionError> {
         let value = self.server_info(super::requests::InfoReadMode::Share).await;
         self.dispatch();
         let value = value?;
         let malformed = |detail| SessionError::MalformedResponse { detail };
         let object = as_object(&value, "/v1/info").map_err(malformed)?;
+        if let Some(features) = object.get("features").and_then(Value::as_object)
+            && opt_bool(features, "chrome_browser").map_err(malformed)? == Some(true)
+        {
+            return Ok(Some(BrowserBackend::Chrome));
+        }
         Ok(opt_bool(object, "remote_browser")
             .map_err(malformed)?
-            .unwrap_or(false))
+            .unwrap_or(false)
+            .then_some(BrowserBackend::HostedTab))
+    }
+
+    /// Builds an authenticated upgrade for the session's Chrome viewer.
+    ///
+    /// # Errors
+    ///
+    /// [`RemoteBrowserError::NotConnected`], [`RemoteBrowserError::InvalidIdentifier`].
+    pub fn chrome_browser_attach_request(
+        &self,
+        session_id: &str,
+        options: &AttachOptions,
+    ) -> Result<HttpRequest, RemoteBrowserError> {
+        self.browser_request(session_id, |endpoint| {
+            endpoint.chrome_attach_request(options)
+        })
+        .map(|(request, _, _)| request)
     }
 
     /// The attach WebSocket upgrade for `tab_id`, with the connection's current bearer and org
@@ -354,6 +441,23 @@ mod tests {
                 .ends_with("/browsers/btab_1/attach?mode=view&v=1")
         );
         assert!(header(&attach, "Authorization").is_some());
+        let chrome = core
+            .chrome_browser_attach_request(
+                "conv_a",
+                &AttachOptions {
+                    mode: AttachMode::View,
+                    slice_key: Some("host_a".into()),
+                },
+            )
+            .unwrap();
+        assert!(chrome.url.starts_with("wss://"));
+        assert!(chrome.url.ends_with(&format!(
+            "{MOUNT}/v1/sessions/conv_a/resources/chrome_browser/attach?read_only=true&omnigent_slice_key=host_a"
+        )));
+        assert_eq!(
+            header(&chrome, "Authorization"),
+            header(&attach, "Authorization")
+        );
         let tunnel = core
             .browser_devtools_tunnel_request("conv_a", "t1")
             .unwrap();
@@ -382,6 +486,16 @@ mod tests {
                 Reply::json(200, r#"{"remote_browser":true}"#),
                 Reply::json(200, r#"{"single_user":true}"#),
                 Reply::json(200, r#"{"remote_browser":"yes"}"#),
+                Reply::json(200, r#"{"features":{"chrome_browser":true}}"#),
+                Reply::json(
+                    200,
+                    r#"{"remote_browser":true,"features":{"chrome_browser":true}}"#,
+                ),
+                Reply::json(
+                    200,
+                    r#"{"remote_browser":true,"features":{"chrome_browser":false}}"#,
+                ),
+                Reply::json(200, r#"{"features":{"chrome_browser":false}}"#),
             ],
         );
         assert_eq!(block_on(core.remote_browsers_offered()), Ok(true));
@@ -394,5 +508,13 @@ mod tests {
             block_on(core.remote_browsers_offered()),
             Err(SessionError::MalformedResponse { .. })
         ));
+        for backend in [
+            Some(BrowserBackend::Chrome),
+            Some(BrowserBackend::Chrome),
+            Some(BrowserBackend::HostedTab),
+            None,
+        ] {
+            assert_eq!(block_on(core.remote_browser_backend()).unwrap(), backend);
+        }
     }
 }

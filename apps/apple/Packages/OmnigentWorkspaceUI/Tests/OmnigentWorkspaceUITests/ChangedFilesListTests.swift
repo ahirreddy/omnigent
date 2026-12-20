@@ -72,6 +72,14 @@
       let read = try shownString(screen)
       #expect(read.contains("\(list.totals.files) changed"), "read: \(read)")
       let cells = screen.allViews.compactMap { $0 as? MacChangedFileCell }
+      let summary = try #require(screen.allViews.compactMap { $0 as? ChangeSummary }.first)
+      let totals = summary.subviews.compactMap { $0 as? NSTextField }
+      let counts = cells.flatMap(\.subviews).compactMap { $0 as? NSTextField }
+        .filter { $0.stringValue.hasPrefix("+") }
+      for field in totals + counts where !field.isHidden {
+        let cell = try #require(field.cell)
+        #expect(field.bounds.width >= cell.cellSize.width, "Truncated \(field.stringValue)")
+      }
       for file in list.files {
         let cell = try #require(cells.first { $0.file?.path == file.path })
         let labels = cell.subviews.compactMap { ($0 as? NSTextField)?.stringValue }
@@ -247,6 +255,9 @@
       #expect(source.reads == 1)
     }
 
+  }
+
+  extension ChangedFilesListTests {
     @Test("no changes says so; a long list says it's cut")
     func emptyAndCut() async throws {
       let source = ListedSource([:])
@@ -271,9 +282,7 @@
       await flush(cutScreen)
       #expect(try cutScreen.shows("The server listed the first \(list.files.count)."))
     }
-  }
 
-  extension ChangedFilesListTests {
     @Test("Custom comparisons accept a full commit and a branch, and reject a blank base")
     func customComparison() async throws {
       let source = FailingChanges(source: ListedSource([:]))
@@ -342,6 +351,12 @@
       await flush(screen)
       #expect(table.selectedRow == 0)
       #expect(opened == [files[0].path, files[1].path])
+      let outgoing = table.numberOfRows - 1
+      source.list.files.removeLast()
+      await model.reload()
+      await flush(screen)
+      #expect(table.numberOfRows == outgoing)
+      #expect(table.delegate?.tableView?(table, heightOfRow: outgoing) == table.rowHeight)
     }
   }
 #endif

@@ -5,26 +5,26 @@ import Synchronization
 
 /// One native transport request on its own TLS connection to the selected Mac.
 final class PhoneWorkspaceExchange: Sendable {
-  private let request: PairedTransportRequest
+  private let request: PairedWorkspaceRequest
   private let body: Data?
-  private let connection: NWConnection
+  private let channel: PairedWorkspaceConnection
   private let isActive: @Sendable () -> Bool
   private let remove: @Sendable () -> Void
 
   init(
-    request: PairedTransportRequest, body: Data?, connection: NWConnection,
+    request: PairedWorkspaceRequest, body: Data?, channel: PairedWorkspaceConnection,
     isActive: @escaping @Sendable () -> Bool, remove: @escaping @Sendable () -> Void
   ) {
     self.request = request
     self.body = body
-    self.connection = connection
+    self.channel = channel
     self.isActive = isActive
     self.remove = remove
   }
 
   func cancel() {
     remove()
-    connection.forceCancel()
+    channel.cancel()
   }
 
   func checkActive() throws {
@@ -34,8 +34,10 @@ final class PhoneWorkspaceExchange: Sendable {
 
   func start(progress: (@Sendable (Double) -> Void)? = nil) async throws {
     try checkActive()
+    let connection = try await channel.open()
+    try checkActive()
     try await PairedWorkspaceChannel.write(
-      PairedWorkspaceRequest.transport(request), to: connection,
+      request, to: connection,
       limit: PairedWorkspaceChannel.transportLimit)
     guard let body, !body.isEmpty else { return }
     var offset = body.startIndex
@@ -51,7 +53,7 @@ final class PhoneWorkspaceExchange: Sendable {
   func write(_ frame: PairedTransportFrame) async throws {
     try checkActive()
     try await PairedWorkspaceChannel.write(
-      frame, to: connection, limit: PairedWorkspaceChannel.transportLimit)
+      frame, to: channel.connection, limit: PairedWorkspaceChannel.transportLimit)
   }
 
   func read(limit: Int = PairedWorkspaceChannel.transportLimit) async throws -> PairedTransportFrame
@@ -60,7 +62,7 @@ final class PhoneWorkspaceExchange: Sendable {
     let frame: PairedTransportFrame
     do {
       frame = try await PairedWorkspaceChannel.read(
-        PairedTransportFrame.self, from: connection, limit: limit)
+        PairedTransportFrame.self, from: channel.connection, limit: limit)
     } catch {
       try checkActive()
       throw error
@@ -146,7 +148,7 @@ final class PhoneWorkspaceExchange: Sendable {
         return true
       }
       if expired {
-        connection.forceCancel()
+        channel.cancel()
         return
       }
     }

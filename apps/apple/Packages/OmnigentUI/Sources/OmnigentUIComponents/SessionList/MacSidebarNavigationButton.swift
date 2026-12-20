@@ -226,7 +226,7 @@
 
     override func draw(_ dirtyRect: NSRect) {
       guard let source, let style else { return }
-      let rect = bounds.insetBy(dx: 2 * Theme.Spacing.medium, dy: 1)
+      let rect = focusRingMaskBounds
       guard !rect.isEmpty else { return }
       let radius = Theme.Radius.small
       let fill = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)

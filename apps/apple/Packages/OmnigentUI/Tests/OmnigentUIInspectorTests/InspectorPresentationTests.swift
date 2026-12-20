@@ -74,6 +74,27 @@
       #expect(first.isPresented)
     }
 
+    @Test("Reopening and switching sessions at the same width fills the existing column")
+    func remountPanel() async throws {
+      let first = PresentationHarness(host: WorkspaceHost())
+      let second = PresentationHarness(host: WorkspaceHost(), sessionID: "other")
+      let root = try #require(first.makeView() as? InspectorChrome)
+      let screen = OffscreenWindow(root, width: 1_000, height: 600)
+      defer { screen.close() }
+      let column = root.split.control.inspector
+      first.host.isPresented = false
+      await screen.settleTasks()
+      first.host.isPresented = true
+      await screen.settleTasks()
+      #expect(try #require(first.slots.files).frame.width == column.bounds.width)
+      second.presentation.update(root, in: .init())
+      await screen.settleTasks()
+      let files = try #require(second.slots.files)
+      #expect(files.frame.width == column.bounds.width)
+      #expect(files.frame.height > 0)
+      #expect(unsafe files.window === screen.window)
+    }
+
     @Test("A divider drag sets the session width, layout and window changes do not")
     func resizePanel() async throws {
       let first = PresentationHarness(host: WorkspaceHost())

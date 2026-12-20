@@ -113,6 +113,7 @@ extension NativeViewContext {
       controller.title = title
       controller.showsDone = showsDone
       let navigation = UINavigationController(rootViewController: controller)
+      navigation.isNavigationBarHidden = !showsDone && title.isEmpty
       navigation.modalPresentationStyle = fullScreen ? .fullScreen : .formSheet
       navigation.preferredContentSize = size
       controller.loadViewIfNeeded()

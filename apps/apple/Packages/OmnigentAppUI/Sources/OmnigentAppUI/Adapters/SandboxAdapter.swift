@@ -1,6 +1,34 @@
 import OmnigentCoreFFI
+public import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
+
+/// Identifies the session and host the user selected before a runtime sheet opens.
+public struct SandboxRuntimeTarget: Sendable {
+  /// Session selected when the sheet opened.
+  public let sessionID: String
+  /// Signed-in account that owns the session.
+  public let accountID: String
+  /// Expected host, verified again on confirmation.
+  public let hostID: String
+}
+
+extension NativeViewContext {
+  /// A locally installed provider and its runtime sheet.
+  public typealias ManageSandbox = (
+    provider: String, present: @MainActor @Sendable (SandboxRuntimeTarget) async -> String?
+  )
+
+  /// Available on Macs with local process support and a sandbox CLI.
+  public var manageSandbox: ManageSandbox? {
+    get { self[SandboxKey.self] }
+    set { self[SandboxKey.self] = newValue }
+  }
+
+  private enum SandboxKey: NativeContextKey {
+    static let defaultValue: ManageSandbox? = nil
+  }
+}
 
 /// The open session's managed sandbox for the titlebar's status control, and its launch for the
 /// lines that would otherwise call a launching session disconnected. The rules are the core's
@@ -116,9 +144,38 @@ enum SandboxAdapter {
     }
   }
 
+  static let runtime = SandboxStatusState.Operation(
+    id: "sandbox-runtime", title: "Sandbox runtime…",
+    help: "Check Long Running availability or keep this Sandbox awake for 24 hours.")
+
+  /// Older sessions can have a managed host without a saved profile.
+  static func runtimeTarget(
+    _ store: ConversationStore, accountID: String?, expectedProvider: String,
+    environment: @MainActor (String) -> SessionEnvironment?
+  ) -> SandboxRuntimeTarget? {
+    guard let accountID, let header = store.header, header.permissionLevel == 4,
+      !header.readOnly, !header.archived, let settings = header.settings,
+      settings.parentId == nil, settings.sideChatSourceId == nil,
+      let hostID = settings.hostId, !hostID.isEmpty
+    else { return nil }
+    let provider = settings.sandboxProfile?.provider ?? header.sandboxLaunch?.provider
+    guard
+      provider == expectedProvider
+        || (provider == nil
+          && hostSandbox(environment(hostID))?.lowercased() == "\(expectedProvider) sandbox")
+    else { return nil }
+    return SandboxRuntimeTarget(sessionID: store.sessionID, accountID: accountID, hostID: hostID)
+  }
+
   /// The panel's buttons over `store`: one request each, and why the server refused.
-  static func actions(_ store: ConversationStore) -> SandboxStatusActions {
+  static func actions(
+    _ store: ConversationStore, manage: (@MainActor () async -> String?)? = nil
+  ) -> SandboxStatusActions {
     SandboxStatusActions { id in
+      if id == runtime.id, let manage { return await manage() }
+      guard id == operationID(.stop) || id == operationID(.wake) else {
+        return "This action is no longer available."
+      }
       do throws(CoreError) {
         let operation = id == operationID(.stop) ? SandboxOperation.stop : .wake
         let outcome = try await store.performSandboxOperation(operation)
@@ -150,6 +207,17 @@ enum SandboxAdapter {
 }
 
 extension ConversationContainer {
+  var manageRuntime: (@MainActor () async -> String?)? {
+    guard let manage = context.manageSandbox,
+      let target = SandboxAdapter.runtimeTarget(
+        conversation, accountID: server?.accountId, expectedProvider: manage.provider,
+        environment: hostEnvironment)
+    else { return nil }
+    return { await manage.present(target) }
+  }
+
   /// What the sandbox panel's buttons do for this conversation.
-  var sandboxActions: SandboxStatusActions { SandboxAdapter.actions(conversation) }
+  var sandboxActions: SandboxStatusActions {
+    SandboxAdapter.actions(conversation, manage: manageRuntime)
+  }
 }

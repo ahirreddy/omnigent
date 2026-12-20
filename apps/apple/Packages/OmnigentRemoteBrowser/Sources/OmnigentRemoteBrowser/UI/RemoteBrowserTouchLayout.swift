@@ -57,6 +57,7 @@
 
     func install(in page: RemoteBrowserPage) {
       self.page = page
+      buttons.toggleKeyboard = { [weak page] in page?.surface.toggleChromeKeyboard() }
       page.backgroundColor = .systemBackground
       bar.accessibilityIdentifier = "remote-browser.addressBar"
       collapsed.accessibilityIdentifier = "remote-browser.addressBar.collapsed"
@@ -172,16 +173,24 @@
       let safe = page.bounds.inset(by: page.safeAreaInsets)
       let folded = compact && collapse.isCollapsed && !pill.editing
       let top = safe.minY + (folded ? 32 : 60)
+      let keyboardTop = page.keyboardLayoutGuide.layoutFrame.minY
+      let typing = store.isChrome && keyboardTop > 0 && keyboardTop < safe.maxY
+      let visible = compact && !folded && !pill.editing && state?.keyboard != true && !typing
+      let lowerEdge: CGFloat
+      if store.isChrome {
+        lowerEdge = typing ? keyboardTop : safe.maxY - (visible ? 62 : 0)
+      } else {
+        lowerEdge = page.bounds.height
+      }
       let rect = CGRect(
-        x: 0, y: top, width: page.bounds.width, height: max(0, page.bounds.height - top))
+        x: 0, y: top, width: page.bounds.width, height: max(0, lowerEdge - top))
       if page.surface.frame != rect { page.surface.frame = rect }
       page.status.frame = rect
       collapsed.frame = CGRect(x: safe.minX, y: safe.minY, width: safe.width, height: 32)
       show(collapsed, when: folded)
       show(bar, when: !folded)
       layoutBar(safe, compact: compact)
-      let visible = compact && !folded && !pill.editing && state?.keyboard != true
-      var bottom = safe.maxY - (page.safeAreaInsets.bottom > 0 ? 0 : 8)
+      var bottom = typing ? keyboardTop : safe.maxY - (page.safeAreaInsets.bottom > 0 ? 0 : 8)
       layoutToolbar(safe, bottom: bottom, visible: visible)
       if visible { bottom -= 58 }
       if !handoff.isHidden {

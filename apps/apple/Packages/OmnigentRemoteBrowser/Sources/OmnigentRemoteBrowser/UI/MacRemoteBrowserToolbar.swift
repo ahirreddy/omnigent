@@ -40,7 +40,12 @@
       }
       configure(back, name: "Back", symbol: "chevron.backward", key: "back")
       configure(forward, name: "Forward", symbol: "chevron.forward", key: "forward")
-      configure(video, name: "Video Settings", symbol: "slider.horizontal.3", key: "video")
+      if store.isChrome {
+        viewport.isHidden = true
+        configure(video, name: "Chrome Tabs", symbol: "square.on.square", key: "chromeTabs")
+      } else {
+        configure(video, name: "Video Settings", symbol: "slider.horizontal.3", key: "video")
+      }
       profile.font = .preferredFont(forTextStyle: .caption1)
       profile.textColor = .secondaryLabelColor
       profile.lineBreakMode = .byTruncatingTail
@@ -54,8 +59,8 @@
       observation.bind {
         let nav = store.navigation
         return State(
-          back: nav.canGoBack, forward: nav.canGoForward, loading: nav.loading,
-          ended: store.isEnded, profile: store.profile)
+          back: nav.canGoBack, forward: nav.canGoForward, loading: store.loadAction == .stop,
+          ended: store.navigationDisabled, profile: store.isChrome ? "Chrome" : store.profile)
       } update: { [weak self] in
         self?.show($0)
       }
@@ -81,7 +86,9 @@
         configure(load, name: "Reload", symbol: "arrow.clockwise", key: "reload")
       }
       profile.stringValue = state.profile
-      profile.toolTip = "Remote browser profile: \(state.profile)"
+      profile.toolTip =
+        store.isChrome ? "Chrome on the session’s host" : "Remote browser profile: \(state.profile)"
+      video.isEnabled = !store.isChrome || !state.ended
       needsLayout = true
     }
 
@@ -92,10 +99,32 @@
       } else if button === forward {
         store.navigate(.forward)
       } else if button === load {
-        store.navigate(store.navigation.loading ? .stop : .reload)
+        store.navigate(store.loadAction)
+      } else if store.isChrome {
+        showChromeTabs()
       } else {
         videoSettings()
       }
+    }
+
+    private func showChromeTabs() {
+      guard let chrome = store.snapshot.chrome else { return }
+      let menu = NSMenu()
+      for command in ChromePageCommand.menu(chrome) {
+        if case .new = command.action, !menu.items.isEmpty { menu.addItem(.separator()) }
+        let item = menu.addItem(
+          withTitle: command.title, action: #selector(chromeAction(_:)), keyEquivalent: "")
+        item.target = self
+        item.representedObject = command.action
+        item.image = NSImage(systemSymbolName: command.symbol, accessibilityDescription: nil)
+        item.state = command.selected ? .on : .off
+      }
+      menu.popUp(positioning: nil, at: NSPoint(x: 0, y: video.bounds.maxY), in: video)
+    }
+
+    @objc private func chromeAction(_ sender: NSMenuItem) {
+      guard let action = sender.representedObject as? ChromeBrowserAction else { return }
+      store.chromeTab(action)
     }
 
     private func videoSettings() {
@@ -125,7 +154,7 @@
     override func layout() {
       super.layout()
       let slot = min(32, max(1, bounds.width / 8))
-      let available = max(0, bounds.width - slot * 5 - 16)
+      let available = max(0, bounds.width - slot * (store.isChrome ? 4 : 5) - 16)
       let name = min(156, max(0, available - 216), ceil(profile.intrinsicContentSize.width) + 24)
       let rtl = userInterfaceLayoutDirection == .rightToLeft
       var offset: CGFloat = 8
@@ -137,7 +166,8 @@
       }
       for button in [back, forward, load] { place(button, slot, 28) }
       place(address, max(0, available - name), 30)
-      for button in [viewport, video] { place(button, slot, 28) }
+      if !store.isChrome { place(viewport, slot, 28) }
+      place(video, slot, 28)
       profile.isHidden = name < 32
       server.isHidden = profile.isHidden
       if !profile.isHidden {
@@ -173,7 +203,7 @@
       addSubview(icon)
       addSubview(input)
       observation.bind {
-        State(url: store.navigation.url, ended: store.isEnded)
+        State(url: store.navigation.url, ended: store.navigationDisabled)
       } update: { [weak self] in
         self?.show($0)
       }

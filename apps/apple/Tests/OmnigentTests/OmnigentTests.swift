@@ -1,4 +1,6 @@
+import OmnigentAuthUI
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentTestSupport
 import Testing
@@ -8,6 +10,54 @@ import UIKit
 
 @MainActor
 struct AppConnectionTests {
+  @Test func pairedWorkspaceControlsRemainTappableDuringRetry() throws {
+    var retries = 0
+    var disconnects = 0
+    let context = NativeViewContext()
+    let status = MacWorkspaceStatus(
+      in: context, retry: { retries += 1 }, disconnect: { disconnects += 1 })
+    status.frame = CGRect(x: 0, y: 0, width: 320, height: 520)
+    var pending: [UIView] = [status]
+    var controls: [String: UIButton] = [:]
+    while let view = pending.popLast() {
+      if let button = view as? UIButton, let id = button.accessibilityIdentifier {
+        controls[id] = button
+      }
+      pending.append(contentsOf: view.subviews)
+    }
+    let retry = try #require(controls["paired-workspace-retry"])
+    let disconnect = try #require(controls["paired-workspace-disconnect"])
+    let server = "https://server.example"
+    let error = SignInError(category: .transport, message: "Connection timed out.")
+    for phase in [
+      SignInPhase.discovering(serverUrl: server), .connecting(baseUrl: server),
+      .failed(serverUrl: server, error: error), .discovering(serverUrl: server),
+    ] {
+      status.update(phase, in: context)
+      status.layoutIfNeeded()
+      for button in [retry, disconnect] {
+        let frame = button.convert(button.bounds, to: status)
+        #expect(button.isEnabled && frame.height >= 44 && status.bounds.contains(frame))
+        let hit = status.hitTest(CGPoint(x: frame.midX, y: frame.midY), with: nil)
+        #expect(hit?.isDescendant(of: button) == true)
+      }
+      retry.sendActions(for: .primaryActionTriggered)
+    }
+    disconnect.sendActions(for: .primaryActionTriggered)
+    #expect(retries == 4 && disconnects == 1)
+  }
+
+  @Test func reconnectPreservesTheExistingWorkspace() throws {
+    let scene = try #require(
+      UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+    let delegate = try #require(scene.delegate as? PhoneSceneDelegate)
+    let window = try #require(delegate.window)
+    let controller = try #require(window.rootViewController)
+    delegate.attach(to: scene)
+    #expect(delegate.window === window)
+    #expect(delegate.window?.rootViewController === controller)
+  }
+
   @Test func coreReportsVersion() {
     #expect(!coreVersion().isEmpty)
   }

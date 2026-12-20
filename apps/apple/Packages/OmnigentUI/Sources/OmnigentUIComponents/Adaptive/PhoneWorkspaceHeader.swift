@@ -5,6 +5,7 @@
   /// A single glass row on the cover and in portrait, with a trailing rail on the open display.
   final class PhoneWorkspaceHeader: NativeLayoutView {
     private let surface = ThemeBackdrop(.glass(), in: .init(), radius: 21)
+    private let controlsViewport = UIScrollView()
     private let toggleButton = ContentAction(
       "Open sidebar", symbol: "sidebar.leading", iconOnly: true, in: .init()
     ) {}
@@ -38,11 +39,16 @@
         button.configuration?.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(
           pointSize: 15)
       }
+      addSubview(surface)
+      addSubview(controlsViewport)
+      controlsViewport.contentInsetAdjustmentBehavior = .never
+      controlsViewport.delaysContentTouches = false
+      controlsViewport.showsVerticalScrollIndicator = false
       for child in [
-        surface, toggleButton, projectButton, titleLabel, strip, add, controls, conversation,
+        toggleButton, projectButton, titleLabel, strip, add, controls, conversation,
         inspector, harness,
       ] {
-        addSubview(child)
+        controlsViewport.addSubview(child)
       }
     }
 
@@ -109,6 +115,7 @@
     }
 
     override func arrange(in rect: CGRect) {
+      controlsViewport.place(in: rect)
       if vertical {
         var cursor = rect.minY + 4
         for view in [toggleButton, projectButton, controls, add, inspector, harness, conversation]
@@ -117,9 +124,17 @@
           view.place(in: CGRect(x: rect.minX, y: cursor, width: rect.width, height: height))
           cursor += height + 3
         }
-        surface.place(in: CGRect(x: rect.minX, y: 0, width: rect.width, height: cursor + 1))
+        let height = cursor + 1
+        controlsViewport.contentSize = CGSize(width: rect.width, height: height)
+        controlsViewport.isScrollEnabled = height > rect.height
+        if !controlsViewport.isScrollEnabled { controlsViewport.contentOffset = .zero }
+        surface.place(
+          in: CGRect(x: rect.minX, y: 0, width: rect.width, height: min(rect.height, height)))
         return
       }
+      controlsViewport.isScrollEnabled = false
+      controlsViewport.contentSize = rect.size
+      controlsViewport.contentOffset = .zero
       let row = rect.insetBy(dx: 5, dy: 0)
       surface.place(in: row.insetBy(dx: 0, dy: 1))
       var leading: CGFloat = 0

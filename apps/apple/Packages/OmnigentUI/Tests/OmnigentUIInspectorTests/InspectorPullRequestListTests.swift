@@ -103,6 +103,10 @@
       let spy = PullRequestSpy()
       let screen = panel(.loaded(PullRequestFixture.two, synced: true), spy: spy)
       defer { screen.close() }
+      let table = try #require(screen.allViews.compactMap { $0 as? LinkedRequestTable }.first)
+      let outgoing = table.numberOfRows
+      #expect(table.delegate?.tableView?(table, typeSelectStringFor: nil, row: outgoing) == nil)
+      #expect(table.delegate?.tableView?(table, viewFor: nil, row: outgoing) == nil)
       spy.calls = []
       try clickLastRow(screen)
       #expect(spy.calls == ["select \(PullRequestFixture.otherURL)"])

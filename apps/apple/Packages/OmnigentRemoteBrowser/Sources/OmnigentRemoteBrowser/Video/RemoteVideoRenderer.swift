@@ -15,6 +15,8 @@ public final class RemoteVideoRenderer {
   public var videoSizeChanged: (CGSize) -> Void = { _ in }
   /// The display layer accepted a keyframe, including after switching back from JPEG.
   var keyframeEnqueued: () -> Void = {}
+  /// A decoded Chrome picture (nil when hidden) and whether its CSS dimensions changed.
+  var showPicture: (CGImage?, Bool) -> Void = { _, _ in }
   /// The coded picture size of the current format, in video pixels.
   public private(set) var videoSize: CGSize?
   /// The last wrapping or decode error, for the UI.

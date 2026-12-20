@@ -36,17 +36,19 @@ struct NewSessionScreenTests {
   }
 
   private func page(
-    _ server: AppServer, width: CGFloat = 900
+    _ server: AppServer, width: CGFloat = 900, defaults: UserDefaults = .standard
   ) async throws -> (OffscreenWindow<NSView>, Opened) {
     SystemSideEffects.reset()
     let connection = try await signedInStore(server)
     try await eventually("the session list") { connection.sessionList.isLoaded }
     let opened = Opened()
     let form = try isolatedForm()
+    var context = NativeViewContext()
+    context.settingsDefaults = defaults
     let screen = OffscreenWindow(
       NewSessionContainer(connection: connection, form: form) {
         opened.sessions.append($0)
-      }.makeView(in: .init()),
+      }.makeView(in: context),
       width: width, height: 700)
     try await settle(screen, until: "the folder listing") {
       !server.requests("GET", "/v1/hosts/mac/filesystem").isEmpty
@@ -76,8 +78,9 @@ struct NewSessionScreenTests {
     let server = startableServer()
     let (screen, opened) = try await page(server)
     defer { screen.close() }
-    try await settle(screen, untilShowing: "mac · recent")
-    #expect(try screen.shows("mac · recent"), "the folder comes from the most recent session")
+    try await settle(screen, untilShowing: "recent")
+    #expect(try screen.shows("mac"), "the host is in the composer")
+    #expect(try screen.shows("recent"), "the folder comes from the most recent session")
     let body = try await typeAndStart(screen, server)
     #expect(body["workspace"] as? String == "/work/recent")
     #expect(body["host_id"] as? String == "mac")
@@ -94,20 +97,19 @@ struct NewSessionScreenTests {
   @Test("The Command-Return setting reaches the page while it shows, and so does turning it off")
   func commandReturnSettingArrives() async throws {
     let server = startableServer()
-    let (screen, _) = try await page(server)
+    let defaults = try scratchDefaults()
+    let (screen, _) = try await page(server, defaults: defaults)
     defer { screen.close() }
     let key = ComposerPreferences.submitWithCommandReturnKey
-    let saved = UserDefaults.standard.object(forKey: key)
-    // Nothing here waits while the setting is on, so no other test runs with it.
-    UserDefaults.standard.set(true, forKey: key)
-    screen.settle(0.2)
+    defaults.set(true, forKey: key)
+    await screen.settleTasks(limit: .milliseconds(200))
     try screen.type("hello")
     try screen.press(keyCode: 36, characters: "\r")
     screen.settle(0.1)
     let drafts = screen.allViews.compactMap { $0 as? NSTextView }.filter(\.isEditable)
     let withSetting = drafts.map(\.string)
-    UserDefaults.standard.set(saved, forKey: key)
-    screen.settle(0.2)
+    defaults.set(false, forKey: key)
+    await screen.settleTasks(limit: .milliseconds(200))
     #expect(withSetting == ["hello\n"], "Return adds a line while Command-Return sends")
     try await Task.sleep(for: .milliseconds(150))
     #expect(server.requests("POST", "/v1/sessions").isEmpty, "and starts nothing")
@@ -189,16 +191,10 @@ struct NewSessionScreenTests {
     try await settle(screen, untilShowing: "Message not sent")
     #expect(try screen.shows("Message not sent"))
     #expect(opened.sessions.isEmpty, "the user must see the failure first")
-    #expect(try screen.shows("hello"), "the words aren't lost")
+    let editors = screen.drawnViews.compactMap { $0 as? NSTextView }
+    #expect(editors.map(\.string).contains("hello"), "the words aren't lost")
 
-    // The notice sits above the composer, with its Dismiss at the trailing end.
-    let buttons = screen.allViews.filter { $0 is NSButton }
-    let dismiss = try #require(
-      buttons.first {
-        let frame = $0.convert($0.bounds, to: screen.host)
-        return frame.minX > 700 && frame.midY < 400
-      })
-    try screen.click(dismiss)
+    try click("composer-delivery-error-dismiss", in: screen)
     try await settle(screen, until: "the session opens") { !opened.sessions.isEmpty }
     #expect(opened.sessions == ["conv_new"])
   }
@@ -213,7 +209,9 @@ struct NewSessionScreenTests {
     _ = try await typeAndStart(screen, server)
     try await settle(screen, untilShowing: "folder is not allowed")
     #expect(try screen.shows("folder is not allowed"))
-    #expect(try screen.shows("hello"))
+    let editors = screen.drawnViews.compactMap { $0 as? NSTextView }
+    let field = try #require(editors.first { $0.isEditable })
+    #expect(field.string == "hello")
     #expect(opened.sessions.isEmpty)
     #expect(server.requests("POST", "/v1/sessions").count == 1)
   }
@@ -263,7 +261,7 @@ struct NewSessionScreenTests {
     let (screen, _) = try await page(server, width: 480)
     defer { screen.close() }
     _ = try await settledControlFrames(screen)
-    let tooWide = screen.allViews.filter { view in
+    let tooWide = screen.drawnViews.filter { view in
       guard view is NSControl else { return false }
       let frame = view.convert(view.bounds, to: screen.host)
       return frame.maxX > 481 || frame.minX < -1

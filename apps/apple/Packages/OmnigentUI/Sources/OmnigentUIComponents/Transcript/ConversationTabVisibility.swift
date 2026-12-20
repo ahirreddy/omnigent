@@ -15,7 +15,8 @@ extension NativeViewContext {
   mutating func setComposerLayout(for items: ConversationToolbarItems?) {
     #if os(iOS)
       usesPhonePortraitComposer =
-        items?.hasHinge == true && items?.usesVerticalSessionToolbar == false
+        !usesCompactHeightComposer && items?.hasHinge == true
+        && items?.usesVerticalSessionToolbar == false
       showsModelInSessionToolbar =
         isActiveTabPane && items?.usesVerticalSessionToolbar == true
         && items?.harnessMenus?.offersModel == true

@@ -1,8 +1,9 @@
 public import Foundation
 public import Observation
 import OmnigentCoreFFI
+import OmnigentPlatform
 public import OmnigentRemoteBrowser
-import OmnigentServices
+public import OmnigentServices
 public import OmnigentStores
 public import OmnigentTerminalStores
 public import OmnigentUIComponents
@@ -52,6 +53,9 @@ public final class ServerSession {
   var remoteBrowserUnavailable = false
   /// The connected account that supplied the last streaming capability.
   var remoteBrowserOfferAccount: String?
+  var sandboxChromeProvider: String?
+  var sandboxChromeHosts: Set<String> = []
+  private let remoteBrowserSignIn = NativeObservation()
   /// Runs on the core's offline demo server (``demo()``).
   public private(set) var isDemo = false
   /// Files to show once their session's workspace opens: path and character offset.
@@ -63,10 +67,12 @@ public final class ServerSession {
   ///   - opener: Opens pages in the system browser.
   ///   - remoteBrowser: The remote browser connector; by default the one
   ///     ``RemoteBrowserAvailability`` turns on for this connection, if any.
+  ///   - pairedSandbox: The phone's transport through its selected Mac.
   ///   - designOutboxStorage: Where unsent design requests are kept across launches.
   public init(
     connection: ConnectionStore, opener: ExternalURLOpener = .system,
     remoteBrowser: (any RemoteBrowserConnecting)? = nil,
+    pairedSandbox: PairedSandboxChrome? = nil,
     designOutboxStorage: DesignOutboxStorage? = nil
   ) {
     self.connection = connection
@@ -84,8 +90,26 @@ public final class ServerSession {
     // Remote tabs are offered once the server says so, unless a connector or default forces them.
     let forced = remoteBrowser != nil || RemoteBrowserAvailability.forced()
     remoteBrowsersForced = forced
-    remoteBrowsers = (remoteBrowser ?? RemoteBrowserAvailability.connector(core: connection.core))
+    #if os(macOS)
+      let sandbox = connection.core.flatMap { MacSandboxChrome.installed(core: $0) }
+      sandboxChromeProvider = sandbox?.provider
+    #else
+      let sandbox = pairedSandbox
+    #endif
+    remoteBrowsers =
+      (remoteBrowser ?? RemoteBrowserAvailability.connector(core: connection.core, sandbox: sandbox))
       .map { RemoteBrowserTabs(connector: $0, offered: forced) }
+    // An SSH viewer can stay alive while its tab is hidden, even across a fresh sign-in.
+    remoteBrowserSignIn.bind(
+      { connection.signedInGeneration },
+      update: { [weak self] _ in
+        guard let self else { return }
+        remoteBrowsers?.detachAll()
+        if !remoteBrowsersForced { remoteBrowsers?.backend = nil }
+        remoteBrowserUnavailable = false
+        remoteBrowserOfferAccount = nil
+        sandboxChromeHosts.removeAll()
+      })
     tabs.stopSideChat = { [weak connection, weak tabs] childID in
       guard let connection else { return false }
       let stop: @MainActor () async -> Bool = {

@@ -107,6 +107,12 @@ struct NewSessionWiringTests {
       in: menu(screen, at: point, offering: "Create Custom Agent\u{2026}"))
     try await settle(screen, untilShowing: "Create Custom Agent")
     try CustomAgentsScreenTests().fillIn("mine", in: screen)
+    try await settle(screen, until: "the draft passes validation") {
+      screen.drawnViews.contains {
+        $0.accessibilityIdentifier() == "create-agent-submit"
+          && ($0 as? NSButton)?.isEnabled == true
+      }
+    }
     try click("create-agent-submit", in: screen)
     try await settle(screen, until: "the draft", timeout: .seconds(15)) { form.startsPendingAgent }
     #expect(form.pendingChoice?.name == "mine")

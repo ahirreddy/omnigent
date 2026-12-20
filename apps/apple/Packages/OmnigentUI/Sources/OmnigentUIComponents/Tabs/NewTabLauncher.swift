@@ -6,7 +6,7 @@ enum NewTabLauncher: Equatable, Identifiable {
   case terminal(NewTabTerminals, selected: String?)
   case pullRequests
   case browser
-  case remote(profile: String, others: [String])
+  case remote(profile: String, others: [String], chrome: Bool = false)
   case recovery(RemoteBrowserLaunchIssue, enabled: Bool)
 
   var id: String {
@@ -25,6 +25,7 @@ enum NewTabLauncher: Equatable, Identifiable {
     case .terminal: "Terminal"
     case .pullRequests: "Pull Requests"
     case .browser: "Browser"
+    case .remote(_, _, true): "Remote Chrome"
     case .remote, .recovery: "Remote Browser"
     }
   }
@@ -65,7 +66,7 @@ enum NewTabLauncher: Equatable, Identifiable {
   var choices: [String] {
     switch self {
     case .terminal(.declared(let names), _) where names.count > 1: names
-    case .remote(_, let others): others
+    case .remote(_, let others, _): others
     default: []
     }
   }
@@ -86,7 +87,7 @@ enum NewTabLauncher: Equatable, Identifiable {
     case .terminal(_, let selected): actions.newTerminal?(selected)
     case .pullRequests: actions.openPullRequests?()
     case .browser: actions.openBrowser?()
-    case .remote(let profile, _): actions.openRemoteBrowser?(profile)
+    case .remote(let profile, _, _): actions.openRemoteBrowser?(profile)
     case .recovery: actions.recoverRemoteBrowser?()
     }
   }
@@ -109,7 +110,9 @@ extension NewTabOptions {
     if actions.browser(in: state) != nil { result.append(.browser) }
     if actions.openRemoteBrowser != nil {
       result.append(
-        .remote(profile: state.remoteBrowserProfile, others: state.otherRemoteBrowserProfiles))
+        .remote(
+          profile: state.remoteBrowserProfile, others: state.otherRemoteBrowserProfiles,
+          chrome: state.usesRemoteChrome))
     } else if let issue = state.remoteBrowserIssue {
       result.append(.recovery(issue, enabled: actions.recoverRemoteBrowser != nil))
     }

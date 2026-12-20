@@ -331,6 +331,24 @@ pub fn sandbox_launch_label(stage: SandboxLaunchStage) -> String {
 
 #[uniffi::export]
 impl ClientCore {
+    /// Revalidate this owned Sandbox, including while stopped, before changing its runtime.
+    ///
+    /// # Errors
+    ///
+    /// The connection changed or a session or host lookup failed.
+    pub async fn sandbox_runtime_host(
+        &self,
+        session_id: String,
+        account_id: String,
+        expected_host_id: String,
+        provider: String,
+    ) -> Result<Option<String>, CoreError> {
+        Ok(self
+            .sessions()
+            .sandbox_runtime_host(&session_id, &account_id, &expected_host_id, &provider)
+            .await?)
+    }
+
     /// Asks the server to wake `session_id`'s sandbox and start its agent, or to stop the
     /// agent: one request, never retried.
     ///

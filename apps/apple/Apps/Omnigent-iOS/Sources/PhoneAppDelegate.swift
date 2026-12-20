@@ -21,12 +21,26 @@ final class PhoneAppDelegate: UIResponder, UIApplicationDelegate {
       IOSWorkspace.isDemoLaunch
         ? nil : UserDefaults.standard.string(forKey: IOSWorkspace.lastServerKey)
     }
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(restoreWindow(_:)), name: UIScene.willConnectNotification,
+      object: nil)
     Self.supervision.install()
     #if DEBUG
       FrameMonitor.startIfRequested()
       PerfDriver.startIfRequested()
     #endif
     return true
+  }
+
+  // Restored sessions can reuse an obsolete delegate and skip configurationForConnecting.
+  @objc private func restoreWindow(_ notification: Notification) {
+    guard let scene = notification.object as? UIWindowScene,
+      scene.session.role == .windowApplication, !(scene.delegate is PhoneSceneDelegate),
+      scene.windows.isEmpty
+    else { return }
+    let delegate = PhoneSceneDelegate()
+    scene.delegate = delegate
+    delegate.attach(to: scene)
   }
 
   func application(

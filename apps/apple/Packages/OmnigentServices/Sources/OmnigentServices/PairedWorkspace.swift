@@ -1,11 +1,14 @@
 import Foundation
 import Network
+import OmnigentCoreFFI
 import OmnigentPlatform
+import Synchronization
 
 /// Operations on the Mac workspace that owns this pairing.
 public enum PairedWorkspaceRequest: Codable, Sendable {
   case identity
   case transport(PairedTransportRequest)
+  case sandboxChrome(sessionID: String)
   case sessions
   case conversation(id: String)
   case send(id: String, text: String)
@@ -54,6 +57,7 @@ public enum PairedWorkspaceReply: Codable, Sendable, Equatable {
 
 /// Each exchange is bounded, cancellable and authenticated by the sharing session's TLS key.
 enum PairedWorkspaceChannel {
+  static let serviceType = "_omni-share._tcp"
   static let requestLimit = 128 * 1024
   static let chunkLimit = 64 * 1024
   static let transportLimit = 12 * 1024 * 1024
@@ -62,13 +66,16 @@ enum PairedWorkspaceChannel {
   static let queue = DispatchQueue(label: "ai.omnigent.paired-workspace", qos: .userInitiated)
 
   static func exchange(
-    _ request: PairedWorkspaceRequest, link: PhoneRelayLink, host: NWEndpoint.Host
+    _ request: PairedWorkspaceRequest, link: PhoneRelayLink, host: NWEndpoint.Host,
+    route: PairedWorkspaceRoute = PairedWorkspaceRoute()
   ) async throws -> PairedWorkspaceReply {
-    let connection = try connect(through: link, host: host)
+    let channel = try PairedWorkspaceConnection(link: link, host: host, route: route)
     return try await withTaskCancellationHandler {
-      defer { connection.cancel() }
+      defer { channel.cancel() }
+      let connection = try await channel.open()
       let deadline = Task {
-        do { try await Task.sleep(for: .seconds(30)) } catch { return }
+        let timeout: Duration = if case .identity = request { .seconds(8) } else { .seconds(30) }
+        do { try await Task.sleep(for: timeout) } catch { return }
         connection.forceCancel()
       }
       defer { deadline.cancel() }
@@ -76,27 +83,8 @@ enum PairedWorkspaceChannel {
       try await write(request, to: connection, limit: requestLimit)
       return try await read(PairedWorkspaceReply.self, from: connection, limit: replyLimit)
     } onCancel: {
-      connection.forceCancel()
+      channel.cancel()
     }
-  }
-
-  static func connect(through link: PhoneRelayLink, host: NWEndpoint.Host? = nil) throws
-    -> NWConnection
-  {
-    guard link.sharesAccount, let port = NWEndpoint.Port(rawValue: link.port) else {
-      throw ChannelError.closed
-    }
-    let parameters = NWParameters(tls: link.tlsOptions(), tcp: NWProtocolTCP.Options())
-    parameters.prohibitedInterfaceTypes = [.cellular]
-    let connection = NWConnection(host: host ?? .init(link.host), port: port, using: parameters)
-    connection.stateUpdateHandler = { [weak connection] state in
-      switch state {
-      case .waiting, .failed: connection?.forceCancel()
-      default: break
-      }
-    }
-    connection.start(queue: queue)
-    return connection
   }
 
   @concurrent static func read<Value: Decodable & Sendable>(
@@ -150,12 +138,138 @@ enum PairedWorkspaceChannel {
   }
 
   enum ChannelError: LocalizedError {
-    case closed, size
+    case closed, size, unreachable, pairing
+
+    var transportError: TransportError {
+      switch self {
+      case .unreachable: .Offline(message: localizedDescription)
+      case .pairing: .Tls(message: localizedDescription)
+      case .closed, .size: .Other(message: localizedDescription)
+      }
+    }
     var errorDescription: String? {
       switch self {
       case .closed: "The Mac sharing connection closed."
       case .size: "The workspace response exceeds the sharing limit."
+      case .unreachable:
+        "Couldn’t reach your Mac. Keep it nearby with Wi-Fi and sharing on. Check Local Network access for Omnigent in Settings."
+      case .pairing:
+        "Couldn’t verify the Mac. Disconnect and scan the current sharing code on your Mac."
       }
     }
+  }
+}
+
+/// An endpoint preference lives only as long as the scanned route.
+final class PairedWorkspaceRoute: Sendable {
+  private let preferred = Mutex<NWEndpoint?>(nil)
+
+  func endpoints(lan: NWEndpoint, nearby: NWEndpoint?) -> [NWEndpoint] {
+    guard let nearby else { return [lan] }
+    return preferred.withLock { $0 == nearby } ? [nearby, lan] : [lan, nearby]
+  }
+
+  func connected(to endpoint: NWEndpoint) {
+    preferred.withLock { $0 = endpoint }
+  }
+}
+
+/// Chooses a TLS channel before sending the first frame. Never replays an admitted request.
+final class PairedWorkspaceConnection: Sendable {
+  private let link: PhoneRelayLink
+  private let route: PairedWorkspaceRoute
+  private let endpoints: [NWEndpoint]
+  private let state = Mutex<(current: NWConnection?, cancelled: Bool)>((nil, false))
+
+  convenience init(link: PhoneRelayLink, host: NWEndpoint.Host?, route: PairedWorkspaceRoute) throws
+  {
+    guard link.sharesAccount, let port = NWEndpoint.Port(rawValue: link.port) else {
+      throw PairedWorkspaceChannel.ChannelError.closed
+    }
+    self.init(
+      link: link, route: route,
+      lan: .hostPort(host: host ?? .init(link.host), port: port),
+      nearby: link.nearbyID.map {
+        .service(
+          name: $0.uuidString, type: PairedWorkspaceChannel.serviceType, domain: "local.",
+          interface: nil)
+      })
+  }
+
+  init(link: PhoneRelayLink, route: PairedWorkspaceRoute, lan: NWEndpoint, nearby: NWEndpoint?) {
+    self.link = link
+    self.route = route
+    endpoints = route.endpoints(lan: lan, nearby: nearby)
+  }
+
+  func cancel() {
+    let current = state.withLock { state in
+      state.cancelled = true
+      return state.current
+    }
+    current?.forceCancel()
+  }
+
+  var connection: NWConnection {
+    get throws {
+      guard let current = state.withLock({ $0.cancelled ? nil : $0.current }) else {
+        throw CancellationError()
+      }
+      return current
+    }
+  }
+
+  func open() async throws -> NWConnection {
+    for endpoint in endpoints {
+      try Task.checkCancellation()
+      let parameters = NWParameters(tls: link.tlsOptions(), tcp: NWProtocolTCP.Options())
+      parameters.prohibitedInterfaceTypes = [.cellular]
+      var timeout: Duration = endpoints.count == 1 ? .seconds(6) : .seconds(3)
+      if case .service = endpoint {
+        parameters.includePeerToPeer = true
+        parameters.requiredInterfaceType = .wifi
+        timeout = .seconds(8)
+      }
+      let candidate = NWConnection(to: endpoint, using: parameters)
+      try state.withLock { state in
+        guard !state.cancelled else { throw CancellationError() }
+        state.current = candidate
+      }
+      do {
+        try await Self.waitForTLS(candidate, timeout: timeout)
+        try Task.checkCancellation()
+        let ready = try connection
+        route.connected(to: endpoint)
+        return ready
+      } catch {
+        candidate.forceCancel()
+        if Task.isCancelled || state.withLock({ $0.cancelled }) { throw CancellationError() }
+        if case NWError.tls = error { throw PairedWorkspaceChannel.ChannelError.pairing }
+      }
+    }
+    throw PairedWorkspaceChannel.ChannelError.unreachable
+  }
+
+  private static func waitForTLS(_ connection: NWConnection, timeout: Duration) async throws {
+    let (events, result) = AsyncThrowingStream<Void, any Error>.makeStream()
+    connection.stateUpdateHandler = { [weak connection] state in
+      switch state {
+      case .ready:
+        result.finish()
+      case .failed(let error), .waiting(let error):
+        result.finish(throwing: error)
+        connection?.forceCancel()
+      case .cancelled:
+        result.finish(throwing: CancellationError())
+      default: break
+      }
+    }
+    let deadline = Task {
+      do { try await Task.sleep(for: timeout) } catch { return }
+      result.finish(throwing: PairedWorkspaceChannel.ChannelError.unreachable)
+    }
+    defer { deadline.cancel() }
+    connection.start(queue: PairedWorkspaceChannel.queue)
+    for try await _ in events {}
   }
 }

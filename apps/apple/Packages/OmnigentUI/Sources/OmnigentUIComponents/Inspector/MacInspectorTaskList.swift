@@ -81,6 +81,7 @@ import OmnigentPlatform
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int)
       -> NSView?
     {
+      guard ids.indices.contains(row) else { return nil }
       let key: NSUserInterfaceItemIdentifier
       let make: () -> NSView
       switch ids[row] {
@@ -104,7 +105,7 @@ import OmnigentPlatform
     }
 
     private func configure(_ cell: NSView, at index: Int) {
-      guard let source else { return }
+      guard let source, ids.indices.contains(index) else { return }
       let id = ids[index]
       let width = table.tableColumns.first?.width ?? table.bounds.width
       if let cell = cell as? MacTaskHeaderCell {

@@ -54,6 +54,17 @@ extension NativeView {
   }
 }
 
+extension WorkspaceLabelBase {
+  /// A manually positioned AppKit field needs the cell's horizontal insets, too.
+  var workspaceLineWidth: CGFloat {
+    #if os(macOS)
+      ceil(cell?.cellSize.width ?? intrinsicContentSize.width)
+    #else
+      intrinsicContentSize.width
+    #endif
+  }
+}
+
 final class WorkspaceLabel: WorkspaceLabelBase {
   init(
     _ value: String = "", style: WorkspaceTextStyle = .body, secondary: Bool = false,

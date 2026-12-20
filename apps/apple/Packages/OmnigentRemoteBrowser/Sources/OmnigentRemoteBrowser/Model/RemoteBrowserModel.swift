@@ -50,7 +50,7 @@ extension RemoteBrowserSnapshot {
   /// - Returns: An idle snapshot.
   nonisolated public static func initial(url: String, profile: String) -> Self {
     Self(
-      connection: .idle, mode: nil, profile: profile, hostVersion: nil,
+      chrome: nil, connection: .idle, mode: nil, profile: profile, hostVersion: nil,
       nav: RemoteBrowserNav(
         url: url, title: "", loading: false, progress: 1, canGoBack: false,
         canGoForward: false, faviconUrl: nil),
@@ -68,6 +68,31 @@ extension RemoteBrowserSnapshot {
   nonisolated public var isEnded: Bool {
     if case .closed = connection { return true }
     return false
+  }
+}
+
+/// Commands shared by the AppKit and UIKit page menus.
+struct ChromePageCommand {
+  let title: String
+  let symbol: String
+  let action: ChromeBrowserAction
+  var selected = false
+
+  static func menu(_ chrome: ChromeBrowserState) -> [Self] {
+    var items = chrome.pages.map { page in
+      let name = page.title.trimmingCharacters(in: .whitespacesAndNewlines)
+      let fallback = URL(string: page.url)?.host ?? "New Tab"
+      return Self(
+        title: String((name.isEmpty ? fallback : name).prefix(80)), symbol: "globe",
+        action: .select(id: page.id), selected: page.id == chrome.selected)
+    }
+    if chrome.tabControls {
+      items.append(Self(title: "New Chrome Tab", symbol: "plus", action: .new))
+      if let id = chrome.selected {
+        items.append(Self(title: "Close Chrome Tab", symbol: "xmark", action: .close(id: id)))
+      }
+    }
+    return items
   }
 }
 
@@ -111,11 +136,15 @@ nonisolated public protocol RemoteBrowserConnecting: AnyObject, Sendable {
 /// The core's remote browser REST calls and attach factory.
 public final class CoreRemoteBrowserConnector: RemoteBrowserConnecting {
   private let core: ClientCore
+  private let sandbox: (any SandboxChromeTransport)?
 
   /// Wraps a connection's core.
-  /// - Parameter core: The core.
-  public nonisolated init(core: ClientCore) {
+  /// - Parameters:
+  ///   - core: The core.
+  ///   - sandbox: Optional private transport through the Mac.
+  public nonisolated init(core: ClientCore, sandbox: (any SandboxChromeTransport)? = nil) {
     self.core = core
+    self.sandbox = sandbox
   }
 
   /// The profiles.
@@ -141,7 +170,14 @@ public final class CoreRemoteBrowserConnector: RemoteBrowserConnecting {
     sessionID: String, tabID: String, mode: RemoteBrowserMode, hostID: String?,
     listener: any RemoteBrowserListener
   ) -> any RemoteBrowserDriverProtocol {
-    core.remoteBrowserAttach(
+    if tabID == RemoteBrowserTabs.sandboxTabID, let sandbox {
+      return core.sandboxChromeAttach(sessionId: sessionID, transport: sandbox, listener: listener)
+    }
+    if tabID == RemoteBrowserTabs.chromeTabID {
+      return core.chromeBrowserAttach(
+        sessionId: sessionID, mode: mode, hostId: hostID, listener: listener)
+    }
+    return core.remoteBrowserAttach(
       sessionId: sessionID, tabId: tabID, mode: mode, hostId: hostID, listener: listener)
   }
 }

@@ -80,6 +80,14 @@ public final class RemoteBrowserView: RemotePlatformView {
     indicatorLayer.cornerRadius = RemoteScrollIndicator.width / 2
     indicatorLayer.opacity = 0
     stillLayer.contentsGravity = .resize
+    renderer.showPicture = { [weak self] image, resized in
+      guard let self else { return }
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      stillLayer.contents = image
+      if resized { relayout() }
+      CATransaction.commit()
+    }
     renderer.videoSizeChanged = { [weak self] _ in self?.relayout() }
     renderer.keyframeEnqueued = { [weak self] in
       guard let self, !self.showsVideo, self.store.snapshot.settings?.codec != .jpeg else { return }
@@ -100,13 +108,15 @@ public final class RemoteBrowserView: RemotePlatformView {
   /// The current fit of the viewport in the view, once its size is known.
   public var geometry: RemoteViewportGeometry? {
     let viewport =
-      store.snapshot.viewport
-      ?? renderer.videoSize.map { RemoteViewportGeometry.viewport(videoSize: $0) }
+      store.isChrome
+      ? store.picture?.viewport
+      : store.snapshot.viewport
+        ?? renderer.videoSize.map { RemoteViewportGeometry.viewport(videoSize: $0) }
     guard var fit = viewport.flatMap({ RemoteViewportGeometry(viewport: $0, bounds: bounds.size) })
     else { return nil }
     // Where the remote follows the view, a size mismatch is a resize in flight: keep the page
     // at the top left, where it lands, instead of centring it for a moment.
-    if store.viewportMode.followsView { fit.contentRect.origin = .zero }
+    if store.viewportMode.followsView && !store.isChrome { fit.contentRect.origin = .zero }
     return fit
   }
 

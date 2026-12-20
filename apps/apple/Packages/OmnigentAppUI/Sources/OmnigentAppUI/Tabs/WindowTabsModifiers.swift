@@ -52,9 +52,9 @@ final class WindowTabEffects: NSObject {
   func chooseNewTabSession() { choosingSession.value = true }
 
   func newTabButton(in context: NativeViewContext) -> NativeView {
-    let button = ContentAction("New Tab", symbol: "plus", in: context) { [weak self] in
-      self?.chooseNewTabSession()
-    }
+    let button = ContentAction(
+      "New Tab", symbol: "plus", iconOnly: true, in: context,
+      action: { [weak self] in self?.chooseNewTabSession() })
     button.explain("New tab (Command-T)")
     return button.named("tab-new-without-session")
   }

@@ -115,6 +115,9 @@ private final class ConversationBody: NativeSlot {
   private let terminalBand = NativeSlot(frame: .zero)
   private let dock = NativeSlot(frame: .zero)
   private let composer = NativeSlot(frame: .zero)
+  #if os(iOS)
+    private lazy var inputArea = MobileConversationInput(dock: dock, composer: composer)
+  #endif
   private let terminalGap = NativeView(frame: .zero)
   private var mountedPanes = false
   private var chrome: SessionChromeView?
@@ -135,8 +138,12 @@ private final class ConversationBody: NativeSlot {
     column.append(drop, share: 1)
     column.append(terminalBand)
     column.append(terminal, share: 1)
-    column.append(dock)
-    column.append(composer)
+    #if os(iOS)
+      column.append(inputArea)
+    #else
+      column.append(dock)
+      column.append(composer)
+    #endif
     column.append(terminalGap, fixed: 10)
     attachmentDidChange = { [weak self] attached in
       guard let self else { return }
@@ -276,6 +283,11 @@ private final class ConversationBody: NativeSlot {
   private func showDock(_ render: ConversationRender, chat: Bool, in values: NativeViewContext) {
     let state = screen.state
     var dockValues = values
+    #if os(iOS)
+      inputArea.inline = chat && values.usesCompactHeightComposer && !state.decisions.isEmpty
+      dockValues.usesCompactHeightComposer = inputArea.inline
+      if inputArea.inline { dockValues.layoutWidth = .compact }
+    #endif
     if !chat { dockValues.decisionSurfaces = nil }
     var decisionDock = DecisionDock(state: state, actions: screen.actions)
     decisionDock.onShortcutChange = { [memory] in memory.approveCandidate = $0 }

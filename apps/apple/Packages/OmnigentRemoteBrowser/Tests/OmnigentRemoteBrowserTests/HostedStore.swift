@@ -18,12 +18,12 @@ struct HostedStore {
   let connector = RecordingConnector()
   let store: RemoteBrowserStore
 
-  init(lastURL: String = "", mode: RemoteViewportMode = .keep) {
+  init(lastURL: String = "", mode: RemoteViewportMode = .keep, tabID: String = "t") {
     #if os(macOS)
       SystemSideEffects.install()
     #endif
     UserDefaults.standard.removeObject(forKey: RemoteViewportModeDefaults.key)
-    store = RemoteBrowserStore(sessionID: "s", tabID: "t", lastURL: lastURL)
+    store = RemoteBrowserStore(sessionID: "s", tabID: tabID, lastURL: lastURL)
     store.pasteboard = MemoryPasteboard()
     store.attach(using: connector, mode: .control, hostID: nil)
     store.viewportMode = mode

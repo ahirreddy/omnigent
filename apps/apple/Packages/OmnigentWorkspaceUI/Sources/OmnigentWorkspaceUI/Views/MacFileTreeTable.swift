@@ -17,6 +17,7 @@
 
       lazy var scroll: NSScrollView = {
         table.style = .plain
+        table.backgroundColor = .clear
         table.headerView = nil
         table.intercellSpacing = .zero
         table.rowHeight = 22
@@ -33,6 +34,7 @@
         table.onKey = { [weak self] code in self?.handleKey(code) ?? false }
         table.pathMenu = { [weak self] row in self?.menu(at: row) }
         let scroll = NSScrollView()
+        scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.automaticallyAdjustsContentInsets = false

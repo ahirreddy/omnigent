@@ -89,9 +89,24 @@ private final class ShellBody: NativeLayoutView {
   init(columns: ShellColumns) {
     panes = WorkspaceColumns(columns: columns)
     super.init(frame: .zero)
-    panes.detail.addSubview(canvas)
-    canvas.frame = panes.detail.bounds
+    #if os(iOS)
+      panes.page.insertSubview(canvas, at: 0)
+      canvas.frame = panes.page.bounds
+    #else
+      panes.detail.addSubview(canvas)
+      canvas.frame = panes.detail.bounds
+    #endif
     addSubview(panes)
+    #if os(iOS)
+      keyboardLayoutGuide.usesBottomSafeArea = false
+      panes.translatesAutoresizingMaskIntoConstraints = false
+      NSLayoutConstraint.activate([
+        panes.leadingAnchor.constraint(equalTo: leadingAnchor),
+        panes.trailingAnchor.constraint(equalTo: trailingAnchor),
+        panes.topAnchor.constraint(equalTo: topAnchor),
+        panes.bottomAnchor.constraint(equalTo: keyboardLayoutGuide.topAnchor),
+      ])
+    #endif
     panes.onLayoutChange = { [weak self] in self?.refreshLayout() }
     #if os(macOS)
       panes.onPeekChange = { [weak self] in self?.showSidebar() }
@@ -222,7 +237,9 @@ private final class ShellBody: NativeLayoutView {
 
   override func arrange(in rect: CGRect) {
     if overview.isWide != (rect.width >= 1280) { overview.isWide = rect.width >= 1280 }
-    panes.place(in: rect)
+    #if os(macOS)
+      panes.place(in: rect)
+    #endif
   }
 }
 

@@ -70,6 +70,7 @@
       func numberOfRows(in tableView: NSTableView) -> Int { source?.pullRequests.count ?? 0 }
       func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView?
       {
+        guard source?.pullRequests.indices.contains(row) == true else { return nil }
         let id = NSUserInterfaceItemIdentifier("linked-request-cell")
         let cell =
           tableView.makeView(withIdentifier: id, owner: nil) as? MacLinkedRequestCell
@@ -82,7 +83,8 @@
       func tableView(_ tableView: NSTableView, typeSelectStringFor column: NSTableColumn?, row: Int)
         -> String?
       {
-        source?.pullRequests[row].title
+        guard let source, source.pullRequests.indices.contains(row) else { return nil }
+        return source.pullRequests[row].title
       }
 
       func tableViewColumnDidResize(_ notification: Notification) {

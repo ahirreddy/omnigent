@@ -46,7 +46,7 @@ import OmnigentPlatform
     private let sidebar = NativeSlot(frame: .zero)
     private let leading = UIView()
     private let divider = UIView()
-    private let page = UIView()
+    let page = UIView()
     private let backdrop = NativeSlot(frame: .zero)
     private let header = PhoneWorkspaceHeader(frame: .zero)
     private var visibility = PhoneSidebarVisibility()
@@ -102,25 +102,27 @@ import OmnigentPlatform
       var layout: PhoneSidebarLayout
       var vertical: Bool
       var compact: Bool
+      var short: Bool
       var usesMenu: Bool
     }
 
     private func placement(for size: CGSize) -> Placement {
       let phone = traitCollection.userInterfaceIdiom == .phone
       let hinge = context.hasDeviceHinge
-      let short = traitCollection.verticalSizeClass == .compact
       let small =
         ShortWindowLayout.horizontalClass(
           horizontal: traitCollection.horizontalSizeClass,
           vertical: traitCollection.verticalSizeClass) == .compact || size.width < 560
-      let vertical = hinge && size.width > size.height && context.hingePosture != .closed
+      // The keyboard shortens the panes but leaves the enclosing workspace unchanged.
+      let display = superview?.bounds.size ?? size
+      let vertical = hinge && display.width > display.height && context.hingePosture != .closed
       let layout =
         hinge
         ? PhoneSidebarLayout(posture: context.hingePosture, width: size.width)
         : (small || phone ? .folded : .columns)
       return Placement(
-        layout: layout, vertical: vertical, compact: small,
-        usesMenu: hinge ? !vertical : phone && !short)
+        layout: layout, vertical: vertical, compact: small, short: size.height < 320,
+        usesMenu: !vertical && (hinge || phone))
     }
 
     private var current: Placement { placement ?? placement(for: bounds.size) }
@@ -187,6 +189,7 @@ import OmnigentPlatform
       let position = current
       var values = context
       values.usesVerticalSessionToolbar = position.vertical
+      values.usesCompactHeightComposer = position.short && position.compact
       values.usesPhoneTabMenu = position.usesMenu && tabs != nil
       values.tabsInTitlebar =
         tabs != nil && (position.usesMenu || (!position.compact && !position.vertical))
@@ -224,7 +227,6 @@ import OmnigentPlatform
           }
         }
       }
-      let safe = safeAreaInsets
       let rtl = context.isRightToLeft
       let layout = next.layout
       let shown = visibility[layout]
@@ -241,22 +243,39 @@ import OmnigentPlatform
       leading.layer.zPosition = layout == .drawer ? 1 : 0
       leading.isUserInteractionEnabled = shown
       leading.accessibilityElementsHidden = !shown
-      var margins = safe
-      if rtl { margins.left = 0 } else { margins.right = 0 }
-      sidebar.place(in: leading.bounds.inset(by: margins))
+      sidebar.place(in: leading.bounds)
       divider.place(in: CGRect(x: rtl ? 0 : max(0, span - 1), y: 0, width: 1, height: rect.height))
       page.place(
         in: CGRect(
           x: rtl ? rect.width - width - offset : offset, y: 0,
           width: width, height: rect.height))
       updateBackdrop(for: layout, obscured: obscured)
-      var insets = safe
-      if layout == .columns, shown {
-        if rtl { insets.right = 0 } else { insets.left = 0 }
+      layoutPage(next, sidebarVisible: shown && layout == .columns, rtl: rtl)
+    }
+
+  }
+
+  extension WorkspaceColumns {
+    private func layoutPage(_ next: Placement, sidebarVisible: Bool, rtl: Bool) {
+      var safe = safeAreaInsets
+      if sidebarVisible {
+        if rtl { safe.right = 0 } else { safe.left = 0 }
       }
-      placeHeader(
-        vertical: next.vertical, rtl: rtl, size: CGSize(width: width, height: rect.height),
-        insets: &insets)
+      var insets = safe
+      if context.hasDeviceHinge, case .session = destination {
+        insets = page.belowCornerInsets(safe)
+      }
+      let frame = page.bounds.inset(by: next.vertical ? insets : safe)
+      placeHeader(vertical: next.vertical, rtl: rtl, area: frame)
+      if next.vertical {
+        if rtl {
+          insets.left = max(insets.left, header.frame.maxX + 4)
+        } else {
+          insets.right = max(insets.right, page.bounds.width - header.frame.minX + 4)
+        }
+      } else {
+        insets.top = header.frame.maxY + 4
+      }
       detail.place(in: page.bounds.inset(by: insets))
     }
 
@@ -277,28 +296,23 @@ import OmnigentPlatform
       header.isUserInteractionEnabled = !obscured
     }
 
-    private func placeHeader(
-      vertical: Bool, rtl: Bool, size: CGSize, insets: inout UIEdgeInsets
-    ) {
+    private func placeHeader(vertical: Bool, rtl: Bool, area: CGRect) {
       if vertical {
         let rail: CGFloat = 46
-        let origin = rtl ? max(0, insets.left - rail) : size.width - max(rail, insets.right)
+        let origin = rtl ? area.minX + 6 : area.maxX - rail - 6
+        let column = CGRect(x: origin, y: area.minY, width: rail, height: area.height)
+        let covered = page.topCornerOcclusions.filter { column.intersects($0) }.map(\.maxY).max()
+        let top = max(area.minY, covered ?? 0) + 8
         header.place(
-          in: CGRect(
-            x: origin, y: insets.top + 8, width: rail,
-            height: max(0, size.height - insets.top - insets.bottom - 16)))
-        if rtl {
-          insets.left = max(rail, insets.left)
-        } else {
-          insets.right = max(rail, insets.right)
-        }
+          in: CGRect(x: origin, y: top, width: rail, height: max(0, area.maxY - top - 8)))
       } else {
-        let height: CGFloat = 44
+        let gutter: CGFloat = area.minY == 0 ? 12 : 0
+        let left = area.minX == 0 ? gutter : 0
+        let right = area.maxX == page.bounds.maxX ? gutter : 0
         header.place(
           in: CGRect(
-            x: insets.left, y: insets.top, width: max(0, size.width - insets.left - insets.right),
-            height: height))
-        insets.top += height
+            x: area.minX + left, y: area.minY + 4, width: max(0, area.width - left - right),
+            height: 44))
       }
     }
   }

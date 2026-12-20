@@ -6,8 +6,7 @@ public import OmnigentPlatform
   public import UIKit
 #endif
 
-/// The web's sandbox profile chip: the chosen profile's name, opening a searchable list of the
-/// provider's profiles with their descriptions.
+/// Short profile lists fit in the tray. Longer catalogs open a searchable picker.
 public struct SandboxProfilePicker {
   let state: SandboxProfilesState
   let actions: SandboxProfilesActions
@@ -27,6 +26,7 @@ public struct SandboxProfilePicker {
     in context: NativeViewContext,
     onOpen: @escaping @MainActor (NativeView, NativeViewContext) -> Void
   ) -> NativeView {
+    if let choices = inlineChoices(in: context) { return choices }
     let button = ContentAction(state.label, symbol: "shippingbox", in: context) {
       context.presentSheet("Sandbox Profile", size: CGSize(width: 380, height: 390)) { sheet in
         let view = SandboxProfileList(state: state, actions: actions, close: sheet.dismiss)
@@ -38,6 +38,38 @@ public struct SandboxProfilePicker {
     button.explain("Sandbox profile")
     button.describeContent("Sandbox profile, \(state.label)")
     return button.named("sandbox-profile")
+  }
+
+  private func inlineChoices(in context: NativeViewContext) -> NativeView? {
+    let profiles = state.profiles
+    guard !state.isLoading, state.error == nil, !state.hasMore, !state.isStale,
+      (2...3).contains(profiles.count), Set(profiles.map(\.name)).count == profiles.count,
+      profiles.allSatisfy({ !$0.name.isEmpty && $0.name.count <= 14 }),
+      let selected = state.selected,
+      let index = profiles.firstIndex(where: {
+        $0.id == selected.id && $0.revision == selected.revision
+      })
+    else { return nil }
+    let selection = NativeValue(
+      get: { index },
+      set: { choice in
+        guard profiles.indices.contains(choice) else { return }
+        actions.select(profiles[choice])
+      })
+    let segments = ContentSegments(
+      "Sandbox profile", labels: profiles.map(\.name), selection: selection, in: context)
+    #if os(macOS)
+      if let picker = segments.content as? NSSegmentedControl {
+        picker.controlSize = .small
+        for (position, profile) in profiles.enumerated() where !profile.description.isEmpty {
+          picker.setToolTip(profile.description, forSegment: position)
+        }
+      }
+    #else
+      (segments.content as? UISegmentedControl)?.apportionsSegmentWidthsByContent = true
+    #endif
+    guard segments.contentSizeThatFits().width <= 250 else { return nil }
+    return segments.named("sandbox-profile")
   }
 }
 

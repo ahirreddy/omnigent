@@ -92,6 +92,10 @@
         let key = event.charactersIgnoringModifiers?.lowercased(),
         Self.pageEditingKeys.contains(key)
       else { return super.performKeyEquivalent(with: event) }
+      if store.isChrome && key == "v" {
+        store.paste()
+        return true
+      }
       guard store.canEdit else {
         forwardKeyEvent(event)
         return true

@@ -61,9 +61,14 @@
 
       func numberOfRows(in tableView: NSTableView) -> Int { options?.count ?? 0 }
 
+      private func option(at index: Int) -> PullRequestSinceOptions.Row? {
+        guard let options, (0..<options.count).contains(index) else { return nil }
+        return options[index]
+      }
+
       func tableView(_ tableView: NSTableView, heightOfRow index: Int) -> CGFloat {
-        guard let options, let style else { return tableView.rowHeight }
-        return style.height(of: options[index], width: tableView.bounds.width)
+        guard let item = option(at: index), let style else { return tableView.rowHeight }
+        return style.height(of: item, width: tableView.bounds.width)
       }
 
       func tableViewColumnDidResize(_ notification: Notification) {
@@ -73,24 +78,24 @@
       }
 
       func tableView(_ tableView: NSTableView, shouldSelectRow index: Int) -> Bool {
-        options?[index].isChoice == true
+        option(at: index)?.isChoice == true
       }
 
       func tableView(_ tableView: NSTableView, typeSelectStringFor column: NSTableColumn?, row: Int)
         -> String?
       {
-        options?[row].label
+        option(at: row)?.label
       }
 
       func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView?
       {
-        guard let options, let style else { return nil }
+        guard let item = option(at: row), let style else { return nil }
         let id = NSUserInterfaceItemIdentifier("since-option")
         let cell =
           tableView.makeView(withIdentifier: id, owner: self) as? MacPullRequestSinceCell
           ?? MacPullRequestSinceCell()
         cell.identifier = id
-        cell.show(options[row], selected: options.state.selected, style: style)
+        cell.show(item, selected: options?.state.selected, style: style)
         cell.choose = { [weak self, weak cell] in
           guard let self, let cell else { return }
           activate(table.row(for: cell))
@@ -101,8 +106,8 @@
       @objc private func click() { activate(table.clickedRow) }
 
       private func activate(_ row: Int) {
-        guard let options, (0..<options.count).contains(row), let select else { return }
-        options[row].choose(select)
+        guard let select else { return }
+        option(at: row)?.choose(select)
       }
     }
   }

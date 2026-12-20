@@ -181,7 +181,8 @@ public enum Omnigent {
         "NSAllowsLocalNetworking": true
       ],
       "NSLocalNetworkUsageDescription":
-        "Omnigent connects to Omnigent servers running on your computer or local network.",
+        "Omnigent connects to your paired Mac over Wi-Fi and to servers on your local network.",
+      "NSBonjourServices": ["_omni-share._tcp"],
       "ITSAppUsesNonExemptEncryption": false,
     ].merging(webDeviceUsage) { _, new in new }.merging(databricksOAuth) { _, new in new }
     return .extendingDefault(with: shared.merging(extra) { _, new in new })

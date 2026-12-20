@@ -140,6 +140,8 @@ struct InspectorTasksPanelTests {
       #expect(try shown.shows("Can't start"))
       #expect(try shown.shows("Update the docs failed"))
       #expect(try shown.shows("Updated"))
+      let table = try #require(shown.allViews.compactMap { $0 as? NSTableView }.first)
+      #expect(table.delegate?.tableView?(table, viewFor: nil, row: table.numberOfRows) == nil)
       let header = try #require(shown.allViews.compactMap { $0 as? MacTaskHeaderCell }.first)
       let stop = try #require(
         header.subviews.first {

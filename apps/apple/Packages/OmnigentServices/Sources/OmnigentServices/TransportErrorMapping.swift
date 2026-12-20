@@ -11,6 +11,9 @@ public enum TransportErrorMapping {
     if let transportError = error as? TransportError {
       return transportError
     }
+    if let channel = error as? PairedWorkspaceChannel.ChannelError {
+      return channel.transportError
+    }
     if error is CancellationError {
       return .Cancelled
     }

@@ -149,7 +149,7 @@ impl<T: HttpTransport> ClientCore<T> {
         clippy::future_not_send,
         reason = "Send-ness follows the host transport; WASM transports are !Send by design"
     )]
-    async fn browser_session(&self, session_id: &str) -> Result<Value, SessionError> {
+    pub(super) async fn browser_session(&self, session_id: &str) -> Result<Value, SessionError> {
         validate_identifier(session_id)?;
         let path = format!("/v1/sessions/{session_id}");
         let session = match self.get_json(&path, &[]).await {

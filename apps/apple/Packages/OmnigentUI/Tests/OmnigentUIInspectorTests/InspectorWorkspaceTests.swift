@@ -125,7 +125,7 @@
   @MainActor
   struct InspectorWorkspaceTests {
     @Test("Each tab shows its content under a heading with its name")
-    func clickingTabs() throws {
+    func clickingTabs() async throws {
       let host = WorkspaceHost()
       let screen = workspacePanel(host)
       defer { screen.close() }
@@ -134,6 +134,7 @@
       ]
       for (tab, position) in positions {
         try screen.clickInspectorControl(at: position)
+        await screen.settleTasks()
         #expect(host.tab == tab)
         #expect(try screen.shows(tab.title))
         #expect(try screen.shows("\(tab.rawValue) slot"))
@@ -142,7 +143,7 @@
     }
 
     @Test("A hidden workspace selection and its open document fall back to a permitted tab")
-    func hiddenWorkspace() throws {
+    func hiddenWorkspace() async throws {
       let host = WorkspaceHost()
       host.tab = .pullRequests
       host.selectedDocument = "one"
@@ -158,6 +159,7 @@
       #expect(try !screen.shows("viewer of one"))
       #expect(try !screen.shows("files slot"))
       try screen.clickInspectorControl(at: 1)
+      await screen.settleTasks()
       #expect(host.tab == .info)
       #expect(try screen.shows("Status"))
     }
@@ -180,7 +182,7 @@
     }
 
     @Test("Without content from the app, each tab has its own fallback")
-    func fallbacks() throws {
+    func fallbacks() async throws {
       let host = WorkspaceHost()
       let screen = workspacePanel(host, slots: { _ in WorkspaceSlots() })
       defer { screen.close() }
@@ -188,13 +190,17 @@
       // The Search tab isn't offered: Files, Changes, PRs, Agents, Info and the full screen button.
       #expect(screen.inspectorControlFrames.count == 6)
       try screen.clickInspectorControl(at: 1)
+      await screen.settleTasks()
       #expect(try !screen.shows("The session's files appear here when its host is connected."))
       #expect(try screen.shows("No changes"))
       try screen.clickInspectorControl(at: 2)
+      await screen.settleTasks()
       #expect(try screen.shows("Pull requests created or worked on in this session appear here."))
       try screen.clickInspectorControl(at: 3)
+      await screen.settleTasks()
       #expect(try screen.shows("Sub-agents this session starts appear here."))
       try screen.clickInspectorControl(at: 4)
+      await screen.settleTasks()
       #expect(try screen.shows("Status"))
     }
 
@@ -213,7 +219,7 @@
     }
 
     @Test("A narrow panel shows symbols instead of titles, and they still switch tabs")
-    func narrowTabs() throws {
+    func narrowTabs() async throws {
       let host = WorkspaceHost()
       let screen = workspacePanel(host, width: 240)
       defer { screen.close() }
@@ -221,6 +227,7 @@
       #expect(screen.inspectorControlFrames[1].width < 40)
       #expect(screen.inspectorControlFrames.allSatisfy { $0.maxX <= 240 })
       try screen.clickInspectorControl(at: 1)
+      await screen.settleTasks()
       #expect(host.tab == .changes)
       #expect(try screen.shows("changes slot"))
     }
@@ -243,14 +250,17 @@
     }
 
     @Test("Opening a file puts its viewer in place of the tab, with no heading or selected tab")
-    func documentReplacesTab() throws {
+    func documentReplacesTab() async throws {
       let host = WorkspaceHost()
       host.selectedDocument = "two"
       let screen = workspacePanel(host, slots: slotsWithDocuments)
       defer { screen.close() }
       #expect(try screen.shows("viewer of two"))
       #expect(try !screen.shows("files slot"))
-      #expect(try !screen.shownText().contains("Files"))
+      let headings = screen.allViews.compactMap { $0 as? NSTextField }.filter {
+        $0.accessibilityRole()?.rawValue == "AXHeading" && !$0.isHiddenOrHasHiddenAncestor
+      }
+      #expect(headings.isEmpty)
       let filesButton = try #require(
         screen.allViews.compactMap { $0 as? NSButton }.first {
           $0.accessibilityIdentifier() == "inspector-tab-files"
@@ -258,6 +268,7 @@
       #expect(filesButton.title == "Files")
       #expect(!filesButton.isAccessibilitySelected())
       try screen.clickInspectorControl(at: 1)
+      await screen.settleTasks()
       #expect(host.calls == ["show panel"])
       #expect(host.tab == .changes)
       #expect(host.selectedDocument == nil)

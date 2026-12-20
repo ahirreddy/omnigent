@@ -4,8 +4,8 @@
 
   /// Search and actions stay on screen while the collection scrolls or the keyboard opens.
   final class MobileTabOverviewBars {
-    private let header = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
-    private let footer = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
+    private let header = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
+    private let footer = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
     private let add = TouchPrimaryActionButton(type: .system)
     private let done = TouchPrimaryActionButton(type: .system)
     private let count = UILabel()
@@ -29,6 +29,8 @@
         child.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(child)
       }
+      for bar in [header, footer] { bar.cornerConfiguration = .capsule() }
+      search.backgroundColor = .clear
       header.contentView.addSubview(search)
       search.translatesAutoresizingMaskIntoConstraints = false
       for child in [add, count, done] {
@@ -54,33 +56,36 @@
     private func layout(in view: UIView, collection: UIView, search: UISearchTextField) {
       let safe = view.safeAreaLayoutGuide
       NSLayoutConstraint.activate([
-        header.topAnchor.constraint(equalTo: view.topAnchor),
-        header.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-        header.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+        header.topAnchor.constraint(equalTo: search.topAnchor, constant: -4),
+        header.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 8),
+        header.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -8),
         search.topAnchor.constraint(equalTo: safe.topAnchor, constant: Theme.Spacing.small),
         search.leadingAnchor.constraint(
           equalTo: safe.leadingAnchor, constant: TabGridLayout.spacing),
         search.trailingAnchor.constraint(
           equalTo: safe.trailingAnchor, constant: -TabGridLayout.spacing),
         search.heightAnchor.constraint(equalToConstant: 36),
-        header.bottomAnchor.constraint(equalTo: search.bottomAnchor, constant: Theme.Spacing.small),
-        collection.topAnchor.constraint(equalTo: header.bottomAnchor),
+        header.bottomAnchor.constraint(equalTo: search.bottomAnchor, constant: 4),
+        collection.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 4),
         collection.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
         collection.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
-        collection.bottomAnchor.constraint(equalTo: footer.topAnchor),
-        footer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-        footer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-        footer.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-        count.topAnchor.constraint(equalTo: footer.topAnchor, constant: 12),
-        count.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -12),
+        collection.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -4),
+        footer.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 8),
+        footer.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -8),
+        footer.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -6),
+        footer.heightAnchor.constraint(greaterThanOrEqualToConstant: 48),
+        count.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
+        count.topAnchor.constraint(equalTo: footer.topAnchor, constant: 8),
+        done.heightAnchor.constraint(lessThanOrEqualTo: footer.heightAnchor),
+        add.heightAnchor.constraint(lessThanOrEqualTo: footer.heightAnchor),
         count.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
         count.leadingAnchor.constraint(greaterThanOrEqualTo: add.trailingAnchor, constant: 4),
         count.trailingAnchor.constraint(lessThanOrEqualTo: done.leadingAnchor, constant: -4),
-        add.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 12),
+        add.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 6),
         add.centerYAnchor.constraint(equalTo: count.centerYAnchor),
         add.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
         add.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
-        done.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -12),
+        done.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -12),
         done.centerYAnchor.constraint(equalTo: count.centerYAnchor),
         done.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
         done.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),

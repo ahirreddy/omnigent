@@ -9,6 +9,55 @@
   @MainActor
   @Suite("Workspace navigation across phone displays", .serialized)
   struct PhoneWorkspaceShellTests {
+    @Test("Opening the keyboard on a portrait Duo keeps its horizontal header")
+    func keyboardLeavesOrientationAlone() {
+      let display = UIView(frame: CGRect(x: 0, y: 0, width: 669, height: 951))
+      let panes = WorkspaceColumns(columns: ShellColumns(.all))
+      display.addSubview(panes)
+      var context = NativeViewContext()
+      context.hingePosture = .fullyOpen
+      panes.frame = CGRect(x: 0, y: 0, width: 669, height: 510)
+      panes.prepare(in: context)
+      #expect(!panes.detailContext(context).usesVerticalSessionToolbar)
+      display.frame.size = CGSize(width: 951, height: 669)
+      panes.frame.size = CGSize(width: 951, height: 390)
+      panes.prepare(in: context)
+      #expect(panes.detailContext(context).usesVerticalSessionToolbar)
+      context.hingePosture = .closed
+      panes.frame.size = CGSize(width: 466, height: 236)
+      panes.prepare(in: context)
+      #expect(!panes.detailContext(context).usesVerticalSessionToolbar)
+      #expect(panes.detailContext(context).usesCompactHeightComposer)
+      panes.frame.size.height = 432
+      panes.prepare(in: context)
+      #expect(!panes.detailContext(context).usesCompactHeightComposer)
+    }
+
+    @Test("A pending request shares the short input row without covering the draft")
+    func reviewSharesComposer() {
+      let review = UILabel()
+      review.text = "Review"
+      let dock = NativeSlot(content: review)
+      let composer = NativeSlot(content: UITextField())
+      let row = MobileConversationInput(dock: dock, composer: composer)
+      let rect = CGRect(x: 0, y: 0, width: 568, height: 60)
+      row.inline = true
+      for direction in [UISemanticContentAttribute.forceLeftToRight, .forceRightToLeft] {
+        row.semanticContentAttribute = direction
+        row.arrange(in: rect)
+        #expect(dock.frame.width >= 44)
+        #expect(composer.frame.width >= rect.width * 2 / 3)
+        #expect(dock.frame.union(composer.frame) == rect)
+        #expect(dock.frame.width + composer.frame.width == rect.width)
+        #expect((dock.frame.minX == 0) == (direction == .forceLeftToRight))
+      }
+      row.inline = false
+      row.arrange(in: rect)
+      #expect(dock.frame.width == rect.width)
+      #expect(composer.frame.width == rect.width)
+      #expect(composer.frame.minY == dock.frame.maxY)
+    }
+
     private final class Display: NativeLayoutView {
       let toggle = SidebarToggle()
       var posture = HingePosture.closed { didSet { show() } }

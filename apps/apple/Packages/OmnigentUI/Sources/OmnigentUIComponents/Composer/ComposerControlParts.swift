@@ -56,7 +56,9 @@ struct ComposerControlParts {
       modes: modes, style: .touch(compact: compact), select: actions.extras.selectApprovalMode)
   }
 
-  func inputActions(pill: Bool, collapsed: Bool, in context: NativeViewContext)
+  func inputActions(
+    pill: Bool, collapsed: Bool, startCard: Bool = false, in context: NativeViewContext
+  )
     -> ComposerActionGroup
   {
     let showsExpand = !collapsed && context.layoutWidth == .regular
@@ -77,7 +79,8 @@ struct ComposerControlParts {
       dictate: dictate, dictateEnabled: isEditable, expand: expand,
       sendChord: pill && showsSendChord
         ? (state.submitWithCommandReturn ? .commandEnter : .enter) : nil,
-      beforeSend: !pill, spacing: collapsed ? Theme.Spacing.tiny : Theme.Spacing.extraSmall)
+      beforeSend: !pill || startCard,
+      spacing: collapsed ? Theme.Spacing.tiny : Theme.Spacing.extraSmall)
     return ComposerSendControls(
       state: state, rules: rules, hasDraft: hasDraft, perform: perform,
       interrupt: actions.interrupt, editor: editor
@@ -94,6 +97,7 @@ final class ComposerInputButtons {
   private var add: AddMenu?
   private var layout: Layout?
   let lower = NativeSlot(frame: .zero)
+  let startFooter = NativeSlot(frame: .zero)
 
   private struct Layout: Equatable {
     let style: ComposerBarStyle
@@ -105,6 +109,7 @@ final class ComposerInputButtons {
     let hasApproval: Bool
     let editable: Bool
     let collapsed: Bool
+    let startCard: Bool
   }
 
   func apply(
@@ -118,7 +123,9 @@ final class ComposerInputButtons {
     let expanded = touch && !single && !cli
     if touch || !cli {
       group.mount(
-        parts.inputActions(pill: !touch, collapsed: single || cli, in: context), in: context)
+        parts.inputActions(
+          pill: !touch, collapsed: single || cli, startCard: editing.input.isStartCard, in: context),
+        in: context)
     }
     let modes = touch ? parts.approvals(in: context, collapsed: !expanded) : nil
     if let modes {
@@ -137,13 +144,24 @@ final class ComposerInputButtons {
       hosts: expanded ? parts.state.hosts : nil,
       options: expanded ? .init(parts.actions) : nil,
       palette: cli ? context.cliPalette : nil,
-      hasAdd: add != nil, hasApproval: modes != nil, editable: parts.isEditable, collapsed: single)
+      hasAdd: add != nil, hasApproval: modes != nil, editable: parts.isEditable, collapsed: single,
+      startCard: editing.input.isStartCard)
     guard next != layout else { return }
     layout = next
     pill.leading.content = nil
     pill.trailing.content = nil
     lower.content = nil
-    lower.isHidden = !expanded
+    lower.isHidden = !expanded && !next.startCard
+    if next.startCard {
+      let row = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .end)
+      if next.hasAdd {
+        row.append(SizedContent(addButton(in: context), height: ComposerPillMetrics.button))
+      }
+      row.append(startFooter, share: 1)
+      row.append(group)
+      lower.content = row.named("new-session-actions")
+      return
+    }
     if expanded {
       lower.content = expandedRow(next, in: context)
       return

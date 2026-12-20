@@ -10,16 +10,21 @@ final class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
     _ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions
   ) {
     guard let scene = scene as? UIWindowScene else { return }
+    attach(to: scene, options: options)
+  }
+
+  func attach(to scene: UIWindowScene, options: UIScene.ConnectionOptions? = nil) {
+    guard window == nil else { return }
     let request =
-      options.userActivities.compactMap(PhoneWindowRequest.init(activity:)).first
-      ?? session.stateRestorationActivity.flatMap(PhoneWindowRequest.init(activity:))
+      options?.userActivities.compactMap(PhoneWindowRequest.init(activity:)).first
+      ?? scene.session.stateRestorationActivity.flatMap(PhoneWindowRequest.init(activity:))
     let controller = IOSRootView(request: request)
     let window = UIWindow(windowScene: scene)
     window.rootViewController = controller
     self.window = window
     window.makeKeyAndVisible()
-    if let url = options.urlContexts.first?.url
-      ?? options.userActivities.compactMap(\.webpageURL).first
+    if let url = options?.urlContexts.first?.url
+      ?? options?.userActivities.compactMap(\.webpageURL).first
     {
       controller.receive(url)
     } else if request == nil, let launch = IOSWorkspace.launchLink {

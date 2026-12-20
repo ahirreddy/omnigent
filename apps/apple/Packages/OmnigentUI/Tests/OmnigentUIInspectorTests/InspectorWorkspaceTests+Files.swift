@@ -16,17 +16,10 @@
       let otherTree = FileTreeModel(source: source)
       await firstTree.loadRoot()
       await otherTree.loadRoot()
-      func make(_ host: WorkspaceHost, tree: FileTreeModel) -> OffscreenWindow<NSView> {
-        workspacePanel(host) { _ in
-          var slots = WorkspaceSlots.filled
-          slots.files = FileTreeView(model: tree, source: source, actions: .none).makeView()
-          return slots
-        }
-      }
       let firstHost = WorkspaceHost()
       let otherHost = WorkspaceHost()
-      let first = make(firstHost, tree: firstTree)
-      let other = make(otherHost, tree: otherTree)
+      let first = workspacePanel(firstHost, slots: fileSlots(tree: firstTree, source: source))
+      let other = workspacePanel(otherHost, slots: fileSlots(tree: otherTree, source: source))
       defer {
         first.close()
         other.close()
@@ -49,7 +42,7 @@
       #expect(first.workspaceFilesTable === left && firstTree.selection == firstID)
     }
     @Test("A retained Files host receives fresh slot content and independent environment changes")
-    func filesEnvironment() throws {
+    func filesEnvironment() async throws {
       let host = WorkspaceHost()
       func panel(in context: NativeViewContext) -> WorkspacePanelHarness {
         WorkspacePanelHarness(host: host, state: .inspectorSample) { host in
@@ -66,11 +59,11 @@
       defer { screen.close() }
       #expect(try screen.shows("en_US-0"))
       host.calls.append("fresh")
-      screen.settle()
+      await screen.settleTasks()
       #expect(try screen.shows("en_US-1"))
       context.locale = Locale(identifier: "fr_CA")
       surface.show(panel(in: context), in: context)
-      screen.settle()
+      await screen.settleTasks()
       #expect(try screen.shows("fr_CA-1"))
     }
 

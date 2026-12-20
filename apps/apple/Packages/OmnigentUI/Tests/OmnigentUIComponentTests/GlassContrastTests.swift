@@ -7,6 +7,8 @@ import Testing
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
+#else
+  import UIKit
 #endif
 
 /// Text on the composer's tinted glass, over the bare canvas and over dense transcript text, for
@@ -29,6 +31,24 @@ struct GlassContrastTests {
         #expect(ratio >= minimum, "\(variant) muted on \(background): \(ratio)")
       }
     }
+  }
+
+  @Test("Live controls use system glass until transparency is reduced")
+  @MainActor
+  func nativeMaterial() throws {
+    var context = NativeViewContext()
+    let surface = ThemeBackdrop(.glass(), in: context, radius: 16)
+    #if os(macOS)
+      let effect = try #require(surface.subviews.first as? NSGlassEffectView)
+      #expect(effect.tintColor == nil)
+    #else
+      let view = try #require(surface.subviews.first as? UIVisualEffectView)
+      let effect = try #require(view.effect as? UIGlassEffect)
+      #expect(effect.tintColor == nil)
+    #endif
+    context.accessibilityReduceTransparency = true
+    surface.configure(.glass(), in: context, radius: 16)
+    #expect(surface.subviews.isEmpty)
   }
 
   @Test("Increase Contrast tints the glass nearly opaque")

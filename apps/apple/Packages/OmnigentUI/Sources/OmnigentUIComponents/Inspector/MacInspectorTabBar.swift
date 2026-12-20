@@ -54,6 +54,11 @@
         height: Theme.Control.target - Theme.Spacing.extraSmall + 2 * Theme.Spacing.tiny)
     }
 
+    var minimumSymbolWidth: CGFloat {
+      let target = Theme.Control.icon + 2 * Theme.Spacing.extraSmall
+      return CGFloat(tabs.count) * (target + Theme.Spacing.tiny) + Theme.Spacing.tiny
+    }
+
     func update(
       tabs next: [InspectorTab], selected: InspectorTab?, label: (InspectorTab) -> String,
       select: @escaping (InspectorTab) -> Void, environment: NativeViewContext
@@ -146,9 +151,10 @@
           ? start + (Self.widths[tab] ?? 0)
           : spacing * CGFloat(index + 1)
             + floor(available * CGFloat(index + 1) / CGFloat(tabs.count))
-        button.frame = NSRect(
-          x: rightToLeft ? bounds.width - end : start, y: spacing,
-          width: max(0, end - start), height: max(0, bounds.height - 2 * spacing))
+        button.place(
+          in: NSRect(
+            x: rightToLeft ? bounds.width - end : start, y: spacing,
+            width: max(0, end - start), height: max(0, bounds.height - 2 * spacing)))
         start = end + spacing
       }
       showsTitles = titles

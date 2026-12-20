@@ -12,16 +12,16 @@
   @MainActor
   struct InspectorChromeTests {
     @Test("A file chip shows that file, and its X closes it without showing it")
-    func chips() throws {
+    func chips() async throws {
       let host = WorkspaceHost()
       let screen = workspacePanel(host, slots: slotsWithDocuments)
       defer { screen.close() }
       try documentButton("inspector-document-two", on: screen).performClick(nil)
-      screen.settle()
+      await screen.settleTasks()
       #expect(host.calls == ["select two"])
       #expect(try screen.shows("viewer of two"))
       try documentButton("inspector-close-document-one", on: screen).performClick(nil)
-      screen.settle()
+      await screen.settleTasks()
       #expect(host.calls == ["select two", "close one"])
       #expect(host.selectedDocument == "two")
     }
@@ -65,6 +65,9 @@
       #expect(strip.documentVisibleRect.contains(button.convert(button.bounds, to: collection)))
       #expect(button.isAccessibilitySelected())
       #expect(button.accessibilityLabel() == "Source39.swift")
+      screen.window.setContentSize(NSSize(width: 200, height: 500))
+      await screen.settleTasks()
+      #expect(strip.documentVisibleRect.contains(button.convert(button.bounds, to: collection)))
       let center = button.convert(
         CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: screen.host)
       let menu = try #require(try screen.contextMenu(at: center))
@@ -80,6 +83,13 @@
       let first = try documentButton("inspector-document-file-0", on: screen)
       #expect(first.isAccessibilitySelected())
       #expect(strip.documentVisibleRect.contains(first.convert(first.bounds, to: collection)))
+      try await verifyScrollingAndRemoval(strip, collection: collection, host: host, on: screen)
+    }
+
+    private func verifyScrollingAndRemoval(
+      _ strip: MacInspectorDocumentsScrollView, collection: NSCollectionView,
+      host: WorkspaceHost, on screen: OffscreenWindow<NSView>
+    ) async throws {
       let wheel = try #require(
         CGEvent(
           scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: 0, wheel2: -240,
@@ -89,6 +99,46 @@
       await screen.settleTasks()
       #expect(strip.documentVisibleRect.minX > 0)
       #expect(!strip.hasHorizontalScroller)
+      let layout = try #require(collection.collectionViewLayout)
+      let outgoing = IndexPath(item: 39, section: 0)
+      strip.show(host.documents, environment: .init())
+      #expect(strip.collectionView(collection, layout: layout, sizeForItemAt: outgoing) == .zero)
+    }
+
+    @Test("At the narrowest divider width, open documents leave room for every panel button")
+    func narrowWithDocuments() async throws {
+      let host = WorkspaceHost()
+      let screen = workspacePanel(host, width: 180) { host in
+        var slots = slotsWithDocuments(host)
+        slots.openNew = {
+          [
+            InspectorMenuSection(
+              id: "tools", title: nil,
+              items: [
+                InspectorMenuItem(id: "terminal", title: "Terminal", systemImage: "terminal") {}
+              ])
+          ]
+        }
+        return slots
+      }
+      defer { screen.close() }
+      let frames = screen.allViews.filter {
+        $0.accessibilityIdentifier().hasPrefix("inspector-tab-")
+      }
+      .map { $0.convert($0.bounds, to: screen.host) }
+      #expect(frames.count == 6)
+      #expect(frames.allSatisfy { $0.width >= 20 && $0.minX >= 0 && $0.maxX <= 180 })
+      try screen.clickInspectorControl(at: 1)
+      await screen.settleTasks()
+      #expect(try screen.shows("changes slot"))
+      host.selectedDocument = "two"
+      await screen.settleTasks()
+      let strip = try #require(
+        screen.allViews.compactMap { $0 as? MacInspectorDocumentsScrollView }.first)
+      let zoom = try #require(screen.inspectorFullScreen)
+      #expect(
+        !strip.convert(strip.bounds, to: screen.host).intersects(
+          zoom.convert(zoom.bounds, to: screen.host)))
     }
 
     private func documentButton(_ identifier: String, on screen: OffscreenWindow<NSView>) throws
@@ -104,6 +154,9 @@
       return button
     }
 
+  }
+
+  extension InspectorChromeTests {
     @Test("No open files: no chips and no panel picker")
     func noDocuments() throws {
       let host = WorkspaceHost()
@@ -114,7 +167,7 @@
     }
 
     @Test("Open new lists its sections and runs what's chosen; a disabled item can't be chosen")
-    func openNew() throws {
+    func openNew() async throws {
       let host = WorkspaceHost()
       let screen = workspacePanel(host) { host in
         var slots = WorkspaceSlots.filled
@@ -154,7 +207,7 @@
       #expect(popUp.accessibilityLabel() == "Open new")
       try #require(screen.window.makeFirstResponder(popUp))
       host.maximized = true
-      screen.settle()
+      await screen.settleTasks()
       #expect(screen.inspectorMenus.first === popUp)
       #expect(screen.window.firstResponder === popUp)
       let updated = try #require(
@@ -181,7 +234,7 @@
     }
 
     @Test("The panel picker lists tabs with counts and open files, and goes to the chosen one")
-    func panelPicker() throws {
+    func panelPicker() async throws {
       let host = WorkspaceHost()
       let screen = workspacePanel(host, slots: slotsWithDocuments)
       defer { screen.close() }
@@ -189,6 +242,7 @@
       #expect(menu.item(named: "Pull Requests") != nil)
       #expect(menu.item(named: "/repo/one.swift")?.state == .off)
       try screen.choose("/repo/two.swift", in: menu)
+      await screen.settleTasks()
       #expect(host.calls == ["select two"])
       #expect(try screen.shows("viewer of two"))
 
@@ -200,19 +254,21 @@
       }
       #expect(reopened.item(named: "/repo/two.swift")?.state == .on)
       try screen.choose("Agents", in: reopened)
+      await screen.settleTasks()
       #expect(host.tab == .agents)
       #expect(host.selectedDocument == nil)
       #expect(try screen.shows("agents slot"))
     }
 
     @Test("The full screen button toggles and names what it will do next")
-    func fullScreenButton() throws {
+    func fullScreenButton() async throws {
       let host = WorkspaceHost()
       let screen = workspacePanel(host)
       defer { screen.close() }
       let button = try #require(screen.inspectorFullScreen)
       #expect(button.accessibilityLabel() == "Full screen")
       try screen.clickInspectorControl(at: Chips.fullScreenWithoutMenus)
+      await screen.settleTasks()
       #expect(host.maximized)
       #expect(screen.inspectorFullScreen === button)
       #expect(button.accessibilityLabel() == "Exit full screen")

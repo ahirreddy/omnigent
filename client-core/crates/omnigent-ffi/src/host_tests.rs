@@ -218,6 +218,7 @@ struct DeafBrowser;
 impl crate::remote_browser::RemoteBrowserListener for DeafBrowser {
     fn on_state(&self, _snapshot: crate::remote_browser::RemoteBrowserSnapshot) {}
     fn on_video(&self, _frame: crate::remote_browser::VideoFrame) {}
+    fn on_chrome_frame(&self, _frame: crate::remote_browser::ChromeBrowserFrame) {}
     fn on_still(&self, _still: crate::remote_browser::StillImage) {}
     fn on_closed(&self, _reason: Option<crate::remote_browser::RemoteTabClosedReason>) {}
     fn on_notice(&self, _notice: crate::remote_browser::RemoteBrowserNotice) {}

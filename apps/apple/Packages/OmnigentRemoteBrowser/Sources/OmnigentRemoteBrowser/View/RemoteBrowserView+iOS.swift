@@ -20,9 +20,34 @@
 
     // MARK: Software keyboard
 
+    /// The Chrome runner doesn't send field-focus messages.
+    func toggleChromeKeyboard() {
+      guard store.isChrome, store.canSendInput else { return }
+      if keyboardProxy.isFirstResponder {
+        keyboardProxy.resignFirstResponder()
+      } else {
+        let toolbar = UIToolbar()
+        toolbar.items = [
+          .flexibleSpace(),
+          UIBarButtonItem(
+            systemItem: .done,
+            primaryAction: UIAction { [weak self] _ in
+              self?.keyboardProxy.resignFirstResponder()
+            }),
+        ]
+        toolbar.sizeToFit()
+        keyboardProxy.inputAccessoryView = toolbar
+        keyboardProxy.becomeFirstResponder()
+      }
+    }
+
     /// Shows the keyboard when the page focuses an editable field right after the user tapped
     /// it, and hides it when the field loses focus.
     func textInputChanged() {
+      if store.isChrome {
+        if !store.canSendInput { keyboardProxy.resignFirstResponder() }
+        return
+      }
       let mode = store.snapshot.textInput.mode
       guard mode != .none, store.canSendInput else {
         keyboardProxy.cancelComposition()

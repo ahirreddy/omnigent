@@ -2433,6 +2433,12 @@ fn paired_workspace_mac_authorizes_only_scoped_operations_for_the_live_generatio
             WebSocket,
             &socket,
             "GET",
+            "/v1/sessions/conv_a/resources/chrome_browser/attach?read_only=true",
+        ),
+        (
+            WebSocket,
+            &socket,
+            "GET",
             "/v1/sessions/conv_a/resources/terminals/term_a/attach",
         ),
     ] {
@@ -2458,6 +2464,30 @@ fn paired_workspace_mac_authorizes_only_scoped_operations_for_the_live_generatio
     assert_eq!(request.url, format!("{SERVER}{file}?scope=workspace"));
     for (kind, root, method, path) in [
         (Http, SERVER, "GET", "/v1/admin"),
+        (
+            Http,
+            SERVER,
+            "GET",
+            "/v1/sessions/conv_a/resources/chrome_browser/attach",
+        ),
+        (
+            WebSocket,
+            &socket,
+            "GET",
+            "/v1/sessions/conv_a/resources/chrome_browser/attach?scope=workspace",
+        ),
+        (
+            WebSocket,
+            &socket,
+            "GET",
+            "/v1/sessions/conv_a/resources/chrome_browser/attach?read_only=bad",
+        ),
+        (
+            WebSocket,
+            &socket,
+            "GET",
+            "/v1/sessions/conv_a/resources/browser-devtools/attach",
+        ),
         (Http, SERVER, "GET", "/v1/sessions/conv_a/sign-in-link"),
         (Http, SERVER, "GET", "/v1/api-keys"),
         (

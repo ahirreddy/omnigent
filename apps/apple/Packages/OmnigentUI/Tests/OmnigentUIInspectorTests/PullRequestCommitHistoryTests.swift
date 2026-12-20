@@ -204,6 +204,15 @@ struct PullRequestCommitHistoryTests {
       screen.settle()
       table.activate?(251, false)
       #expect(revisions == [nil, last.sha, "updated"])
+      state.commits.removeAll()
+      host.apply(
+        MacPullRequestSinceList(state: state, select: { revisions.append($0) }), in: .init())
+      #expect(table.delegate?.tableView?(table, heightOfRow: 251) == table.rowHeight)
+      #expect(table.delegate?.tableView?(table, shouldSelectRow: 251) == false)
+      #expect(table.delegate?.tableView?(table, typeSelectStringFor: nil, row: 251) == nil)
+      #expect(table.delegate?.tableView?(table, viewFor: nil, row: 251) == nil)
+      table.activate?(251, false)
+      #expect(revisions.count == 3)
     }
   #else
     @Test("The UIKit chooser keeps its current revision, label and primary action after reuse")

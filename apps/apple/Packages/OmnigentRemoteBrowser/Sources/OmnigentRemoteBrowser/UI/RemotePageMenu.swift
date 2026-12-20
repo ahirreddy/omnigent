@@ -17,6 +17,7 @@
       let mode: RemoteViewportMode
       let canControl: Bool
       let profile: String
+      let chrome: ChromeBrowserState?
 
       init(store: RemoteBrowserStore) {
         status = store.controlStatus
@@ -25,6 +26,7 @@
         mode = store.viewportMode
         canControl = store.canSendInput
         profile = store.profile
+        chrome = store.snapshot.chrome
       }
     }
 
@@ -35,21 +37,23 @@
         groups.append(
           action("Sessions", icon: "sidebar.leading", id: "menu.sessions", perform: showSessions))
       }
-      groups.append(control(state.status))
-      var links = [
-        action("Copy Link", icon: "link", id: "copyLink", enabled: state.hasLink) { [store] in
-          store.pasteboard.write(store.navigation.url)
+      if store.isChrome {
+        if let chrome = state.chrome {
+          groups.append(chromeMenu(chrome, canControl: state.canControl))
         }
-      ]
-      if let percent = state.zoom {
-        links.append(
-          action(
-            "Reset Zoom (\(percent)%)", icon: "arrow.down.right.and.arrow.up.left", id: "resetZoom"
-          ) { [store] in
-            store.resetZoom()
-          })
+      } else {
+        groups.append(control(state.status))
       }
-      groups.append(UIMenu(options: .displayInline, children: links))
+      groups.append(linkMenu(state))
+      if store.isChrome {
+        if state.canControl {
+          groups.append(
+            action("Paste in Page", icon: "doc.on.clipboard", id: "chrome.paste") { [store] in
+              store.paste()
+            })
+        }
+        return UIMenu(children: groups)
+      }
       groups.append(
         UIMenu(
           options: .displayInline,
@@ -68,6 +72,35 @@
             {}
           ]))
       return UIMenu(children: groups)
+    }
+
+    private func linkMenu(_ state: State) -> UIMenu {
+      var links = [
+        action("Copy Link", icon: "link", id: "copyLink", enabled: state.hasLink) { [store] in
+          store.pasteboard.write(store.navigation.url)
+        }
+      ]
+      if let percent = state.zoom {
+        links.append(
+          action(
+            "Reset Zoom (\(percent)%)", icon: "arrow.down.right.and.arrow.up.left", id: "resetZoom"
+          ) { [store] in
+            store.resetZoom()
+          })
+      }
+      return UIMenu(options: .displayInline, children: links)
+    }
+
+    private func chromeMenu(_ chrome: ChromeBrowserState, canControl: Bool) -> UIMenu {
+      let commands = ChromePageCommand.menu(chrome).enumerated().map { index, command in
+        let item = action(
+          command.title, icon: command.symbol, id: "chrome.\(index)", enabled: canControl
+        ) { [store] in store.chromeTab(command.action) }
+        if command.selected { item.state = .on }
+        if case .close = command.action { item.attributes.insert(.destructive) }
+        return item
+      }
+      return UIMenu(title: "Chrome Tabs", options: .displayInline, children: commands)
     }
 
     private func control(_ status: RemoteControlStatus) -> UIMenuElement {

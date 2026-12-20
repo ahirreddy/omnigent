@@ -37,12 +37,12 @@
     }
   }
 
-  /// The new-session page and the chips under its composer.
+  /// The new-session page and its workspace controls.
   @Suite("New session page", .serialized)
   @MainActor
   struct NewSessionPageTests {
-    fileprivate let log = NewSessionOptionLog()
-    private let composerLog = ComposerActionLog()
+    let log = NewSessionOptionLog()
+    let composerLog = ComposerActionLog()
 
     fileprivate func bar(
       _ options: NewSessionOptions, actions: NewSessionOptionActions? = nil
@@ -74,15 +74,6 @@
     }
 
     // MARK: The page
-
-    @Test("The page names itself and holds the composer, with the options under it")
-    func pageContents() throws {
-      let screen = page(options: NewSessionOptions(folder: "/src/app"))
-      defer { screen.close() }
-      #expect(try screen.shows(NewSessionPage.defaultHeading))
-      #expect(screen.textView != nil)
-      #expect(try screen.shows("app"))
-    }
 
     @Test("A server's heading replaces the default")
     func pageHeading() throws {
@@ -337,7 +328,9 @@
       #expect(
         SystemSideEffects.pasteboard.string(forType: .string) == "omni host --server https://a.test"
       )
-      try screen.tapButton(fromEnd: 0)
+      let done = try #require(
+        screen.drawnViews.compactMap { $0 as? NSButton }.first { $0.title == "Done" })
+      try screen.click(done)
       #expect(closes.count == 1)
     }
 
@@ -355,10 +348,12 @@
         try MainLoop.settle(until: {
           try screen.shows("Runs the Omnigent host on this Mac for this server.")
         }))
-      try screen.tapButton(fromEnd: 1)
+      let connect = try #require(
+        screen.drawnViews.first { $0.accessibilityIdentifier() == "connect-host-this-machine" })
+      try screen.click(connect)
       await screen.drainTasks()
       #expect(try screen.shows("Connected"))
-      try screen.tapButton(fromEnd: 1)
+      try screen.click(connect)
       await screen.drainTasks()
       #expect(try !screen.shows("Connected"))
     }

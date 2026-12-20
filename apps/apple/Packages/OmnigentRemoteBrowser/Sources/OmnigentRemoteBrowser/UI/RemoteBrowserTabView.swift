@@ -140,7 +140,7 @@ final class RemoteBrowserPage: RemotePlatformView {
           connection: store.snapshot.connection, control: store.snapshot.control)
         return State(
           progress: navigation.loading ? min(1, max(0.05, fraction)) : nil,
-          notice: store.notice, hasControls: state.kind != .unavailable)
+          notice: store.notice, hasControls: !store.isChrome && state.kind != .unavailable)
       } update: { [weak self] state in
         guard let self else { return }
         progress.isHidden = state.progress == nil

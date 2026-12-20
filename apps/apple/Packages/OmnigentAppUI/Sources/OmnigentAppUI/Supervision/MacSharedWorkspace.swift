@@ -27,8 +27,10 @@
           return try core.pairedWorkspaceGeneration(accountId: account.accountId) == generation
         } catch { return false }
       }
+      let chrome = MacSandboxChrome.installed(core: core)
       return MacPhoneRelay.Workspace(
         available: available,
+        sandbox: chrome.map { ($0, account.accountId) },
         authorize: { kind, request in
           guard available() else { throw CoreError.InvalidState(message: "Mac sharing ended.") }
           return try core.preparePairedWorkspaceRequest(
@@ -40,8 +42,11 @@
             return .unavailable("Start sharing again on the signed-in Mac.")
           }
           switch request {
-          case .identity: return .identity(PairedWorkspaceIdentity(server: account))
-          case .transport: return .unavailable("This request needs a workspace transport.")
+          case .identity:
+            return .identity(
+              PairedWorkspaceIdentity(server: account, sandboxChromeProvider: chrome?.provider))
+          case .transport, .sandboxChrome:
+            return .unavailable("This request needs a workspace transport.")
           case .sessions, .conversation, .send:
             return .unavailable("Update Omnigent on your phone to open the shared workspace.")
           }

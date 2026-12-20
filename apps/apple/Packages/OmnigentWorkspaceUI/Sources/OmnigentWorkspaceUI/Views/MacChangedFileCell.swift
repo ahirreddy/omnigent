@@ -122,7 +122,7 @@
         place(downloadButton, x: trailing, y: (bounds.height - 20) / 2, width: 20, height: 20)
         trailing -= 4
       }
-      let countWidth = min(ceil(counts.intrinsicContentSize.width), max(0, trailing - nameStart))
+      let countWidth = min(counts.workspaceLineWidth, max(0, trailing - nameStart))
       place(
         counts, x: trailing - countWidth, y: (bounds.height - 16) / 2, width: countWidth, height: 16
       )

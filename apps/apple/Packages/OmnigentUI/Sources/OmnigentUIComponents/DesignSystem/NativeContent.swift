@@ -208,6 +208,7 @@ extension ContentLabel {
 /// Builds a menu button whose entries are read when the user opens it.
 @MainActor public func contentMenu(
   _ title: String, symbol: String? = "ellipsis", iconOnly: Bool = true,
+  sectionTitle: String? = nil,
   in context: NativeViewContext, entries: @escaping @MainActor () -> [TabMenuEntry]
 ) -> ContentAction {
   let button = ContentAction(title, symbol: symbol, iconOnly: iconOnly, in: context) {}
@@ -218,6 +219,9 @@ extension ContentLabel {
       guard let button else { return }
       let menu = NSMenu(title: title)
       MacTabMenu.append(entries(), to: menu)
+      if let sectionTitle, let index = menu.items.firstIndex(where: \.isSeparatorItem) {
+        menu.insertItem(.sectionHeader(title: sectionTitle), at: index + 1)
+      }
       menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY), in: button)
     }
   #else

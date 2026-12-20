@@ -121,7 +121,8 @@ final class ComposerEditing {
     let source = ComposerTokenSource(
       commands: state.slashCommands, isShell: edit.shell != nil,
       mentions: state.mentions + edit.pastedNames)
-    let maxLines = context.composerLayoutStyle == .touch ? ComposerBarMetrics.maxLines : 8
+    let touchLines = context.usesCompactHeightComposer ? 2 : ComposerBarMetrics.maxLines
+    let maxLines = context.composerLayoutStyle == .touch ? touchLines : 8
     return ComposerDraftInput(
       draft: input.draft, source: source, focus: focus.binding, pasted: pasted, state: state,
       actions: actions, keyboard: { self.keyboard }, prompts: rules.prompts,

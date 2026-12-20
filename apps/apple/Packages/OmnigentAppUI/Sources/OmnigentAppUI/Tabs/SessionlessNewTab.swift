@@ -1,6 +1,7 @@
 import Foundation
 import OmnigentCoreFFI
 import OmnigentPlatform
+import OmnigentRemoteBrowser
 import OmnigentStores
 import OmnigentUIComponents
 
@@ -59,8 +60,12 @@ extension SessionlessTabOption {
 
 extension WindowTabs {
   func sessionlessTabOptions(matching search: String = "") -> [SessionlessTabOption] {
-    session.connection.sessionList.sessionsByID.values.filter {
+    let sandbox = session.remoteBrowsers?.backend == nil && !session.sandboxChromeHosts.isEmpty
+    let chrome = session.remoteBrowsers?.backend == .chrome || sandbox
+    return session.connection.sessionList.sessionsByID.values.filter {
       !$0.isArchived && !$0.id.hasPrefix("temp:") && $0.configuration?.parentId == nil
+        && (!chrome || remoteBrowserMode(permissionLevel: $0.permissionLevel) == .control)
+        && (!sandbox || session.sandboxChromeHosts.contains($0.configuration?.hostId ?? ""))
         && (search.isEmpty || SessionlessTabOption($0).matches(search))
     }.sorted { $0.updatedAt == $1.updatedAt ? $0.id < $1.id : $0.updatedAt > $1.updatedAt }
       .map(SessionlessTabOption.init)

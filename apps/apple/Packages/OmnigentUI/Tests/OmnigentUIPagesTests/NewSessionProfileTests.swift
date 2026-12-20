@@ -22,6 +22,15 @@
 
     private let log = Log()
 
+    /// Present native sheets from the test window, just as the session page does.
+    private func screen(
+      _ content: (NativeViewContext) -> NSView
+    ) -> OffscreenWindow<NSView> {
+      let anchor = NativeSlot(frame: .zero)
+      anchor.content = content(NativeViewContext(view: anchor))
+      return OffscreenWindow(anchor, width: 800, height: 200)
+    }
+
     // MARK: Profiles
 
     private func profile(_ name: String, detail: String = "") -> SandboxProfileOption {
@@ -57,19 +66,52 @@
       #expect(SandboxProfilesState(profiles: [profile("A")]).label == "Choose profile")
     }
 
+    @Test("Short catalogs offer Long Running directly and send the selected profile revision")
+    func inlineProfiles() throws {
+      let standard = profile("x86")
+      let persistent = SandboxProfileOption(
+        id: "persistent", name: "Long Running", description: "Keeps running when idle.",
+        revision: "7")
+      var state = SandboxProfilesState(
+        profiles: [profile("ARM"), standard, persistent], selected: standard)
+      var chosen: SandboxProfileOption?
+      func view() -> NSView {
+        SandboxProfilePicker(
+          state: state, actions: SandboxProfilesActions(select: { chosen = $0 })
+        ).makeView(in: .init())
+      }
+      let screen = OffscreenWindow(view(), width: 380, height: 40)
+      defer { screen.close() }
+      screen.settle()
+      let control = try #require(screen.segmentedControls.first)
+      #expect(control.selectedSegment == 1)
+      #expect(control.label(forSegment: 2) == persistent.name)
+      #expect(control.toolTip(forSegment: 2) == persistent.description)
+      control.selectedSegment = 2
+      control.sendAction(control.action, to: control.target)
+      #expect(chosen == persistent)
+      state.isStale = true
+      #expect(view() is NSButton)
+      state.isStale = false
+      state.hasMore = true
+      #expect(view() is NSButton)
+    }
+
     @Test("The chip opens the list")
     func profileChip() throws {
-      let screen = OffscreenWindow(
+      let screen = screen { context in
         SandboxProfilePicker(
-          state: SandboxProfilesState(selected: profile("Team")),
+          state: SandboxProfilesState(profiles: [profile("Team")], selected: profile("Team")),
           actions: SandboxProfilesActions(select: { _ in })
-        ).makeView(in: .init()), width: 400, height: 200)
+        ).makeView(in: context)
+      }
       defer { screen.close() }
       screen.settle()
       #expect(try screen.shows("Team"))
       try screen.tapButton(0)
       screen.settle(0.2)
-      #expect(screen.popoverWindow != nil)
+      #expect(screen.window.attachedSheet != nil)
+      #expect(try screen.shows("Team"))
     }
 
     @Test("Picking a profile selects it and closes")
@@ -119,7 +161,7 @@
           }
         })
       defer { screen.close() }
-      #expect(try screen.shows("Search profiles"))
+      #expect(screen.fields.first?.placeholderString == "Search profiles")
       #expect(try screen.shows("Stale"))
       try screen.type("hit", intoField: 0)
       #expect(try await screen.eventually { try screen.shows("Found") })
@@ -173,23 +215,27 @@
         search: { _ in await withCheckedContinuation { held.append($0) } })
       defer { screen.close() }
       try screen.type("slow", intoField: 0)
-      #expect(try await screen.eventually { try screen.shows("Loading profiles") })
+      #expect(
+        try await screen.eventually { try held.count == 1 && screen.shows("Loading profiles") })
 
       screen.fields[0].currentEditor()?.selectAll(nil)
       try screen.press(keyCode: 51, characters: "\u{7F}")
       screen.settle(0.05)
+      #expect(try await screen.eventually { try screen.shows("One") })
       #expect(try !screen.shows("Loading profiles"))
-      #expect(try screen.shows("One"))
       try #require(held.first).resume(returning: .success([]))
       await screen.drainTasks()
       screen.settle(0.05)
       #expect(try screen.shows("One"))
     }
 
+  }
+
+  extension NewSessionProfileTests {
     // MARK: Naming a branch
 
     @Test("A new branch needs a valid name, and is sent trimmed from its base")
-    func branchForm() throws {
+    func branchForm() async throws {
       let log = log
       let screen = OffscreenWindow(
         NewWorktreeBranchForm(
@@ -199,19 +245,22 @@
       defer { screen.close() }
       screen.settle()
       try screen.type("nope", intoField: 0)
-      screen.settle(0.05)
-      let invalid = screen.buttons.count
+      await screen.drainTasks()
+      let submit = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "new-session-use-branch"
+        })
+      #expect(!submit.isEnabled)
       screen.fields[0].currentEditor()?.selectAll(nil)
       try screen.type(" fix ", intoField: 0)
       try screen.type(" dev ", intoField: 1)
-      screen.settle(0.05)
-      #expect(screen.buttons.count == invalid + 1)
-      try screen.tapButton(fromEnd: 0)
+      #expect(await screen.waitUntil(timeout: .seconds(1)) { submit.isEnabled })
+      try screen.click(submit)
       #expect(log.used == [.new(branch: "fix", base: "dev")])
     }
 
     @Test("With no validator any name will do; Cancel chooses nothing")
-    func branchFormDefaults() throws {
+    func branchFormDefaults() async throws {
       let log = log
       let screen = OffscreenWindow(
         NewWorktreeBranchForm(
@@ -220,12 +269,17 @@
         ).makeView(in: .init()), width: 400, height: 200)
       defer { screen.close() }
       screen.settle()
-      // No name yet, so Use Branch isn't listed and Cancel is last.
-      try screen.tapButton(fromEnd: 0)
+      let cancel = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.title == "Cancel"
+        })
+      try screen.click(cancel)
       #expect(log.closes == 1)
       try screen.type("x", intoField: 0)
-      screen.settle(0.05)
-      _ = try screen.pressShortcut(keyCode: ComposerKey.returnKey, characters: "\r", modifiers: [])
+      await screen.drainTasks()
+      let handled = try screen.pressShortcut(
+        keyCode: ComposerKey.returnKey, characters: "\r", modifiers: [])
+      #expect(handled)
       #expect(log.used == [.new(branch: "x", base: "")])
     }
 
@@ -235,46 +289,50 @@
         folder: "/a", offersWorktrees: true, defaultBaseBranch: " main ")
       var actions = NewSessionOptionActions()
       actions.selectWorktree = { _ in }
-      let fresh = OffscreenWindow(
+      let fresh = screen { context in
         NewSessionOptionsBar(options: options, actions: actions)
-          .makeView(in: .init()), width: 800, height: 200)
+          .makeView(in: context)
+      }
       defer { fresh.close() }
       fresh.settle()
       try fresh.choose("New Worktree\u{2026}", in: try fresh.menu(at: 1))
       fresh.settle(0.2)
-      #expect(fresh.popoverFieldValues == ["", "main"])
+      #expect(fresh.window.attachedSheet != nil)
+      #expect(fresh.fields.map(\.stringValue) == ["", "main"])
 
       options.worktree = .new(branch: "fix", base: "dev")
-      let current = OffscreenWindow(
+      let current = screen { context in
         NewSessionOptionsBar(options: options, actions: actions)
-          .makeView(in: .init()), width: 800, height: 200)
+          .makeView(in: context)
+      }
       defer { current.close() }
       current.settle()
       try current.choose("New Worktree\u{2026}", in: try current.menu(at: 1))
       current.settle(0.2)
-      #expect(current.popoverFieldValues == ["fix", "dev"])
+      #expect(current.window.attachedSheet != nil)
+      #expect(current.fields.map(\.stringValue) == ["fix", "dev"])
     }
-  }
 
-  extension NewSessionProfileTests {
     @Test("Cancel in the options bar's New Worktree form closes it and chooses no worktree")
     func branchFormCancelsInTheBar() throws {
       var chosen: [NewSessionWorktreeChoice] = []
       var actions = NewSessionOptionActions()
       actions.selectWorktree = { chosen.append($0) }
-      let screen = OffscreenWindow(
+      let screen = screen { context in
         NewSessionOptionsBar(
           options: NewSessionOptions(folder: "/a", offersWorktrees: true), actions: actions
         )
-        .makeView(in: .init()), width: 800, height: 200)
+        .makeView(in: context)
+      }
       defer { screen.close() }
       screen.settle()
       try screen.choose("New Worktree\u{2026}", in: try screen.menu(at: 1))
       screen.settle(0.2)
-      #expect(screen.popoverWindow != nil)
-      // With no name typed Use Branch isn't listed, so Cancel is the rightmost button.
-      try screen.clickPopoverButton(fromRight: 0)
-      #expect(screen.popoverWindow == nil)
+      #expect(screen.window.attachedSheet != nil)
+      let cancel = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first { $0.title == "Cancel" })
+      try screen.click(cancel)
+      #expect(MainLoop.settle(until: { screen.window.attachedSheet == nil }))
       #expect(chosen.isEmpty)
     }
   }

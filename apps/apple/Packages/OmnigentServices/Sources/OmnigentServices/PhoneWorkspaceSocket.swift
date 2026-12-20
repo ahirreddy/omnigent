@@ -1,6 +1,31 @@
 import Foundation
-import OmnigentCoreFFI
+public import OmnigentCoreFFI
+public import OmnigentPlatform
 import Synchronization
+
+/// Uses this pairing's authenticated Mac for both the session check and sandbox access.
+public final class PairedSandboxChrome: SandboxChromeTransport {
+  private let workspace: PhoneRelayRoutes.Workspace
+
+  /// Opens exchanges only through this pairing.
+  public init(link: PhoneRelayLink, routes: PhoneRelayRoutes = .shared) {
+    workspace = PhoneRelayRoutes.Workspace(link, routes: routes)
+  }
+
+  /// The Mac resolves the account and host for this session.
+  public func openSandboxChrome(sessionId: String, accountId: String, sink: MessageSink)
+    throws(TransportError) -> any WebSocketHandle
+  {
+    try start(sessionID: sessionId, sink: sink)
+  }
+
+  func start(sessionID: String, sink: any MessageSinkReceiving) throws(TransportError)
+    -> any WebSocketHandle
+  {
+    PhoneWorkspaceSocket(
+      exchange: try workspace.open(.sandboxChrome(sessionID: sessionID)), sink: sink)
+  }
+}
 
 /// Each native socket owns one bidirectional workspace exchange.
 final class PhoneWorkspaceSocket: WebSocketHandle, Sendable {
@@ -27,6 +52,7 @@ final class PhoneWorkspaceSocket: WebSocketHandle, Sendable {
     output: WorkspaceSocketOutput
   ) async throws -> SocketEnd {
     switch try await exchange.read() {
+    case .closed(let code, let reason): return .closed(code: code, reason: reason)
     case .rejected(let status): return .handshakeRejected(status: status)
     case .opened:
       try output.open()

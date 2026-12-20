@@ -48,6 +48,9 @@ use crate::realtime::link::{AttemptId, LinkError};
 use crate::realtime::{ConnectionFailure, SocketEnd, SocketMessage};
 use crate::terminal::is_transport_close;
 
+mod chrome;
+pub use chrome::{ChromePage, ChromeState, ChromeTabAction};
+
 /// Close code for a normal close (detach, or a deliberate end).
 pub const CLOSE_NORMAL: u16 = 1000;
 /// Protocol violation.
@@ -309,6 +312,8 @@ pub struct ViewportRequest {
 /// Something worth showing or logging that does not change the connection.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Notice {
+    /// The Chrome runner declined a viewer action.
+    ChromeNotice(String),
     /// A message type this client does not know.
     UnknownMessage {
         /// Its `type`.
@@ -341,6 +346,8 @@ pub enum Notice {
 /// Inputs to [`RemoteBrowserAttach::handle`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum AttachInput {
+    /// Act on a page of the session's Chrome browser.
+    ChromeTab(ChromeTabAction),
     /// Attach, or reattach after `Closed`, `Stopped` or `Failed`, with a fresh reconnect budget.
     Start,
     /// Detach and close the socket.
@@ -473,6 +480,15 @@ pub enum AttachOutput {
     TabChanged,
     /// A video frame for the decoder.
     Video(VideoFrame),
+    /// An independent Chrome frame. Dimensions describe the page in CSS pixels.
+    ChromeFrame {
+        /// Page width.
+        width: u32,
+        /// Page height.
+        height: u32,
+        /// JPEG image, potentially at a higher pixel density.
+        jpeg: Vec<u8>,
+    },
     /// A JPEG.
     Still {
         /// Still or thumbnail.
@@ -504,6 +520,7 @@ struct Attempt {
     opened_at_ms: Option<u64>,
     hello: bool,
     last_inbound_ms: u64,
+    chrome_sequence: Option<u64>,
 }
 
 enum Loss {
@@ -535,6 +552,7 @@ pub struct RemoteBrowserAttach<J> {
     input_timer: Option<TimerToken>,
     next_nonce: u64,
     tab: TabState,
+    chrome: Option<ChromeState>,
     video: VideoTrack,
     coalescer: InputCoalescer,
     visible: bool,
@@ -570,6 +588,7 @@ impl<J: JitterSource> RemoteBrowserAttach<J> {
             input_timer: None,
             next_nonce: 0,
             tab: TabState::default(),
+            chrome: None,
             video: VideoTrack::new(),
             visible: true,
             wants_control: false,
@@ -585,6 +604,11 @@ impl<J: JitterSource> RemoteBrowserAttach<J> {
     /// The connection state.
     pub const fn connection(&self) -> &ConnectionState {
         &self.state
+    }
+
+    /// The session's pages on a Chrome connection.
+    pub const fn chrome(&self) -> Option<&ChromeState> {
+        self.chrome.as_ref()
     }
 
     /// The tab state.
@@ -606,13 +630,17 @@ impl<J: JitterSource> RemoteBrowserAttach<J> {
     pub fn handle(&mut self, now_ms: u64, input: AttachInput) -> Vec<AttachOutput> {
         let mut out = Vec::new();
         match input {
+            AttachInput::ChromeTab(action) => self.chrome_action(now_ms, action, &mut out),
             AttachInput::Start => self.start(&mut out),
             AttachInput::Stop => self.stop(&mut out),
             AttachInput::Foreground => self.foreground(&mut out),
-            AttachInput::SetVisible { visible } => {
-                self.visible = visible;
-                self.send_if_attached(&ClientMessage::Visibility { visible }, &mut out);
-            }
+            AttachInput::SetVisible { visible } => self.set_visible(visible, &mut out),
+            AttachInput::RequestKeyframe { .. }
+            | AttachInput::RequestStill { .. }
+            | AttachInput::TakeControl
+            | AttachInput::ReleaseControl
+            | AttachInput::UpdateSettings(_)
+                if self.chrome.is_some() => {}
             AttachInput::RequestKeyframe { reason } => {
                 self.send_if_attached(&ClientMessage::KeyframeRequest { reason }, &mut out);
             }
@@ -630,17 +658,7 @@ impl<J: JitterSource> RemoteBrowserAttach<J> {
             | AttachInput::DialogReply(_)
             | AttachInput::Edit(_)
             | AttachInput::Touch(_)) => self.discrete_input(now_ms, input, &mut out),
-            AttachInput::SetViewport(request) => {
-                if let Some(Err(error)) = request
-                    .as_ref()
-                    .map(|request| validate_viewport(&request.viewport))
-                {
-                    out.push(AttachOutput::Notice(Notice::InvalidInput(error)));
-                } else {
-                    self.desired_viewport = request;
-                    self.sync_viewport(now_ms, &mut out);
-                }
-            }
+            AttachInput::SetViewport(request) => self.set_viewport(now_ms, request, &mut out),
             AttachInput::TakeControl => self.take_control(&mut out),
             AttachInput::ReleaseControl => self.release_control(now_ms, &mut out),
             AttachInput::UpdateSettings(update) => self.update_settings(update, &mut out),
@@ -679,6 +697,38 @@ impl<J: JitterSource> RemoteBrowserAttach<J> {
             AttachInput::TimerFired { token } => self.timer(now_ms, token, &mut out),
         }
         out
+    }
+
+    fn set_visible(&mut self, visible: bool, out: &mut Vec<AttachOutput>) {
+        let changed = self.visible != visible;
+        self.visible = visible;
+        if self.chrome.is_none() {
+            self.send_if_attached(&ClientMessage::Visibility { visible }, out);
+        } else if changed {
+            // A Chrome socket streams continuously until the viewer disconnects.
+            if visible {
+                self.start(out);
+            } else {
+                self.stop(out);
+            }
+        }
+    }
+
+    fn set_viewport(
+        &mut self,
+        now_ms: u64,
+        request: Option<ViewportRequest>,
+        out: &mut Vec<AttachOutput>,
+    ) {
+        if let Some(Err(error)) = request
+            .as_ref()
+            .map(|request| validate_viewport(&request.viewport))
+        {
+            out.push(AttachOutput::Notice(Notice::InvalidInput(error)));
+        } else {
+            self.desired_viewport = request;
+            self.sync_viewport(now_ms, out);
+        }
     }
 
     fn is_current(&self, attempt: AttemptId) -> bool {
@@ -721,7 +771,7 @@ impl<J: JitterSource> RemoteBrowserAttach<J> {
     }
 
     fn start(&mut self, out: &mut Vec<AttachOutput>) {
-        if self.is_running() {
+        if self.is_running() || (self.chrome.is_some() && !self.visible) {
             return;
         }
         self.retry.reset();
@@ -762,6 +812,7 @@ impl<J: JitterSource> RemoteBrowserAttach<J> {
             opened_at_ms: None,
             hello: false,
             last_inbound_ms: 0,
+            chrome_sequence: None,
         });
         let mut options = self.options.clone();
         if self.keyless {
@@ -805,7 +856,15 @@ impl<J: JitterSource> RemoteBrowserAttach<J> {
 
     fn flush_input(&mut self, now_ms: u64, attempt: AttemptId, out: &mut Vec<AttachOutput>) {
         if let Some(pending) = self.coalescer.flush(now_ms) {
-            send(attempt, &ClientMessage::Mouse(pending), out);
+            self.send_input(attempt, &ClientMessage::Mouse(pending), out);
+        }
+    }
+
+    fn send_input(&self, attempt: AttemptId, message: &ClientMessage, out: &mut Vec<AttachOutput>) {
+        if self.chrome.is_some() {
+            chrome::send_input(attempt, message, out);
+        } else {
+            send(attempt, message, out);
         }
     }
 
@@ -826,7 +885,7 @@ impl<J: JitterSource> RemoteBrowserAttach<J> {
         };
         let coalesced = self.coalescer.mouse(now_ms, event);
         for event in coalesced.send {
-            send(attempt, &ClientMessage::Mouse(event), out);
+            self.send_input(attempt, &ClientMessage::Mouse(event), out);
         }
         if let Some(delay_ms) = coalesced.arm_timer_ms {
             self.input_timer = Some(self.schedule(TimerKind::InputFlush, delay_ms, out));
@@ -895,7 +954,7 @@ impl<J: JitterSource> RemoteBrowserAttach<J> {
         match self.gate(true) {
             Ok(attempt) => {
                 self.flush_input(now_ms, attempt, out);
-                send(attempt, &message, out);
+                self.send_input(attempt, &message, out);
             }
             Err(reason) => out.push(dropped(kind, reason)),
         }
@@ -919,6 +978,10 @@ impl<J: JitterSource> RemoteBrowserAttach<J> {
     /// Sends the `resize` that makes the host's viewport the one this client wants, when this
     /// connection holds control and it differs (design doc section 16.2).
     fn sync_viewport(&mut self, now_ms: u64, out: &mut Vec<AttachOutput>) {
+        if self.chrome.is_some() {
+            self.sync_chrome_viewport(out);
+            return;
+        }
         // After a release the host restores the agent's viewport before its `control` update
         // arrives; that is not a change to undo.
         if !self.wants_control {
@@ -1071,6 +1134,13 @@ impl<J: JitterSource> RemoteBrowserAttach<J> {
         self.coalescer.reset();
         self.tab.reset_connection();
         self.sent_viewport = None;
+        if let Some(chrome) = &mut self.chrome {
+            *chrome = ChromeState::default();
+            self.tab = TabState::default();
+            self.watchdog_timer =
+                Some(self.schedule(TimerKind::Watchdog, self.config.silence_timeout_ms, out));
+            return;
+        }
         let hello = ClientMessage::Hello(ClientHello {
             protocol: PROTOCOL_VERSION,
             client: self.config.client_name.clone(),
@@ -1100,8 +1170,12 @@ impl<J: JitterSource> RemoteBrowserAttach<J> {
             self.lose(now_ms, loss, true, out);
             return;
         }
-        attempt.last_inbound_ms = now_ms;
         let id = attempt.id;
+        if self.chrome.is_some() {
+            self.chrome_message(id, message, out);
+            return;
+        }
+        attempt.last_inbound_ms = now_ms;
         match message {
             SocketMessage::Text(text) => match HostMessage::decode(&text) {
                 Ok(message) => self.host_message(now_ms, id, message, out),
@@ -1311,7 +1385,7 @@ impl<J: JitterSource> RemoteBrowserAttach<J> {
                 self.input_timer = None;
                 let pending = self.coalescer.timer_fired(now_ms);
                 if let (Some(event), Ok(attempt)) = (pending, self.gate(true)) {
-                    send(attempt, &ClientMessage::Mouse(event), out);
+                    self.send_input(attempt, &ClientMessage::Mouse(event), out);
                 }
             }
             _ => {}
@@ -1336,6 +1410,11 @@ impl<J: JitterSource> RemoteBrowserAttach<J> {
     }
 
     fn classify_close(&self, code: u16, reason: String) -> Loss {
+        if self.chrome.is_some()
+            && let Some(loss) = self.chrome_close(code, &reason)
+        {
+            return loss;
+        }
         match code {
             CLOSE_TAB_GONE => Loss::Close(ClosedReason::TabEnded {
                 reason: self.tab.closed.clone(),

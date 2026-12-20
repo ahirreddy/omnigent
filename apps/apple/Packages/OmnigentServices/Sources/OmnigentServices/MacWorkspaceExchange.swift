@@ -28,6 +28,16 @@
           PairedWorkspaceRequest.self, from: client, limit: PairedWorkspaceChannel.requestLimit)
         try check()
         switch request {
+        case .sandboxChrome(let sessionID):
+          guard let sandbox = workspace.sandbox else {
+            try await write(.rejected(status: 403))
+            return
+          }
+          deadline.cancel()
+          let frames = MacWorkspaceFrames(requiresFileScope: false)
+          let socket = sandbox.chrome.start(
+            sessionID: sessionID, accountID: sandbox.accountID, sink: frames)
+          try await pump(kind: .socket, stream: nil, socket: socket, frames: frames, held: false)
         case .transport(let command):
           do {
             try await run(command, received: { deadline.cancel() })

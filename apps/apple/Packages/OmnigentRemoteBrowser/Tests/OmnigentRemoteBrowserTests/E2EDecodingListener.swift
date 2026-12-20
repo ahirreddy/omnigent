@@ -87,6 +87,7 @@ nonisolated final class E2EDecodingListener: RemoteBrowserListener {
   }
 
   func onStill(still: StillImage) {}
+  func onChromeFrame(frame: ChromeBrowserFrame) {}
 
   func onClosed(reason: RemoteTabClosedReason?) {
     received.withLock { $0.closed = .some(reason) }
