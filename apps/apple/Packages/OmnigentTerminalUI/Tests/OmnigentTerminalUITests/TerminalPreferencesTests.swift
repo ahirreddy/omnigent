@@ -37,8 +37,30 @@ struct TerminalPreferencesTests {
     let defaults = try emptyDefaults("TerminalPreferencesTests.invalid")
     defaults.set(400.0, forKey: TerminalPreferences.fontSizeKey)
     defaults.set(7, forKey: TerminalPreferences.scrollbackKey)
+    defaults.set("unknown", forKey: TerminalPreferences.presetKey)
     let base = TerminalAppearance()
     #expect(TerminalPreferences.load(over: base, defaults: defaults) == base)
+  }
+
+  @Test("fresh installs use iTerm2 and the Ghostty profile preserves later edits across launches")
+  func presetRoundTrip() throws {
+    let defaults = try emptyDefaults("TerminalPreferencesTests.palette")
+    let base = TerminalAppearance(colorScheme: .light)
+    var edited = TerminalPreferences.load(over: base, defaults: defaults)
+    #expect(edited.preset == .iTerm2)
+    edited.applyPreset(.ghostty)
+    #expect(edited.fontFamily == "Monaco" && edited.fontSize == 12)
+    edited.fontFamily = nil
+    edited.fontSize = 15.5
+    edited.customConfig = "foreground = #c0c0c0\npalette = 3=#ffaa55"
+    TerminalPreferences.save(edited, defaults: defaults)
+    #expect(TerminalPreferences.load(over: base, defaults: defaults) == edited)
+    edited.customConfig = ""
+    edited.applyPreset(.nord)
+    TerminalPreferences.save(edited, defaults: defaults)
+    let next = TerminalPreferences.load(over: base, defaults: defaults)
+    #expect(next.customConfig.isEmpty && next.preset == .nord && next.fontSize == 15.5)
+    #expect(next.fontFamily == nil && next.effectiveColorScheme == .dark)
   }
 
   @Test("the web's terminal theme pins the colors; auto and unknown values follow the app")

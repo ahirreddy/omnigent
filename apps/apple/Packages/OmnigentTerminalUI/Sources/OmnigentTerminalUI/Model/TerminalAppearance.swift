@@ -39,6 +39,10 @@ public struct TerminalAppearance: Hashable, Sendable {
   public var fontSize: Double
   /// Light or dark.
   public var colorScheme: TerminalColorScheme
+  /// The colors and optional typography preset for the terminal.
+  public var preset: TerminalPreset
+  /// Local Ghostty settings layered over the preset.
+  public var customConfig: String
   /// History kept per terminal.
   public var scrollback: TerminalScrollback
   /// macOS: the Option key sends Alt (Meta) instead of composing characters. TUIs and readline
@@ -47,31 +51,66 @@ public struct TerminalAppearance: Hashable, Sendable {
   /// A blinking cursor.
   public var cursorBlink: Bool
 
-  /// An appearance.
+  /// Applies the selected preset’s default cursor behavior.
   public init(
     fontFamily: String? = nil,
-    fontSize: Double = 13,
+    fontSize: Double? = nil,
     colorScheme: TerminalColorScheme = .dark,
     scrollback: TerminalScrollback = .standard,
     optionAsAlt: Bool = true,
-    cursorBlink: Bool = true
+    preset: TerminalPreset = .iTerm2,
+    customConfig: String = ""
   ) {
-    self.fontFamily = fontFamily
-    self.fontSize = fontSize
+    self.init(
+      fontFamily: fontFamily, fontSize: fontSize, colorScheme: colorScheme,
+      scrollback: scrollback, optionAsAlt: optionAsAlt, cursorBlink: preset != .ghostty,
+      preset: preset, customConfig: customConfig)
+  }
+
+  /// An appearance.
+  public init(
+    fontFamily: String? = nil,
+    fontSize: Double? = nil,
+    colorScheme: TerminalColorScheme = .dark,
+    scrollback: TerminalScrollback = .standard,
+    optionAsAlt: Bool = true,
+    cursorBlink: Bool,
+    preset: TerminalPreset = .iTerm2,
+    customConfig: String = ""
+  ) {
+    self.fontFamily = fontFamily ?? (preset == .ghostty ? "Monaco" : nil)
+    self.fontSize = fontSize ?? (preset == .ghostty ? 12 : 13)
     self.colorScheme = colorScheme
+    self.preset = preset
+    self.customConfig = customConfig
     self.scrollback = scrollback
     self.optionAsAlt = optionAsAlt
     self.cursorBlink = cursorBlink
   }
 
-  /// The colors for ``colorScheme``.
+  /// Switch colors without changing typography, except for the complete Ghostty profile.
+  public mutating func applyPreset(_ preset: TerminalPreset) {
+    self.preset = preset
+    if preset == .ghostty {
+      let profile = Self(preset: preset)
+      fontFamily = profile.fontFamily
+      fontSize = profile.fontSize
+      cursorBlink = profile.cursorBlink
+    }
+  }
+
+  /// The light or dark mode reported to terminal applications.
+  public var effectiveColorScheme: TerminalColorScheme {
+    preset == .ghostty || preset == .nord ? .dark : colorScheme
+  }
+
+  /// The preset colors before local Ghostty overrides.
   public var palette: TerminalPalette {
-    colorScheme == .dark ? .dark : .light
+    preset.palette(for: effectiveColorScheme)
   }
 }
 
-/// The terminal colors, matched to the web client's (`web/src/lib/terminalPalette.ts` and
-/// `terminalTheme` in `TerminalSession.ts`) so a session's terminal reads the same everywhere.
+/// Terminal colors stored as six-digit RGB hex strings.
 public struct TerminalPalette: Hashable, Sendable {
   /// Background, `#rrggbb`.
   public let background: String
@@ -83,9 +122,29 @@ public struct TerminalPalette: Hashable, Sendable {
   public let selection: String
   /// The 16 ANSI colors, black through bright white.
   public let ansi: [String]
+  /// Text beneath the cursor.
+  public let cursorText: String
+  /// Text highlighted by the selection.
+  public let selectionText: String
+  /// The default bold foreground, or Ghostty's bright ANSI mapping.
+  let bold: String?
 
-  /// Dark scheme.
-  public static let dark = Self(
+  init(
+    background: String, foreground: String, cursor: String, selection: String, ansi: [String],
+    cursorText: String? = nil, selectionText: String? = nil, bold: String? = nil
+  ) {
+    self.background = background
+    self.foreground = foreground
+    self.cursor = cursor
+    self.selection = selection
+    self.ansi = ansi
+    self.cursorText = cursorText ?? background
+    self.selectionText = selectionText ?? foreground
+    self.bold = bold
+  }
+
+  // Web client's terminalPalette.ts and TerminalSession.ts.
+  static let omnigentDark = Self(
     background: "#0a0a0a",
     foreground: "#e4e4e7",
     cursor: "#22d3ee",
@@ -96,9 +155,7 @@ public struct TerminalPalette: Hashable, Sendable {
     ]
   )
 
-  /// Light scheme. ANSI white and bright white are dark tones so CLIs that assume a dark
-  /// terminal stay readable on white.
-  public static let light = Self(
+  static let omnigentLight = Self(
     background: "#ffffff",
     foreground: "#18181b",
     cursor: "#0891b2",
@@ -119,9 +176,16 @@ public enum GhosttyConfigText {
   /// The configuration for `appearance`. `systemFontFamily` is the platform's monospaced
   /// family, used when the appearance names none.
   public static func make(_ appearance: TerminalAppearance, systemFontFamily: String?) -> String {
+    base(appearance, systemFontFamily: systemFontFamily) + appearance.customConfig
+  }
+
+  static func base(_ appearance: TerminalAppearance, systemFontFamily: String?) -> String {
     let palette = appearance.palette
     var lines: [String] = []
-    if let family = appearance.fontFamily ?? systemFontFamily, !family.isEmpty {
+    // Ghostty appends repeated font families as fallbacks. An explicit list takes precedence.
+    let userFonts = appearance.customConfig.split(whereSeparator: \.isNewline)
+      .contains { GhosttySetting(String($0))?.key == "font-family" }
+    if !userFonts, let family = appearance.fontFamily ?? systemFontFamily, !family.isEmpty {
       lines.append("font-family = \(quoted(family))")
     }
     if appearance.fontSize.isFinite {
@@ -129,18 +193,32 @@ public enum GhosttyConfigText {
     }
     lines.append("background = \(palette.background)")
     lines.append("foreground = \(palette.foreground)")
+    // Match the web terminal's contrast floor for ANSI and truecolor text on each cell.
+    lines.append("minimum-contrast = 4.5")
     lines.append("cursor-color = \(palette.cursor)")
+    lines.append("cursor-text = \(palette.cursorText)")
     lines.append("selection-background = \(palette.selection)")
+    lines.append("selection-foreground = \(palette.selectionText)")
+    if let bold = palette.bold { lines.append("bold-color = \(bold)") }
     for (index, color) in palette.ansi.enumerated() {
       lines.append("palette = \(index)=\(color)")
+    }
+    if appearance.preset == .ghostty || appearance.preset == .nord {
+      lines.append("window-colorspace = display-p3")
+    }
+    if appearance.preset == .ghostty {
+      lines += [
+        "font-feature = -calt", "font-feature = -clig", "font-feature = -liga",
+        "adjust-cell-height = 1", "adjust-cursor-height = 1", "cursor-style = block",
+        "window-padding-x = 5", "window-padding-y = 7,1", "window-padding-balance = false",
+      ]
+    } else {
+      lines += ["window-padding-x = 8", "window-padding-y = 6", "window-padding-balance = true"]
     }
     lines += [
       "scrollback-limit = \(appearance.scrollback.rawValue)",
       "macos-option-as-alt = \(appearance.optionAsAlt)",
       "cursor-style-blink = \(appearance.cursorBlink)",
-      "window-padding-x = 8",
-      "window-padding-y = 6",
-      "window-padding-balance = true",
       "mouse-hide-while-typing = true",
       "copy-on-select = false",
       "clipboard-read = deny",
@@ -152,6 +230,31 @@ public enum GhosttyConfigText {
     ]
     lines += keybindings.map { "keybind = \($0)" }
     return lines.joined(separator: "\n") + "\n"
+  }
+
+  /// Remote output and session properties never become configuration or start a local process.
+  static func validateOverrides(_ text: String) throws(GhosttyError) {
+    guard !text.isEmpty else { return }
+    let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+    for (index, line) in lines.enumerated() {
+      let location = "Line \(index + 1)"
+      // Ghostty's LineIterator uses two of its 4096 bytes for the argument prefix.
+      guard line.utf8.count <= 4094, !line.utf8.contains(0) else {
+        throw .invalidConfiguration(["\(location) is too long or contains a null character."])
+      }
+      guard let key = GhosttySetting(String(line))?.key else { continue }
+      switch key {
+      case "theme", "config-file", "config-default-files":
+        throw .invalidConfiguration([
+          "\(location): choose a preset or paste the settings here instead of using \(key)."
+        ])
+      case "command", "initial-command", "input", "env", "working-directory",
+        "shell-integration", "clipboard-read", "clipboard-write", "clipboard-paste-protection",
+        "confirm-close-surface":
+        throw .invalidConfiguration(["\(location): Omnigent manages \(key) for session terminals."])
+      default: continue
+      }
+    }
   }
 
   /// Only chords the terminal itself acts on. Ghostty's defaults also bind quit, new tab, close,

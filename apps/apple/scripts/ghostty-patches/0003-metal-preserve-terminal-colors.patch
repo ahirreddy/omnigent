@@ -1,0 +1,64 @@
+Metal: keep ANSI and truecolor hues when enforcing per-cell contrast.
+
+--- a/src/renderer/shaders/shaders.metal
++++ b/src/renderer/shaders/shaders.metal
+@@ -95,33 +95,31 @@
+ }
+
+-// https://www.w3.org/TR/2008/REC-WCAG20-20081211/#contrast-ratiodef
+-//
+-// Takes colors in linear RGB space. If your colors are gamma
+-// encoded, linearize them before using them with this function.
+-float contrast_ratio(float3 color1, float3 color2) {
+-  float l1 = luminance(color1);
+-  float l2 = luminance(color2);
+-  return (max(l1, l2) + 0.05f) / (min(l1, l2) + 0.05f);
+-}
+-
+-// Return the fg if the contrast ratio is greater than min, otherwise
+-// return a color that satisfies the contrast ratio. Currently, the color
+-// is always white or black, whichever has the highest contrast ratio.
+-//
+-// Takes colors in linear RGB space. If your colors are gamma
+-// encoded, linearize them before using them with this function.
+-float4 contrasted_color(float min, float4 fg, float4 bg) {
+-  float ratio = contrast_ratio(fg.rgb, bg.rgb);
+-  if (ratio < min) {
+-    float white_ratio = contrast_ratio(float3(1.0f), bg.rgb);
+-    float black_ratio = contrast_ratio(float3(0.0f), bg.rgb);
+-    if (white_ratio > black_ratio) {
+-      return float4(1.0f);
+-    } else {
+-      return float4(0.0f, 0.0f, 0.0f, 1.0f);
+-    }
+-  }
+-
+-  return fg;
++// Resolve the contrast bounds in linear Display P3, where the vertex
++// shader has already converted both sRGB and Display P3 input.
++float4 contrasted_color(float required, float4 fg, float4 bg) {
++  if (fg.a == 0.0f) return fg;
++
++  const float3 weights = float3(0.228975f, 0.691739f, 0.079286f);
++  float3 color = fg.rgb + bg.rgb * (1.0f - fg.a);
++  float text = dot(weights, color);
++  float background = dot(weights, bg.rgb);
++  float light = (background + 0.05f) * required - 0.05f;
++  float dark = (background + 0.05f) / required - 0.05f;
++  if (text >= light || text <= dark) return fg;
++
++  // When neither bound fits, choose the endpoint with greater contrast.
++  if (light > 1.0f && dark < 0.0f) {
++    float white = 1.05f / (background + 0.05f);
++    float black = (background + 0.05f) / 0.05f;
++    return float4(float3(white > black ? 1.0f : 0.0f), 1.0f);
++  }
++
++  // Preserve the original hue and polarity where possible. Move only
++  // far enough toward white or black to meet the requested ratio.
++  if (light <= 1.0f && (dark < 0.0f || text >= background)) {
++    float amount = (light - text) / (1.0f - text);
++    return float4(mix(color, float3(1.0f), amount), 1.0f);
++  }
++  return float4(color * (dark / text), 1.0f);
+ }

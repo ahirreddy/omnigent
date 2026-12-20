@@ -31,9 +31,12 @@ public enum TerminalThemeMode: String, Hashable, Sendable, CaseIterable {
   }
 }
 
-/// The terminal settings kept across launches: font, scrollback, Option as Alt and cursor
-/// blink. Colors are not stored here; they follow ``TerminalThemeMode``.
+/// Device-local terminal settings. The light/dark preference is shared with Appearance.
 public enum TerminalPreferences {
+  /// The selected color scheme or complete profile.
+  public static let presetKey = "omnigent.terminal.preset"
+  /// Local overrides using Ghostty syntax.
+  public static let customConfigKey = "omnigent.terminal.customConfig"
   /// Font size in points.
   public static let fontSizeKey = "omnigent.terminal.fontSize"
   /// Font family; absent for the system monospaced font.
@@ -46,7 +49,7 @@ public enum TerminalPreferences {
   public static let cursorBlinkKey = "omnigent.terminal.cursorBlink"
 
   /// The font sizes Settings offers.
-  public static let fontSizes: ClosedRange<Double> = 8...32
+  public static let fontSizes: ClosedRange<Double> = 8...48
 
   /// `base` with the stored settings and terminal theme applied; a stored value out of range is
   /// ignored.
@@ -58,6 +61,13 @@ public enum TerminalPreferences {
     over base: TerminalAppearance, defaults: UserDefaults = .standard
   ) -> TerminalAppearance {
     var appearance = base
+    if let raw = defaults.string(forKey: presetKey) {
+      // The complete profile seeds the controls when chosen. Restore their saved values separately.
+      appearance.preset = TerminalPreset(rawValue: raw) ?? .iTerm2
+    }
+    if let config = defaults.string(forKey: customConfigKey) {
+      appearance.customConfig = config
+    }
     if let size = defaults.object(forKey: fontSizeKey) as? Double, fontSizes.contains(size) {
       appearance.fontSize = size
     }
@@ -85,6 +95,8 @@ public enum TerminalPreferences {
   ///   - appearance: The appearance.
   ///   - defaults: Where the settings live.
   public static func save(_ appearance: TerminalAppearance, defaults: UserDefaults = .standard) {
+    store(appearance.preset.rawValue, presetKey, defaults)
+    store(appearance.customConfig, customConfigKey, defaults)
     store(appearance.fontSize, fontSizeKey, defaults)
     if let family = appearance.fontFamily {
       store(family, fontFamilyKey, defaults)
@@ -102,8 +114,7 @@ public enum TerminalPreferences {
     if defaults.object(forKey: key) as? Value != value { defaults.set(value, forKey: key) }
   }
 
-  /// `current` with the settings `edited` changes; colors stay `current`'s, which follow the
-  /// app and the terminal theme rather than this screen.
+  /// Keep the runtime's current light/dark mode when an open settings pane edits a preset.
   /// - Parameters:
   ///   - edited: The settings screen's appearance.
   ///   - current: The runtime's appearance.

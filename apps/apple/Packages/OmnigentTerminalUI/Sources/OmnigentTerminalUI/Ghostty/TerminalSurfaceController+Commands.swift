@@ -125,4 +125,16 @@ extension TerminalSurfaceController {
 
   /// Clears ``lastError`` after the user saw it.
   public func clearError() { lastError = nil }
+
+  /// Refresh existing cells even when the terminal is idle and no new output is due.
+  func apply(config: ghostty_config_t, colorScheme: TerminalColorScheme) {
+    guard let surface = unsafe surface else { return }
+    unsafe ghostty_surface_update_config(surface, config)
+    if connection != nil {
+      unsafe ghostty_surface_update_theme_config(surface, config)
+    }
+    unsafe ghostty_surface_set_color_scheme(surface, colorScheme.ghostty)
+    unsafe ghostty_surface_refresh(surface)
+    view.requestRender()
+  }
 }

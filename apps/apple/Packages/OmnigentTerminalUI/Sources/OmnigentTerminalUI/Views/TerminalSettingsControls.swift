@@ -2,12 +2,14 @@ import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
+  typealias TerminalScroll = NSScrollView
   typealias TerminalStepper = NSStepper
   typealias TerminalSwitch = NSSwitch
   typealias TerminalPickerBase = NSPopUpButton
   typealias TerminalControl = NSControl
 #else
   import UIKit
+  typealias TerminalScroll = UIScrollView
   typealias TerminalStepper = UIStepper
   typealias TerminalSwitch = UISwitch
   typealias TerminalPickerBase = UIButton
@@ -33,8 +35,12 @@ final class TerminalPicker: TerminalPickerBase {
           item.target = self
         }
         self.menu = menu
+        invalidateIntrinsicContentSize()
       }
-      selectItem(at: selection)
+      if rebuild || selection != indexOfSelectedItem {
+        selectItem(at: selection)
+        unsafe superview?.needsLayout = true
+      }
     #else
       if !rebuild, configuration?.title == titles[selection] { return }
       var style = UIButton.Configuration.gray()
@@ -67,18 +73,23 @@ final class TerminalPicker: TerminalPickerBase {
 final class TerminalSetting: NativeView {
   let caption: TerminalText
   let control: TerminalControl
+  private let companion: TerminalPicker?
   private let identifierKey: String
   #if os(macOS)
     private var reveal: AppKitSettingsRow?
     override var isFlipped: Bool { true }
   #endif
 
-  init(_ title: String, identifier: String, control: TerminalControl) {
+  init(
+    _ title: String, identifier: String, control: TerminalControl, companion: TerminalPicker? = nil
+  ) {
     self.control = control
+    self.companion = companion
     self.identifierKey = identifier
     caption = .terminalLabel(title)
     super.init(frame: .zero)
     addSubview(caption)
+    if let companion { addSubview(companion) }
     addSubview(control)
     #if os(macOS)
       wantsLayer = true
@@ -86,12 +97,16 @@ final class TerminalSetting: NativeView {
       caption.setAccessibilityElement(false)
       control.setAccessibilityIdentifier(identifier)
       control.setAccessibilityLabel(title)
+      companion?.setAccessibilityLabel(title)
+      companion?.setAccessibilityIdentifier(identifier + "-choices")
       reveal = AppKitSettingsRow(identifier, row: self, control: control)
     #else
       layer.cornerRadius = 8
       caption.isAccessibilityElement = false
       control.accessibilityIdentifier = identifier
       control.accessibilityLabel = title
+      companion?.accessibilityLabel = title
+      companion?.accessibilityIdentifier = identifier + "-choices"
     #endif
   }
 
@@ -100,6 +115,7 @@ final class TerminalSetting: NativeView {
 
   func update(_ context: NativeViewContext) {
     control.isEnabled = context.isEnabled
+    companion?.isEnabled = context.isEnabled
     #if os(macOS)
       let color = reveal?.update(in: context) ?? .controlBackgroundColor
       effectiveAppearance.performAsCurrentDrawingAppearance {
@@ -142,7 +158,11 @@ final class TerminalSetting: NativeView {
   func height(at width: CGFloat, place: Bool = false) -> CGFloat {
     let available = max(1, width - 24)
     var controlSize = control.intrinsicContentSize
-    let stack = caption.intrinsicContentSize.width + controlSize.width + 12 > available
+    #if os(macOS)
+      if let picker = control as? TerminalPicker {
+        controlSize.width = max(controlSize.width, ceil(picker.attributedTitle.size().width) + 40)
+      }
+    #endif
     controlSize.width = min(available, max(1, controlSize.width))
     #if os(iOS)
       if let button = control as? UIButton {
@@ -153,17 +173,32 @@ final class TerminalSetting: NativeView {
           ).height)
       }
     #endif
-    let labelWidth = stack ? available : max(1, available - controlSize.width - 12)
+    var companionSize = companion?.intrinsicContentSize ?? .zero
+    #if os(iOS)
+      if companion != nil { companionSize.height = max(44, companionSize.height) }
+    #endif
+    companionSize.width = min(companionSize.width, max(0, available - controlSize.width - 8))
+    let groupWidth = controlSize.width + (companion == nil ? 0 : companionSize.width + 8)
+    let groupHeight = max(controlSize.height, companionSize.height)
+    let stack = caption.intrinsicContentSize.width + groupWidth + 12 > available
+    let labelWidth = stack ? available : max(1, available - groupWidth - 12)
     let labelHeight = caption.height(for: labelWidth)
-    let body = stack ? labelHeight + 6 + controlSize.height : max(labelHeight, controlSize.height)
+    let body = stack ? labelHeight + 6 + groupHeight : max(labelHeight, groupHeight)
     if place {
       let rtl = NativeViewContext(view: self).isRightToLeft
       caption.frame = CGRect(
         x: rtl ? width - labelWidth - 12 : 12,
         y: stack ? 8 : (body - labelHeight) / 2 + 8, width: labelWidth, height: labelHeight)
-      let leading = rtl == stack ? width - controlSize.width - 12 : 12
-      let top = stack ? labelHeight + 14 : (body - controlSize.height) / 2 + 8
-      control.frame = CGRect(origin: CGPoint(x: leading, y: top), size: controlSize)
+      let leading = rtl == stack ? width - groupWidth - 12 : 12
+      let center = stack ? labelHeight + 14 + groupHeight / 2 : body / 2 + 8
+      companion?.frame = CGRect(
+        origin: CGPoint(
+          x: rtl ? leading + groupWidth - companionSize.width : leading,
+          y: center - companionSize.height / 2), size: companionSize)
+      control.frame = CGRect(
+        origin: CGPoint(
+          x: rtl ? leading : leading + groupWidth - controlSize.width,
+          y: center - controlSize.height / 2), size: controlSize)
     }
     return ceil(body + 16)
   }

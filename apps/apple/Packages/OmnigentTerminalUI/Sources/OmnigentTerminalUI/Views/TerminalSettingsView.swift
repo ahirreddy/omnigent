@@ -2,10 +2,8 @@ public import OmnigentPlatform
 
 #if os(macOS)
   public import AppKit
-  private typealias TerminalScroll = NSScrollView
 #else
   public import UIKit
-  private typealias TerminalScroll = UIScrollView
 #endif
 
 /// Live settings shared by every attached terminal. The runtime validates changes before saving.
@@ -18,7 +16,11 @@ public final class TerminalSettingsView: NativeView {
 
   private let scroll = TerminalScroll()
   private let form = Form(frame: .zero)
+  private let preset = TerminalPicker()
+  private let palette = TerminalPaletteView(frame: .zero)
+  private let overrides = TerminalConfigEditor(frame: .zero)
   private let size = TerminalStepper()
+  private let pointsMenu = TerminalPicker()
   private let font = TerminalPicker()
   private let history = TerminalPicker()
   private let blink = TerminalSwitch()
@@ -29,6 +31,7 @@ public final class TerminalSettingsView: NativeView {
   private var families: [String] = []
   private var context = NativeViewContext()
   private var settings: [TerminalSetting] = []
+  private var startupWarning: String?
   private var errorMessage: String?
   private var fontTask: Task<Void, Never>?
   #if os(macOS)
@@ -43,7 +46,12 @@ public final class TerminalSettingsView: NativeView {
   init(runtimeSource: @escaping GhosttyRuntimeSource) {
     self.runtimeSource = runtimeSource
     do {
-      preferences = try runtimeSource().appearance
+      let runtime = try runtimeSource()
+      preferences = runtime.appearance
+      if let skipped = runtime.skippedConfiguration {
+        preferences.customConfig = skipped.text
+        startupWarning = skipped.warning
+      }
     } catch {
       preferences = TerminalPreferences.load(over: .system())
       errorMessage = error.description
@@ -57,7 +65,9 @@ public final class TerminalSettingsView: NativeView {
       scroll.documentView = form
     #else
       scroll.addSubview(form)
-      registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: Self, _) in
+      registerForTraitChanges([
+        UITraitPreferredContentSizeCategory.self, UITraitUserInterfaceStyle.self,
+      ]) { (view: Self, _) in
         view.refresh()
       }
     #endif
@@ -76,11 +86,15 @@ public final class TerminalSettingsView: NativeView {
     self.context = context
     for row in settings { row.update(context) }
     font.isEnabled = context.isEnabled && !families.isEmpty
+    overrides.display(preferences.customConfig, enabled: context.isEnabled)
+    updatePalette()
   }
 
   private func installControls() {
+    heading("Appearance")
+    add("Preset", "settings.terminal-preset", preset)
     heading("Font")
-    add("Size", "settings.terminal-font-size", size)
+    add("Size", "settings.terminal-font-size", size, companion: pointsMenu)
     add("Family", "settings.terminal-font-family", font)
     heading("Behavior")
     add("Scrollback", "settings.terminal-scrollback", history)
@@ -90,9 +104,23 @@ public final class TerminalSettingsView: NativeView {
     add("Blinking cursor", "settings.terminal-cursor-blink", blink)
     heading("Clipboard")
     add("Copying from terminals", "settings.terminal-clipboard", clipboard)
-    let explanation = TerminalText.terminalLabel(
+    note(
       "Allowing copying also lets terminal programs silently replace your clipboard with text or commands you didn\u{2019}t intend to paste."
     )
+    heading("Colors")
+    form.addSubview(palette)
+    heading("Ghostty configuration")
+    note(
+      "Local overrides take precedence over the controls above. Enter one setting per line, such as font-size = 15. Apply or revert your draft to edit colors."
+    )
+    form.addSubview(overrides)
+    message.textColor = .systemOrange
+    form.addSubview(message)
+    configureActions()
+  }
+
+  private func note(_ text: String) {
+    let explanation = TerminalText.terminalLabel(text)
     explanation.font = .preferredFont(forTextStyle: .caption1)
     #if os(macOS)
       explanation.textColor = .secondaryLabelColor
@@ -100,9 +128,6 @@ public final class TerminalSettingsView: NativeView {
       explanation.textColor = .secondaryLabel
     #endif
     form.addSubview(explanation)
-    message.textColor = .systemOrange
-    form.addSubview(message)
-    configureActions()
   }
 
   private func heading(_ title: String) {
@@ -116,56 +141,14 @@ public final class TerminalSettingsView: NativeView {
     form.addSubview(label)
   }
 
-  private func add(_ label: String, _ identifier: String, _ control: TerminalControl) {
-    let setting = TerminalSetting(label, identifier: identifier, control: control)
+  private func add(
+    _ label: String, _ identifier: String, _ control: TerminalControl,
+    companion: TerminalPicker? = nil
+  ) {
+    let setting = TerminalSetting(
+      label, identifier: identifier, control: control, companion: companion)
     settings.append(setting)
     form.addSubview(setting)
-  }
-
-  private func configureActions() {
-    let sizes = TerminalPreferences.fontSizes
-    #if os(macOS)
-      size.minValue = sizes.lowerBound
-      size.maxValue = sizes.upperBound
-      size.increment = 1
-      for control in [size, blink, optionAsAlt] as [NSControl] {
-        control.target = self
-        control.action = #selector(adjust)
-      }
-    #else
-      size.minimumValue = sizes.lowerBound
-      size.maximumValue = sizes.upperBound
-      size.stepValue = 1
-      for control in [size, blink] as [UIControl] {
-        control.addTarget(self, action: #selector(adjust), for: .valueChanged)
-      }
-    #endif
-    font.changed = { [weak self] index in
-      guard let self else { return }
-      let family = index == 0 ? nil : families[index - 1]
-      edit { $0.fontFamily = family }
-    }
-    history.changed = { [weak self] index in
-      self?.edit { $0.scrollback = TerminalScrollback.allCases[index] }
-    }
-    clipboard.changed = { [weak self] index in
-      let policy = TerminalClipboardPolicy.allCases[index]
-      UserDefaults.standard.set(policy.rawValue, forKey: TerminalClipboardPolicy.key)
-      self?.refresh()
-    }
-  }
-
-  @objc private func adjust() {
-    edit {
-      #if os(macOS)
-        $0.fontSize = size.doubleValue
-        $0.optionAsAlt = optionAsAlt.state == .on
-        $0.cursorBlink = blink.state == .on
-      #else
-        $0.fontSize = size.value
-        $0.cursorBlink = blink.isOn
-      #endif
-    }
   }
 
   private func edit(_ change: (inout TerminalAppearance) -> Void) {
@@ -177,15 +160,37 @@ public final class TerminalSettingsView: NativeView {
       try runtime.update(appearance: TerminalPreferences.merge(candidate, into: runtime.appearance))
       TerminalPreferences.save(candidate)
       preferences = runtime.appearance
+      startupWarning = nil
       errorMessage = nil
     } catch {
       errorMessage = error.description
+      Task { @MainActor [weak self] in self?.revealError() }
     }
     refresh()
   }
 
+  private func updatePalette() {
+    var preview = preferences
+    preview.colorScheme = TerminalThemeMode.current(in: self)
+    palette.display(preview, enabled: context.isEnabled && !overrides.isDirty)
+  }
+
+  private func revealError() {
+    guard !message.isHidden else { return }
+    #if os(macOS)
+      layoutSubtreeIfNeeded()
+      message.scrollToVisible(message.bounds)
+    #else
+      layoutIfNeeded()
+      scroll.scrollRectToVisible(message.convert(message.bounds, to: scroll), animated: false)
+    #endif
+  }
+
   @objc private nonisolated func defaultsChanged() {
-    Task { @MainActor [weak self] in self?.refreshClipboard() }
+    Task { @MainActor [weak self] in
+      self?.refreshClipboard()
+      self?.updatePalette()
+    }
   }
 
   private func refreshClipboard() {
@@ -196,8 +201,15 @@ public final class TerminalSettingsView: NativeView {
   }
 
   private func refresh() {
-    let points = "\(Int(preferences.fontSize)) pt"
-    settings.first?.caption.setTerminalText("Size    \(points)")
+    let choices = TerminalPreset.allCases
+    preset.display(choices.map(\.label), selection: choices.firstIndex(of: preferences.preset) ?? 0)
+    let points = "\(preferences.fontSize.formatted()) pt"
+    let common: [Double] = [8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24, 28, 32, 36, 40, 48]
+    let sizes = Set(common + [preferences.fontSize]).sorted()
+    pointsMenu.display(
+      sizes.map { "\($0.formatted()) pt" },
+      selection: sizes.firstIndex(of: preferences.fontSize) ?? 0)
+    pointsMenu.changed = { [weak self] index in self?.edit { $0.fontSize = sizes[index] } }
     #if os(macOS)
       size.doubleValue = preferences.fontSize
       size.setAccessibilityValue(points)
@@ -216,12 +228,13 @@ public final class TerminalSettingsView: NativeView {
       let index = preferences.fontFamily.flatMap { families.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
       font.display([system] + families, selection: index)
     }
-    let choices = TerminalScrollback.allCases
+    let scrollbacks = TerminalScrollback.allCases
     history.display(
-      choices.map(\.label), selection: choices.firstIndex(of: preferences.scrollback) ?? 0)
+      scrollbacks.map(\.label), selection: scrollbacks.firstIndex(of: preferences.scrollback) ?? 0)
     refreshClipboard()
-    message.isHidden = errorMessage == nil
-    message.setTerminalText(errorMessage ?? "")
+    let issue = errorMessage ?? startupWarning
+    message.isHidden = issue == nil
+    message.setTerminalText(issue ?? "")
     update(in: context)
     invalidateIntrinsicContentSize()
     #if os(macOS)
@@ -261,6 +274,78 @@ public final class TerminalSettingsView: NativeView {
 }
 
 extension TerminalSettingsView {
+  private func configureStepper() {
+    let sizes = TerminalPreferences.fontSizes
+    #if os(macOS)
+      size.minValue = sizes.lowerBound
+      size.maxValue = sizes.upperBound
+      size.increment = 1
+      for control in [size, blink, optionAsAlt] as [NSControl] {
+        control.target = self
+        control.action = #selector(adjust)
+      }
+    #else
+      size.minimumValue = sizes.lowerBound
+      size.maximumValue = sizes.upperBound
+      size.stepValue = 1
+      for control in [size, blink] as [UIControl] {
+        control.addTarget(self, action: #selector(adjust), for: .valueChanged)
+      }
+    #endif
+  }
+
+  private func configureActions() {
+    preset.changed = { [weak self] index in
+      self?.edit { $0.applyPreset(TerminalPreset.allCases[index]) }
+    }
+    palette.onChange = { [weak self] slot, hex in
+      self?.edit { $0.setColorHex(hex, for: slot) }
+    }
+    palette.onReset = { [weak self] in
+      self?.edit { appearance in
+        for slot in TerminalColorSlot.allCases { appearance.setColorHex(nil, for: slot) }
+      }
+    }
+    overrides.onDraftChanged = { [weak self] in
+      guard let self else { return }
+      updatePalette()
+      if !overrides.isDirty, errorMessage != nil {
+        errorMessage = nil
+        refresh()
+      }
+    }
+    overrides.onApply = { [weak self] draft in
+      self?.edit { $0.customConfig = draft }
+    }
+    configureStepper()
+    font.changed = { [weak self] index in
+      guard let self else { return }
+      let family = index == 0 ? nil : families[index - 1]
+      edit { $0.fontFamily = family }
+    }
+    history.changed = { [weak self] index in
+      self?.edit { $0.scrollback = TerminalScrollback.allCases[index] }
+    }
+    clipboard.changed = { [weak self] index in
+      let policy = TerminalClipboardPolicy.allCases[index]
+      UserDefaults.standard.set(policy.rawValue, forKey: TerminalClipboardPolicy.key)
+      self?.refresh()
+    }
+  }
+
+  @objc private func adjust() {
+    edit {
+      #if os(macOS)
+        $0.fontSize = size.doubleValue
+        $0.optionAsAlt = optionAsAlt.state == .on
+        $0.cursorBlink = blink.state == .on
+      #else
+        $0.fontSize = size.value
+        $0.cursorBlink = blink.isOn
+      #endif
+    }
+  }
+
   public override var intrinsicContentSize: CGSize {
     sizeThatFits(width: bounds.width > 0 ? bounds.width : 480)
   }
@@ -295,6 +380,10 @@ extension TerminalSettingsView {
       let height: CGFloat
       if let row = child as? TerminalSetting {
         height = row.height(at: column)
+      } else if child === palette {
+        height = palette.height(at: column)
+      } else if child === overrides {
+        height = overrides.height
       } else if let label = child as? TerminalText {
         top += 8
         height = label.height(for: column)

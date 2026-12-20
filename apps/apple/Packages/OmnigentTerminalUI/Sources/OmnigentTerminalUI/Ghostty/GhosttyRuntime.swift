@@ -55,16 +55,33 @@ public final class GhosttyRuntime {
   /// - Throws: ``GhosttyError`` when libghostty cannot start or the configuration is invalid.
   public static func shared() throws(GhosttyError) -> GhosttyRuntime {
     if let instance { return instance }
-    let runtime = unsafe try GhosttyRuntime(
-      appearance: TerminalPreferences.load(over: TerminalAppearance.system()))
+    let runtime = try restoring(TerminalPreferences.load(over: TerminalAppearance.system()))
     instance = runtime
     return runtime
+  }
+
+  /// A stored override may become incompatible with a newer renderer. Leave it editable.
+  static func restoring(_ appearance: TerminalAppearance) throws(GhosttyError) -> GhosttyRuntime {
+    do {
+      return unsafe try GhosttyRuntime(appearance: appearance)
+    } catch {
+      guard case .invalidConfiguration = error, !appearance.customConfig.isEmpty else {
+        throw error
+      }
+      var fallback = appearance
+      fallback.customConfig = ""
+      let runtime = unsafe try GhosttyRuntime(appearance: fallback)
+      runtime.skippedConfiguration = (appearance.customConfig, error.description)
+      return runtime
+    }
   }
 
   let app: ghostty_app_t
   private var config: ghostty_config_t
   /// The appearance every surface uses.
   public private(set) var appearance: TerminalAppearance
+  /// Keep the rejected text available in Settings until a valid edit is applied.
+  private(set) var skippedConfiguration: (text: String, warning: String)?
   private var surfaces: [ObjectIdentifier: WeakSurface] = [:]
   /// Builds the configuration for an appearance change. A test swaps it to model a refusal.
   var makeNextConfig: GhosttyConfigMaker = { appearance throws(GhosttyError) in
@@ -99,7 +116,7 @@ public final class GhosttyRuntime {
     unsafe self.app = app
     unsafe self.config = config
     self.appearance = appearance
-    unsafe ghostty_app_set_color_scheme(app, appearance.colorScheme.ghostty)
+    unsafe ghostty_app_set_color_scheme(app, appearance.effectiveColorScheme.ghostty)
   }
 
   /// Starts libghostty, which every configuration call needs first.
@@ -115,15 +132,27 @@ public final class GhosttyRuntime {
   static func makeConfig(_ appearance: TerminalAppearance) throws(GhosttyError) -> ghostty_config_t
   {
     unsafe try makeConfig(
-      text: GhosttyConfigText.make(appearance, systemFontFamily: TerminalFonts.systemFamily))
+      text: GhosttyConfigText.base(appearance, systemFontFamily: TerminalFonts.systemFamily),
+      overrides: appearance.customConfig)
   }
 
   /// Builds and validates a finalized configuration from config-file text.
-  static func makeConfig(text: String) throws(GhosttyError) -> ghostty_config_t {
+  static func makeConfig(text: String, overrides: String = "") throws(GhosttyError)
+    -> ghostty_config_t
+  {
+    let overrides = String(overrides.drop(while: { $0 == "\u{feff}" }))
+    try GhosttyConfigText.validateOverrides(overrides)
     try initialize()
     guard let config = unsafe ghostty_config_new() else { throw .appCreationFailed }
     text.withCString { pointer in
-      unsafe ghostty_config_load_string(config, pointer, UInt(text.utf8.count), "omnigent")
+      unsafe ghostty_config_load_string(config, pointer, UInt(text.utf8.count), "/omnigent")
+    }
+    // Parse separately so Ghostty's diagnostics refer to the user's line numbers.
+    if !overrides.isEmpty {
+      overrides.withCString { pointer in
+        unsafe ghostty_config_load_string(
+          config, pointer, UInt(overrides.utf8.count), "/terminal-settings")
+      }
     }
     unsafe ghostty_config_finalize(config)
     let count = unsafe ghostty_config_diagnostics_count(config)
@@ -154,12 +183,25 @@ public final class GhosttyRuntime {
   ///
   /// - Throws: ``GhosttyError/invalidConfiguration(_:)``; the old appearance stays in effect.
   public func update(appearance: TerminalAppearance) throws(GhosttyError) {
+    try apply(appearance)
+    skippedConfiguration = nil
+  }
+
+  /// A system appearance change leaves any rejected startup overrides available for repair.
+  func followColorScheme(_ scheme: TerminalColorScheme) throws(GhosttyError) {
+    guard scheme != appearance.colorScheme else { return }
+    var next = appearance
+    next.colorScheme = scheme
+    try apply(next)
+  }
+
+  private func apply(_ appearance: TerminalAppearance) throws(GhosttyError) {
     guard appearance != self.appearance else { return }
     let next = unsafe try makeNextConfig(appearance)
     unsafe ghostty_app_update_config(app, next)
-    unsafe ghostty_app_set_color_scheme(app, appearance.colorScheme.ghostty)
+    unsafe ghostty_app_set_color_scheme(app, appearance.effectiveColorScheme.ghostty)
     for surface in surfaces.values.compactMap(\.controller) {
-      unsafe surface.apply(config: next, colorScheme: appearance.colorScheme)
+      unsafe surface.apply(config: next, colorScheme: appearance.effectiveColorScheme)
     }
     unsafe ghostty_config_free(config)
     unsafe config = next

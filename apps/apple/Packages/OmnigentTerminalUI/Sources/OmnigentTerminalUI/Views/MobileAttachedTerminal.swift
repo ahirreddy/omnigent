@@ -7,6 +7,7 @@
     let links = TerminalLinkHandler()
     private weak var controller: TerminalSurfaceController?
     private let notices = UIStackView()
+    private var backgroundAppearance: TerminalAppearance?
     private var readOnly: UIView?
     private var finder: MobileTerminalFind?
     private var restoresSurfaceFocus = false
@@ -87,8 +88,11 @@
       super.updateProperties()
       guard let controller, controller.view.superview === self else { return }
       accessibilityLabel = controller.title ?? "Terminal"
-      backgroundColor =
-        controller.runtime.appearance.colorScheme == .dark ? UIColor(white: 0.04, alpha: 1) : .white
+      let appearance = controller.runtime.appearance
+      if backgroundAppearance != appearance {
+        backgroundAppearance = appearance
+        backgroundColor = appearance.color(for: .background)
+      }
       showReadOnly(controller.state == .attached(readOnly: true))
       showFind(controller.search, controller: controller)
       showClipboard(controller.pendingClipboard, controller: controller)

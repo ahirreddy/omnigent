@@ -24,6 +24,48 @@
           of: CIImage(ioSurface: surface), format: .RGBA8, colorSpace: space))
     }
 
+    @Test("near-black text is visible and low-contrast red and blue stay distinct")
+    func terminalContrast() async throws {
+      let surface = try WindowedSurface(width: 200, height: 72)
+      defer { surface.screen.close() }
+      try #require(await surface.ready())
+      let controller = surface.controller
+      var frame = controller.framesShown
+      // Draw on a fixed cell background regardless of the window's light or dark mode.
+      let text =
+        "\u{1b}[?25l\u{1b}[48;2;21;25;31m\u{1b}[2J\u{1b}[H"
+        + "\u{1b}[38;2;21;25;31mMMMM\u{1b}[38;2;180;60;42mMMMM\u{1b}[38;2;39;68;199mMMMM"
+      controller.render(.bytes(Array(text.utf8)))
+      let readable = try await surface.screen.waitUntil(timeout: .seconds(2)) {
+        guard controller.framesShown > frame, let shown = Self.shown(controller) else {
+          return false
+        }
+        frame = controller.framesShown
+        let image = try #require(NSBitmapImageRep(data: try Self.pixels(shown)))
+        var hasNeutral = false
+        var hasRed = false
+        var hasBlue = false
+        for row in 0..<image.pixelsHigh {
+          for column in 0..<image.pixelsWide {
+            guard let pixel = image.colorAt(x: column, y: row)?.usingColorSpace(.sRGB) else {
+              continue
+            }
+            let red = pixel.redComponent
+            let green = pixel.greenComponent
+            let blue = pixel.blueComponent
+            if (0.35...0.7).contains(red), abs(red - green) < 0.04, abs(red - blue) < 0.04 {
+              hasNeutral = true
+            }
+            if red > 0.55, red > max(green, blue) + 0.12 { hasRed = true }
+            if blue > 0.55, blue > max(red, green) + 0.12 { hasBlue = true }
+            if hasNeutral && hasRed && hasBlue { return true }
+          }
+        }
+        return false
+      }
+      #expect(readable)
+    }
+
     /// A full screen of `marker`'s last digit, in synchronized output, as a TUI redraws.
     private static func screen(_ marker: Int, grid: TerminalGridSize?) -> [UInt8] {
       let rows = grid?.rows ?? 24

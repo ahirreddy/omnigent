@@ -1,4 +1,5 @@
 import CoreGraphics
+import OmnigentGhosttyKit
 import Testing
 
 @testable import OmnigentTerminalUI
@@ -14,8 +15,9 @@ struct ConfigAndInputTests {
     let lines = Set(text.split(separator: "\n").map(String.init))
     #expect(lines.contains("font-family = \"Menlo\""))
     #expect(lines.contains("font-size = 14.5"))
-    #expect(lines.contains("background = #ffffff"))
-    #expect(lines.contains("palette = 15=#18181b"))
+    #expect(lines.contains("background = #fafafa"))
+    #expect(lines.contains("minimum-contrast = 4.5"))
+    #expect(lines.contains("palette = 15=#ffffff"))
     #expect(lines.contains("scrollback-limit = 2000000"))
     #expect(lines.contains("macos-option-as-alt = false"))
     #expect(lines.contains("cursor-style-blink = false"))
@@ -25,6 +27,9 @@ struct ConfigAndInputTests {
     let system = GhosttyConfigText.make(TerminalAppearance(), systemFontFamily: "SF Mono")
     #expect(system.contains("font-family = \"SF Mono\""))
     #expect(system.contains("font-size = 13\n"))
+    #expect(system.contains("minimum-contrast = 4.5\n"))
+    #expect(system.contains("background = #15191f\n"))
+    #expect(system.contains("palette = 4=#2744c7\n"))
     #expect(
       GhosttyConfigText.make(TerminalAppearance(), systemFontFamily: nil).contains("font-family")
         == false)
@@ -32,12 +37,85 @@ struct ConfigAndInputTests {
 
   @Test("every generated configuration is accepted by libghostty")
   func configParses() throws {
-    for scheme in TerminalColorScheme.allCases {
-      for scrollback in TerminalScrollback.allCases {
-        let appearance = TerminalAppearance(colorScheme: scheme, scrollback: scrollback)
-        try GhosttyRuntime.validate(appearance)
+    for preset in TerminalPreset.allCases {
+      for scheme in TerminalColorScheme.allCases {
+        for scrollback in TerminalScrollback.allCases {
+          let appearance = TerminalAppearance(
+            colorScheme: scheme, scrollback: scrollback, preset: preset)
+          #expect(appearance.palette.ansi.count == 16)
+          try GhosttyRuntime.validate(appearance)
+        }
       }
     }
+  }
+
+  @Test("Nord uses the reference colors and only the full profile also applies typography")
+  func presetTypography() throws {
+    var appearance = TerminalAppearance(fontFamily: "Menlo", fontSize: 17, colorScheme: .light)
+    appearance.applyPreset(.nord)
+    #expect(appearance.fontFamily == "Menlo" && appearance.fontSize == 17)
+    #expect(appearance.effectiveColorScheme == .dark)
+    #expect(appearance.palette.background == "#002b36")
+    #expect(appearance.palette.foreground == "#829496")
+    #expect(appearance.palette.ansi[13] == "#696fc3")
+    let colors = appearance.palette
+    appearance.applyPreset(.ghostty)
+    #expect(appearance.palette == colors)
+    #expect(appearance.fontFamily == "Monaco" && appearance.fontSize == 12)
+    #expect(!appearance.cursorBlink)
+    let text = GhosttyConfigText.make(appearance, systemFontFamily: nil)
+    #expect(text.contains("window-padding-y = 7,1\n"))
+    #expect(text.contains("font-feature = -liga\n"))
+    #expect(text.contains("adjust-cell-height = 1\n"))
+    #expect(text.contains("window-colorspace = display-p3\n"))
+    #expect(text.contains("minimum-contrast = 4.5\n"))
+    appearance.applyPreset(.omnigent)
+    #expect(appearance.effectiveColorScheme == .light)
+    #expect(appearance.palette.background == "#ffffff")
+  }
+
+  @Test("color wells replace only the selected Ghostty line, including indexed ANSI entries")
+  func customColors() throws {
+    let other = "# Local\npalette = 10=#abcdef\nfont-feature = -liga\n"
+    var appearance = TerminalAppearance(
+      customConfig: other + "palette=1=#010203\npalette=1=#fffaaa")
+    #expect(appearance.colorHex(.ansi(1)) == "#fffaaa")
+    appearance.setColorHex("#AABBCC", for: .ansi(1))
+    #expect(appearance.customConfig == other + "palette = 1=#aabbcc")
+    #expect(appearance.colorHex(.ansi(10)) == "#abcdef")
+    try GhosttyRuntime.validate(appearance)
+    appearance.setColorHex(nil, for: .ansi(1))
+    #expect(appearance.colorHex(.ansi(1)) == "#b43c2a")
+    appearance = TerminalAppearance()
+    for slot in TerminalColorSlot.allCases {
+      let original = appearance.colorHex(slot)
+      appearance.setColorHex("#123456", for: slot)
+      #expect(appearance.colorHex(slot) == "#123456")
+      appearance.setColorHex(nil, for: slot)
+      #expect(appearance.colorHex(slot) == original)
+    }
+    #expect(appearance.customConfig.isEmpty)
+  }
+
+  @Test("the finalized libghostty config applies text overrides after preset defaults")
+  func customSettings() throws {
+    let appearance = TerminalAppearance(
+      preset: .nord,
+      customConfig: "font-size = 18\nbackground = #112233\npalette = 2=#001122\ncursor-style = bar")
+    let config = unsafe try GhosttyRuntime.makeConfig(appearance)
+    defer { unsafe ghostty_config_free(config) }
+    var fontSize: Float = 0
+    var contrast: Double = 0
+    var background = ghostty_config_color_s()
+    var palette = ghostty_config_palette_s()
+    let hasSize = unsafe ghostty_config_get(config, &fontSize, "font-size", 9)
+    let hasContrast = unsafe ghostty_config_get(config, &contrast, "minimum-contrast", 16)
+    let hasBackground = unsafe ghostty_config_get(config, &background, "background", 10)
+    let hasPalette = unsafe ghostty_config_get(config, &palette, "palette", 7)
+    #expect(hasSize && fontSize == 18)
+    #expect(hasContrast && contrast == 4.5)
+    #expect(hasBackground && background.r == 0x11 && background.b == 0x33)
+    #expect(hasPalette && palette.colors.2.g == 0x11)
   }
 
   @Test("the system font resolves to an installed family")

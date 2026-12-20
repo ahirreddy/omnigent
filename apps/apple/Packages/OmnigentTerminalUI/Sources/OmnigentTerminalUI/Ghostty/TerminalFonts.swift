@@ -31,19 +31,23 @@ enum TerminalFonts {
     return resolved.caseInsensitiveCompare(family) == .orderedSame
   }
 
-  /// Installed fixed-pitch families discovery can find by name, sorted; empty where the
-  /// platform does not list them (iOS).
+  /// Installed fixed-pitch families the platform can resolve by name.
   static func monospacedFamilies() -> [String] {
     #if os(macOS)
       let manager = NSFontManager.shared
       let names = manager.availableFontNames(with: .fixedPitchFontMask) ?? []
       let families = Set(names.compactMap { NSFont(name: $0, size: 13)?.familyName })
-      return families.filter { !$0.hasPrefix(".") }.sorted {
-        $0.localizedStandardCompare($1) == .orderedAscending
-      }
     #else
-      return []
+      let families = UIFont.familyNames.filter { family in
+        UIFont.fontNames(forFamilyName: family).contains { name in
+          UIFont(name: name, size: 13)?.fontDescriptor.symbolicTraits.contains(.traitMonoSpace)
+            == true
+        }
+      }
     #endif
+    return families.filter { !$0.hasPrefix(".") }.sorted {
+      $0.localizedStandardCompare($1) == .orderedAscending
+    }
   }
 }
 

@@ -46,6 +46,37 @@ struct HostileConfigTests {
     #expect(!lines.contains("clipboard-write = allow"))
   }
 
+  @Test("advanced settings cannot launch a command, load another config or relax clipboard policy")
+  func protectedConfig() {
+    for directive in [
+      "command = test", "initial-command = test", "input = raw:test",
+      "config-file = file", "theme = other", "clipboard-read = allow",
+      "clipboard-write = allow", "clipboard-paste-protection = false",
+      "\u{feff}command = test", "font-size = 12\u{0}ignored",
+      "#" + String(repeating: "a", count: 4094),
+    ] {
+      #expect(throws: GhosttyError.self) {
+        try GhosttyRuntime.validate(TerminalAppearance(customConfig: directive))
+      }
+    }
+    var appearance = TerminalAppearance()
+    appearance.setColorHex("#112233\ncommand = test", for: .background)
+    appearance.setColorHex("#112233", for: .ansi(16))
+    #expect(appearance.customConfig.isEmpty)
+  }
+
+  @Test("custom setting diagnostics use the editor's line numbers")
+  func customConfigDiagnostics() {
+    let invalid = TerminalAppearance(customConfig: "# Local\nno-such-setting = 1")
+    do {
+      try GhosttyRuntime.validate(invalid)
+      Issue.record("Expected a diagnostic")
+    } catch {
+      #expect(error.description.contains("no-such-setting"))
+      #expect(error.description.contains("terminal-settings:2"))
+    }
+  }
+
   @Test("an empty family names no font, whatever the system font is")
   func emptyFamily() {
     let text = GhosttyConfigText.make(

@@ -221,7 +221,8 @@ public final class TerminalSurfaceController {
       throw .surfaceCreationFailed
     }
     unsafe self.surface = surface
-    unsafe ghostty_surface_set_color_scheme(surface, runtime.appearance.colorScheme.ghostty)
+    unsafe ghostty_surface_set_color_scheme(
+      surface, runtime.appearance.effectiveColorScheme.ghostty)
     // libghostty starts a surface focused, drawing every display refresh. Ours has the keyboard
     // only once its view becomes first responder, which reports it.
     unsafe ghostty_surface_set_focus(surface, false)
@@ -389,11 +390,4 @@ public final class TerminalSurfaceController {
       unsafe ghostty_surface_set_display_id(surface, id)
     }
   #endif
-
-  /// The view gained or lost keyboard focus.
-  func apply(config: ghostty_config_t, colorScheme: TerminalColorScheme) {
-    guard let surface = unsafe surface else { return }
-    unsafe ghostty_surface_update_config(surface, config)
-    unsafe ghostty_surface_set_color_scheme(surface, colorScheme.ghostty)
-  }
 }

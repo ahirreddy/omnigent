@@ -36,6 +36,13 @@
     fileprivate func titles(of menu: NSMenu) -> [String] {
       menu.items.map(\.title).filter { !$0.isEmpty }
     }
+
+    fileprivate func settingsMenu(_ suffix: String) throws -> NSMenu {
+      let menu = allViews.compactMap { $0 as? NSPopUpButton }.first {
+        $0.accessibilityIdentifier() == "settings.terminal-" + suffix
+      }?.menu
+      return try #require(menu)
+    }
   }
 
   @MainActor
@@ -131,18 +138,20 @@
       let runtime = try GhosttyRuntime.shared()
       let appearance = runtime.appearance
       let keys = [
+        TerminalPreferences.presetKey, TerminalPreferences.customConfigKey, TerminalThemeMode.key,
         TerminalPreferences.fontSizeKey, TerminalPreferences.fontFamilyKey,
         TerminalPreferences.scrollbackKey, TerminalPreferences.optionAsAltKey,
         TerminalPreferences.cursorBlinkKey, TerminalClipboardPolicy.key,
       ]
+      let previous = keys.map { ($0, UserDefaults.standard.object(forKey: $0)) }
       defer {
         do {
           try runtime.update(appearance: appearance)
         } catch {
           Issue.record("restoring the terminal's appearance failed: \(error)")
         }
-        for key in keys {
-          UserDefaults.standard.removeObject(forKey: key)
+        for (key, value) in previous {
+          UserDefaults.standard.set(value, forKey: key)
         }
       }
       try await body()
@@ -187,21 +196,25 @@
         #expect(try screen.shows("\(Int(startingSize) + 1) pt"))
 
         // The family menu lists fonts after the system choice, and returning to it forgets the font.
-        let families = try screen.popupMenu(at: 0)
+        try screen.choose("24 pt", in: try screen.settingsMenu("font-size-choices"))
+        screen.settle()
+        #expect(runtime.appearance.fontSize == 24)
+        #expect(defaults.double(forKey: TerminalPreferences.fontSizeKey) == 24)
+        let families = try screen.settingsMenu("font-family")
         let family = try #require(screen.titles(of: families).first { !$0.hasPrefix("System") })
         try screen.choose(family, in: families)
         screen.settle()
         #expect(runtime.appearance.fontFamily == family)
         #expect(defaults.string(forKey: TerminalPreferences.fontFamilyKey) == family)
         let system = try #require(screen.titles(of: families).first { $0.hasPrefix("System") })
-        try screen.choose(system, in: try screen.popupMenu(at: 0))
+        try screen.choose(system, in: try screen.settingsMenu("font-family"))
         screen.settle()
         #expect(runtime.appearance.fontFamily == nil)
         #expect(defaults.object(forKey: TerminalPreferences.fontFamilyKey) == nil)
 
         let scrollback = try #require(
           TerminalScrollback.allCases.first { $0 != runtime.appearance.scrollback })
-        try screen.choose(scrollback.label, in: try screen.popupMenu(at: 1))
+        try screen.choose(scrollback.label, in: try screen.settingsMenu("scrollback"))
         screen.settle()
         #expect(runtime.appearance.scrollback == scrollback)
         #expect(defaults.integer(forKey: TerminalPreferences.scrollbackKey) == scrollback.rawValue)
@@ -209,153 +222,107 @@
         try checkSwitches(screen, runtime: runtime)
 
         try screen.choose(
-          TerminalClipboardPolicy.block.title, in: try screen.popupMenu(at: 2))
+          TerminalClipboardPolicy.block.title, in: try screen.settingsMenu("clipboard"))
         screen.settle()
         #expect(TerminalClipboardPolicy.current() == .block)
         #expect(try screen.shows(TerminalClipboardPolicy.block.title))
       }
     }
-  }
 
-  @Suite("The attached terminal's overlays", .serialized)
-  struct AttachedTerminalOverlayTests {
-    private func attached(_ surface: NeverShownSurface) -> OffscreenWindow<NSView> {
-      let screen = OffscreenWindow(
-        SessionTerminalView(controller: surface.controller), width: 600, height: 400)
-      screen.settle(0.2)
-      return screen
-    }
-
-    @Test("a program that exits shows the card over its last screen, and Reattach starts it again")
-    func deadTerminalCard() async throws {
-      let surface = try NeverShownSurface()
-      #expect(await surface.ready())
-      let screen = attached(surface)
-      defer { screen.close() }
-      #expect(try !screen.shows("Terminal ended"))
-      surface.connection.simulateExit()
-      #expect(await eventually { surface.controller.state != .attached(readOnly: false) })
-      // The card follows the state on a main actor update, which a settle alone may not run.
-      #expect(
-        try await screen.waitUntil(idleRecheck: .milliseconds(50)) {
-          try screen.shows("Terminal ended")
-        })
-      let reattach = try #require(
-        screen.allViews.compactMap { $0 as? NSButton }.first { $0.title == "Reattach" })
-      try screen.click(reattach)
-      #expect(await eventually { surface.controller.state == .attached(readOnly: false) })
-      await screen.settleTasks()
-      #expect(try !screen.shows("Terminal ended"))
-    }
-
-    @Test("on a read-only terminal the badge leaves the banners' buttons clickable")
-    func readOnlyBanners() async throws {
-      let surface = try NeverShownSurface(
-        connection: EchoTerminalConnection(prompt: "$ ", banner: "ready", readOnly: true))
-      #expect(await surface.ready())
-      SystemSideEffects.reset()
-      let screen = attached(surface)
-      defer { screen.close() }
-      surface.controller.report("something broke")
-      await screen.settleTasks()
-      #expect(try screen.shows("something broke"))
-      #expect(
-        try await screen.waitUntil(idleRecheck: .milliseconds(50)) { try screen.shows("Read-only") }
-      )
-      let dismiss = try #require(screen.controlFrames.first)
-      try screen.click(CGPoint(x: dismiss.midX, y: dismiss.midY))
-      await screen.settleTasks()
-      #expect(surface.controller.lastError == nil)
-      #expect(try !screen.shows("something broke"))
-
-      surface.controller.remoteCopied("copied", policy: .ask)
-      await screen.settleTasks()
-      #expect(try screen.shows("The terminal copied 6 characters."))
-      screen.window.recalculateKeyViewLoop()
-      let copy = try #require(
-        screen.allViews.compactMap { $0 as? NSButton }.first { $0.title == "Copy" })
-      try screen.click(copy)
-      #expect(surface.controller.pendingClipboard == nil)
-      #expect(SystemSideEffects.pasteboard.string(forType: .string) == "copied")
-    }
-
-    @Test("Find opens its bar over the terminal, and closing it takes the bar away")
-    func findOverTheTerminal() async throws {
-      let surface = try NeverShownSurface()
-      #expect(await surface.ready())
-      let screen = attached(surface)
-      defer { screen.close() }
-      #expect(!screen.allViews.contains { ($0 as? NSButton)?.accessibilityLabel() == "Close find" })
-      surface.controller.startSearch()
-      await screen.settleTasks()
-      #expect(screen.allViews.contains { ($0 as? NSButton)?.accessibilityLabel() == "Close find" })
-      surface.controller.endSearch()
-      await screen.settleTasks()
-      #expect(!screen.allViews.contains { ($0 as? NSButton)?.accessibilityLabel() == "Close find" })
-    }
-
-    @Test("a view that makes its own controller shows the terminal it makes")
-    func ownController() async throws {
-      SystemSideEffects.install()
-      let connection = EchoTerminalConnection(prompt: "$ ", banner: "ready")
-      let screen = OffscreenWindow(
-        SessionTerminalView(connection: connection), width: 600, height: 400)
-      defer { screen.close() }
-      screen.settle(0.2)
-      #expect(await eventually { connection.state == .attached(readOnly: false) })
-      screen.settle()
-      #expect(screen.allViews.contains { $0 is TerminalSurfaceNSView })
-    }
-  }
-
-  @Suite("The surface's edit menu and shortcuts", .serialized)
-  struct SurfaceContextMenuTests {
-    @Test("the app's shortcuts pass through a focused terminal; its own chords don't")
-    func appShortcuts() async throws {
-      let surface = try NeverShownSurface()
-      #expect(await surface.ready())
-      surface.window.makeFirstResponder(surface.view)
-      // Letters with their key codes: new tab, new window, close, quit, settings, reload.
-      let appChords: [(String, UInt16)] = [
-        ("t", 17), ("n", 45), ("w", 13), ("q", 12), (",", 43), ("r", 15),
-      ]
-      for (letter, keyCode) in appChords {
-        let event = try Events.key(characters: letter, keyCode: keyCode, flags: .command)
-        #expect(!surface.view.performKeyEquivalent(with: event), "\(letter)")
+    @Test("the preview follows the selected light or dark mode with no open surface")
+    func previewColors() async throws {
+      try await withRestoredSettings {
+        SystemSideEffects.install()
+        let screen = OffscreenWindow(TerminalSettingsView(), width: 600, height: 1000)
+        defer { screen.close() }
+        await screen.settleTasks()
+        let well = try #require(
+          screen.allViews.compactMap { $0 as? NSColorWell }.first {
+            $0.accessibilityLabel() == "Background"
+          })
+        let runtime = try GhosttyRuntime.shared()
+        for mode in [TerminalColorScheme.light, .dark] {
+          UserDefaults.standard.set(mode.rawValue, forKey: TerminalThemeMode.key)
+          var expected = runtime.appearance
+          expected.colorScheme = mode
+          #expect(
+            await screen.waitUntil(timeout: .seconds(1)) {
+              well.color == expected.color(for: .background)
+            })
+        }
       }
-      // Copy with nothing selected does nothing, and must not reach the program as a byte.
-      let copy = try Events.key(characters: "c", keyCode: 8, flags: .command)
-      _ = surface.view.performKeyEquivalent(with: copy)
-      #expect(surface.connection.received.isEmpty)
-
-      let find = try Events.key(characters: "f", keyCode: 3, flags: .command)
-      #expect(surface.view.performKeyEquivalent(with: find))
-      #expect(await eventually { surface.controller.search != nil })
     }
 
-    @Test("a surface can share a runtime it was given")
-    func givenRuntime() throws {
+    @Test("a rejected startup configuration stays editable across a light or dark switch")
+    func startupOverrides() async {
+      // libghostty allows only one app per process, so exercise startup in a fresh one.
+      await #expect(processExitsWith: .success) {
+        try await TerminalSettingsTests.recoverOverrides()
+      }
+    }
+
+    private static func recoverOverrides() throws {
       SystemSideEffects.install()
-      let runtime = try GhosttyRuntime.shared()
-      let controller = try TerminalSurfaceController(
-        connection: EchoTerminalConnection(), runtime: runtime)
-      #expect(controller.runtime === runtime)
+      let saved = TerminalAppearance(
+        colorScheme: .dark, customConfig: "unknown-terminal-setting = 3")
+      let runtime = try GhosttyRuntime.restoring(saved)
+      try runtime.followColorScheme(.light)
+      let screen = OffscreenWindow(
+        TerminalSettingsView(runtimeSource: { runtime }), width: 600, height: 1200)
+      defer { screen.close() }
+      screen.settle()
+      let skipped = try #require(runtime.skippedConfiguration)
+      let editor = try #require(screen.allViews.compactMap { $0 as? TerminalConfigEditor }.first)
+      try #require(
+        runtime.appearance.customConfig.isEmpty && runtime.appearance.colorScheme == .light)
+      try #require(editor.draft == saved.customConfig)
+      try #require(try screen.shows(skipped.warning))
+      try runtime.update(appearance: runtime.appearance)
+      try #require(runtime.skippedConfiguration == nil)
     }
 
-    @Test("the edit menu's Copy needs a selection and its Paste needs something to paste")
-    func editMenu() async throws {
-      let surface = try NeverShownSurface()
-      #expect(await surface.ready())
-      SystemSideEffects.reset()
-      let menu = try #require(surface.view.menu(for: try Events.mouse(.rightMouseDown)))
-      #expect(menu.items.map(\.title) == ["Copy", "Paste", "", "Select All", "Find…"])
-      #expect(!surface.view.validateMenuItem(menu.items[0]))
-      #expect(!surface.view.validateMenuItem(menu.items[1]))
-      #expect(surface.view.validateMenuItem(menu.items[3]))
-      SystemSideEffects.pasteboard.setString("x", forType: .string)
-      #expect(surface.view.validateMenuItem(menu.items[1]))
-      surface.controller.selectAll()
-      #expect(surface.view.validateMenuItem(menu.items[0]))
+    @Test("preset, color wells and text overrides share one validated live configuration")
+    func paletteEditor() async throws {
+      try await withRestoredSettings {
+        SystemSideEffects.install()
+        let runtime = try GhosttyRuntime.shared()
+        let screen = OffscreenWindow(TerminalSettingsView(), width: 490, height: 760)
+        defer { screen.close() }
+        await screen.settleTasks()
+        try screen.choose(TerminalPreset.ghostty.label, in: try screen.settingsMenu("preset"))
+        screen.settle()
+        #expect(runtime.appearance.preset == .ghostty)
+        #expect(runtime.appearance.fontSize == 12)
+        #expect(runtime.appearance.fontFamily == "Monaco")
+        let wells = screen.allViews.compactMap { $0 as? NSColorWell }
+        #expect(wells.count == 22)
+        let editor = try #require(screen.allViews.compactMap { $0 as? TerminalConfigEditor }.first)
+        let buttons = screen.allViews.compactMap { $0 as? NSButton }
+        let apply = try #require(buttons.first { $0.title == "Apply" })
+        let before = runtime.appearance
+        editor.draft = "unknown-terminal-setting = 3"
+        #expect(wells.allSatisfy { !$0.isEnabled })
+        apply.performClick(nil)
+        screen.settle()
+        #expect(runtime.appearance == before)
+        #expect(editor.isDirty && editor.draft == "unknown-terminal-setting = 3")
+        editor.draft = "cursor-style = bar\npalette = 1=#223344"
+        apply.performClick(nil)
+        screen.settle()
+        #expect(runtime.appearance.colorHex(.ansi(1)) == "#223344")
+        #expect(!editor.isDirty && wells.allSatisfy { $0.isEnabled })
+        let well = try #require(wells.first { $0.accessibilityLabel() == "Red" })
+        well.color = NSColor(displayP3Red: 1, green: 0, blue: 0, alpha: 1)
+        #expect(well.sendAction(well.action, to: well.target))
+        screen.settle()
+        #expect(runtime.appearance.colorHex(.ansi(1)) == "#ff0000")
+        #expect(editor.draft == runtime.appearance.customConfig)
+        let reset = try #require(buttons.first { $0.title == "Reset colors" })
+        reset.performClick(nil)
+        screen.settle()
+        #expect(editor.draft == "cursor-style = bar")
+        #expect(TerminalPreferences.load(over: .system()).customConfig == editor.draft)
+      }
     }
   }
 #endif

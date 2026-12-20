@@ -206,6 +206,18 @@
         try runtime.update(appearance: edited)
         try runtime.update(appearance: edited)
       }
+      edited.customConfig = "font-size = 12"
+      try runtime.update(appearance: edited)
+      let small = try #require(surface.controller.gridSize)
+      edited.customConfig = "font-size = 24"
+      try runtime.update(appearance: edited)
+      #expect(
+        await eventually {
+          guard let large = surface.controller.gridSize else { return false }
+          return large.columns < small.columns && large.rows < small.rows
+            && surface.connection.sizes.last == large
+        })
+      edited.customConfig = ""
       edited.fontSize = 32
       edited.scrollback = .small
       edited.cursorBlink.toggle()

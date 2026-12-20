@@ -8,6 +8,19 @@ public import OmnigentPlatform
   private typealias TerminalPage = MobileTerminalPage
 #endif
 
+extension TerminalThemeMode {
+  /// Settings can show the current palette before any terminal has been opened.
+  @MainActor static func current(in view: NativeView) -> TerminalColorScheme {
+    #if os(macOS)
+      let dark = view.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    #else
+      let dark = view.traitCollection.userInterfaceStyle == .dark
+    #endif
+    return Self(stored: UserDefaults.standard.string(forKey: key))
+      .resolved(app: dark ? .dark : .light)
+  }
+}
+
 /// Opens a validated terminal link using the surrounding app's route.
 public struct TerminalLinkOpener {
   let open: @MainActor (URL) async -> Bool
@@ -72,7 +85,7 @@ public final class SessionTerminalView: NativeView {
   private var current: TerminalSurfaceController?
   private var unavailable: TerminalUnavailableView?
   private var mounted = false
-  private var appliedScheme: TerminalColorScheme?
+  private var appliedAppearance: TerminalAppearance?
   #if os(macOS)
     private let observation = NativeObservation()
     private var keyboard: PageFocusView?
@@ -131,7 +144,7 @@ public final class SessionTerminalView: NativeView {
     holder.result = nil
     connection = nil
     current = controller
-    appliedScheme = nil
+    appliedAppearance = nil
     unavailable?.removeFromSuperview()
     unavailable = nil
     if mounted { attach() }
@@ -168,7 +181,7 @@ public final class SessionTerminalView: NativeView {
         keyboard?.update(target: nil, isShown: false, isActive: false)
       #endif
       page.unmount()
-      appliedScheme = nil
+      appliedAppearance = nil
     }
   }
 
@@ -222,20 +235,16 @@ public final class SessionTerminalView: NativeView {
     guard mounted, let current else { return }
     #if os(macOS)
       guard unsafe current.view.superview === page else { return }
-      let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
     #else
       guard current.view.superview === page else { return }
-      let dark = traitCollection.userInterfaceStyle == .dark
     #endif
-    let theme = TerminalThemeMode(
-      stored: UserDefaults.standard.string(forKey: TerminalThemeMode.key))
-    let scheme = theme.resolved(app: dark ? .dark : .light)
-    guard scheme != appliedScheme else { return }
-    appliedScheme = scheme
+    let scheme = TerminalThemeMode.current(in: self)
     var appearance = current.runtime.appearance
     appearance.colorScheme = scheme
+    guard appearance != appliedAppearance else { return }
     do {
-      try current.runtime.update(appearance: appearance)
+      try current.runtime.followColorScheme(scheme)
+      appliedAppearance = appearance
       updatePage()
     } catch {
       current.report(error.description)

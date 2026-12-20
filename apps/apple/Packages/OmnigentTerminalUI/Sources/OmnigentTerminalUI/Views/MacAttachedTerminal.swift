@@ -11,7 +11,7 @@
     private var consent: MacTerminalNotice?
     private var error: MacTerminalNotice?
     private var status: MacTerminalStatusView?
-    private var scheme: TerminalColorScheme?
+    private var backgroundAppearance: TerminalAppearance?
 
     override var isFlipped: Bool { true }
 
@@ -42,10 +42,10 @@
       links.bind(to: next, opener: opener)
       let title = next.title ?? String(localized: "Terminal")
       if accessibilityLabel() != title { setAccessibilityLabel(title) }
-      let appearance = next.runtime.appearance.colorScheme
-      if scheme != appearance {
-        scheme = appearance
-        layer?.backgroundColor = NSColor(white: appearance == .dark ? 0.04 : 1, alpha: 1).cgColor
+      let appearance = next.runtime.appearance
+      if backgroundAppearance != appearance {
+        backgroundAppearance = appearance
+        layer?.backgroundColor = appearance.color(for: .background).cgColor
       }
       let direction: NSUserInterfaceLayoutDirection =
         environment.layoutDirection == .rightToLeft ? .rightToLeft : .leftToRight

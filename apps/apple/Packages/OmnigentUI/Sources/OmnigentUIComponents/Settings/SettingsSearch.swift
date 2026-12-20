@@ -195,6 +195,13 @@ public enum SettingsSearchIndex {
       category: "Appearance", section: "Settings data", title: "Reset to defaults",
       anchor: "settings.data.reset", keywords: ["restore"]),
     Row(
+      category: "Terminal", section: "Appearance", title: "Terminal preset",
+      anchor: "settings.terminal-preset",
+      keywords: ["palette", "colors", "iTerm2", "Nord", "Ghostty"]),
+    Row(
+      category: "Terminal", section: "Font", title: "Terminal font size",
+      anchor: "settings.terminal-font-size", keywords: ["text", "points", "zoom"]),
+    Row(
       category: "Terminal", section: "Font", title: "Terminal font family",
       anchor: "settings.terminal-font-family", keywords: ["monospace", "typeface"]),
     Row(
