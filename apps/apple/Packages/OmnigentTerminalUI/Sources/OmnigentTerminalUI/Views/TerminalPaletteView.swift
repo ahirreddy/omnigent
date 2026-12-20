@@ -139,11 +139,10 @@ final class TerminalPaletteView: NativeView {
     #endif
     guard let preferences else { return }
     self.preferences = nil
-    guard let value = preferences.hex(for: color) else {
-      display(preferences, enabled: true)
-      return
+    if let value = preferences.hex(for: color) {
+      onChange?(slot, value)
     }
-    onChange?(slot, value)
+    if self.preferences == nil { display(preferences, enabled: true) }
   }
 
   @objc private func resetColors() { onReset?() }

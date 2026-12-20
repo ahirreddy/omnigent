@@ -312,6 +312,8 @@
         #expect(runtime.appearance.colorHex(.ansi(1)) == "#223344")
         #expect(!editor.isDirty && wells.allSatisfy { $0.isEnabled })
         let well = try #require(wells.first { $0.accessibilityLabel() == "Red" })
+        // Color panels can resend the current value before the next adjustment.
+        #expect(well.sendAction(well.action, to: well.target))
         well.color = NSColor(displayP3Red: 1, green: 0, blue: 0, alpha: 1)
         #expect(well.sendAction(well.action, to: well.target))
         screen.settle()
