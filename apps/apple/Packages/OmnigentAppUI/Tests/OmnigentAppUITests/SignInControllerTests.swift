@@ -321,6 +321,15 @@ struct SignInControllerTests {
 
   @MainActor @Suite(.timeLimit(.minutes(1)))
   struct PhoneRelayPairingTests {
+    @Test("A local pairing failure names the Mac without blaming the remote server")
+    func localConnectionFailure() async throws {
+      let signIn = try launch(secureStore: InMemorySecureStore(), defaults: scratchDefaults())
+      let message = "The connection to your Mac timed out."
+      signIn.pairedConnect = { _ in throw CoreError.Transport(kind: .offline, message: message) }
+      await signIn.connectNow("https://team.example.com")
+      #expect(signIn.flowError == SignInError(category: .transport, message: message))
+    }
+
     @Test("Confirming a sharing code opens the Mac workspace and clears direct sign-in restoration")
     func confirmedWorkspace() async throws {
       let routes = try PhoneRelayRoutes(defaults: scratchDefaults())

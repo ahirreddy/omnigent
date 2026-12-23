@@ -22,35 +22,31 @@
         return slots
       }
       defer { screen.close() }
-      func button(_ identifier: String) throws -> NSButton {
-        try #require(
-          screen.allViews.compactMap { $0 as? NSButton }.first {
-            $0.accessibilityIdentifier() == identifier
-          })
-      }
-      let changes = try button("inspector-tab-changes")
-      let requests = try button("inspector-tab-pullRequests")
-      let document = try button("inspector-document-two")
+      let changes = try button("inspector-tab-changes", in: screen)
+      let requests = try button("inspector-tab-pullRequests", in: screen)
+      let document = try button("inspector-document-two", in: screen)
       let parent = unsafe changes.superview
       let bar = try #require(parent)
       #expect((bar.accessibilityChildren() as? [NSButton])?.count == 6)
       #expect(!changes.isAccessibilitySelected())
-      #expect(changes.imagePosition == .noImage)
+      #expect(changes.imagePosition == .imageOnly)
       try #require(screen.window.makeFirstResponder(document))
       host.calls.append("updated")
       screen.window.setContentSize(NSSize(width: 240, height: 500))
       await screen.settleTasks()
-      #expect(try button("inspector-tab-changes") === changes)
-      #expect(changes.imagePosition == .imageOnly)
+      #expect(bar.isHidden)
+      #expect(try button("inspector-tab-changes", in: screen) === changes)
       #expect(requests.accessibilityLabel() == "Pull Requests (1)")
       #expect(requests.toolTip == requests.accessibilityLabel())
       #expect(screen.window.firstResponder === document)
       #expect(host.selectedDocument == "two")
-      try #require(screen.window.makeFirstResponder(changes))
       screen.window.setContentSize(NSSize(width: 700, height: 500))
       await screen.settleTasks()
+      #expect(!bar.isHidden)
+      try #require(screen.window.makeFirstResponder(changes))
+      screen.window.setContentSize(NSSize(width: 600, height: 500))
+      await screen.settleTasks()
       #expect(screen.window.firstResponder === changes)
-      #expect(changes.imagePosition == .noImage)
       try screen.press(keyCode: 49, characters: " ")
       await screen.settleTasks()
       #expect(host.tab == .changes)
@@ -61,6 +57,18 @@
       #expect(host.tab == .pullRequests)
       #expect(requests.isAccessibilitySelected())
       #expect(!changes.isAccessibilitySelected())
+      try #require(screen.window.makeFirstResponder(requests))
+      screen.window.setContentSize(NSSize(width: 240, height: 500))
+      await screen.settleTasks()
+      #expect(screen.window.firstResponder === (try button("inspector-select-panel", in: screen)))
+    }
+
+    private func button(_ identifier: String, in screen: OffscreenWindow<NSView>) throws -> NSButton
+    {
+      try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == identifier
+        })
     }
 
     private func pressTab(

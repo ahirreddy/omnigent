@@ -14,10 +14,11 @@
     let controller: TerminalSurfaceController
     let screen: OffscreenWindow<NSView>
 
-    init(width: CGFloat = 480, height: CGFloat = 240) throws {
+    init(width: CGFloat = 480, height: CGFloat = 240, adaptCodexColors: Bool = false) throws {
       SystemSideEffects.install()
       SystemSideEffects.reset()
-      controller = try TerminalSurfaceController(connection: connection)
+      controller = try TerminalSurfaceController(
+        connection: connection, adaptCodexColors: adaptCodexColors)
       screen = OffscreenWindow(
         SessionTerminalView(controller: controller), width: width, height: height)
       // Start outside the terminal, as when the sidebar owns the keyboard.

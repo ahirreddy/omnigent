@@ -3,6 +3,8 @@
 
   final class FileTreeControlRow: NSView, NSTextFieldDelegate, NSMenuDelegate {
     private let field = NSTextField()
+    private let magnifier = NSImageView()
+    private var searchRect = NSRect.zero
     private let filters = NSButton()
     private let sort = NSPopUpButton(frame: .zero, pullsDown: true)
     private let hiddenButton = NSButton()
@@ -18,13 +20,18 @@
     private var order: FileTreeSort?
     private var rightToLeft = false
 
+    override var isFlipped: Bool { true }
+
     override init(frame: NSRect) {
       super.init(frame: frame)
-      field.bezelStyle = .roundedBezel
-      field.controlSize = .small
-      field.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-      field.placeholderString = String(localized: "Find files by name")
-      field.setAccessibilityLabel(field.placeholderString)
+      magnifier.show(symbol: "magnifyingglass")
+      addSubview(magnifier)
+      field.isBordered = false
+      field.drawsBackground = false
+      field.usesSingleLineMode = true
+      field.focusRingType = .none
+      field.font = WorkspaceTextStyle.body.font
+      field.setAccessibilityLabel(String(localized: "Find files by name"))
       field.setAccessibilityIdentifier("workspace.tree.filter")
       field.delegate = self
       addSubview(field)
@@ -50,7 +57,8 @@
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
     private func configure(_ button: NSButton, id: String, action: Selector?) {
-      button.controlSize = .small
+      button.symbolConfiguration = .init(pointSize: NSFont.systemFontSize, weight: .regular)
+      button.contentTintColor = .secondaryLabelColor
       button.isBordered = false
       button.title = ""
       button.imagePosition = .imageOnly
@@ -81,6 +89,7 @@
       if firstUpdate || showsFilters != filtering {
         showsFilters = filtering
         filters.state = filtering ? .on : .off
+        filters.contentTintColor = filtering ? .labelColor : .secondaryLabelColor
         filters.image = NSImage(
           systemSymbolName: filtering
             ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle",
@@ -96,12 +105,17 @@
           showsHidden
           ? String(localized: "Hide hidden files") : String(localized: "Show hidden files")
         hiddenButton.state = showsHidden ? .on : .off
+        hiddenButton.contentTintColor = showsHidden ? .labelColor : .secondaryLabelColor
         hiddenButton.image = NSImage(
           systemSymbolName: showsHidden ? "eye.slash" : "eye", accessibilityDescription: nil)
         hiddenButton.toolTip = help
         hiddenButton.setAccessibilityLabel(help)
       }
-      let order = model.sort
+      showSort(model.sort)
+      reload.isEnabled = !isRefreshing
+    }
+
+    private func showSort(_ order: FileTreeSort) {
       if self.order != order {
         self.order = order
         let sortHelp = String(localized: "Sort files: \(order.title)")
@@ -113,7 +127,6 @@
           }
         }
       }
-      reload.isEnabled = !isRefreshing
     }
 
     private func showFolder(_ folder: FileTreeFolderMenu?) {
@@ -180,27 +193,77 @@
       if menu === folderButton?.menu { needsFolderItems = true }
     }
 
+    private static let searchHeight: CGFloat = 30
+    private static let buttonSize: CGFloat = 24
+    private static let gap: CGFloat = 2
+    private var actionsWidth: CGFloat {
+      (folderButton == nil ? 4 : 5) * (Self.buttonSize + Self.gap)
+    }
+
+    func height(for width: CGFloat) -> CGFloat {
+      let wrap = width - actionsWidth < 110
+      return Self.searchHeight + (wrap ? Self.buttonSize + 4 : 0)
+    }
+
     override func layout() {
       super.layout()
-      let folderWidth = folderButton == nil ? 0 : min(22, bounds.width / 5)
-      let folderSpace = folderButton == nil ? 0 : min(bounds.width, folderWidth + 4)
-      let rowWidth = bounds.width - folderSpace
-      let unit = min(24, rowWidth / 4)
-      let width = max(0, rowWidth - 4 * unit)
-      let height = min(22, bounds.height)
-      let originY = floor(bounds.midY - height / 2)
-      field.frame = CGRect(
-        x: rightToLeft ? bounds.maxX - width : bounds.minX, y: originY, width: width, height: height
-      )
-      folderButton?.frame = CGRect(
-        x: rightToLeft ? bounds.minX : bounds.maxX - folderWidth, y: originY,
-        width: folderWidth, height: height)
-      for (index, button) in [filters, sort, hiddenButton, reload].enumerated() {
-        let start = width + CGFloat(index) * unit
-        let originX = rightToLeft ? bounds.maxX - start - unit : bounds.minX + start
-        button.frame = CGRect(x: originX, y: originY, width: unit, height: height)
+      let wrap = height(for: bounds.width) > Self.searchHeight
+      let width = max(0, bounds.width - (wrap ? 0 : actionsWidth))
+      let search = NSRect(
+        x: rightToLeft ? bounds.width - width : 0, y: 0, width: width, height: Self.searchHeight)
+      if searchRect != search {
+        searchRect = search
+        needsDisplay = true
+      }
+      magnifier.place(x: rightToLeft ? search.maxX - 24 : 8, y: 7, width: 16, height: 16)
+      let placeholder =
+        width < 156 ? String(localized: "Find files") : String(localized: "Find files by name")
+      if field.placeholderAttributedString?.string != placeholder {
+        field.placeholderAttributedString = NSAttributedString(
+          string: placeholder, attributes: [.foregroundColor: NSColor.secondaryLabelColor])
+      }
+      let fieldHeight = field.intrinsicContentSize.height
+      field.place(
+        x: search.minX + (rightToLeft ? 6 : 28), y: floor(search.midY - fieldHeight / 2),
+        width: width - 34, height: fieldHeight)
+      let buttonY = wrap ? Self.searchHeight + 4 : (Self.searchHeight - Self.buttonSize) / 2
+      let buttons: [NSButton] = [sort, filters, hiddenButton, reload, folderButton].compactMap {
+        $0
+      }
+      let stride = min(Self.buttonSize + Self.gap, bounds.width / CGFloat(buttons.count))
+      for (index, button) in buttons.enumerated() {
+        let side = min(Self.buttonSize, stride)
+        let trailing = CGFloat(buttons.count - index - 1) * stride
+        let start = wrap && index < 3 ? CGFloat(index) * stride : bounds.width - trailing - side
+        button.place(
+          x: rightToLeft ? bounds.width - start - side : start, y: buttonY, width: side,
+          height: side)
       }
     }
+
+    override func draw(_ dirtyRect: NSRect) {
+      guard !searchRect.isEmpty else { return }
+      let focused = field.currentEditor() != nil
+      let border = NSBezierPath(
+        roundedRect: searchRect.insetBy(dx: 0.5, dy: 0.5), xRadius: 8, yRadius: 8)
+      (focused ? NSColor.keyboardFocusIndicatorColor : .separatorColor).setStroke()
+      border.stroke()
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+      let hit = super.hitTest(point)
+      if hit === magnifier
+        || (hit === self && searchRect.contains(convert(point, from: unsafe superview)))
+      {
+        return field
+      }
+      return hit
+    }
+  }
+
+  extension FileTreeControlRow {
+    func controlTextDidBeginEditing(_ notification: Notification) { needsDisplay = true }
+    func controlTextDidEndEditing(_ notification: Notification) { needsDisplay = true }
 
     func controlTextDidChange(_ notification: Notification) { model?.filter = field.stringValue }
 

@@ -24,6 +24,137 @@
           of: CIImage(ioSurface: surface), format: .RGBA8, colorSpace: space))
     }
 
+    @Test("only Codex corrects cached tmux colors on a teal terminal", arguments: [false, true])
+    func codexColors(adapt: Bool) async throws {
+      let surface = try WindowedSurface(width: 320, height: 100, adaptCodexColors: adapt)
+      defer { surface.screen.close() }
+      try #require(await surface.ready())
+      let controller = surface.controller
+      let grid = try #require(controller.gridSize)
+      // Draw the two cached tones next to their exact reference colors in the same color space.
+      let band = String(repeating: " ", count: grid.columns / 4)
+      let row = ["30;30;30", "40;40;40", "30;68;78", "40;76;86"].map {
+        "\u{1b}[48;2;\($0)m" + band
+      }.joined()
+      // Sample the status foreground with solid glyphs. tmux can report both defaults as black.
+      let blocks = String(repeating: "█", count: grid.columns / 4)
+      let status =
+        "\u{1b}[0;1;38;2;0;0;0m" + blocks + "\u{1b}[39m" + blocks
+        + "\u{1b}[38;2;0;0;0;48;2;255;255;255m" + blocks + "\u{1b}[0;49m" + blocks
+      var text = "\u{1b}]10;#829496\u{7}\u{1b}]11;#002b36\u{7}\u{1b}[?25l"
+      for line in 1...grid.rows {
+        text += "\u{1b}[\(line);1H" + (line <= grid.rows / 2 ? row : status)
+      }
+      var frame = controller.framesShown
+      controller.render(.bytes(Array(text.utf8)))
+      let matches = try await surface.screen.waitUntil(timeout: .seconds(2)) {
+        guard controller.framesShown > frame, let shown = Self.shown(controller) else {
+          return false
+        }
+        frame = controller.framesShown
+        let image = try #require(NSBitmapImageRep(data: try Self.pixels(shown)))
+        func bands(at height: Int) -> [NSColor] {
+          [1, 3, 5, 7].compactMap {
+            image.colorAt(x: image.pixelsWide * $0 / 8, y: height)?.usingColorSpace(.sRGB)
+          }
+        }
+        let colors = bands(at: image.pixelsHigh / 4)
+        let foreground = bands(at: 3 * image.pixelsHigh / 4)
+        guard foreground.count == 4, (foreground[0] == foreground[1]) == adapt,
+          foreground[2].redComponent < 0.01, foreground[3].redComponent > 0.25
+        else { return false }
+        guard colors.count == 4, colors[0] != colors[1], colors[2] != colors[3] else {
+          return false
+        }
+        if adapt { return colors[0] == colors[2] && colors[1] == colors[3] }
+        return colors.prefix(2).allSatisfy { abs($0.redComponent - $0.blueComponent) < 0.01 }
+      }
+      #expect(matches)
+    }
+
+    @Test(
+      "Codex's bordered prompt matches a filled draft without changing its text",
+      arguments: [false, true])
+    func codexPrompt(adapt: Bool) async throws {
+      let surface = try WindowedSurface(width: 320, height: 180, adaptCodexColors: adapt)
+      defer { surface.screen.close() }
+      try #require(await surface.ready())
+      let controller = surface.controller
+      let grid = try #require(controller.gridSize)
+      let escape = "\u{1b}["
+      let reset = escape + "0m"
+      let line = String(repeating: "─", count: grid.columns)
+      let rule = escape + "38;2;128;128;128m" + line + reset
+      let indexedRule = escape + "38;5;244m" + line + reset
+      let prompt = escape + "1m› " + escape + "22mdraft"
+      let fill = escape + "48;2;30;68;78m"
+      let start = "\u{1b}]11;#002b36\u{7}" + escape + "?25l" + escape + "2J" + escape + "H"
+      let cursor = escape + "6;5H"
+      // A full-width separator above the draft must stay visible in both frames.
+      let table = rule + "\r\n  Value\r\n" + rule + "\r\n"
+      let filled = ["", prompt, "  second line", ""].map { fill + $0 + escape + "K" + reset }
+      let framed = [rule, prompt + reset, "  second line", indexedRule]
+      func draw(_ text: String) async throws -> Data {
+        let frame = controller.framesShown
+        controller.feed(Array((text + cursor).utf8))
+        try #require(await surface.screen.waitUntil { controller.framesShown > frame })
+        return try Self.pixels(#require(Self.shown(controller)))
+      }
+      let reference = try await draw(start + table + filled.joined(separator: "\r\n"))
+      let bordered = start + table + framed.joined(separator: "\r\n")
+      let actual = try await draw(bordered)
+      #expect((reference == actual) == adapt)
+      #expect(controller.visibleText().contains("second line"))
+      #expect(controller.visibleText().components(separatedBy: line).count == 5)
+
+      // A one-cell update must remove the fill from the other rows, too.
+      let changed = try await draw(escape + "5;1H" + escape + "1m#" + reset)
+      let redrawn = try await draw(bordered.replacingOccurrences(of: "›", with: "#"))
+      #expect(changed == redrawn)
+      #expect(changed != reference)
+    }
+
+    @Test(
+      "Codex restores submitted prompt colors in live and replayed rows", arguments: [false, true])
+    func codexHistory(adapt: Bool) async throws {
+      let surface = try WindowedSurface(width: 320, height: 180, adaptCodexColors: adapt)
+      defer { surface.screen.close() }
+      try #require(await surface.ready())
+      let controller = surface.controller
+      let columns = try #require(controller.gridSize).columns
+      let escape = "\u{1b}["
+      let reset = escape + "0m"
+      let start =
+        "\u{1b}]10;#829496\u{7}\u{1b}]11;#002b36\u{7}" + escape + "?25l" + escape + "2J" + escape
+        + "H"
+      let rgb = escape + "38;2;238;238;238;48;2;68;68;68m"
+      let indexed = escape + "38;5;255;48;5;238m"
+      let reference = escape + "38;2;171;183;184;48;2;40;76;86m"
+      func draw(_ style: String, gray: String = "") async throws -> Data {
+        // Erase-to-end and explicit spaces cover live output and a tmux capture.
+        let lines = [
+          style + escape + "K", style + "› A prompt" + escape + "K",
+          style + "  continued" + String(repeating: " ", count: columns - 11),
+          style + String(repeating: " ", count: columns),
+          gray + "ordinary output", "inline " + gray + "code",
+        ]
+        let frame = controller.framesShown
+        controller.feed(Array((start + lines.joined(separator: reset + "\r\n") + reset).utf8))
+        try #require(await surface.screen.waitUntil { controller.framesShown > frame })
+        return try Self.pixels(#require(Self.shown(controller)))
+      }
+      let expected = try await draw(reference, gray: rgb)
+      let live = try await draw(rgb, gray: rgb)
+      let replay = try await draw(indexed, gray: rgb)
+      #expect((live == expected) == adapt)
+      #expect((replay == expected) == adapt)
+      let recolored = try await draw(reference, gray: reference)
+      #expect(expected != recolored)
+      #expect(controller.visibleText().contains("› A prompt"))
+    }
+  }
+
+  extension PresentedFrameTests {
     @Test("near-black text is visible and low-contrast red and blue stay distinct")
     func terminalContrast() async throws {
       let surface = try WindowedSurface(width: 200, height: 72)

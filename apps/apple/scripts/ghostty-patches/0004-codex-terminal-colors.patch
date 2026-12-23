@@ -1,0 +1,381 @@
+Resolve remote Codex status and background colors with the viewer's current theme.
+
+--- a/include/ghostty.h
++++ b/include/ghostty.h
+@@ -1437,6 +1437,9 @@
+
+ GHOSTTY_API ghostty_surface_t ghostty_surface_new(ghostty_app_t,
+                                                      const ghostty_surface_config_s*);
++// A mirrored Codex pane with theme-aware status text and backgrounds.
++GHOSTTY_API ghostty_surface_t ghostty_surface_new_codex(ghostty_app_t,
++                                                      const ghostty_surface_config_s*);
+ // cmux fork: create a surface with an embedder-owned scrollback upper bound
+ // without changing ghostty_surface_config_s's public ABI. A zero limit inherits
+ // the configured scrollback-limit; a nonzero limit can only lower it.
+--- a/src/apprt/embedded.zig
++++ b/src/apprt/embedded.zig
+@@ -286,13 +286,14 @@
+         opts: Surface.Options,
+         scrollback_limit_bytes: usize,
+         argv: ?[]const [*:0]const u8,
++        adapt_codex_colors: bool,
+     ) !*Surface {
+         // Grab a surface allocation because we're going to need it.
+         var surface = try self.core_app.alloc.create(Surface);
+         errdefer self.core_app.alloc.destroy(surface);
+
+         // Create the surface
+-        try surface.init(self, opts, scrollback_limit_bytes, argv);
++        try surface.init(self, opts, scrollback_limit_bytes, argv, adapt_codex_colors);
+         return surface;
+     }
+
+@@ -1052,6 +1053,7 @@
+     /// ghostty_surface_set_dmabuf_callback.
+     offscreen_dmabuf_callback: ?OffscreenFrameCallback = null,
+     offscreen_dmabuf_userdata: ?*anyopaque = null,
++    adapt_codex_colors: bool = false,
+     io_mode: IoMode = .exec,
+     io_write_cb: ?IoWriteCallback = null,
+     io_write_userdata: ?*anyopaque = null,
+@@ -1151,9 +1153,11 @@
+         /// `opts.command`. It is copied, so it only needs to remain valid
+         /// for the duration of this call.
+         argv: ?[]const [*:0]const u8,
++        adapt_codex_colors: bool,
+     ) !void {
+         self.* = .{
+             .app = app,
++            .adapt_codex_colors = adapt_codex_colors,
+             .platform = try .init(opts.platform_tag, opts.platform),
+             .userdata = opts.userdata,
+             .core_surface = undefined,
+@@ -2901,6 +2905,17 @@
+         };
+     }
+
++    export fn ghostty_surface_new_codex(
++        app: *App,
++        opts: *const apprt.Surface.Options,
++    ) ?*Surface {
++        if (opts.io_mode != .manual_mirror) return null;
++        return app.newSurface(opts.*, 0, null, true) catch |err| {
++            log.err("error initializing Codex surface err={}", .{err});
++            return null;
++        };
++    }
++
+     /// cmux fork: create a surface whose command is a directly executed
+     /// argv. argv[0] is the program (PATH is searched); the strings are
+     /// copied and only need to remain valid for the duration of the call.
+@@ -2959,7 +2974,7 @@
+         scrollback_limit_bytes: usize,
+         argv: ?[]const [*:0]const u8,
+     ) !*Surface {
+-        return try app.newSurface(opts.*, scrollback_limit_bytes, argv);
++        return try app.newSurface(opts.*, scrollback_limit_bytes, argv, false);
+     }
+
+     export fn ghostty_surface_free(ptr: *Surface) void {
+--- a/src/renderer/generic.zig
++++ b/src/renderer/generic.zig
+@@ -225,6 +225,10 @@
+         /// The configuration we need derived from the main config.
+         config: DerivedConfig,
+
++        adapt_codex_colors: bool = false,
++        codex_prompt: CodexPrompt = .{},
++        codex_colors: ?CodexColors = null,
++
+         /// The mailbox for communicating with the window.
+         surface_mailbox: apprt.surface.Mailbox,
+
+@@ -994,6 +998,10 @@
+             var result: Self = .{
+                 .alloc = alloc,
+                 .config = options.config,
++                .adapt_codex_colors = if (@hasField(apprt.Surface, "adapt_codex_colors"))
++                    options.rt_surface.adapt_codex_colors
++                else
++                    false,
+                 .surface_mailbox = options.surface_mailbox,
+                 .grid_metrics = font_critical.metrics,
+                 .size = options.size,
+@@ -2943,6 +2951,22 @@
+                 self.cells.size.rows,
+             );
+
++            if (self.adapt_codex_colors) {
++                if (self.codex_colors == null or
++                    !self.codex_colors.?.base.eql(state.colors.background) or
++                    !self.codex_colors.?.foreground.eql(state.colors.foreground))
++                {
++                    self.codex_colors = CodexColors.init(state.colors.background, state.colors.foreground);
++                }
++                const prompt = CodexPrompt.find(state);
++                if (!rebuild and !std.meta.eql(self.codex_prompt, prompt)) {
++                    // A cursor move or a single changed rule can restyle the whole draft.
++                    self.codex_prompt.invalidate(row_dirty);
++                    prompt.invalidate(row_dirty);
++                }
++                self.codex_prompt = prompt;
++            }
++
+             // Determine our x/y range for preedit. We don't want to render anything
+             // here because we will render the preedit separately.
+             const preedit_range: ?PreeditRange = if (preedit) |preedit_v| preedit: {
+@@ -3198,6 +3222,15 @@
+             const cells_len = @min(cells_slice.len, self.cells.size.columns);
+             const cells_raw = cells_slice.items(.raw);
+             const cells_style = cells_slice.items(.style);
++            const codex = self.codex_colors;
++            const history = codex != null and CodexColors.historyRow(
++                cells_raw,
++                cells_style,
++                &state.colors.palette,
++            );
++            const in_prompt = y >= self.codex_prompt.start and y < self.codex_prompt.end;
++            const prompt_rule = in_prompt and (y == self.codex_prompt.start or
++                @as(usize, y) + 1 == self.codex_prompt.end);
+
+             // On primary screen, we still apply vertical padding
+             // extension under certain conditions we feel are safe.
+@@ -3320,7 +3353,7 @@
+                 }
+
+                 const wide = cell.wide;
+-                const style: terminal.Style = if (cell.hasStyling())
++                var style: terminal.Style = if (cell.hasStyling())
+                     managed_style.*
+                 else
+                     .{};
+@@ -3365,10 +3398,26 @@
+                 // The `_style` suffixed values are the colors based on
+                 // the cell style (SGR), before applying any additional
+                 // configuration, inversions, selections, etc.
+-                const bg_style = style.bg(
+-                    cell,
+-                    &state.colors.palette,
+-                );
++                var bg_style = style.bg(cell, &state.colors.palette);
++                if (codex) |tones| {
++                    if (bg_style) |rgb| {
++                        if (history and rgb.eql(CodexColors.fallback_fill) and !style.flags.inverse) {
++                            bg_style = tones.message;
++                            if (CodexColors.historyText(style)) style.fg_color = .{ .rgb = tones.message_text };
++                        } else {
++                            bg_style = tones.background(style, cell, rgb);
++                        }
++                    } else if (in_prompt) {
++                        bg_style = tones.input;
++                        if (prompt_rule and selected == .false) style.flags.invisible = true;
++                    } else if (tones.dark and !style.flags.inverse and
++                        style.fg_color == .rgb and style.fg_color.rgb.eql(.{}))
++                    {
++                        // tmux can report black for both OSC 10 and 11. Codex then
++                        // paints every step of its status animation in true black.
++                        style.fg_color = .none;
++                    }
++                }
+                 const fg_style = style.fg(.{
+                     .default = state.colors.foreground,
+                     .palette = &state.colors.palette,
+@@ -3956,5 +4005,198 @@
+     };
+ }
+
++// Without an OSC 11 reply Codex draws two full-width gray rules instead
++// of a fill. Match only the draft around the cursor, leaving history alone.
++const CodexPrompt = struct {
++    start: usize = 0,
++    end: usize = 0,
++
++    fn find(state: *const terminal.RenderState) CodexPrompt {
++        const cursor = state.cursor.viewport orelse return .{};
++        if (cursor.x < 2 or state.cols < 3) return .{};
++        const rows = state.row_data.items(.cells);
++        const current = @as(usize, cursor.y) + state.top_overscan_rows;
++        if (current >= rows.len) return .{};
++
++        // Wrapped lines start with a blank gutter. The first has a prompt.
++        var first = current;
++        while (first > 0) : (first -= 1) {
++            switch (rows[first].items(.raw)[0].codepoint()) {
++                '›', '!' => break,
++                0, ' ' => continue,
++                else => return .{},
++            }
++        }
++        if (first == 0 or !isRule(rows[first - 1])) return .{};
++        var last = current + 1;
++        while (last < rows.len) : (last += 1) {
++            switch (rows[last].items(.raw)[0].codepoint()) {
++                '─' => break,
++                0, ' ' => continue,
++                else => return .{},
++            }
++        }
++        if (last == rows.len or !isRule(rows[last])) return .{};
++        return .{ .start = first - 1, .end = last + 1 };
++    }
++
++    fn isRule(cells: std.MultiArrayList(terminal.RenderState.Cell)) bool {
++        for (cells.items(.raw), cells.items(.style)) |cell, *style| {
++            if (cell.codepoint() != '─' or !cell.hasStyling() or
++                style.flags.inverse or style.bg_color != .none) return false;
++            switch (style.fg_color) {
++                .rgb => |rgb| if (!rgb.eql(.{ .r = 128, .g = 128, .b = 128 })) return false,
++                .palette => |index| if (index != 244) return false,
++                .none => return false,
++            }
++        }
++        return true;
++    }
++
++    fn invalidate(self: CodexPrompt, dirty: []bool) void {
++        if (self.start < dirty.len) @memset(dirty[self.start..@min(self.end, dirty.len)], true);
++    }
++};
++
++// Remote Codex may have sampled tmux's colors before the viewer attached.
++// Resolve only its cached tones. Palette slots and the VT stream stay intact.
++const CodexColors = struct {
++    const RGB = terminal.color.RGB;
++
++    const fallback_fill: RGB = .{ .r = 68, .g = 68, .b = 68 };
++
++    base: RGB,
++    foreground: RGB,
++    message_text: RGB,
++    dark: bool,
++    subtle: RGB,
++    input: RGB,
++    message: RGB,
++    emphasis: RGB,
++
++    fn init(base: RGB, fg: RGB) CodexColors {
++        const dark = base.perceivedLuminance() <= 128.0 / 255.0;
++        const target: u32 = if (dark) 255 else 0;
++        const message = tint(base, target, if (dark) 160 else 20);
++        return .{
++            .base = base,
++            .foreground = fg,
++            .message_text = readable(fg, message),
++            .dark = dark,
++            .subtle = tint(base, target, if (dark) 55 else 18),
++            .input = tint(base, target, if (dark) 120 else 40),
++            .message = message,
++            .emphasis = tint(base, target, if (dark) 220 else 120),
++        };
++    }
++
++    // Codex blends its foreground toward black or white until text meets 4.5:1.
++    // Compute this once per theme, never per glyph.
++    fn readable(fg: RGB, bg: RGB) RGB {
++        if (fg.contrast(bg) >= 4.5) return fg;
++        const white: RGB = .{ .r = 255, .g = 255, .b = 255 };
++        const target: u32 = if (bg.contrast(white) > bg.contrast(.{})) 255 else 0;
++        var low: u32 = 1;
++        var high: u32 = 255;
++        while (low < high) {
++            const mid = (low + high) / 2;
++            if (blend(fg, target, mid, 255).contrast(bg) >= 4.5) high = mid else low = mid + 1;
++        }
++        return blend(fg, target, low, 255);
++    }
++
++    fn historyText(style: terminal.Style) bool {
++        return switch (style.fg_color) {
++            .rgb => |fg| fg.eql(.{ .r = 238, .g = 238, .b = 238 }),
++            .palette => |index| index == 255,
++            .none => false,
++        };
++    }
++
++    // A missing OSC 11 reply produces a gray prompt with a two-cell gutter.
++    // Its padding may consist entirely of spaces or background-only erases.
++    fn historyRow(raw: []const terminal.Cell, styles: []const terminal.Style, palette: *const terminal.color.Palette) bool {
++        if (raw.len < 2) return false;
++        switch (raw[0].codepoint()) {
++            '›', '!', 0, ' ' => {},
++            else => return false,
++        }
++        if (raw[1].codepoint() != 0 and raw[1].codepoint() != ' ') return false;
++        for (raw, styles) |*cell, *managed| {
++            const style: terminal.Style = if (cell.hasStyling()) managed.* else .{};
++            const bg = style.bg(cell, palette) orelse return false;
++            if (!bg.eql(fallback_fill) or style.flags.inverse) return false;
++            const cp = cell.codepoint();
++            if (cp != 0 and cp != ' ') return historyText(style);
++        }
++        return true;
++    }
++
++    fn tint(base: RGB, target: u32, permille: u32) RGB {
++        return blend(base, target, permille, 1000);
++    }
++
++    fn blend(base: RGB, target: u32, part: u32, total: u32) RGB {
++        var result: RGB = .{};
++        inline for (.{ "r", "g", "b" }) |channel| {
++            const value: u32 = @field(base, channel);
++            @field(result, channel) = @intCast((value * (total - part) + target * part) / total);
++        }
++        return result;
++    }
++
++    fn background(self: CodexColors, style: terminal.Style, cell: *const terminal.Cell, rgb: RGB) RGB {
++        // Erased cells store their background inline instead of in the style.
++        const index: ?u8 = switch (cell.content_tag) {
++            .bg_color_palette => cell.content.color_palette.data,
++            .bg_color_rgb => null,
++            else => switch (style.bg_color) {
++                .palette => |value| value,
++                else => null,
++            },
++        };
++        if (index) |value| return switch (value) {
++            233, 234 => self.subtle,
++            8, 236, 255 => self.input,
++            254 => self.emphasis,
++            else => rgb,
++        };
++
++        const packed_rgb = (@as(u32, rgb.r) << 16) | (@as(u32, rgb.g) << 8) | rgb.b;
++        return switch (packed_rgb) {
++            0x0e0e0e, 0x1f2123 => self.subtle,
++            0x1e1e1e, 0x2f3132, 0xf4f4f4 => self.input,
++            0x282828 => self.message,
++            0xe0e0e0 => self.emphasis,
++            else => rgb,
++        };
++    }
++};
++
++test "Codex backgrounds track the viewer's theme and preserve unrelated colors" {
++    const RGB = terminal.color.RGB;
++    const teal = CodexColors.init(.{ .r = 0, .g = 43, .b = 54 }, .{ .r = 130, .g = 148, .b = 150 });
++    const light = CodexColors.init(.{ .r = 255, .g = 255, .b = 255 }, .{});
++    const prompt: RGB = .{ .r = 30, .g = 30, .b = 30 };
++    const message: RGB = .{ .r = 40, .g = 40, .b = 40 };
++    const plain: terminal.Cell = .{};
++    try std.testing.expectEqual(RGB{ .r = 30, .g = 68, .b = 78 }, teal.background(.{}, &plain, prompt));
++    try std.testing.expectEqual(RGB{ .r = 40, .g = 76, .b = 86 }, teal.background(.{}, &plain, message));
++    try std.testing.expectEqual(RGB{ .r = 244, .g = 244, .b = 244 }, light.background(.{}, &plain, prompt));
++
++    try std.testing.expectEqual(RGB{ .r = 171, .g = 183, .b = 184 }, teal.message_text);
++    try std.testing.expectEqual(RGB{ .r = 249, .g = 249, .b = 249 }, light.message);
++    try std.testing.expect(teal.message_text.contrast(teal.message) >= 4.5);
++
++    const indexed: terminal.Style = .{ .bg_color = .{ .palette = 236 } };
++    const erased = indexed.bgCell().?;
++    try std.testing.expectEqual(teal.input, teal.background(indexed, &plain, .{}));
++    try std.testing.expectEqual(teal.input, teal.background(.{}, &erased, .{}));
++    const unrelated: terminal.Style = .{ .bg_color = .{ .palette = 253 } };
++    try std.testing.expectEqual(prompt, teal.background(unrelated, &plain, prompt));
++    const accent: RGB = .{ .r = 30, .g = 30, .b = 31 };
++    try std.testing.expectEqual(accent, teal.background(.{}, &plain, accent));
++}
++
+ test "renderer rebuild row preedit catch-up tolerates empty tail after covered glyph" {
+     const testing = std.testing;

@@ -58,6 +58,16 @@ final class ConversationToolbarItems {
   let showsInfo: NativeValue<Bool>
   let showShare: @MainActor () -> Void
   let titleMenu: @MainActor () -> [TabMenuEntry]
+  let creatorAction: TabMenuEntry.Item?
+
+  var creatorShortcut: TabMenuEntry.Item? {
+    #if os(macOS)
+      guard state.sideChatSourceID == nil, state.parentSessionID == nil else { return nil }
+      return creatorAction
+    #else
+      return nil
+    #endif
+  }
 
   // Reducing toolbar preferences through restored tabs should pass just one reference per frame.
   init(
@@ -67,6 +77,7 @@ final class ConversationToolbarItems {
     tabCarriesViewSwitch: Bool = false, mode: NativeValue<SessionViewMode>,
     showsInspector: NativeValue<Bool>, dockedOverview: NativeValue<Bool>? = nil,
     showsInfo: NativeValue<Bool>, showShare: @escaping @MainActor () -> Void,
+    creatorAction: TabMenuEntry.Item? = nil,
     titleMenu: @escaping @MainActor () -> [TabMenuEntry]
   ) {
     self.state = state
@@ -83,6 +94,7 @@ final class ConversationToolbarItems {
     self.dockedOverview = dockedOverview
     self.showsInfo = showsInfo
     self.showShare = showShare
+    self.creatorAction = creatorAction
     self.titleMenu = titleMenu
   }
 
@@ -210,7 +222,20 @@ private final class ConversationControls: NativeSlot {
       }
       views.append(button.named("header-agent-info"))
     }
-    if items.tabsInTitlebar {
+    #if os(macOS)
+      if let creator = items.creatorShortcut {
+        let label = creator.subtitle.map { "Created by \($0)" } ?? creator.title
+        let button = ContentAction(
+          label, symbol: creator.symbol, iconOnly: true, in: context, action: creator.run)
+        button.identify(creator.identifier)
+        button.setAccessibilityHelp(creator.title)
+        views.append(button)
+      }
+      let showsMenu = items.tabsInTitlebar
+    #else
+      let showsMenu = items.tabsInTitlebar || items.creatorAction != nil
+    #endif
+    if showsMenu {
       views.append(SessionActionsButton(actions: items.titleMenu).makeView(in: context))
     }
     if items.extras.share != nil, items.isRegular {

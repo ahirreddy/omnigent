@@ -106,20 +106,34 @@
       try window.click(bar)
       #expect(log.entries == ["open parent"])
 
+      let model = chat(terminal: .ready)
+      model.tabsInTitlebar = true
+      model.tabCarriesViewSwitch = true
       let worker = try await screen(
-        chat(), actions: actions,
+        model, actions: actions,
         extras: ConversationExtras(
           menuContext: SessionMenuContext(createdBy: CreatingSession(id: "boss", title: "Boss"))))
       defer { worker.close() }
-      #expect(try worker.shows("Boss"))
-      let workerBar = try #require(
-        worker.visibleTranscriptButton(SessionOriginBar.Relation.createdBy.identifier))
-      try worker.click(workerBar)
+      let standard = TitlebarTrailingItems.count(
+        model.state, hasShare: false, tabsInTitlebar: true, isRegular: true)
+      #expect(model.trailingItems == standard + 1)
+      #expect(try !worker.shows("Created by"))
+      let shortcut = try #require(worker.visibleTranscriptButton("session-created-by"))
+      #expect(shortcut.image != nil && shortcut.title.isEmpty)
+      #expect(shortcut.toolTip == "Created by Boss")
+      #expect(shortcut.accessibilityLabel() == "Created by Boss")
+      model.mode = .terminal
+      try await letTasksRun(worker)
+      #expect(try worker.shows("the terminal surface"))
+      #expect(try !worker.shows("Created by"))
+      try worker.click(try #require(worker.visibleTranscriptButton("session-created-by")))
       #expect(log.entries == ["open parent", "open boss"])
     }
 
     // MARK: Menu commands
+  }
 
+  extension TranscriptConversationScreenTests {
     @Test("The menu commands toggle the panel and mode, and focus the composer")
     func commands() async throws {
       let model = chat(terminal: .ready)

@@ -31,8 +31,8 @@
       func changes(_ phase: WorkspaceListSandbox) -> ChangedFilesList {
         ChangedFilesList(model: model, source: source, actions: .none, sandbox: phase) { _ in }
       }
-      let fileView = files(.starting).makeView()
-      let changeView = changes(.starting).makeView()
+      let fileView = files(.asleep).makeView()
+      let changeView = changes(.asleep).makeView()
       let panel = NSView(frame: NSRect(x: 0, y: 0, width: 460, height: 580))
       fileView.frame = NSRect(x: 0, y: 290, width: 460, height: 290)
       changeView.frame = NSRect(x: 0, y: 0, width: 460, height: 290)
@@ -41,7 +41,19 @@
       let screen = OffscreenWindow(panel, width: 460, height: 580)
       defer { screen.close() }
       await flush(screen)
+      let hints = screen.drawnViews.compactMap { $0 as? NSTextField }.filter {
+        $0.stringValue == "Sandbox is offline"
+      }
+      #expect(hints.count == 2)
+      for hint in hints {
+        let status = try #require(unsafe hint.superview)
+        #expect(hint.convert(hint.bounds, to: status).maxY < 48)
+      }
+      files(.starting).update(fileView)
+      changes(.starting).update(changeView)
+      await flush(screen)
       #expect(try shownString(screen).contains("Starting sandbox"))
+      #expect(try !shownString(screen).contains("Sandbox is offline"))
       #expect(source.requests.isEmpty)
       #expect(model.state.value == nil)
 
@@ -54,7 +66,7 @@
       #expect(
         screen.allViews.compactMap { $0 as? MacFileTreeCell }
           .contains { $0.row?.entry?.path == "a.txt" })
-      #expect(try !shownString(screen).contains("Sandbox Is Asleep"))
+      #expect(try !shownString(screen).contains("Sandbox is offline"))
 
       let denied = WorkspaceFailure(.forbidden, message: "Access denied")
       #expect(!WorkspaceListSandbox.starting.showsHint(loaded: false, failure: denied))

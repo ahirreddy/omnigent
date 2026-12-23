@@ -149,6 +149,8 @@
       let move = try #require(
         controller.inspector.layer?.animation(forKey: SidebarSlide.animationKey)
           as? CABasicAnimation)
+      #expect(SidebarSlide.collapsesAtOnce(controller.splitViewItems[1]))
+      #expect(controller.splitView.layer?.animation(forKey: kCATransition) == nil)
       let travel = try #require(move.fromValue as? CGFloat)
       #expect(abs(travel - controller.inspector.frame.width) < 1)
       let width = controller.main.frame.width
@@ -159,8 +161,70 @@
       #expect(controller.main.frame.width == width)
       host.isPresented = false
       await screen.settleTasks()
-      #expect(controller.main.layer?.animation(forKey: SidebarSlide.animationKey) != nil)
+      let chat = try #require(
+        controller.main.layer?.animation(forKey: SidebarSlide.animationKey) as? CABasicAnimation)
+      let shift = try #require(chat.fromValue as? CGFloat)
+      let margin = (root.bounds.width - Theme.transcriptWidth) / 2 - Theme.Spacing.gutter
+      #expect(shift == -margin)
       #expect(controller.main.frame.width == root.bounds.width)
+      let exiting = try #require(controller.outgoingPanel)
+      #expect(unsafe exiting.window === screen.window)
+      let exit = try #require(
+        exiting.layer?.animation(forKey: SidebarSlide.animationKey) as? CABasicAnimation)
+      #expect(exit.fromValue as? CGFloat == 0)
+      #expect(exit.toValue as? CGFloat == travel)
+      #expect(exit.duration == move.duration)
+      #expect(controller.splitView.layer?.animation(forKey: kCATransition) == nil)
+      let closed = await MainLoop.waitUntil(timeout: .seconds(1), windows: [screen.window]) {
+        controller.outgoingPanel == nil
+      }
+      #expect(closed)
+      #expect(unsafe exiting.superview == nil)
+
+      host.tab = .changes
+      host.isPresented = true
+      await screen.settleTasks()
+      #expect(exiting.isDescendant(of: controller.inspector))
+      #expect(try screen.shows("changes slot"))
+    }
+
+    @Test("Reversing a slide reuses the live panel and switching sessions cancels its exit")
+    func interruptSlide() async throws {
+      guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+        SidebarSlideMode.launchValue != .instant
+      else { return }
+      let first = PresentationHarness(host: WorkspaceHost())
+      let root = try #require(first.makeView() as? InspectorChrome)
+      let screen = OffscreenWindow(root, width: 1_000, height: 600)
+      defer { screen.close() }
+      let controller = root.split.control
+      var context = NativeViewContext()
+      context.transcriptAppearance = .init(contentWidth: .edgeToEdge)
+      first.presentation.update(root, in: context)
+      first.host.isPresented = false
+      await screen.settleTasks()
+      let panel = try #require(controller.outgoingPanel)
+      #expect(controller.main.layer?.animation(forKey: SidebarSlide.animationKey) == nil)
+      first.host.isPresented = true
+      await screen.settleTasks()
+      #expect(controller.outgoingPanel == nil)
+      #expect(panel.isDescendant(of: controller.inspector))
+      let opened = await MainLoop.waitUntil(timeout: .seconds(1), windows: [screen.window]) {
+        controller.inspector.layer?.animation(forKey: SidebarSlide.animationKey) == nil
+      }
+      #expect(opened)
+      #expect(unsafe panel.window === screen.window)
+
+      first.host.isPresented = false
+      await screen.settleTasks()
+      #expect(controller.outgoingPanel === panel)
+      let second = PresentationHarness(host: WorkspaceHost(), sessionID: "other")
+      second.presentation.update(root, in: .init())
+      await screen.settleTasks()
+      #expect(controller.outgoingPanel == nil)
+      #expect(unsafe panel.superview == nil)
+      #expect(controller.main.layer?.animation(forKey: SidebarSlide.animationKey) == nil)
+      #expect(try #require(second.slots.files).isDescendant(of: controller.inspector))
     }
 
     @Test("Full screen swaps the side column for a cover, and hiding the panel leaves full screen")
@@ -170,7 +234,7 @@
       defer { screen.close() }
       try screen.clickFullScreen()
       // The cover's own Files tab is at the window's left, over the conversation.
-      #expect(screen.inspectorControlFrames.first?.minX == 10)
+      #expect(screen.inspectorControlFrames.first?.minX == Theme.Spacing.small)
       #expect(screen.sideColumnCollapsed)
       screen.settle(0.3)
       #expect(screen.inspectorFullScreen?.accessibilityLabel() == "Exit full screen")

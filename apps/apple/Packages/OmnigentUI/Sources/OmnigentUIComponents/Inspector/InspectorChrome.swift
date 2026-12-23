@@ -61,7 +61,7 @@ final class InspectorChrome: NativeLayoutView {
   private(set) var model: WorkspaceInspectorPresentation
   private(set) var context: NativeViewContext
   private var maximized = false
-  private var panel: NativeView?
+  private(set) var panel: NativeView?
   private var session: String?
   #if os(macOS)
     let split: BoundControl<MacInspectorSplit>
@@ -87,6 +87,9 @@ final class InspectorChrome: NativeLayoutView {
       addSubview(split.control.sizing)
       addSubview(escape)
       escape.exit = { [weak self] in self?.maximize(false) }
+      attachmentDidChange = { [weak self] attached in
+        if !attached { self?.split.control.stopSlide() }
+      }
     #else
       addSubview(conversation)
       addSubview(divider)
@@ -126,10 +129,17 @@ final class InspectorChrome: NativeLayoutView {
       let controller = split.control
       controller.main.hiddenTab = model.holdsTabSize && context.isTabContentHidden
       controller.setColumn(
-        model, visible: presented && !maximized,
+        in: self, visible: presented && !maximized,
         allowsSlide: model.hasSession && !context.isTabContentHidden && !maximized)
+      if !presented, let panel, unsafe panel.superview != nil {
+        (panel as? InspectorPanelView)?.suspend()
+        if controller.outgoingPanel !== panel { panel.removeFromSuperview() }
+      }
+      let discard = !presented && (!model.hasSession || context.isTabContentHidden)
+    #else
+      let discard = !presented
     #endif
-    if !presented || session != model.state.header.id {
+    if discard || session != model.state.header.id {
       panel?.removeFromSuperview()
       panel = nil
       session = model.state.header.id

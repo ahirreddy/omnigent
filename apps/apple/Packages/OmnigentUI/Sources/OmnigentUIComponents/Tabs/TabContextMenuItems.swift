@@ -5,6 +5,7 @@ public enum TabMenuEntry {
   /// A command and its current availability in the tab menu.
   public struct Item {
     let title: String
+    var subtitle: String?
     var symbol: String?
     var identifier: String?
     var help: String?

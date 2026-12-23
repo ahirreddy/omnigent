@@ -7,12 +7,20 @@
     private var picker: MacInspectorPullDown.Button?
     private var zoom: MacInspectorFullScreen.Button?
     private var rightToLeft = false
-    private static let side: CGFloat = 20
+    private static let side = MacWorkspaceInspectorHeader.controlSize
+
+    var hasOpenButton: Bool { open != nil }
+
+    func focusPicker() {
+      if let picker { _ = unsafe window?.makeFirstResponder(picker) }
+    }
 
     private var controls: [NSButton] { [open, picker, zoom].compactMap { $0 } }
 
     func show(
-      _ model: InspectorTrailingControls, sections: [InspectorMenuSection], isMaximized: Bool,
+      _ model: InspectorTrailingControls, selection: InspectorTab?,
+      sections: [InspectorMenuSection],
+      isMaximized: Bool,
       environment: NativeViewContext
     ) {
       let prior = controls
@@ -24,10 +32,8 @@
           title: "Open new", symbol: "plus", id: "inspector-open-new",
           populate: { menu, _ in Self.append(sections, to: menu) })
       install(&open, face: opener, environment: environment)
-      let panels = model.documents.flatMap { documents in
-        documents.tabs.isEmpty ? nil : Self.picker(for: model, documents: documents)
-      }
-      install(&picker, face: panels, environment: environment)
+      install(
+        &picker, face: Self.picker(for: model, selection: selection), environment: environment)
       let fullscreen = model.maximized.map { binding in
         MacInspectorFullScreen(
           isMaximized: isMaximized, escapesDocument: model.documents?.selected != nil,
@@ -60,31 +66,39 @@
     override var intrinsicContentSize: NSSize {
       let count = CGFloat(controls.count)
       return NSSize(
-        width: count * Self.side + max(0, count - 1) * Theme.Spacing.tiny, height: Self.side)
+        width: count * Self.side + max(0, count - 1) * Theme.Spacing.extraSmall, height: Self.side)
     }
 
     override func layout() {
       super.layout()
+      let trailingInset = max(0, bounds.width - intrinsicContentSize.width)
       for (index, button) in controls.enumerated() {
-        let leading = CGFloat(index) * (Self.side + Theme.Spacing.tiny)
-        button.frame = NSRect(
-          x: rightToLeft ? bounds.width - Self.side - leading : leading, y: 0, width: Self.side,
-          height: Self.side)
+        let offset = CGFloat(index) * (Self.side + Theme.Spacing.extraSmall)
+        let leading = button === open ? 0 : trailingInset + offset
+        button.place(
+          in: NSRect(
+            x: rightToLeft ? bounds.width - Self.side - leading : leading, y: 0,
+            width: Self.side, height: Self.side))
       }
     }
 
-    private static func picker(for model: InspectorTrailingControls, documents: InspectorDocuments)
+    private static func picker(for model: InspectorTrailingControls, selection: InspectorTab?)
       -> MacInspectorPullDown
     {
       MacInspectorPullDown(
         title: "Select panel", symbol: "chevron.down", id: "inspector-select-panel"
       ) { menu, locale in
         menu.addItem(.sectionHeader(title: String(localized: "Panels", locale: locale)))
+        let firstPanel = menu.numberOfItems
         MacTabMenu.append(
           model.panels.map { panel in
             .action(
               .init(title: model.label(panel), symbol: panel.systemImage) { model.select(panel) })
           }, to: menu)
+        if let selection, let index = model.panels.firstIndex(of: selection) {
+          menu.item(at: firstPanel + index)?.state = .on
+        }
+        guard let documents = model.documents, !documents.tabs.isEmpty else { return }
         menu.addItem(.separator())
         menu.addItem(.sectionHeader(title: String(localized: "Open Files", locale: locale)))
         let start = menu.numberOfItems

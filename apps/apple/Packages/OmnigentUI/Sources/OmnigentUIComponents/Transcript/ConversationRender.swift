@@ -57,17 +57,14 @@ struct ConversationRender {
   }
 
   var originBar: SessionOriginBar? {
-    guard let open = actions.openSession else { return nil }
-    if let source = state.sideChatSourceID ?? state.parentSessionID {
-      let parent = extras.menuContext.parent
-      return SessionOriginBar(
-        relation: state.sideChatSourceID != nil ? .sideChatOf : .subagentOf,
-        origin: CreatingSession(id: source, title: parent?.id == source ? parent?.title : nil),
-        open: open)
-    }
-    return extras.menuContext.createdBy.map {
-      SessionOriginBar(relation: .createdBy, origin: $0, open: open)
-    }
+    guard let open = actions.openSession,
+      let source = state.sideChatSourceID ?? state.parentSessionID
+    else { return nil }
+    let parent = extras.menuContext.parent
+    return SessionOriginBar(
+      relation: state.sideChatSourceID != nil ? .sideChatOf : .subagentOf,
+      origin: CreatingSession(id: source, title: parent?.id == source ? parent?.title : nil),
+      open: open)
   }
 
   /// The toolbar controls and the right panel, over this conversation.

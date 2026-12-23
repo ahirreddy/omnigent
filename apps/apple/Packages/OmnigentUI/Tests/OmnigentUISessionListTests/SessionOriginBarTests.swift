@@ -6,7 +6,7 @@
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
-  /// "Sub-agent of", "Side chat of" and "Created by" sit over the transcript's top edge.
+  /// Sub-agent and side chat links sit over the transcript's top edge.
   @Suite("The session origin bar", .serialized)
   @MainActor
   struct SessionOriginBarTests {

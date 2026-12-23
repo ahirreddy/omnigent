@@ -69,6 +69,8 @@
       #expect(route.endpoints(lan: lan, nearby: nearby) == [nearby, lan])
       #expect(PairedWorkspaceRoute().endpoints(lan: lan, nearby: nearby) == [lan, nearby])
       try await checkCancelled(link: link, route: route, lan: lan, nearby: nearby)
+      try await checkLocalTimeout(link: first, lan: lan)
+      #expect(sends == 1)
     }
 
     private func identityResponder(
@@ -90,12 +92,23 @@
       defer { channel.cancel() }
       let connection = try await channel.open()
       #expect(connection.endpoint == nearby)
+      let interface = try #require(connection.currentPath?.availableInterfaces.first)
+      checkScopedService(lan: lan, interface: interface)
       try await PairedWorkspaceChannel.write(
         PairedWorkspaceRequest.send(id: "session", text: "once"), to: connection,
         limit: PairedWorkspaceChannel.requestLimit)
       let reply = try await PairedWorkspaceChannel.read(
         PairedWorkspaceReply.self, from: connection, limit: PairedWorkspaceChannel.replyLimit)
       #expect(reply == .sent)
+    }
+
+    private func checkLocalTimeout(link: PhoneRelayLink, lan: NWEndpoint) async throws {
+      let stalled = PairedWorkspaceConnection(
+        link: link, route: PairedWorkspaceRoute(), lan: lan, nearby: nil)
+      defer { stalled.cancel() }
+      await #expect(throws: PairedWorkspaceChannel.ChannelError.localTimeout) {
+        try await stalled.open()
+      }
     }
 
     private func checkCancelled(

@@ -39,7 +39,14 @@
         screen.allViews.compactMap { $0 as? NSTextField }.first {
           $0.accessibilityIdentifier() == "workspace.tree.filter"
         })
-      try screen.click(field)
+      let actions = screen.drawnViews.compactMap { $0 as? NSButton }.filter {
+        $0.accessibilityIdentifier().hasPrefix("workspace.tree.")
+          && !$0.accessibilityIdentifier().contains(".row.")
+      }
+      try #require(actions.count >= 4)
+      let search = field.convert(field.bounds, to: screen.host)
+      #expect(actions.allSatisfy { $0.convert($0.bounds, to: screen.host).minX >= search.maxX })
+      try screen.click(CGPoint(x: search.minX - 12, y: search.midY))
       try screen.type("rst")
       let editor = try #require(field.currentEditor() as? NSTextView)
       editor.setSelectedRange(NSRange(location: 1, length: 1))
@@ -54,9 +61,15 @@
       editor.setMarkedText(
         "に", selectedRange: NSRange(location: 1, length: 0),
         replacementRange: NSRange(location: NSNotFound, length: 0))
-      screen.window.setContentSize(CGSize(width: 310, height: 320))
+      screen.window.setContentSize(CGSize(width: 180, height: 320))
       screen.settle()
+      #expect(field.currentEditor() === editor)
       #expect(editor.hasMarkedText())
+      let narrow = field.convert(field.bounds, to: screen.host)
+      #expect(narrow.width >= 120)
+      let frames = actions.map { $0.convert($0.bounds, to: screen.host) }
+      #expect(frames.allSatisfy { $0.minY > narrow.maxY && $0.minX >= 0 && $0.maxX <= 180 })
+      #expect(frames.allSatisfy { frame in frames.count { $0.intersects(frame) } == 1 })
       editor.unmarkText()
     }
 

@@ -107,11 +107,12 @@
 
   extension OffscreenWindow {
     var inspectorControlFrames: [CGRect] {
-      controlFrames(including: {
-        $0 is NSButton
-          && ($0.accessibilityIdentifier().hasPrefix("inspector-tab-")
-            || $0.accessibilityIdentifier() == "inspector-full-screen")
-      })
+      drawnViews.compactMap { view in
+        let id = view.accessibilityIdentifier()
+        guard view is NSButton, id.hasPrefix("inspector-tab-") || id == "inspector-full-screen"
+        else { return nil }
+        return view.convert(view.bounds, to: host)
+      }.sorted { $0.minX < $1.minX }
     }
 
     func clickInspectorControl(at index: Int) throws {
@@ -124,11 +125,13 @@
   @Suite("Inspector: the right panel's tabs", .serialized)
   @MainActor
   struct InspectorWorkspaceTests {
-    @Test("Each tab shows its content under a heading with its name")
+    @Test("The toolbar names the active panel without a separate heading")
     func clickingTabs() async throws {
       let host = WorkspaceHost()
       let screen = workspacePanel(host)
       defer { screen.close() }
+      let header = try #require(
+        screen.allViews.first { $0.accessibilityIdentifier() == "inspector-tabs" })
       let positions: [(tab: InspectorTab, position: Int)] = [
         (.changes, 1), (.agents, 3), (.search, 5), (.files, 0),
       ]
@@ -136,7 +139,9 @@
         try screen.clickInspectorControl(at: position)
         await screen.settleTasks()
         #expect(host.tab == tab)
-        #expect(try screen.shows(tab.title))
+        #expect((header.accessibilityValue() as? String)?.hasPrefix(tab.title) == true)
+        #expect(header.frame.height == 49)
+        #expect(!screen.drawnViews.contains { $0.accessibilityRole()?.rawValue == "AXHeading" })
         #expect(try screen.shows("\(tab.rawValue) slot"))
       }
       #expect(try !screen.shows("agents slot"))
@@ -218,13 +223,13 @@
       #expect(try !screen.shows("Search"))
     }
 
-    @Test("A narrow panel shows symbols instead of titles, and they still switch tabs")
+    @Test("A narrow panel keeps the tools on one line and still switches tabs")
     func narrowTabs() async throws {
       let host = WorkspaceHost()
       let screen = workspacePanel(host, width: 240)
       defer { screen.close() }
-      // The titled bar needs 66 points for Changes; each symbol needs about 30.
-      #expect(screen.inspectorControlFrames[1].width < 40)
+      #expect(screen.inspectorControlFrames.count == 7)
+      #expect(Set(screen.inspectorControlFrames.map(\.midY)).count == 1)
       #expect(screen.inspectorControlFrames.allSatisfy { $0.maxX <= 240 })
       try screen.clickInspectorControl(at: 1)
       await screen.settleTasks()

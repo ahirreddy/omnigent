@@ -22,9 +22,7 @@ import OmnigentWorkspaceUI
   }
 #endif
 
-/// The right panel, laid out like the web's workspace rail: the fixed tabs with the "Open
-/// new" menu, the panel picker and the full-screen toggle, then the files and diffs open as
-/// tabs, then the shown tab.
+/// The right panel, with workspace tools and open documents above the selected content.
 public struct WorkspaceInspector {
   fileprivate let state: ConversationViewState
   fileprivate let actions: ConversationActions
@@ -109,6 +107,13 @@ final class InspectorPanelView: NativeLayoutView {
     addSubview(header)
   }
 
+  #if os(macOS)
+    /// Keep the tab buttons for the next toggle without updating a closed panel.
+    func suspend() {
+      observation.cancel()
+    }
+  #endif
+
   func show(_ source: WorkspaceInspector, in context: NativeViewContext) {
     if session != source.state.header.id {
       session = source.state.header.id
@@ -117,13 +122,7 @@ final class InspectorPanelView: NativeLayoutView {
     var environment = context
     environment.presentationAnchor = self
     environment.conversationActions = source.actions
-    #if os(macOS)
-      let inline = source.maximized?.value != true
-      surface.configure(
-        inline ? .glass() : .canvas, in: environment, radius: inline ? Theme.Radius.large : 0)
-    #else
-      surface.configure(.card(tint: .surface), in: environment)
-    #endif
+    surface.configure(.card(tint: .surface), in: environment)
     observation.observe { [weak self] in self?.refresh(source, in: environment) }
   }
 

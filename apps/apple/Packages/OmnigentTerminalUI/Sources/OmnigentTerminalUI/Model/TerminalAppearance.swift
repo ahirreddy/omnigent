@@ -193,8 +193,8 @@ public enum GhosttyConfigText {
     }
     lines.append("background = \(palette.background)")
     lines.append("foreground = \(palette.foreground)")
-    // Match the web terminal's contrast floor for ANSI and truecolor text on each cell.
-    lines.append("minimum-contrast = 4.5")
+    // The full Ghostty profile preserves faint text. Color-only presets keep the web contrast floor.
+    lines.append(appearance.preset == .ghostty ? "minimum-contrast = 1" : "minimum-contrast = 4.5")
     lines.append("cursor-color = \(palette.cursor)")
     lines.append("cursor-text = \(palette.cursorText)")
     lines.append("selection-background = \(palette.selection)")

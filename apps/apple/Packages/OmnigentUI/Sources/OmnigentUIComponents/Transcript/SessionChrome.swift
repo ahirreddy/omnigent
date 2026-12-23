@@ -66,6 +66,19 @@ extension SessionChrome {
     }
   }
 
+  var creatorAction: TabMenuEntry.Item? {
+    guard let open = actions.openSession, let creator = extras.menuContext.createdBy,
+      !creator.id.isEmpty, creator.id != state.header.id
+    else { return nil }
+    var item = TabMenuEntry.Item(
+      title: "Go to Creating Session", symbol: "arrow.turn.up.backward",
+      identifier: "session-created-by"
+    ) { open(creator.id) }
+    item.subtitle = SessionOrigin.name(
+      creator.title?.trimmingCharacters(in: .whitespacesAndNewlines))
+    return item
+  }
+
   func appendSessionActions(
     to menu: inout [TabMenuEntry], in context: NativeViewContext,
     showLogs: @escaping @MainActor () -> Void
@@ -94,18 +107,11 @@ extension SessionChrome {
             title: "Execution Logs", symbol: "doc.text.magnifyingglass",
             identifier: "header-execution-logs", run: showLogs)))
     }
-    if let open = actions.openSession {
-      if let parent = state.parentSessionID ?? state.sideChatSourceID {
-        menu.append(
-          .action(.init(title: "Go to Parent Session", symbol: "chevron.backward") { open(parent) })
-        )
-      }
-      if let creator = extras.menuContext.createdBy {
-        menu.append(
-          .action(
-            .init(title: "Go to Creating Session", symbol: "arrow.up.backward") { open(creator.id) }
-          ))
-      }
+    if let open = actions.openSession, let parent = state.parentSessionID ?? state.sideChatSourceID
+    {
+      menu.append(
+        .action(.init(title: "Go to Parent Session", symbol: "chevron.backward") { open(parent) })
+      )
     }
   }
 }

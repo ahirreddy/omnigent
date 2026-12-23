@@ -68,10 +68,22 @@ struct ConfigAndInputTests {
     #expect(text.contains("font-feature = -liga\n"))
     #expect(text.contains("adjust-cell-height = 1\n"))
     #expect(text.contains("window-colorspace = display-p3\n"))
-    #expect(text.contains("minimum-contrast = 4.5\n"))
+    #expect(text.contains("minimum-contrast = 1\n"))
     appearance.applyPreset(.omnigent)
     #expect(appearance.effectiveColorScheme == .light)
     #expect(appearance.palette.background == "#ffffff")
+  }
+
+  @Test("the Ghostty profile preserves faint text and honors explicit contrast overrides")
+  func ghosttyContrast() throws {
+    for (overrideText, expected) in [("", 1.0), ("minimum-contrast = 3.5", 3.5)] {
+      let appearance = TerminalAppearance(preset: .ghostty, customConfig: overrideText)
+      let config = unsafe try GhosttyRuntime.makeConfig(appearance)
+      defer { unsafe ghostty_config_free(config) }
+      var contrast: Double = 0
+      let found = unsafe ghostty_config_get(config, &contrast, "minimum-contrast", 16)
+      #expect(found && contrast == expected)
+    }
   }
 
   @Test("color wells replace only the selected Ghostty line, including indexed ANSI entries")

@@ -200,6 +200,13 @@ public final class SignInController {
       if case .InvalidState = failure, store.phase != .disconnected { return }
       // The core moves the phase to `failed` with this error; keep it visible if it did not.
       if case .failed = store.phase { return }
+      #if os(iOS)
+        // The local handshake can fail before the Mac makes any server request.
+        if pairedConnect != nil, case .Transport(_, let message) = failure {
+          flowError = SignInError(category: .transport, message: message)
+          return
+        }
+      #endif
       flowError = SignInError(failure)
     }
   }

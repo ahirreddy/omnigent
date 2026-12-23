@@ -114,7 +114,7 @@ public final class SessionChromeView: NativeSlot {
       if let state = chrome?.state {
         context.sessionTitle?(state.header.title, SessionStatusLine(state).text)
       }
-      let count = chrome.map(trailingItems)
+      let count = chrome.map { trailingItems($0) + (items?.creatorShortcut == nil ? 0 : 1) }
       context.titlebarTrailingItems?(count)
       if !ownsSession {
         nested.titlebarTrailingItems = { [publish = context.titlebarTrailingItems] additional in
@@ -291,7 +291,8 @@ extension SessionChromeView {
   }
 
   private func toolbarItems(_ chrome: SessionChrome) -> ConversationToolbarItems {
-    ConversationToolbarItems(
+    let creator = chrome.creatorAction
+    return ConversationToolbarItems(
       state: chrome.state, extras: chrome.extras, offersTerminal: offersTerminal(chrome),
       tabsInTitlebar: tabsInTitlebar, isRegular: layoutWidth == .regular, hasHinge: hasHinge,
       usesVerticalSessionToolbar: context.usesVerticalSessionToolbar,
@@ -300,12 +301,14 @@ extension SessionChromeView {
       showsInspector: panelShown ?? chrome.showsInspector, dockedOverview: dockedOverview,
       showsInfo: .local(false),
       showShare: { [weak self] in self?.share() },
-      titleMenu: { [weak self] in self?.titleMenu(chrome) ?? [] })
+      creatorAction: creator,
+      titleMenu: { [weak self] in self?.titleMenu(chrome, creator: creator) ?? [] })
   }
 
-  private func titleMenu(_ chrome: SessionChrome) -> [TabMenuEntry] {
+  private func titleMenu(_ chrome: SessionChrome, creator: TabMenuEntry.Item?) -> [TabMenuEntry] {
     let state = chrome.state
     var menu = [TabMenuEntry]()
+    if let creator { menu += [.action(creator), .divider] }
     if offersTerminal(chrome), hasHinge || layoutWidth == .compact || tabCarriesViewSwitch {
       menu += CompactViewModeItems(mode: chrome.mode).entries + [.divider]
     }

@@ -22,9 +22,9 @@
       super.init(frame: frame)
       icon.setAccessibilityElement(false)
       addSubview(icon)
-      name.font = .systemFont(ofSize: 12)
+      name.font = WorkspaceTextStyle.body.font
       name.textColor = .labelColor
-      detail.textColor = .tertiaryLabelColor
+      detail.textColor = .secondaryLabelColor
       for label in [name, detail] {
         label.isBordered = false
         label.drawsBackground = false
@@ -112,7 +112,7 @@
       guard symbol != iconSymbol else { return }
       iconSymbol = symbol
       icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-      icon.contentTintColor = entry.kind.isDirectory ? .controlAccentColor : .secondaryLabelColor
+      icon.contentTintColor = .secondaryLabelColor
     }
 
     private func updateDisclosure(
@@ -122,7 +122,8 @@
       let wasHidden = disclosure?.isHidden != false
       if showsFolder, disclosure == nil {
         let button = makeButton(action: #selector(toggleFolder))
-        button.symbolConfiguration = .init(pointSize: 9, weight: .semibold)
+        button.symbolConfiguration = .init(pointSize: 10, weight: .medium)
+        button.contentTintColor = .secondaryLabelColor
         disclosure = button
       }
       if wasHidden == showsFolder { disclosure?.isHidden = !showsFolder }
@@ -145,7 +146,6 @@
       name.lineBreakMode = isMatch ? .byTruncatingTail : .byTruncatingMiddle
       detail.font =
         isMatch ? .systemFont(ofSize: 10) : .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
-      detail.textColor = isMatch ? .secondaryLabelColor : .tertiaryLabelColor
       detail.alignment = isMatch ? .natural : .right
       detail.lineBreakMode = isMatch ? .byTruncatingHead : .byClipping
     }
@@ -208,21 +208,21 @@
             ? bounds.width - leading - width : leading,
           y: floor((bounds.height - height) / 2), width: max(0, width), height: height)
       }
-      let indent = min(CGFloat(row.depth) * 14 + 8, max(8, bounds.width - 52))
-      disclosure?.frame = frame(leading: indent, width: 12, height: 21)
-      icon.frame = frame(leading: indent + 16, width: 16, height: 16)
-      let leading = indent + 36
+      let indent = min(CGFloat(row.depth) * 14 + 12, max(12, bounds.width - 80))
+      disclosure?.frame = frame(leading: indent, width: 16, height: 24)
+      icon.frame = frame(leading: indent + 20, width: 16, height: 16)
+      let leading = indent + 40
       let end = bounds.width - (downloadButton?.isHidden == false ? 28 : 10)
       downloadButton?.frame = frame(leading: bounds.width - 22, width: 20, height: 20)
       let available = max(0, end - leading)
       let measured = ceil(detail.cellSize.width)
       if case .match = row.content {
         let title = min(available, ceil(name.cellSize.width))
-        nameFrame = frame(leading: leading, width: title, height: 17)
+        nameFrame = frame(leading: leading, width: title, height: 18)
         detailFrame = frame(leading: leading + title + 4, width: available - title - 4, height: 15)
       } else {
         let detailWidth = min(measured, available)
-        nameFrame = frame(leading: leading, width: available - detailWidth - 4, height: 17)
+        nameFrame = frame(leading: leading, width: available - detailWidth - 4, height: 18)
         detailFrame = frame(leading: end - detailWidth, width: detailWidth, height: 15)
       }
     }

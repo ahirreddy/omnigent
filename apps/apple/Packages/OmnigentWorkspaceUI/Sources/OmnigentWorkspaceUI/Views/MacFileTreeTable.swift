@@ -20,7 +20,7 @@
         table.backgroundColor = .clear
         table.headerView = nil
         table.intercellSpacing = .zero
-        table.rowHeight = 22
+        table.rowHeight = 30
         table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         let column = NSTableColumn(identifier: entryID)
         column.minWidth = 0
@@ -38,7 +38,7 @@
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.automaticallyAdjustsContentInsets = false
-        scroll.contentInsets = NSEdgeInsets(top: 5, left: 0, bottom: 4, right: 0)
+        scroll.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 8, right: 0)
         scroll.documentView = table
         return scroll
       }()

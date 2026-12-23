@@ -7,8 +7,7 @@
   final class MacTabScrollViewport: NSView {
     private let document = MacTabStripGroupView()
     private let scroll: NSScrollView?
-    private let gradient = CAGradientLayer()
-    private var shownEdges = TabOverflow()
+    private let fade = MacTabOverflowFade(width: TabOverflowFade.width)
     private var activeID: String?
     private var reveal = true
     private var firstLayout = true
@@ -35,8 +34,6 @@
         scroll.verticalScrollElasticity = .none
         scroll.documentView = document
         scroll.wantsLayer = true
-        gradient.startPoint = CGPoint(x: 0, y: 0.5)
-        gradient.endPoint = CGPoint(x: 1, y: 0.5)
         addSubview(scroll)
       } else {
         addSubview(document)
@@ -108,7 +105,25 @@
     }
 
     @objc private func updateFade() {
-      guard let scroll, scroll.bounds.width > 0, let layer = scroll.layer else { return }
+      if let scroll { fade.update(scroll) }
+    }
+  }
+
+  /// Fades the scrollable edges without changing tab placement or hit testing.
+  final class MacTabOverflowFade {
+    private let width: CGFloat
+    private let gradient = CAGradientLayer()
+    private var shownEdges = TabOverflow()
+
+    init(width: CGFloat) {
+      self.width = width
+      gradient.startPoint = CGPoint(x: 0, y: 0.5)
+      gradient.endPoint = CGPoint(x: 1, y: 0.5)
+    }
+
+    func update(_ scroll: NSScrollView) {
+      guard scroll.bounds.width > 0, let layer = scroll.layer, let document = scroll.documentView
+      else { return }
       let visible = scroll.contentView.bounds
       let left = visible.minX > 1
       let right = visible.maxX < document.bounds.maxX - 1
@@ -119,7 +134,7 @@
         if layer.mask != nil { layer.mask = nil }
         return
       }
-      let edge = min(0.5, TabOverflowFade.width / scroll.bounds.width)
+      let edge = min(0.5, width / scroll.bounds.width)
       let opaque = NSColor.black.cgColor
       let clear = NSColor.clear.cgColor
       CATransaction.begin()

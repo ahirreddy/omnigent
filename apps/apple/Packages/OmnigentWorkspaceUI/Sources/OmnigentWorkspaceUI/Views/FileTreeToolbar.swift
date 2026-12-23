@@ -73,14 +73,15 @@ struct FileTreeToolbar {
 
     func height(for width: CGFloat) -> CGFloat {
       guard let content else { return 0 }
-      return 34 + (content.root.isEmpty ? 0 : root.height(for: width - 16) + 4)
+      return controls.height(for: max(0, width - 16)) + 16
+        + (content.root.isEmpty ? 0 : root.height(for: width - 16) + 4)
         + (content.showsFilters ? 52 : 0) + (content.folderDraft == nil ? 0 : 26)
     }
 
     override func placeContents() {
       guard let content else { return }
       let width = max(0, bounds.width - 16)
-      var top: CGFloat = 6
+      var top: CGFloat = 8
       func place(_ view: NSView, _ left: CGFloat, _ span: CGFloat, height: CGFloat = 22) {
         view.place(
           x: 8 + (reverse ? width - left - span : left), y: top, width: span, height: height)
@@ -90,8 +91,9 @@ struct FileTreeToolbar {
         place(root, 0, width, height: height)
         top += height + 4
       }
-      place(controls, 0, width)
-      top += 26
+      let controlHeight = controls.height(for: width)
+      place(controls, 0, width, height: controlHeight)
+      top += controlHeight + 4
       if content.folderDraft != nil {
         let cancelWidth = min(cancel.intrinsicContentSize.width, width / 3)
         let openWidth = min(open.intrinsicContentSize.width, width / 3)

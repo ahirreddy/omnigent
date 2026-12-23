@@ -93,7 +93,7 @@ nonisolated public struct SessionMenuContext: Hashable, Sendable {
   public var projectID: String?
   /// Shared with the viewer by someone else: Leave instead of Delete, no filing.
   public var isShared: Bool
-  /// The session that started this independent worker, as "Created by" links to it.
+  /// The session that started this independent worker, linked in the session menu.
   public var createdBy: CreatingSession?
   /// The session a sub-agent belongs to, as "Sub-agent of" links to it.
   public var parent: CreatingSession?

@@ -20,7 +20,7 @@
     @Test("The origin bar names the relation and opens that session, titled or not")
     func originBar() throws {
       let relations: [(SessionOriginBar.Relation, String)] = [
-        (.createdBy, "Created by"), (.subagentOf, "Sub-agent of"), (.sideChatOf, "Side chat of"),
+        (.subagentOf, "Sub-agent of"), (.sideChatOf, "Side chat of"),
       ]
       for (relation, label) in relations {
         var opened: [String] = []
@@ -41,7 +41,7 @@
       let untitled = transcriptScreen(
         { context in
           SessionOriginBar(
-            relation: .createdBy, origin: CreatingSession(id: "o", title: nil), open: { _ in }
+            relation: .sideChatOf, origin: CreatingSession(id: "o", title: nil), open: { _ in }
           ).makeView(in: context)
         })
       defer { untitled.close() }

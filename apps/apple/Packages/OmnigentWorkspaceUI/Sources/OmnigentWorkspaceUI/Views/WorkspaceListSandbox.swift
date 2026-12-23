@@ -44,11 +44,20 @@ final class WorkspaceListLoader {
 extension WorkspaceStatus {
   func sandbox(_ state: WorkspaceListSandbox) {
     switch state {
-    case .starting: loading("Starting sandbox…")
-    case .asleep:
-      show(
-        "Sandbox Is Asleep", symbol: "powersleep",
-        detail: "Send a message in the chat to wake the sandbox.")
+    #if os(macOS)
+      case .starting:
+        show("Starting sandbox…", detail: "Files will load when it’s back online.", inline: true)
+      case .asleep:
+        show(
+          "Sandbox is offline", symbol: "icloud.slash",
+          detail: "Send a message in the chat to start it again.", inline: true)
+    #else
+      case .starting: loading("Starting sandbox…")
+      case .asleep:
+        show(
+          "Sandbox Is Asleep", symbol: "powersleep",
+          detail: "Send a message in the chat to wake the sandbox.")
+    #endif
     case .available: break
     }
   }

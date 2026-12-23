@@ -42,6 +42,7 @@
               title: item.title, image: item.symbol.flatMap { UIImage(systemName: $0) },
               attributes: item.enabled ? [] : [.disabled]
             ) { _ in item.run() }
+            action.subtitle = item.subtitle
             action.accessibilityHint = item.help
             action.accessibilityIdentifier = item.identifier
             return action

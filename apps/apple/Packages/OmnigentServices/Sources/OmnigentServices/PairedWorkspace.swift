@@ -137,12 +137,14 @@ enum PairedWorkspaceChannel {
     return result
   }
 
-  enum ChannelError: LocalizedError {
-    case closed, size, unreachable, pairing
+  enum ChannelError: LocalizedError, Equatable {
+    case closed, size, unreachable, pairing, localNetworkDenied, nearbyUnavailable, nearbyTimedOut
+    case localTimeout
 
     var transportError: TransportError {
       switch self {
-      case .unreachable: .Offline(message: localizedDescription)
+      case .unreachable, .localNetworkDenied, .nearbyUnavailable, .nearbyTimedOut, .localTimeout:
+        .Offline(message: localizedDescription)
       case .pairing: .Tls(message: localizedDescription)
       case .closed, .size: .Other(message: localizedDescription)
       }
@@ -153,6 +155,14 @@ enum PairedWorkspaceChannel {
       case .size: "The workspace response exceeds the sharing limit."
       case .unreachable:
         "Couldn’t reach your Mac. Keep it nearby with Wi-Fi and sharing on. Check Local Network access for Omnigent in Settings."
+      case .localNetworkDenied:
+        "Allow Omnigent in Settings → Privacy & Security → Local Network, then retry."
+      case .nearbyUnavailable:
+        "Couldn’t find this Mac nearby. Check Wi-Fi on both devices. If sharing restarted, scan the new code."
+      case .nearbyTimedOut:
+        "Found your Mac nearby, but couldn’t connect. Check that your network allows devices to communicate."
+      case .localTimeout:
+        "The connection to your Mac timed out. Use the same Wi-Fi network on both devices and check that it allows them to communicate. Then tap Retry."
       case .pairing:
         "Couldn’t verify the Mac. Disconnect and scan the current sharing code on your Mac."
       }
@@ -166,7 +176,14 @@ final class PairedWorkspaceRoute: Sendable {
 
   func endpoints(lan: NWEndpoint, nearby: NWEndpoint?) -> [NWEndpoint] {
     guard let nearby else { return [lan] }
-    return preferred.withLock { $0 == nearby } ? [nearby, lan] : [lan, nearby]
+    let first = preferred.withLock { $0 }
+    if first == nearby { return [nearby, lan] }
+    if let first, case .service(let name, let type, let domain, .some) = first,
+      NWEndpoint.service(name: name, type: type, domain: domain, interface: nil) == nearby
+    {
+      return [first, lan, nearby]
+    }
+    return [lan, nearby]
   }
 
   func connected(to endpoint: NWEndpoint) {
@@ -179,7 +196,12 @@ final class PairedWorkspaceConnection: Sendable {
   private let link: PhoneRelayLink
   private let route: PairedWorkspaceRoute
   private let endpoints: [NWEndpoint]
-  private let state = Mutex<(current: NWConnection?, cancelled: Bool)>((nil, false))
+  private struct State {
+    var current: NWConnection?
+    var browser: NWBrowser?
+    var cancelled = false
+  }
+  private let state = Mutex(State())
 
   convenience init(link: PhoneRelayLink, host: NWEndpoint.Host?, route: PairedWorkspaceRoute) throws
   {
@@ -203,11 +225,12 @@ final class PairedWorkspaceConnection: Sendable {
   }
 
   func cancel() {
-    let current = state.withLock { state in
+    let pending = state.withLock { state in
       state.cancelled = true
-      return state.current
+      return (connection: state.current, browser: state.browser)
     }
-    current?.forceCancel()
+    pending.connection?.forceCancel()
+    pending.browser?.cancel()
   }
 
   var connection: NWConnection {
@@ -220,21 +243,31 @@ final class PairedWorkspaceConnection: Sendable {
   }
 
   func open() async throws -> NWConnection {
-    for endpoint in endpoints {
+    var failure = PairedWorkspaceChannel.ChannelError.unreachable
+    var lanInterface: NWInterface?
+    for target in endpoints {
       try Task.checkCancellation()
-      let parameters = NWParameters(tls: link.tlsOptions(), tcp: NWProtocolTCP.Options())
-      parameters.prohibitedInterfaceTypes = [.cellular]
+      let started = ContinuousClock.now
+      var endpoint = target
       var timeout: Duration = endpoints.count == 1 ? .seconds(6) : .seconds(3)
-      if case .service = endpoint {
-        parameters.includePeerToPeer = true
-        parameters.requiredInterfaceType = .wifi
-        timeout = .seconds(8)
+      if case .service(let name, _, _, let interface) = target {
+        if target != endpoints.first, interface == nil, let id = link.nearbyID,
+          name == id.uuidString
+        {
+          if let match = try await discover(id, avoiding: lanInterface) {
+            if match == endpoints.first { continue }
+            endpoint = match
+            failure = .nearbyTimedOut
+          } else if failure != .localTimeout {
+            failure = .nearbyUnavailable
+          }
+        } else {
+          failure = .nearbyTimedOut
+        }
+        // Discovery and the handshake share the same nearby timeout.
+        timeout = .seconds(8) - (ContinuousClock.now - started)
       }
-      let candidate = NWConnection(to: endpoint, using: parameters)
-      try state.withLock { state in
-        guard !state.cancelled else { throw CancellationError() }
-        state.current = candidate
-      }
+      let candidate = try makeCandidate(endpoint)
       do {
         try await Self.waitForTLS(candidate, timeout: timeout)
         try Task.checkCancellation()
@@ -242,23 +275,71 @@ final class PairedWorkspaceConnection: Sendable {
         route.connected(to: endpoint)
         return ready
       } catch {
+        let path = candidate.currentPath
         candidate.forceCancel()
-        if Task.isCancelled || state.withLock({ $0.cancelled }) { throw CancellationError() }
-        if case NWError.tls = error { throw PairedWorkspaceChannel.ChannelError.pairing }
+        try checkForTerminalFailure(error, path: path)
+        if case .hostPort = target {
+          lanInterface = path?.availableInterfaces.first { $0.type == .wifi }
+          if path?.status == .satisfied,
+            error as? PairedWorkspaceChannel.ChannelError == .unreachable
+              || error as? NWError == .posix(.ETIMEDOUT)
+          {
+            failure = .localTimeout
+          }
+        }
       }
     }
-    throw PairedWorkspaceChannel.ChannelError.unreachable
+    throw failure
+  }
+
+  private func checkForTerminalFailure(_ error: any Error, path: NWPath?) throws {
+    if Task.isCancelled || state.withLock({ $0.cancelled }) { throw CancellationError() }
+    if case NWError.tls = error { throw PairedWorkspaceChannel.ChannelError.pairing }
+    if path?.unsatisfiedReason == .localNetworkDenied {
+      throw PairedWorkspaceChannel.ChannelError.localNetworkDenied
+    }
+  }
+
+  private func discover(_ id: UUID, avoiding lan: NWInterface?) async throws -> NWEndpoint? {
+    let search = NearbyMacDiscovery(id: id)
+    try state.withLock { state in
+      guard !state.cancelled else { throw CancellationError() }
+      state.browser = search.browser
+    }
+    defer { state.withLock { $0.browser = nil } }
+    return try await search.find(alternativeTo: lan)
+  }
+
+  private func makeCandidate(_ endpoint: NWEndpoint) throws -> NWConnection {
+    let parameters = NWParameters(tls: link.tlsOptions(), tcp: NWProtocolTCP.Options())
+    parameters.prohibitedInterfaceTypes = [.cellular]
+    if case .service(_, _, _, let interface) = endpoint {
+      parameters.includePeerToPeer = true
+      if let interface {
+        parameters.requiredInterface = interface
+      } else {
+        parameters.requiredInterfaceType = .wifi
+      }
+    }
+    let candidate = NWConnection(to: endpoint, using: parameters)
+    try state.withLock { state in
+      guard !state.cancelled else { throw CancellationError() }
+      state.current = candidate
+    }
+    return candidate
   }
 
   private static func waitForTLS(_ connection: NWConnection, timeout: Duration) async throws {
     let (events, result) = AsyncThrowingStream<Void, any Error>.makeStream()
-    connection.stateUpdateHandler = { [weak connection] state in
+    connection.stateUpdateHandler = { state in
       switch state {
       case .ready:
         result.finish()
-      case .failed(let error), .waiting(let error):
+      case .failed(let error):
         result.finish(throwing: error)
-        connection?.forceCancel()
+      case .waiting(let error):
+        // Bonjour can still resolve while the peer-to-peer link comes up.
+        if case .tls = error { result.finish(throwing: error) }
       case .cancelled:
         result.finish(throwing: CancellationError())
       default: break

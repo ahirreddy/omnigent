@@ -3,39 +3,13 @@
   import OmnigentPlatform
 
   final class MacInspectorTabControl: NSView {
-    private struct Palette: Equatable {
-      let background: NativeColor
-      let surface: NativeColor
-      let primary: NativeColor
-      let secondary: NativeColor
-
-      init(_ environment: NativeViewContext) {
-        background = ThemeColor.hover.resolve(in: environment)
-        surface = ThemeColor.surface.resolve(in: environment)
-        primary = ThemeColor.primary.resolve(in: environment)
-        secondary = ThemeColor.mutedText.resolve(in: environment)
-      }
-    }
-
-    private static let font = NSFont.preferredFont(forTextStyle: .callout)
-    private static let selectedFont = NSFont.systemFont(ofSize: font.pointSize, weight: .semibold)
-    private static let widths = Dictionary(
-      uniqueKeysWithValues: InspectorTab.allCases.map {
-        (
-          $0,
-          ceil($0.shortTitle.size(withAttributes: [.font: selectedFont]).width) + 2
-            * Theme.Spacing.small
-        )
-      })
-
+    private static let side = MacWorkspaceInspectorHeader.controlSize
+    private static let compactSide: CGFloat = 22
     private var tabs: [InspectorTab] = []
     private var buttons: [InspectorTab: MacInspectorTabButton] = [:]
     private var selection: InspectorTab?
     private var select: ((InspectorTab) -> Void)?
-    private var palette: Palette?
-    private var idealWidth: CGFloat = 0
     private var rightToLeft = false
-    private var showsTitles = true
 
     override init(frame: NSRect) {
       super.init(frame: frame)
@@ -48,15 +22,20 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    override var intrinsicContentSize: NSSize {
-      NSSize(
-        width: idealWidth,
-        height: Theme.Control.target - Theme.Spacing.extraSmall + 2 * Theme.Spacing.tiny)
+    var preferredWidth: CGFloat {
+      max(
+        0, CGFloat(tabs.count) * (Self.side + Theme.Spacing.extraSmall) - Theme.Spacing.extraSmall)
     }
 
-    var minimumSymbolWidth: CGFloat {
-      let target = Theme.Control.icon + 2 * Theme.Spacing.extraSmall
-      return CGFloat(tabs.count) * (target + Theme.Spacing.tiny) + Theme.Spacing.tiny
+    private func capacity(_ width: CGFloat) -> Int {
+      let gap = Theme.Spacing.tiny
+      return min(tabs.count, Int((max(0, width) + gap) / (Self.compactSide + gap)))
+    }
+
+    func width(fitting available: CGFloat) -> CGFloat {
+      if available >= preferredWidth { return preferredWidth }
+      let gap = Theme.Spacing.tiny
+      return max(0, CGFloat(capacity(available)) * (Self.compactSide + gap) - gap)
     }
 
     func update(
@@ -64,14 +43,17 @@
       select: @escaping (InspectorTab) -> Void, environment: NativeViewContext
     ) {
       self.select = select
-      let colors = Palette(environment)
-      let styleChanged = palette != colors
-      let newDirection = environment.layoutDirection == .rightToLeft
       let changedTabs = tabs != next
-      let previous = selection
-      selection = selected
-      palette = colors
       let restoreFocus = changedTabs && replaceTabs(next)
+      if changedTabs || selection != selected || rightToLeft != environment.isRightToLeft {
+        rightToLeft = environment.isRightToLeft
+        selection = selected
+        needsLayout = true
+      }
+      let primary = ThemeColor.primary.resolve(in: environment)
+      let secondary = ThemeColor.mutedText.resolve(in: environment)
+      let fill = primary.applyingOpacity(
+        environment.colorSchemeContrast == .increased ? 0.22 : 0.11)
       for tab in tabs {
         guard let button = buttons[tab] else { continue }
         let title = label(tab)
@@ -79,21 +61,11 @@
           button.toolTip = title
           button.setAccessibilityLabel(title)
         }
-        if changedTabs || styleChanged || (previous == tab) != (selected == tab) {
-          let active = selected == tab
-          let color = active ? colors.primary : colors.secondary
-          button.updateFace(font: active ? Self.selectedFont : Self.font, color: color)
-          button.setAccessibilitySelected(active)
-        }
+        button.show(selected: selected == tab, primary: primary, secondary: secondary, fill: fill)
       }
       if restoreFocus, let tab = selected ?? tabs.first, let replacement = buttons[tab] {
         _ = unsafe window?.makeFirstResponder(replacement)
       }
-      if changedTabs || rightToLeft != newDirection {
-        rightToLeft = newDirection
-        needsLayout = true
-      }
-      if changedTabs || previous != selected || styleChanged { needsDisplay = true }
     }
 
     private func replaceTabs(_ next: [InspectorTab]) -> Bool {
@@ -106,28 +78,23 @@
         }
       }
       tabs = next
-      idealWidth = tabs.reduce(Theme.Spacing.tiny * CGFloat(tabs.count + 1)) {
-        $0 + (Self.widths[$1] ?? 0)
+      for tab in next where buttons[tab] == nil {
+        let button = MacInspectorTabButton(frame: .zero)
+        button.target = self
+        button.action = #selector(activate(_:))
+        button.isBordered = false
+        button.title = tab.shortTitle
+        button.image = NSImage(systemSymbolName: tab.systemImage, accessibilityDescription: nil)
+        button.imagePosition = .imageOnly
+        button.symbolConfiguration = .init(pointSize: NSFont.systemFontSize, weight: .regular)
+        button.setAccessibilityElement(true)
+        button.setAccessibilityRole(.button)
+        button.setAccessibilityChildren([])
+        button.setAccessibilityIdentifier("inspector-tab-\(tab.rawValue)")
+        buttons[tab] = button
+        addSubview(button)
       }
-      invalidateIntrinsicContentSize()
-      for tab in next where buttons[tab] == nil { _ = makeButton(for: tab) }
-      setAccessibilityChildren(next.compactMap { buttons[$0] })
       return restoreFocus
-    }
-
-    private func makeButton(for tab: InspectorTab) -> NSButton {
-      let button = MacInspectorTabButton(
-        title: tab.shortTitle, target: self, action: #selector(activate(_:)))
-      button.isBordered = false
-      if !showsTitles { button.showSymbol(tab.systemImage) }
-      button.imagePosition = showsTitles ? .noImage : .imageOnly
-      button.setAccessibilityElement(true)
-      button.setAccessibilityRole(.button)
-      button.setAccessibilityChildren([])
-      button.setAccessibilityIdentifier("inspector-tab-\(tab.rawValue)")
-      buttons[tab] = button
-      addSubview(button)
-      return button
     }
 
     @objc private func activate(_ sender: NSButton) {
@@ -136,93 +103,92 @@
 
     override func layout() {
       super.layout()
-      let spacing = Theme.Spacing.tiny
-      let titles = bounds.width >= idealWidth
-      let available = max(0, bounds.width - spacing * CGFloat(tabs.count + 1))
-      var start = spacing
-      for (index, tab) in tabs.enumerated() {
-        guard let button = buttons[tab] else { continue }
-        if titles != showsTitles {
-          if !titles { button.showSymbol(tab.systemImage) }
-          button.imagePosition = titles ? .noImage : .imageOnly
+      let compact = bounds.width < preferredWidth
+      let side = compact ? Self.compactSide : Self.side
+      let gap = compact ? Theme.Spacing.tiny : Theme.Spacing.extraSmall
+      // Keep the active panel in the last slot when the others move into Select panel.
+      var visible = Array(tabs.prefix(capacity(bounds.width)))
+      if let selection, !visible.isEmpty, !visible.contains(selection) {
+        visible[visible.count - 1] = selection
+      }
+      let focused = unsafe window?.firstResponder
+      for (tab, button) in buttons {
+        guard let index = visible.firstIndex(of: tab) else {
+          if focused === button, let selection, let replacement = buttons[selection] {
+            replacement.isHidden = false
+            _ = unsafe window?.makeFirstResponder(replacement)
+          }
+          button.isHidden = true
+          continue
         }
-        let end =
-          titles
-          ? start + (Self.widths[tab] ?? 0)
-          : spacing * CGFloat(index + 1)
-            + floor(available * CGFloat(index + 1) / CGFloat(tabs.count))
+        button.isHidden = false
+        let leading = CGFloat(index) * (side + gap)
         button.place(
           in: NSRect(
-            x: rightToLeft ? bounds.width - end : start, y: spacing,
-            width: max(0, end - start), height: max(0, bounds.height - 2 * spacing)))
-        start = end + spacing
+            x: rightToLeft ? bounds.width - side - leading : leading,
+            y: (bounds.height - side) / 2, width: side, height: side))
       }
-      showsTitles = titles
-      needsDisplay = true
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-      guard let palette else { return }
-      palette.background.setFill()
-      NSBezierPath(roundedRect: bounds, xRadius: Theme.Radius.small, yRadius: Theme.Radius.small)
-        .fill()
-      if let selection, let button = buttons[selection] {
-        let radius = Theme.Radius.small - 2
-        NSGraphicsContext.saveGraphicsState()
-        let shadow = NSShadow()
-        shadow.shadowColor = NSColor.black.withAlphaComponent(0.12)
-        shadow.shadowBlurRadius = 1
-        shadow.shadowOffset = CGSize(width: 0, height: -0.5)
-        shadow.set()
-        palette.surface.setFill()
-        NSBezierPath(roundedRect: button.frame, xRadius: radius, yRadius: radius).fill()
-        NSGraphicsContext.restoreGraphicsState()
-      }
+      setAccessibilityChildren(visible.compactMap { buttons[$0] })
     }
   }
 
-  /// Draw wide labels without constructing AppKit’s image and title subviews for every tab.
-  private final class MacInspectorTabButton: NSButton {
-    private var face: NSAttributedString?
-    private var textSize = NSSize.zero
+  private final class MacInspectorTabButton: MacPressButton {
+    private var primary = NSColor.labelColor
+    private var secondary = NSColor.secondaryLabelColor
+    private var fill = NSColor.clear
+    private var selected = false
+    private var hovered = false
 
-    func updateFace(font: NSFont, color: NSColor) {
-      let label = NSAttributedString(
-        string: title, attributes: [.font: font, .foregroundColor: color])
-      face = label
-      textSize = label.size()
-      contentTintColor = color
+    override init(frame: NSRect) {
+      super.init(frame: frame)
+      addTrackingArea(
+        NSTrackingArea(
+          rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+          owner: self, userInfo: nil))
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    func show(selected: Bool, primary: NSColor, secondary: NSColor, fill: NSColor) {
+      guard
+        self.selected != selected || self.primary != primary || self.secondary != secondary
+          || self.fill != fill
+      else { return }
+      self.selected = selected
+      self.primary = primary
+      self.secondary = secondary
+      self.fill = fill
+      setAccessibilitySelected(selected)
+      updateFace()
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+      hovered = true
+      updateFace()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+      hovered = false
+      updateFace()
+    }
+
+    private func updateFace() {
+      contentTintColor = selected || hovered ? primary : secondary
       needsDisplay = true
     }
 
-    func showSymbol(_ name: String) {
-      if image == nil { image = NSImage(systemSymbolName: name, accessibilityDescription: nil) }
-    }
-
     override func draw(_ dirtyRect: NSRect) {
-      guard imagePosition == .noImage, let face else {
-        super.draw(dirtyRect)
-        return
-      }
-      if isHighlighted {
-        NSColor.labelColor.withAlphaComponent(0.08).setFill()
+      if selected || hovered {
+        (selected ? fill : fill.applyingOpacity(0.55)).setFill()
         drawFocusRingMask()
       }
-      face.draw(
-        at: NSPoint(
-          x: (bounds.width - textSize.width) * 0.5, y: (bounds.height - textSize.height) * 0.5))
-    }
-
-    override func accessibilityPerformPress() -> Bool {
-      guard isEnabled else { return false }
-      return sendAction(action, to: target)
+      super.draw(dirtyRect)
     }
 
     override var focusRingMaskBounds: NSRect { bounds }
     override func drawFocusRingMask() {
-      NSBezierPath(
-        roundedRect: bounds, xRadius: Theme.Radius.small - 2, yRadius: Theme.Radius.small - 2
-      ).fill()
+      NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
     }
   }
 #endif

@@ -27,7 +27,9 @@ public final class TerminalStore {
   ///   - runtime: The libghostty runtime; the shared one when `nil`.
   public convenience init(terminals: SessionTerminalsStore, runtime: GhosttyRuntime? = nil) {
     self.init(terminals: terminals) { connection throws(GhosttyError) in
-      try TerminalSurfaceController(connection: connection, runtime: runtime)
+      try TerminalSurfaceController(
+        connection: connection, runtime: runtime,
+        adaptCodexColors: connection.terminalID == "terminal_codex_main")
     }
   }
 

@@ -61,12 +61,15 @@
       let collection = try #require(strip.documentView as? NSCollectionView)
       #expect(collection.numberOfItems(inSection: 0) == 40)
       #expect(collection.visibleItems().count < 10)
+      #expect(strip.layer?.mask != nil)
       let button = try documentButton("inspector-document-file-39", on: screen)
       #expect(strip.documentVisibleRect.contains(button.convert(button.bounds, to: collection)))
       #expect(button.isAccessibilitySelected())
       #expect(button.accessibilityLabel() == "Source39.swift")
+      try #require(screen.window.makeFirstResponder(button))
       screen.window.setContentSize(NSSize(width: 200, height: 500))
       await screen.settleTasks()
+      #expect(screen.window.firstResponder === button)
       #expect(strip.documentVisibleRect.contains(button.convert(button.bounds, to: collection)))
       let center = button.convert(
         CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: screen.host)
@@ -105,11 +108,13 @@
       #expect(strip.collectionView(collection, layout: layout, sizeForItemAt: outgoing) == .zero)
     }
 
-    @Test("At the narrowest divider width, open documents leave room for every panel button")
+    @Test(
+      "A narrow inspector keeps documents and controls in one row with all panels in the picker")
     func narrowWithDocuments() async throws {
       let host = WorkspaceHost()
       let screen = workspacePanel(host, width: 180) { host in
         var slots = slotsWithDocuments(host)
+        slots.documents?.tabs[1].title = "WorkspaceConfiguration.swift"
         slots.openNew = {
           [
             InspectorMenuSection(
@@ -122,13 +127,11 @@
         return slots
       }
       defer { screen.close() }
-      let frames = screen.allViews.filter {
-        $0.accessibilityIdentifier().hasPrefix("inspector-tab-")
-      }
-      .map { $0.convert($0.bounds, to: screen.host) }
-      #expect(frames.count == 6)
-      #expect(frames.allSatisfy { $0.width >= 20 && $0.minX >= 0 && $0.maxX <= 180 })
-      try screen.clickInspectorControl(at: 1)
+      let picker = try #require(
+        screen.inspectorMenus.first { $0.accessibilityIdentifier() == "inspector-select-panel" })
+      let menu = try screen.openMenu(picker)
+      #expect(menu.item(named: "Files")?.state == .on)
+      try screen.choose("Changes", in: menu)
       await screen.settleTasks()
       #expect(try screen.shows("changes slot"))
       host.selectedDocument = "two"
@@ -136,16 +139,33 @@
       let strip = try #require(
         screen.allViews.compactMap { $0 as? MacInspectorDocumentsScrollView }.first)
       let zoom = try #require(screen.inspectorFullScreen)
-      #expect(
-        !strip.convert(strip.bounds, to: screen.host).intersects(
-          zoom.convert(zoom.bounds, to: screen.host)))
+      for width: CGFloat in [180, 260, 400, 700, 180] {
+        screen.window.setContentSize(NSSize(width: width, height: 500))
+        await screen.settleTasks()
+        let file = try documentButton("inspector-document-two", on: screen)
+        let close = try documentButton("inspector-close-document-two", on: screen)
+        #expect((file.imagePosition == .imageOnly) == (width == 180))
+        #expect(strip.layer?.mask == nil)
+        let viewport = strip.convert(strip.bounds, to: screen.host)
+        #expect(viewport.contains(file.convert(file.bounds, to: screen.host)))
+        #expect(viewport.contains(close.convert(close.bounds, to: screen.host)))
+        let tools = screen.drawnViews.filter {
+          $0.accessibilityIdentifier().hasPrefix("inspector-tab-")
+        }
+        #expect(tools.count == (width < 400 ? 0 : 6))
+        let controls = (tools + screen.inspectorMenus + [zoom]).map {
+          $0.convert($0.bounds, to: screen.host)
+        }
+        #expect(controls.allSatisfy { $0.midY == viewport.midY && !viewport.intersects($0) })
+        #expect(controls.allSatisfy { $0.minX >= 0 && $0.maxX <= width && $0.width >= 22 })
+      }
     }
 
     private func documentButton(_ identifier: String, on screen: OffscreenWindow<NSView>) throws
       -> NSButton
     {
       let button = try #require(
-        screen.allViews.compactMap { $0 as? NSButton }.first {
+        screen.drawnViews.compactMap { $0 as? NSButton }.first {
           $0.accessibilityIdentifier() == identifier
         })
       let center = CGPoint(x: button.bounds.midX, y: button.bounds.midY)
@@ -157,13 +177,35 @@
   }
 
   extension InspectorChromeTests {
-    @Test("No open files: no chips and no panel picker")
-    func noDocuments() throws {
+    @Test("With no files the picker keeps hidden panels available at the narrowest width")
+    func noDocuments() async throws {
       let host = WorkspaceHost()
       let screen = workspacePanel(host)
       defer { screen.close() }
-      #expect(screen.inspectorMenus.isEmpty)
+      let picker = try #require(screen.inspectorMenus.first)
+      #expect(picker.accessibilityLabel() == "Select panel")
+      let menu = try screen.openMenu(picker)
+      #expect(!menu.titles.contains("Open Files"))
+      #expect(menu.item(named: "Files")?.state == .on)
       #expect(screen.inspectorControlFrames.count == 7)
+      let search = try #require(
+        screen.drawnViews.first { $0.accessibilityIdentifier() == "inspector-tab-search" })
+      try #require(screen.window.makeFirstResponder(search))
+      screen.window.setContentSize(NSSize(width: 180, height: 500))
+      await screen.settleTasks()
+      #expect(search.isHidden)
+      #expect(
+        (screen.window.firstResponder as? NSButton)?.accessibilityIdentifier()
+          == "inspector-tab-files")
+      try screen.choose("Search", in: screen.openMenu(picker))
+      await screen.settleTasks()
+      #expect(host.tab == .search)
+      #expect(!search.isHidden && search.isAccessibilitySelected())
+      #expect(screen.inspectorControlFrames.count == 5)
+      screen.window.setContentSize(NSSize(width: 700, height: 500))
+      await screen.settleTasks()
+      #expect(screen.inspectorControlFrames.count == 7)
+      #expect(search.isAccessibilitySelected())
     }
 
     @Test("Open new lists its sections and runs what's chosen; a disabled item can't be chosen")
@@ -230,7 +272,8 @@
           return slots
         })
       defer { screen.close() }
-      #expect(screen.inspectorMenus.isEmpty)
+      #expect(
+        screen.inspectorMenus.map { $0.accessibilityIdentifier() } == ["inspector-select-panel"])
     }
 
     @Test("The panel picker lists tabs with counts and open files, and goes to the chosen one")
@@ -267,7 +310,7 @@
       defer { screen.close() }
       let button = try #require(screen.inspectorFullScreen)
       #expect(button.accessibilityLabel() == "Full screen")
-      try screen.clickInspectorControl(at: Chips.fullScreenWithoutMenus)
+      try screen.click(button)
       await screen.settleTasks()
       #expect(host.maximized)
       #expect(screen.inspectorFullScreen === button)
@@ -312,8 +355,4 @@
     }
   }
 
-  /// Positions in the panel's controls, after the six tabs.
-  private enum Chips {
-    static let fullScreenWithoutMenus = 6
-  }
 #endif

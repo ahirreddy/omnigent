@@ -306,4 +306,28 @@
       }
     }
   }
+
+  extension MacPhoneRelayTests {
+    func checkScopedService(lan: NWEndpoint, interface: NWInterface) {
+      let route = PairedWorkspaceRoute()
+      let id = UUID()
+      let name = id.uuidString
+      func service(_ id: String, on interface: NWInterface? = nil) -> NWEndpoint {
+        .service(
+          name: id, type: PairedWorkspaceChannel.serviceType, domain: "local.", interface: interface
+        )
+      }
+      let nearby = service(name)
+      let scoped = service(name, on: interface)
+      #expect(NearbyMacDiscovery.endpoint(id: id, interfaces: [], avoiding: interface) == nil)
+      #expect(
+        NearbyMacDiscovery.endpoint(id: id, interfaces: [interface], avoiding: interface) == nearby)
+      #expect(NearbyMacDiscovery.endpoint(id: id, interfaces: [interface], avoiding: nil) == nearby)
+      route.connected(to: scoped)
+      #expect(route.endpoints(lan: lan, nearby: nearby) == [scoped, lan, nearby])
+      let replacement = service(UUID().uuidString)
+      #expect(route.endpoints(lan: lan, nearby: replacement) == [lan, replacement])
+      #expect(route.endpoints(lan: lan, nearby: nil) == [lan])
+    }
+  }
 #endif

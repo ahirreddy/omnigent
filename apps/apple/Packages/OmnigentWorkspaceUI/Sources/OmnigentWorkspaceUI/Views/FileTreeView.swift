@@ -62,7 +62,6 @@ private final class FileTreePane: WorkspaceSurface {
 
   #if os(macOS)
     private let toolbar = MacFileTreeToolbar(frame: .zero)
-    private let divider = NSBox()
     private let table = MacFileTreeTable.Coordinator()
   #else
     private let toolbar = MobileFileTreeControls()
@@ -72,13 +71,11 @@ private final class FileTreePane: WorkspaceSurface {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    #if os(macOS)
-      divider.boxType = .separator
-    #else
-      divider.backgroundColor = .separator
-    #endif
     addSubview(toolbar)
-    addSubview(divider)
+    #if os(iOS)
+      divider.backgroundColor = .separator
+      addSubview(divider)
+    #endif
   }
 
   @available(*, unavailable)
@@ -195,9 +192,12 @@ private final class FileTreePane: WorkspaceSurface {
     let width = bounds.width
     let height = min(toolbar.height(for: width), bounds.height)
     toolbar.place(x: 0, y: 0, width: width, height: height)
-    divider.place(x: 0, y: height, width: width, height: 1)
-    let region = CGRect(
-      x: 0, y: height + 1, width: width, height: max(0, bounds.height - height - 1))
+    var top = height
+    #if os(iOS)
+      divider.place(x: 0, y: height, width: width, height: 1)
+      top += 1
+    #endif
+    let region = CGRect(x: 0, y: top, width: width, height: max(0, bounds.height - top))
     if listing {
       #if os(macOS)
         table.scroll.place(in: region)

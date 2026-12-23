@@ -130,12 +130,18 @@ public final class TerminalSurfaceController {
 
   /// A surface for `connection`. Starts the connection.
   ///
+  /// - Parameters:
+  ///   - connection: The terminal connection to start.
+  ///   - runtime: The Ghostty runtime to use. Defaults to the shared runtime.
+  ///   - adaptCodexColors: Resolve cached Codex colors using the current terminal theme.
   /// - Throws: ``GhosttyError`` when libghostty cannot start or create the surface.
   public convenience init(
-    connection: any TerminalConnection, runtime: GhosttyRuntime? = nil
+    connection: any TerminalConnection, runtime: GhosttyRuntime? = nil,
+    adaptCodexColors: Bool = false
   ) throws(GhosttyError) {
-    try unsafe self.init(connection: connection, runtime: runtime) {
-      unsafe ghostty_surface_new($0, $1)
+    try unsafe self.init(connection: connection, runtime: runtime) { app, options in
+      if adaptCodexColors { return unsafe ghostty_surface_new_codex(app, options) }
+      return unsafe ghostty_surface_new(app, options)
     }
   }
 

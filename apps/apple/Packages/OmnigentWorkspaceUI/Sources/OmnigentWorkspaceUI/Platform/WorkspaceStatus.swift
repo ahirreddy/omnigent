@@ -46,7 +46,10 @@ final class WorkspaceStatus: WorkspaceSurface {
   private let icon = WorkspaceSymbol()
   private let action = WorkspaceButton("Try Again")
   private var progress: LoadingCaptionView?
-  #if os(iOS)
+  #if os(macOS)
+    private var isInline = false
+    private var spinner: NSProgressIndicator?
+  #else
     private var selectableDetail: UITextView?
   #endif
 
@@ -68,7 +71,9 @@ final class WorkspaceStatus: WorkspaceSurface {
     display(caption, when: true)
     title.isHidden = true
     for child in [message, action, icon] as [NativeView] { child.removeFromSuperview() }
-    #if os(iOS)
+    #if os(macOS)
+      configureInline(false, loading: false)
+    #else
       selectableDetail?.removeFromSuperview()
     #endif
     requestLayout()
@@ -82,7 +87,8 @@ final class WorkspaceStatus: WorkspaceSurface {
 
   func show(
     _ text: String, symbol: String? = nil, detail: String = "", selectable: Bool = false,
-    button: String = "Try Again", buttonID: String? = nil, perform: (() -> Void)? = nil
+    button: String = "Try Again", buttonID: String? = nil, inline: Bool = false,
+    perform: (() -> Void)? = nil
   ) {
     progress?.removeFromSuperview()
     progress = nil
@@ -92,6 +98,7 @@ final class WorkspaceStatus: WorkspaceSurface {
     title.value = text
     message.value = detail
     #if os(macOS)
+      configureInline(inline, loading: inline && symbol == nil)
       message.isSelectable = selectable
       display(message, when: !detail.isEmpty)
     #else
@@ -122,7 +129,49 @@ final class WorkspaceStatus: WorkspaceSurface {
     requestLayout()
   }
 
+  #if os(macOS)
+    private func configureInline(_ inline: Bool, loading: Bool) {
+      if isInline != inline {
+        isInline = inline
+        title.font = inline ? WorkspaceTextStyle.heading.font : WorkspaceTextStyle.title.font
+        title.align(inline ? .natural : .center)
+        message.align(inline ? .natural : .center)
+      }
+      if loading, spinner == nil {
+        let activity = NSProgressIndicator()
+        activity.style = .spinning
+        activity.controlSize = .small
+        activity.setAccessibilityLabel(title.value)
+        addSubview(activity)
+        activity.startAnimation(nil)
+        spinner = activity
+      } else if !loading, let spinner {
+        spinner.stopAnimation(nil)
+        spinner.removeFromSuperview()
+        self.spinner = nil
+      }
+    }
+
+    private func placeInlineHint() {
+      let available = max(0, bounds.width - 32)
+      let headingWidth = max(0, available - 20)
+      let height = max(14, title.height(for: headingWidth))
+      let reverse = userInterfaceLayoutDirection == .rightToLeft
+      let symbol: NSView = spinner ?? icon
+      symbol.place(
+        x: reverse ? bounds.width - 30 : 16, y: 6 + floor((height - 14) / 2), width: 14, height: 14)
+      title.place(x: reverse ? 16 : 36, y: 6, width: headingWidth, height: height)
+      message.place(x: 16, y: height + 10, width: available, height: message.height(for: available))
+    }
+  #endif
+
   override func placeContents() {
+    #if os(macOS)
+      if isInline {
+        placeInlineHint()
+        return
+      }
+    #endif
     if let progress {
       progress.place(in: bounds)
       return

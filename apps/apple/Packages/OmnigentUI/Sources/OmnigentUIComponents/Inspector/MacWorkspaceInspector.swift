@@ -82,7 +82,8 @@
       addSplitViewItem(mainItem)
       let secondary = NSViewController()
       secondary.view = inspector
-      let item = NSSplitViewItem(inspectorWithViewController: secondary)
+      // A standard split item lets the panel's own surface travel with its controls.
+      let item = NSSplitViewItem(viewController: secondary)
       item.minimumThickness = 180
       item.maximumThickness = NSSplitViewItem.unspecifiedDimension
       item.canCollapse = true
@@ -122,7 +123,23 @@
       updateWindowSize()
     }
 
-    func setColumn(_ model: WorkspaceInspectorPresentation, visible: Bool, allowsSlide: Bool) {
+    var outgoingPanel: NSView? { slide.outgoingInspector }
+
+    func stopSlide() { slide.finish() }
+
+    private func centeredWidth(in context: NativeViewContext) -> CGFloat {
+      let appearance = context.transcriptAppearance
+      guard context.layoutWidth != .compact, appearance.contentWidth != .edgeToEdge else {
+        return .infinity
+      }
+      let sides = TranscriptColumnInsets(
+        layoutWidth: context.layoutWidth, hasHinge: context.hasDeviceHinge,
+        cliPoints: appearance.isCLI ? CLIFontSize(context).points : nil)
+      return appearance.contentWidth.maxWidth + sides.leading + sides.trailing
+    }
+
+    func setColumn(in host: InspectorChrome, visible: Bool, allowsSlide: Bool) {
+      let model = host.model
       let id = model.state.header.id
       let choice = model.preferredWidth
       if choice != nil || session != id {
@@ -137,7 +154,9 @@
       }
       let presented = model.isPresented
       relay.hand(NativeValue(get: { visible }, set: { presented.value = $0 }))
-      slide.setInspectorCollapsed(!relay.isPresented, animated: allowsSlide && session == id)
+      slide.setInspectorCollapsed(
+        !relay.isPresented, animated: allowsSlide && session == id,
+        centeredWidth: centeredWidth(in: host.context), panel: host.panel, in: host)
       session = allowsSlide ? id : nil
       relay.report(!column.isCollapsed)
       updateWindowSize()
